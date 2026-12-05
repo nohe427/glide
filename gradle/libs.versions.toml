@@ -7,7 +7,7 @@ compose = "1.12.1"
 kotlin = "2.4.20"
 mockito = "5.3.1"
 retrofit = "2.3.0"
-coroutines = "1.8.0"
+coroutines = "1.10.2"
 ksp = "2.3.14"
 errorprone = "2.36.0"
 min-sdk-version = "23"
@@ -15,7 +15,6 @@ target-sdk-version = "32"
 androidx-espresso = "3.7.0"
 androidx-fragment = "1.9.1"
 okhttp-min-sdk-version = "21"
-kotlin-compiler-extension = "1.5.5"
 androidx-benchmark = "1.5.0-rc01"
 compile-sdk-version = "37"
 androidx-multidex = "2.0.1"
@@ -37,7 +36,6 @@ androidx-test-rules = "1.4.0"
 androidx-test-runner = "1.4.0"
 androidx-tracing = "1.0.0"
 androidx-vectordrawable = "1.1.0"
-proguard-gradle = "7.1.0"
 coroutines-binarycompat-gradle = "0.18.1"
 cronet = "17.0.1"
 dokka-gradle = "1.8.20"
@@ -91,7 +89,6 @@ androidx-tracing = { group = "androidx.tracing", name = "tracing", version.ref =
 androidx-vectordrawable = { group = "androidx.vectordrawable", name = "vectordrawable-animated", version.ref = "androidx-vectordrawable" }
 avif = { module = "org.aomedia.avif.android:avif", version.ref = "avif" }
 gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
-proguard-gradle = { group = "com.guardsquare", name = "proguard-gradle", version.ref = "proguard-gradle" }
 compose-material = { group = "androidx.compose.material", name = "material", version.ref = "compose" }
 coroutines-binarycompat-gradle = { group = "org.jetbrains.kotlinx", name = "binary-compatibility-validator", version.ref = "coroutines-binarycompat-gradle" }
 cronet = { group = "com.google.android.gms", name = "play-services-cronet", version.ref = "cronet" }
@@ -139,7 +136,7 @@ dagger-android-processor = { group = "com.google.dagger", name = "dagger-android
 errorprone-annotations = { group = "com.google.errorprone", name = "error_prone_annotations", version.ref = "errorprone" }
 errorprone-core = { group = "com.google.errorprone", name = "error_prone_core", version.ref = "errorprone" }
 kotlin-junit = { group = "org.jetbrains.kotlin", name = "kotlin-test-junit", version.ref = "kotlin" }
-kotlin-jdk7 = { group = "org.jetbrains.kotlin", name = "kotlin-stdlib-jdk7", version.ref = "kotlin" }
+kotlin-compose-gradle = { group = "org.jetbrains.kotlin", name = "compose-compiler-gradle-plugin", version.ref = "kotlin" }
 kotlin-gradle = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin", version.ref = "kotlin" }
 kotlin-test = { group = "org.jetbrains.kotlin", name = "kotlin-test", version.ref = "kotlin" }
 kotlin-bom = { group = "org.jetbrains.kotlin", name = "kotlin-bom", version.ref = "kotlin" }

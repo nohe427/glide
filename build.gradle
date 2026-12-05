@@ -13,16 +13,14 @@ buildscript {
         if (!hasProperty('DISABLE_ERROR_PRONE')) {
             classpath libs.errorprone.gradle
         }
-        classpath libs.proguard.gradle
         classpath libs.violations
         classpath libs.androidx.benchmark.gradle
         classpath libs.kotlin.gradle
-        classpath "org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin:2.0.20"
+        classpath libs.kotlin.compose.gradle
         classpath libs.ksp.gradle.plugin
         classpath libs.coroutines.binarycompat.gradle
         classpath libs.dokka.gradle
         classpath libs.vanniktech
-        classpath 'com.guardsquare:proguard-gradle:' + (JavaVersion.current().isCompatibleWith(JavaVersion.VERSION_11) ? '7.3.2' : '7.1.0')
     }
 }
 
@@ -45,11 +43,9 @@ if (System.getenv("GITHUB_ACTIONS") == "true") {
 }
 
 // See http://blog.joda.org/2014/02/turning-off-doclint-in-jdk-8-javadoc.html.
-if (JavaVersion.current().isJava8Compatible()) {
-    allprojects {
-        tasks.withType(Javadoc) {
-            options.addStringOption('Xdoclint:none', '-quiet')
-        }
+allprojects {
+    tasks.withType(Javadoc) {
+        options.addStringOption('Xdoclint:none', '-quiet')
     }
 }
 
@@ -207,13 +203,15 @@ subprojects { project ->
 
         // Formats are listed here: https://github.com/tomasbjerre/violations-lib
         def dir = "${layout.buildDirectory.get().asFile.absolutePath}/reports".toString()
-        // Ensure the directory exists to prevent the Violations task from failing if no reports were generated yet.
-        file(dir).mkdirs()
         violations = [
                 ["PMD",         dir, ".*pmd.*\\.xml\$",        "PMD"],
                 ["ANDROIDLINT", dir, ".*lint-results\\.xml\$",  "AndroidLint"],
                 ["CHECKSTYLE",  dir, ".*checkstyle.*\\.xml\$", "Checkstyle"],
         ]
+        doFirst {
+            // Ensure the directory exists to prevent the Violations task from failing if no reports were generated yet.
+            file(dir).mkdirs()
+        }
     }
 
     afterEvaluate {
@@ -248,3 +246,306 @@ subprojects { project ->
         }
     }
 }
+
+// BEGIN verifyBuildHygiene
+def hygieneRootDir = layout.projectDirectory.asFile
+def hygieneGradleVersion = org.gradle.util.GradleVersion.current().version
+tasks.register("verifyBuildHygiene") {
+    group = "verification"
+    description = "Verifies build hygiene invariants across wrapper, version catalog, build scripts, and properties."
+    doLast {
+        def errors = []
+        def failIf = { boolean condition, String message ->
+            if (condition) {
+                errors << message
+            }
+        }
+
+        // Strip comments while preserving Groovy/Kotlin string literals.
+        def stripComments = { String src ->
+            def pattern = java.util.regex.Pattern.compile(
+                '"""[\\s\\S]*?"""|\'\'\'[\\s\\S]*?\'\'\'|"(?:\\\\.|[^"\\\\\\n])*"|\'(?:\\\\.|[^\'\\\\\\n])*\'|//[^\\n]*|/\\*[\\s\\S]*?\\*/'
+            )
+            def matcher = pattern.matcher(src)
+            def sb = new StringBuffer()
+            while (matcher.find()) {
+                def token = matcher.group()
+                if (token.startsWith('//') || token.startsWith('/*')) {
+                    matcher.appendReplacement(sb, '')
+                } else {
+                    matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(token))
+                }
+            }
+            matcher.appendTail(sb)
+            return sb.toString()
+        }
+
+        // Find [headerStart, openBraceIdx, closeBraceIdx] for a brace-balanced block.
+        def findBlockBounds = { String src, java.util.regex.Pattern headerPattern ->
+            def m = headerPattern.matcher(src)
+            if (!m.find()) {
+                return null
+            }
+            int openBraceIdx = m.end() - 1
+            int depth = 0
+            for (int i = openBraceIdx; i < src.length(); i++) {
+                char c = src.charAt(i)
+                if (c == ('{' as char)) {
+                    depth++
+                } else if (c == ('}' as char)) {
+                    depth--
+                    if (depth == 0) {
+                        return [m.start(), openBraceIdx, i]
+                    }
+                }
+            }
+            return null
+        }
+
+        // 1. Gradle wrapper checks
+        def wrapperPropsFile = new File(hygieneRootDir, "gradle/wrapper/gradle-wrapper.properties")
+        def wrapperJarFile = new File(hygieneRootDir, "gradle/wrapper/gradle-wrapper.jar")
+        def gradlewFile = new File(hygieneRootDir, "gradlew")
+        def gradlewBatFile = new File(hygieneRootDir, "gradlew.bat")
+
+        [wrapperPropsFile, wrapperJarFile, gradlewFile, gradlewBatFile].each { f ->
+            failIf(!f.isFile() || f.length() == 0L, "Missing or empty wrapper file: ${f.path}")
+        }
+        if (wrapperJarFile.isFile() && wrapperJarFile.length() > 0L) {
+            def zf = new java.util.zip.ZipFile(wrapperJarFile)
+            try {
+                failIf(zf.getEntry("org/gradle/wrapper/GradleWrapperMain.class") == null,
+                    "gradle-wrapper.jar does not contain GradleWrapperMain.class")
+            } finally {
+                zf.close()
+            }
+        }
+        if (wrapperPropsFile.isFile()) {
+            def props = new java.util.Properties()
+            wrapperPropsFile.withReader("UTF-8") { props.load(it) }
+            def distUrl = props.getProperty("distributionUrl")
+            failIf(distUrl == null, "gradle-wrapper.properties is missing distributionUrl")
+            if (distUrl != null) {
+                def distMatcher = (distUrl =~ /gradle-(\d+(?:\.\d+)*)-(?:bin|all)\.zip$/)
+                if (distMatcher.find()) {
+                    def wrapperVersion = distMatcher.group(1)
+                    def parsedWrapper = org.gradle.util.GradleVersion.version(wrapperVersion)
+                    def maxAllowed = org.gradle.util.GradleVersion.version("9.8.1")
+                    failIf(parsedWrapper > maxAllowed,
+                        "Pinned Gradle wrapper version ${wrapperVersion} exceeds 9.8.1")
+                    failIf(wrapperVersion != hygieneGradleVersion,
+                        "Pinned Gradle wrapper version ${wrapperVersion} does not match running Gradle ${hygieneGradleVersion}")
+                } else {
+                    errors << "Could not parse Gradle version from distributionUrl: ${distUrl}"
+                }
+            }
+        }
+
+        // 2. Version catalog (gradle/libs.versions.toml)
+        def tomlFile = new File(hygieneRootDir, "gradle/libs.versions.toml")
+        failIf(!tomlFile.isFile(), "Missing gradle/libs.versions.toml")
+        if (tomlFile.isFile()) {
+            def tomlText = tomlFile.getText("UTF-8")
+            def coroutinesMatcher = (tomlText =~ /(?m)^\s*coroutines\s*=\s*"([^"]+)"\s*$/)
+            if (coroutinesMatcher.find()) {
+                def coroutinesVersion = coroutinesMatcher.group(1)
+                failIf(
+                    org.gradle.util.GradleVersion.version(coroutinesVersion) < org.gradle.util.GradleVersion.version("1.10.2"),
+                    "coroutines version ${coroutinesVersion} must be >= 1.10.2"
+                )
+            } else {
+                errors << "gradle/libs.versions.toml missing coroutines version"
+            }
+
+            def composeAliasMatcher = (tomlText =~ /(?m)^\s*kotlin-compose-gradle\s*=\s*\{([^}\n]*)\}\s*$/)
+            if (composeAliasMatcher.find()) {
+                def body = composeAliasMatcher.group(1)
+                failIf(!(body =~ /group\s*=\s*"org\.jetbrains\.kotlin"/).find(),
+                    "kotlin-compose-gradle must specify group = \"org.jetbrains.kotlin\"")
+                failIf(!(body =~ /name\s*=\s*"compose-compiler-gradle-plugin"/).find(),
+                    "kotlin-compose-gradle must specify name = \"compose-compiler-gradle-plugin\"")
+                failIf(!(body =~ /version\.ref\s*=\s*"kotlin"/).find(),
+                    "kotlin-compose-gradle must specify version.ref = \"kotlin\"")
+            } else {
+                errors << "gradle/libs.versions.toml missing kotlin-compose-gradle alias"
+            }
+
+            failIf(!(tomlText =~ /(?m)^\s*coroutines-binarycompat-gradle\s*=\s*"[^"]+"/).find(),
+                "gradle/libs.versions.toml must retain coroutines-binarycompat-gradle version (removal belongs to #33)")
+            failIf(!(tomlText =~ /(?m)^\s*coroutines-binarycompat-gradle\s*=\s*\{/).find(),
+                "gradle/libs.versions.toml must retain coroutines-binarycompat-gradle library (removal belongs to #33)")
+
+            ["proguard-gradle", "kotlin-compiler-extension", "kotlin-jdk7", "kotlin-stdlib-jdk7"].each { forbidden ->
+                failIf(tomlText.contains(forbidden),
+                    "gradle/libs.versions.toml must not contain obsolete entry: ${forbidden}")
+            }
+        }
+
+        // 3. Root build.gradle (excluding verifyBuildHygiene task itself)
+        def rootBuildFile = new File(hygieneRootDir, "build.gradle")
+        failIf(!rootBuildFile.isFile(), "Missing root build.gradle")
+        String rootBuildWithoutVerify = null
+        if (rootBuildFile.isFile()) {
+            def rawBuildGradle = rootBuildFile.getText("UTF-8")
+            def beginMarker = "/" + "/ BEGIN verifyBuildHygiene"
+            def endMarker = "/" + "/ END verifyBuildHygiene"
+            int beginIdx = rawBuildGradle.indexOf(beginMarker)
+            int endIdx = rawBuildGradle.indexOf(endMarker)
+            failIf(beginIdx < 0 || endIdx < 0 || endIdx <= beginIdx,
+                "build.gradle must delimit verifyBuildHygiene with BEGIN/END markers")
+            failIf(beginIdx >= 0 && rawBuildGradle.indexOf(beginMarker, beginIdx + 1) >= 0,
+                "Duplicate BEGIN verifyBuildHygiene marker in build.gradle")
+            failIf(endIdx >= 0 && rawBuildGradle.indexOf(endMarker, endIdx + 1) >= 0,
+                "Duplicate END verifyBuildHygiene marker in build.gradle")
+            if (beginIdx >= 0 && endIdx > beginIdx) {
+                def excludedSlice = rawBuildGradle.substring(beginIdx, endIdx + endMarker.length())
+                failIf(!excludedSlice.contains('tasks.register("verifyBuildHygiene")'),
+                    "Excluded verifyBuildHygiene block does not contain verifyBuildHygiene task")
+                rootBuildWithoutVerify = rawBuildGradle.substring(0, beginIdx) +
+                    rawBuildGradle.substring(endIdx + endMarker.length())
+            }
+        }
+
+        if (rootBuildWithoutVerify != null) {
+            failIf(!rootBuildWithoutVerify.contains("buildscript {") ||
+                   !rootBuildWithoutVerify.contains("task violations(type: ViolationsTask)"),
+                "Root build.gradle stripping sanity check failed")
+
+            def rootBuildCode = stripComments(rootBuildWithoutVerify)
+            failIf((rootBuildCode =~ /org\.jetbrains\.kotlin\.plugin\.compose/).find(),
+                "Root build.gradle must not reference org.jetbrains.kotlin.plugin.compose coordinates directly")
+            failIf((rootBuildCode =~ /compose-compiler-gradle-plugin\s*:/).find(),
+                "Root build.gradle must not hardcode a version on compose-compiler-gradle-plugin")
+            failIf(rootBuildCode.contains("2.0.20"),
+                "Root build.gradle must not contain hardcoded Compose plugin version 2.0.20 in code")
+            failIf(!(rootBuildCode =~ /(?m)^\s*classpath\s+libs\.kotlin\.compose\.gradle\b/).find(),
+                "Root build.gradle buildscript must use classpath libs.kotlin.compose.gradle")
+            failIf(!(rootBuildCode =~ /(?m)^\s*classpath\s+libs\.coroutines\.binarycompat\.gradle\b/).find(),
+                "Root build.gradle must retain classpath libs.coroutines.binarycompat.gradle (removal belongs to #33)")
+
+            ["proguard-gradle", "proguard.gradle", "com.guardsquare"].each { forbidden ->
+                failIf(rootBuildWithoutVerify.contains(forbidden),
+                    "Root build.gradle must not contain ${forbidden}")
+            }
+            failIf(rootBuildWithoutVerify.contains("isJava8Compatible"),
+                "Root build.gradle must not contain obsolete isJava8Compatible() guard")
+            failIf(!(rootBuildCode =~ /(?s)allprojects\s*\{\s*tasks\.withType\(Javadoc\)\s*\{[^}]*Xdoclint:none/).find(),
+                "Root build.gradle must retain allprojects Javadoc Xdoclint:none configuration")
+
+            def vBounds = findBlockBounds(
+                rootBuildCode,
+                java.util.regex.Pattern.compile(/task\s+violations\(\s*type\s*:\s*ViolationsTask\s*\)\s*\{/)
+            )
+            failIf(vBounds == null, "Could not locate ViolationsTask configuration block in build.gradle")
+            if (vBounds != null) {
+                def violationsBody = rootBuildCode.substring(vBounds[1] + 1, vBounds[2])
+                def dfBounds = findBlockBounds(
+                    violationsBody,
+                    java.util.regex.Pattern.compile(/doFirst\s*\{/)
+                )
+                failIf(dfBounds == null, "ViolationsTask must define a doFirst block for directory creation")
+                if (dfBounds != null) {
+                    def doFirstBody = violationsBody.substring(dfBounds[1] + 1, dfBounds[2])
+                    failIf(!(doFirstBody =~ /file\(\s*dir\s*\)\.mkdirs\(\)/).find(),
+                        "ViolationsTask doFirst block must invoke file(dir).mkdirs()")
+                    def outsideDoFirst = violationsBody.substring(0, dfBounds[0]) +
+                        violationsBody.substring(dfBounds[2] + 1)
+                    failIf(outsideDoFirst.contains("mkdirs"),
+                        "ViolationsTask must not call mkdirs() at configuration time outside doFirst")
+                }
+            }
+        }
+
+        // 4. settings.gradle.kts
+        def settingsFile = new File(hygieneRootDir, "settings.gradle.kts")
+        failIf(!settingsFile.isFile(), "Missing settings.gradle.kts")
+        if (settingsFile.isFile()) {
+            def settingsText = settingsFile.getText("UTF-8")
+            def settingsCode = stripComments(settingsText)
+            failIf(!(settingsCode =~ /id\(\s*"org\.gradle\.toolchains\.foojay-resolver-convention"\s*\)\s*version\s*"[^"]+"/).find(),
+                "settings.gradle.kts must configure org.gradle.toolchains.foojay-resolver-convention")
+            failIf(settingsText.contains("oss.sonatype.org/content/repositories/snapshots") ||
+                   settingsText.contains("oss.sonatype.org"),
+                "settings.gradle.kts must not reference sunset oss.sonatype.org repository")
+        }
+
+        // 5. No kotlin.jdk7 / kotlin-jdk7 / kotlin-stdlib-jdk7 in samples/gallery/build.gradle.kts or other build files
+        def galleryBuildFile = new File(hygieneRootDir, "samples/gallery/build.gradle.kts")
+        failIf(!galleryBuildFile.isFile(), "Missing samples/gallery/build.gradle.kts")
+        if (galleryBuildFile.isFile()) {
+            def galleryText = galleryBuildFile.getText("UTF-8")
+            failIf(!galleryText.contains('id("org.jetbrains.kotlin.plugin.compose")'),
+                "samples/gallery/build.gradle.kts must apply org.jetbrains.kotlin.plugin.compose")
+        }
+        def rootPath = hygieneRootDir.toPath()
+        def discoveredBuildFiles = []
+        java.nio.file.Files.walkFileTree(rootPath, new java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+            @Override
+            java.nio.file.FileVisitResult preVisitDirectory(
+                    java.nio.file.Path dir,
+                    java.nio.file.attribute.BasicFileAttributes attrs) {
+                def name = dir.fileName?.toString()
+                if (dir != rootPath && (name == ".git" || name == ".gradle" || name == "build")) {
+                    return java.nio.file.FileVisitResult.SKIP_SUBTREE
+                }
+                return java.nio.file.FileVisitResult.CONTINUE
+            }
+
+            @Override
+            java.nio.file.FileVisitResult visitFile(
+                    java.nio.file.Path file,
+                    java.nio.file.attribute.BasicFileAttributes attrs) {
+                def fileName = file.fileName.toString()
+                if (fileName == "build.gradle" || fileName == "build.gradle.kts") {
+                    discoveredBuildFiles << file
+                }
+                return java.nio.file.FileVisitResult.CONTINUE
+            }
+        })
+        failIf(discoveredBuildFiles.isEmpty(), "No Gradle build files discovered during hygiene scan")
+        discoveredBuildFiles.each { file ->
+            def rel = rootPath.relativize(file).toString().replace('\\', '/')
+            def content = java.nio.file.Files.readString(file)
+            if (rel == "build.gradle" && rootBuildWithoutVerify != null) {
+                content = rootBuildWithoutVerify
+            }
+            ["kotlin.jdk7", "kotlin-jdk7", "kotlin-stdlib-jdk7"].each { forbidden ->
+                failIf(content.contains(forbidden),
+                    "${rel} must not contain deprecated ${forbidden}")
+            }
+        }
+
+        // 6. gradle.properties
+        def gradlePropsFile = new File(hygieneRootDir, "gradle.properties")
+        failIf(!gradlePropsFile.isFile(), "Missing gradle.properties")
+        if (gradlePropsFile.isFile()) {
+            def propsText = gradlePropsFile.getText("UTF-8")
+            failIf(propsText.contains("TEST_JVM_MEMORY_SIZE"),
+                "gradle.properties must not define duplicate TEST_JVM_MEMORY_SIZE")
+            def lines = propsText.readLines()
+            int disallowIdx = lines.findIndexOf { it.trim() == "android.disallowKotlinSourceSets=false" }
+            failIf(disallowIdx < 0,
+                "gradle.properties must contain android.disallowKotlinSourceSets=false")
+            if (disallowIdx >= 0) {
+                int prevIdx = disallowIdx - 1
+                while (prevIdx >= 0 && lines[prevIdx].trim().isEmpty()) {
+                    prevIdx--
+                }
+                failIf(prevIdx < 0 || !lines[prevIdx].trim().startsWith("#") || lines[prevIdx].trim().length() <= 1,
+                    "gradle.properties must have an explanatory comment directly above android.disallowKotlinSourceSets=false")
+            }
+        }
+
+        // 7. Deleted orphan annotation/compiler/proguard.pro
+        def orphanProguard = new File(hygieneRootDir, "annotation/compiler/proguard.pro")
+        failIf(orphanProguard.exists(), "Orphan annotation/compiler/proguard.pro must be deleted")
+
+        if (!errors.isEmpty()) {
+            throw new org.gradle.api.GradleException(
+                "Build hygiene check failed:\n - " + errors.join("\n - ")
+            )
+        }
+        logger.lifecycle("verifyBuildHygiene passed all checks.")
+    }
+}
+// END verifyBuildHygiene

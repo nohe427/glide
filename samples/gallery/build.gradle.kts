@@ -44,7 +44,6 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.coroutines.core)
     implementation(libs.coroutines.android)
-    implementation(libs.kotlin.jdk7)
     implementation(libs.compose.foundation)
     implementation(libs.compose.ui)
 
