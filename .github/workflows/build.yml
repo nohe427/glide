@@ -49,6 +49,15 @@ jobs:
           ./gradlew -p build-logic :kmp-metrics:test
           ./gradlew :kmpMetricsCheck
 
+      - name: Run Footprint & Configuration Cache Script Tests
+        run: python3 scripts/test_measure_footprint.py
+
+      - name: Verify Android & KMP Binary Footprint Gate
+        run: ./scripts/measure_footprint.sh --baseline footprint-baseline.json --check
+
+      - name: Verify Gradle Configuration Cache & Build Velocity Gate
+        run: ./scripts/verify_config_cache.sh --baseline footprint-baseline.json
+
   unit-tests-core:
     runs-on: ubuntu-latest
     steps:

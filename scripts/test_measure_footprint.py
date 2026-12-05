@@ -1,0 +1,904 @@
+#!/usr/bin/env python3
+"""Automated unit and integration tests for scripts/measure_footprint.sh and scripts/verify_config_cache.sh."""
+
+import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Dict, List, Optional
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+MEASURE_SCRIPT = REPO_ROOT / "scripts" / "measure_footprint.sh"
+CC_SCRIPT = REPO_ROOT / "scripts" / "verify_config_cache.sh"
+BASELINE_FILE = REPO_ROOT / "footprint-baseline.json"
+
+
+def make_synthetic_baseline() -> Dict:
+    return {
+        "schemaVersion": 1,
+        "glideVersion": "5.0.10",
+        "baselineCommit": "deadbee",
+        "samples": {
+            "gallery": {
+                "module": ":samples:gallery",
+                "apkFile": "samples/gallery/build/outputs/apk/release/gallery-release.apk",
+                "apkSizeBytes": 1802050,
+                "totalDexSizeBytes": 1629912,
+                "dexMethodCount": 11207,
+                "glideDexSizeBytes": 195758,
+                "kotlinKmpRuntimeDexSizeBytes": 184347,
+                "kotlinKmpRuntimeBreakdown": {
+                    "kotlin": 81511,
+                    "kotlinx": 102836,
+                    "okio": 0,
+                },
+            },
+            "flickr": {
+                "module": ":samples:flickr",
+                "apkFile": "samples/flickr/build/outputs/apk/release/flickr-release.apk",
+                "apkSizeBytes": 973393,
+                "totalDexSizeBytes": 1164424,
+                "dexMethodCount": 9923,
+                "glideDexSizeBytes": 215346,
+                "kotlinKmpRuntimeDexSizeBytes": 18166,
+                "kotlinKmpRuntimeBreakdown": {
+                    "kotlin": 17660,
+                    "kotlinx": 506,
+                    "okio": 0,
+                },
+            },
+        },
+        "thresholds": {
+            "gallery": {
+                "maxGlideDexIncreaseBytes": 102400,
+                "maxGlideDexIncreasePercent": 10.0,
+            },
+            "flickr": {
+                "warnTotalDexIncreaseBytes": 256000,
+                "maxTotalDexIncreaseBytes": 307200,
+            },
+        },
+        "iosArm64Xcframework": {
+            "enabled": False,
+            "maxStrippedBytes": 2097152,
+        },
+        "wasmJsBundle": {
+            "enabled": False,
+            "targetGzipBytes": 512000,
+            "maxIncreasePercent": 10.0,
+        },
+        "buildVelocity": {
+            "tasks": [
+                ":library:compileDebugJavaWithJavac",
+                ":kmpMetricsCheck",
+                ":samples:flickr:assembleRelease",
+                ":samples:gallery:assembleRelease",
+            ],
+            "coldBuildSeconds": 10.0,
+            "warmBuildSeconds": 5.0,
+            "maxRegressionPercent": 15.0,
+            "requiredHitRatePercent": 100,
+        },
+    }
+
+
+def run_cmd(
+    args: List[str], env_overrides: Optional[Dict[str, str]] = None
+) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env.pop("GITHUB_ACTIONS", None)
+    env.pop("GITHUB_STEP_SUMMARY", None)
+    if env_overrides:
+        env.update(env_overrides)
+    return subprocess.run(
+        args,
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class MeasureFootprintTests(unittest.TestCase):
+    def test_real_baseline_check_passes(self) -> None:
+        self.assertTrue(BASELINE_FILE.is_file(), f"Missing {BASELINE_FILE}")
+        res = run_cmd(
+            [str(MEASURE_SCRIPT), "--baseline", str(BASELINE_FILE), "--check"]
+        )
+        combined = res.stdout + "\n" + res.stderr
+        self.assertEqual(res.returncode, 0, f"Real baseline check failed:\n{combined}")
+        self.assertIn("PASS", res.stdout)
+        self.assertIn("gallery", res.stdout)
+        self.assertIn("flickr", res.stdout)
+
+    def test_gallery_over_100kb_bytes_fails_even_under_10_percent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_synthetic_baseline()
+            base["samples"]["gallery"]["glideDexSizeBytes"] = 2_000_000
+            cur = copy.deepcopy(base)
+            cur["samples"]["gallery"]["glideDexSizeBytes"] = 2_000_000 + 107_520  # +105 KB (~5.38%)
+
+            bpath = Path(tmp) / "base.json"
+            cpath = Path(tmp) / "cur.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+            cpath.write_text(json.dumps(cur), encoding="utf-8")
+
+            res = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--check",
+                ],
+                env_overrides={"GITHUB_ACTIONS": "true"},
+            )
+            combined = res.stdout + "\n" + res.stderr
+            self.assertNotEqual(res.returncode, 0, combined)
+            self.assertIn("+107520 B > +102400 B", combined)
+            self.assertIn("::error file=footprint-baseline.json::", combined)
+
+    def test_gallery_exact_100kb_passes_when_under_10_percent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_synthetic_baseline()
+            base["samples"]["gallery"]["glideDexSizeBytes"] = 2_000_000
+            cur = copy.deepcopy(base)
+            cur["samples"]["gallery"]["glideDexSizeBytes"] = 2_000_000 + 102_400
+
+            bpath = Path(tmp) / "base.json"
+            cpath = Path(tmp) / "cur.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+            cpath.write_text(json.dumps(cur), encoding="utf-8")
+
+            res = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--check",
+                ]
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+
+    def test_gallery_over_10_percent_fails_even_under_100kb(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_synthetic_baseline()
+            cur = copy.deepcopy(base)
+            # +21,534 bytes on 195,758 is +11.00% (< 102,400 bytes)
+            cur["samples"]["gallery"]["glideDexSizeBytes"] = 195_758 + 21_534
+
+            bpath = Path(tmp) / "base.json"
+            cpath = Path(tmp) / "cur.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+            cpath.write_text(json.dumps(cur), encoding="utf-8")
+
+            res = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--check",
+                ]
+            )
+            combined = res.stdout + "\n" + res.stderr
+            self.assertNotEqual(res.returncode, 0, combined)
+            self.assertIn("> +10.0%", combined)
+
+    def test_gallery_exact_10_percent_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_synthetic_baseline()
+            base["samples"]["gallery"]["glideDexSizeBytes"] = 100_000
+            cur = copy.deepcopy(base)
+            cur["samples"]["gallery"]["glideDexSizeBytes"] = 110_000
+
+            bpath = Path(tmp) / "base.json"
+            cpath = Path(tmp) / "cur.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+            cpath.write_text(json.dumps(cur), encoding="utf-8")
+
+            res = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--check",
+                ]
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+
+    def test_gallery_within_both_bounds_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_synthetic_baseline()
+            cur = copy.deepcopy(base)
+            cur["samples"]["gallery"]["glideDexSizeBytes"] += 5_000
+
+            bpath = Path(tmp) / "base.json"
+            cpath = Path(tmp) / "cur.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+            cpath.write_text(json.dumps(cur), encoding="utf-8")
+
+            res = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--check",
+                ]
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+
+    def test_flickr_260kb_warns_and_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_synthetic_baseline()
+            cur = copy.deepcopy(base)
+            cur["samples"]["flickr"]["totalDexSizeBytes"] += 266_240  # +260 KB
+
+            bpath = Path(tmp) / "base.json"
+            cpath = Path(tmp) / "cur.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+            cpath.write_text(json.dumps(cur), encoding="utf-8")
+
+            res_local = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--check",
+                ]
+            )
+            self.assertEqual(res_local.returncode, 0, res_local.stdout + "\n" + res_local.stderr)
+            self.assertIn("WARNING:", res_local.stdout)
+
+            res_gha = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--check",
+                ],
+                env_overrides={"GITHUB_ACTIONS": "true"},
+            )
+            self.assertEqual(res_gha.returncode, 0, res_gha.stdout + "\n" + res_gha.stderr)
+            self.assertIn("WARNING:", res_gha.stdout)
+            self.assertIn("::warning file=footprint-baseline.json::", res_gha.stdout)
+
+    def test_flickr_300kb_exact_warns_and_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_synthetic_baseline()
+            cur = copy.deepcopy(base)
+            cur["samples"]["flickr"]["totalDexSizeBytes"] += 307_200
+
+            bpath = Path(tmp) / "base.json"
+            cpath = Path(tmp) / "cur.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+            cpath.write_text(json.dumps(cur), encoding="utf-8")
+
+            res = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--check",
+                ]
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+            self.assertIn("WARNING:", res.stdout)
+
+    def test_flickr_310kb_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_synthetic_baseline()
+            cur = copy.deepcopy(base)
+            cur["samples"]["flickr"]["totalDexSizeBytes"] += 317_440  # +310 KB
+
+            bpath = Path(tmp) / "base.json"
+            cpath = Path(tmp) / "cur.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+            cpath.write_text(json.dumps(cur), encoding="utf-8")
+
+            res = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--check",
+                ]
+            )
+            combined = res.stdout + "\n" + res.stderr
+            self.assertNotEqual(res.returncode, 0, combined)
+            self.assertIn("+317440 B > +307200 B", combined)
+
+    def test_ios_xcframework_synthetic_and_layouts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_synthetic_baseline()
+            bpath = Path(tmp) / "base.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+
+            # Synthetic JSON pass & fail
+            cur_pass = copy.deepcopy(base)
+            cur_pass["iosArm64Xcframework"] = {
+                "enabled": True,
+                "maxStrippedBytes": 2097152,
+                "strippedBytes": 2097152,
+            }
+            cpath = Path(tmp) / "cur.json"
+            cpath.write_text(json.dumps(cur_pass), encoding="utf-8")
+            res = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--check",
+                ]
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+
+            cur_fail = copy.deepcopy(base)
+            cur_fail["iosArm64Xcframework"] = {
+                "enabled": True,
+                "maxStrippedBytes": 2097152,
+                "strippedBytes": 2097153,
+            }
+            cpath.write_text(json.dumps(cur_fail), encoding="utf-8")
+            res = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--check",
+                ]
+            )
+            self.assertNotEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+
+            # Directory .xcframework layout (ignoring simulator slice)
+            xc = Path(tmp) / "GlideCore.xcframework"
+            sim_bin = xc / "ios-arm64_x86_64-simulator" / "GlideCore.framework" / "GlideCore"
+            arm_bin = xc / "ios-arm64" / "GlideCore.framework" / "GlideCore"
+            sim_bin.parent.mkdir(parents=True, exist_ok=True)
+            arm_bin.parent.mkdir(parents=True, exist_ok=True)
+            sim_bin.write_bytes(b"S" * 3_000_000)
+            arm_bin.write_bytes(b"A" * 2_097_152)
+
+            cbase = Path(tmp) / "cbase.json"
+            cbase.write_text(json.dumps(base), encoding="utf-8")
+
+            res_dir_pass = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cbase),
+                    "--ios-xcframework",
+                    str(xc),
+                    "--check",
+                ]
+            )
+            self.assertEqual(res_dir_pass.returncode, 0, res_dir_pass.stdout + "\n" + res_dir_pass.stderr)
+
+            arm_bin.write_bytes(b"A" * 2_097_153)
+            res_dir_fail = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cbase),
+                    "--ios-xcframework",
+                    str(xc),
+                    "--check",
+                ]
+            )
+            self.assertNotEqual(res_dir_fail.returncode, 0, res_dir_fail.stdout + "\n" + res_dir_fail.stderr)
+
+            # Direct binary file layout
+            direct_bin = Path(tmp) / "libGlideCore.a"
+            direct_bin.write_bytes(b"B" * 2_097_152)
+            res_file_pass = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cbase),
+                    "--ios-xcframework",
+                    str(direct_bin),
+                    "--check",
+                ]
+            )
+            self.assertEqual(res_file_pass.returncode, 0, res_file_pass.stdout + "\n" + res_file_pass.stderr)
+
+    def test_wasmjs_bundle_thresholds_and_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_synthetic_baseline()
+            bpath = Path(tmp) / "base.json"
+            cpath = Path(tmp) / "cur.json"
+
+            # 1. Baseline disabled, <= 512000 passes
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+            cur_pass = copy.deepcopy(base)
+            cur_pass["wasmJsBundle"] = {
+                "enabled": True,
+                "targetGzipBytes": 512000,
+                "maxIncreasePercent": 10.0,
+                "gzipBytes": 512000,
+            }
+            cpath.write_text(json.dumps(cur_pass), encoding="utf-8")
+            res = run_cmd(
+                [str(MEASURE_SCRIPT), "--baseline", str(bpath), "--current-json", str(cpath), "--check"]
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+
+            # 2. > 512000 fails
+            cur_over_cap = copy.deepcopy(base)
+            cur_over_cap["wasmJsBundle"] = {
+                "enabled": True,
+                "targetGzipBytes": 512000,
+                "maxIncreasePercent": 10.0,
+                "gzipBytes": 512001,
+            }
+            cpath.write_text(json.dumps(cur_over_cap), encoding="utf-8")
+            res = run_cmd(
+                [str(MEASURE_SCRIPT), "--baseline", str(bpath), "--current-json", str(cpath), "--check"]
+            )
+            self.assertNotEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+
+            # 3. Baseline enabled (300000): +10% exact (330000) passes, +10.0003% (330001) fails
+            base_enabled = copy.deepcopy(base)
+            base_enabled["wasmJsBundle"] = {
+                "enabled": True,
+                "targetGzipBytes": 512000,
+                "maxIncreasePercent": 10.0,
+                "gzipBytes": 300000,
+            }
+            bpath.write_text(json.dumps(base_enabled), encoding="utf-8")
+
+            cur_10_pct = copy.deepcopy(base_enabled)
+            cur_10_pct["wasmJsBundle"]["gzipBytes"] = 330000
+            cpath.write_text(json.dumps(cur_10_pct), encoding="utf-8")
+            res = run_cmd(
+                [str(MEASURE_SCRIPT), "--baseline", str(bpath), "--current-json", str(cpath), "--check"]
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+
+            cur_over_10_pct = copy.deepcopy(base_enabled)
+            cur_over_10_pct["wasmJsBundle"]["gzipBytes"] = 330001
+            cpath.write_text(json.dumps(cur_over_10_pct), encoding="utf-8")
+            res = run_cmd(
+                [str(MEASURE_SCRIPT), "--baseline", str(bpath), "--current-json", str(cpath), "--check"]
+            )
+            self.assertNotEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+
+            # 4. Real --wasmjs-bundle-dir directory test
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+            cpath.write_text(json.dumps(base), encoding="utf-8")
+            wasm_dir = Path(tmp) / "wasm_dist"
+            wasm_dir.mkdir()
+            (wasm_dir / "app.mjs").write_text("console.log('glide');\n" * 100, encoding="utf-8")
+            (wasm_dir / "app.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00" + b"A" * 4096)
+            res_small = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--wasmjs-bundle-dir",
+                    str(wasm_dir),
+                    "--check",
+                ]
+            )
+            self.assertEqual(res_small.returncode, 0, res_small.stdout + "\n" + res_small.stderr)
+
+            # Incompressible random bytes > 512KB fails
+            (wasm_dir / "large.wasm").write_bytes(os.urandom(520_000))
+            res_large = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--wasmjs-bundle-dir",
+                    str(wasm_dir),
+                    "--check",
+                ]
+            )
+            self.assertNotEqual(res_large.returncode, 0, res_large.stdout + "\n" + res_large.stderr)
+
+    def test_write_baseline_preserves_build_velocity_and_writes_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_synthetic_baseline()
+            wb = Path(tmp) / "baseline.json"
+            wb.write_text(json.dumps(base), encoding="utf-8")
+            cur = copy.deepcopy(base)
+            del cur["buildVelocity"]
+            cpath = Path(tmp) / "cur.json"
+            cpath.write_text(json.dumps(cur), encoding="utf-8")
+            summary = Path(tmp) / "summary.md"
+
+            res = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(wb),
+                    "--current-json",
+                    str(cpath),
+                    "--write-baseline",
+                    str(wb),
+                    "--check",
+                ],
+                env_overrides={"GITHUB_STEP_SUMMARY": str(summary)},
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+            updated = json.loads(wb.read_text(encoding="utf-8"))
+            self.assertIn("buildVelocity", updated)
+            self.assertEqual(updated["buildVelocity"], base["buildVelocity"])
+            self.assertTrue(summary.is_file())
+            self.assertIn("Android & KMP Binary Footprint Report", summary.read_text(encoding="utf-8"))
+
+    def test_diffuse_integration_with_mock_binary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            mock_diffuse = tmp_dir / "diffuse"
+            mock_diffuse.write_text(
+                "#!/usr/bin/env bash\n"
+                "echo \"MOCK DIFFUSE: $1 $2 $3\"\n",
+                encoding="utf-8",
+            )
+            mock_diffuse.chmod(0o755)
+
+            base_apk_dir = tmp_dir / "base-apks"
+            base_apk_dir.mkdir()
+            (base_apk_dir / "gallery-release.apk").write_bytes(b"PK\x03\x04dummy")
+            (base_apk_dir / "flickr-release.apk").write_bytes(b"PK\x03\x04dummy")
+
+            summary = tmp_dir / "summary.md"
+            res = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--skip-build",
+                    "--baseline",
+                    str(BASELINE_FILE),
+                    "--baseline-apk-dir",
+                    str(base_apk_dir),
+                    "--diffuse-bin",
+                    str(mock_diffuse),
+                    "--check",
+                ],
+                env_overrides={"GITHUB_STEP_SUMMARY": str(summary)},
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+            self.assertIn("Diffuse APK Diff", res.stdout)
+            self.assertIn("MOCK DIFFUSE: diff", res.stdout)
+            self.assertIn("MOCK DIFFUSE: diff", summary.read_text(encoding="utf-8"))
+
+
+class VerifyConfigCacheTests(unittest.TestCase):
+    def test_check_logs_pass_both_gradle_store_variants(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            r1 = Path(tmp) / "r1.log"
+            r2 = Path(tmp) / "r2.log"
+            r2.write_text(
+                "Reusing configuration cache.\nBUILD SUCCESSFUL in 5s\nConfiguration cache entry reused.\n",
+                encoding="utf-8",
+            )
+
+            # Gradle 9.4.1 store message
+            r1.write_text(
+                "Calculating task graph...\nBUILD SUCCESSFUL in 10s\nConfiguration cache entry stored.\n",
+                encoding="utf-8",
+            )
+            res1 = run_cmd([str(CC_SCRIPT), "--check-logs", str(r1), str(r2)])
+            self.assertEqual(res1.returncode, 0, res1.stdout + "\n" + res1.stderr)
+
+            # 0 problems message variant
+            r1.write_text(
+                "0 problems were found storing the configuration cache.\nBUILD SUCCESSFUL in 10s\n",
+                encoding="utf-8",
+            )
+            res2 = run_cmd([str(CC_SCRIPT), "--check-logs", str(r1), str(r2)])
+            self.assertEqual(res2.returncode, 0, res2.stdout + "\n" + res2.stderr)
+
+    def test_missing_reuse_on_run2_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            r1 = Path(tmp) / "r1.log"
+            r2 = Path(tmp) / "r2.log"
+            r1.write_text(
+                "BUILD SUCCESSFUL in 10s\nConfiguration cache entry stored.\n",
+                encoding="utf-8",
+            )
+            r2.write_text(
+                "BUILD SUCCESSFUL in 9s\nConfiguration cache entry stored.\n",
+                encoding="utf-8",
+            )
+            res = run_cmd([str(CC_SCRIPT), "--check-logs", str(r1), str(r2)])
+            combined = res.stdout + "\n" + res.stderr
+            self.assertNotEqual(res.returncode, 0, combined)
+            self.assertIn("Reusing configuration cache.", combined)
+
+    def test_cc_problems_reported_fail_in_logs_and_html_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            r1 = Path(tmp) / "r1.log"
+            r2 = Path(tmp) / "r2.log"
+            r1.write_text(
+                "1 problem was found storing the configuration cache.\nBUILD SUCCESSFUL in 10s\nConfiguration cache entry stored.\n",
+                encoding="utf-8",
+            )
+            r2.write_text(
+                "Reusing configuration cache.\nBUILD SUCCESSFUL in 5s\n",
+                encoding="utf-8",
+            )
+            res = run_cmd([str(CC_SCRIPT), "--check-logs", str(r1), str(r2)])
+            self.assertNotEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+
+            # Clean logs + HTML report with totalProblemCount = 1 fails
+            r1.write_text(
+                "BUILD SUCCESSFUL in 10s\nConfiguration cache entry stored.\n",
+                encoding="utf-8",
+            )
+            rep_dir = Path(tmp) / "cc-reports"
+            rep_dir.mkdir()
+            html_file = rep_dir / "configuration-cache-report.html"
+            html_file.write_text(
+                "// begin-report-data\n"
+                + json.dumps(
+                    {
+                        "totalProblemCount": 1,
+                        "uniqueProblemCount": 1,
+                        "diagnostics": [{"problem": "System.getenv"}],
+                    }
+                )
+                + "\n// end-report-data\n",
+                encoding="utf-8",
+            )
+            res_html_fail = run_cmd(
+                [
+                    str(CC_SCRIPT),
+                    "--check-logs",
+                    str(r1),
+                    str(r2),
+                    "--report-dir",
+                    str(rep_dir),
+                ]
+            )
+            self.assertNotEqual(res_html_fail.returncode, 0, res_html_fail.stdout + "\n" + res_html_fail.stderr)
+
+            # Clean logs + HTML report with totalProblemCount = 0 and input diagnostics passes
+            html_file.write_text(
+                "// begin-report-data\n"
+                + json.dumps(
+                    {
+                        "totalProblemCount": 0,
+                        "uniqueProblemCount": 0,
+                        "diagnostics": [{"input": [{"text": "file"}]}],
+                    }
+                )
+                + "\n// end-report-data\n",
+                encoding="utf-8",
+            )
+            res_html_pass = run_cmd(
+                [
+                    str(CC_SCRIPT),
+                    "--check-logs",
+                    str(r1),
+                    str(r2),
+                    "--report-dir",
+                    str(rep_dir),
+                ]
+            )
+            self.assertEqual(res_html_pass.returncode, 0, res_html_pass.stdout + "\n" + res_html_pass.stderr)
+
+    def test_timing_regression_warn_vs_enforce(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = make_synthetic_baseline()
+            bpath = Path(tmp) / "base.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+
+            r1 = Path(tmp) / "r1.log"
+            r2 = Path(tmp) / "r2.log"
+            r1.write_text(
+                "BUILD SUCCESSFUL in 11.6s\nConfiguration cache entry stored.\n",
+                encoding="utf-8",
+            )
+            r2.write_text(
+                "Reusing configuration cache.\nBUILD SUCCESSFUL in 5.0s\n",
+                encoding="utf-8",
+            )
+
+            # Without --enforce-timing: warns and passes
+            res_warn = run_cmd(
+                [
+                    str(CC_SCRIPT),
+                    "--check-logs",
+                    str(r1),
+                    str(r2),
+                    "--baseline",
+                    str(bpath),
+                ],
+                env_overrides={"GITHUB_ACTIONS": "true"},
+            )
+            self.assertEqual(res_warn.returncode, 0, res_warn.stdout + "\n" + res_warn.stderr)
+            self.assertIn("WARNING:", res_warn.stdout)
+            self.assertIn("::warning file=footprint-baseline.json::", res_warn.stdout)
+
+            # With --enforce-timing: fails on cold > +15%
+            res_fail_cold = run_cmd(
+                [
+                    str(CC_SCRIPT),
+                    "--check-logs",
+                    str(r1),
+                    str(r2),
+                    "--baseline",
+                    str(bpath),
+                    "--enforce-timing",
+                ]
+            )
+            self.assertNotEqual(res_fail_cold.returncode, 0, res_fail_cold.stdout + "\n" + res_fail_cold.stderr)
+
+            # Within +15% exact (11.5s, 5.75s) with --enforce-timing: passes
+            r1.write_text(
+                "BUILD SUCCESSFUL in 11.5s\nConfiguration cache entry stored.\n",
+                encoding="utf-8",
+            )
+            r2.write_text(
+                "Reusing configuration cache.\nBUILD SUCCESSFUL in 5.75s\n",
+                encoding="utf-8",
+            )
+            res_ok = run_cmd(
+                [
+                    str(CC_SCRIPT),
+                    "--check-logs",
+                    str(r1),
+                    str(r2),
+                    "--baseline",
+                    str(bpath),
+                    "--enforce-timing",
+                ]
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + "\n" + res_ok.stderr)
+
+            # Warm > +15% (5.8s) with --enforce-timing: fails
+            r2.write_text(
+                "Reusing configuration cache.\nBUILD SUCCESSFUL in 5.8s\n",
+                encoding="utf-8",
+            )
+            res_fail_warm = run_cmd(
+                [
+                    str(CC_SCRIPT),
+                    "--check-logs",
+                    str(r1),
+                    str(r2),
+                    "--baseline",
+                    str(bpath),
+                    "--enforce-timing",
+                ]
+            )
+            self.assertNotEqual(res_fail_warm.returncode, 0, res_fail_warm.stdout + "\n" + res_fail_warm.stderr)
+
+    def test_required_hit_rate_and_write_baseline_and_tasks_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            r1 = Path(tmp) / "r1.log"
+            r2 = Path(tmp) / "r2.log"
+            r1.write_text(
+                "BUILD SUCCESSFUL in 10s\nConfiguration cache entry stored.\n",
+                encoding="utf-8",
+            )
+            r2.write_text(
+                "Reusing configuration cache.\nBUILD SUCCESSFUL in 5s\n",
+                encoding="utf-8",
+            )
+
+            # 1. --write-baseline emits requiredHitRatePercent: 100
+            wb = Path(tmp) / "written_baseline.json"
+            wb.write_text(json.dumps({"schemaVersion": 1}), encoding="utf-8")
+            out_json = Path(tmp) / "cc_out.json"
+            res_wb = run_cmd(
+                [
+                    str(CC_SCRIPT),
+                    "--check-logs",
+                    str(r1),
+                    str(r2),
+                    "--write-baseline",
+                    str(wb),
+                    "--output",
+                    str(out_json),
+                ]
+            )
+            self.assertEqual(res_wb.returncode, 0, res_wb.stdout + "\n" + res_wb.stderr)
+            written = json.loads(wb.read_text(encoding="utf-8"))
+            self.assertEqual(written["buildVelocity"]["requiredHitRatePercent"], 100)
+            out_payload = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(out_payload["ccHitRatePercent"], 100.0)
+            self.assertEqual(out_payload["requiredHitRatePercent"], 100)
+
+            # 2. --baseline falls back to baseline buildVelocity.tasks when --tasks/--task omitted
+            base = make_synthetic_baseline()
+            base["buildVelocity"]["tasks"] = [":custom:taskOne", ":custom:taskTwo"]
+            bpath = Path(tmp) / "base.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+            res_fb = run_cmd(
+                [
+                    str(CC_SCRIPT),
+                    "--check-logs",
+                    str(r1),
+                    str(r2),
+                    "--baseline",
+                    str(bpath),
+                    "--output",
+                    str(out_json),
+                ]
+            )
+            self.assertEqual(res_fb.returncode, 0, res_fb.stdout + "\n" + res_fb.stderr)
+            self.assertEqual(
+                json.loads(out_json.read_text(encoding="utf-8"))["tasks"],
+                [":custom:taskOne", ":custom:taskTwo"],
+            )
+
+            # 3. Invalid requiredHitRatePercent (> 100, <= 0, non-numeric) fails cleanly
+            for bad_val in (101, 0, -5, "100", True):
+                bad_base = make_synthetic_baseline()
+                bad_base["buildVelocity"]["requiredHitRatePercent"] = bad_val
+                bpath.write_text(json.dumps(bad_base), encoding="utf-8")
+                res_bad = run_cmd(
+                    [
+                        str(CC_SCRIPT),
+                        "--check-logs",
+                        str(r1),
+                        str(r2),
+                        "--baseline",
+                        str(bpath),
+                    ]
+                )
+                self.assertNotEqual(res_bad.returncode, 0, f"Expected failure for {bad_val!r}")
+
+            # 4. Unmet hit rate (0% reuse on Run 2 against requiredHitRatePercent: 100) fails cleanly
+            bpath.write_text(json.dumps(make_synthetic_baseline()), encoding="utf-8")
+            r2_miss = Path(tmp) / "r2_miss.log"
+            r2_miss.write_text(
+                "BUILD SUCCESSFUL in 9s\nConfiguration cache entry stored.\n",
+                encoding="utf-8",
+            )
+            res_unmet = run_cmd(
+                [
+                    str(CC_SCRIPT),
+                    "--check-logs",
+                    str(r1),
+                    str(r2_miss),
+                    "--baseline",
+                    str(bpath),
+                ]
+            )
+            combined_unmet = res_unmet.stdout + "\n" + res_unmet.stderr
+            self.assertNotEqual(res_unmet.returncode, 0, combined_unmet)
+            self.assertIn("requiredHitRatePercent", combined_unmet)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

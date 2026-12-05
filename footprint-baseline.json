@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "glideVersion": "5.0.10",
+  "baselineCommit": "19ecad0",
+  "samples": {
+    "gallery": {
+      "module": ":samples:gallery",
+      "apkFile": "samples/gallery/build/outputs/apk/release/gallery-release.apk",
+      "apkSizeBytes": 1802050,
+      "totalDexSizeBytes": 1629912,
+      "dexMethodCount": 11207,
+      "glideDexSizeBytes": 195758,
+      "kotlinKmpRuntimeDexSizeBytes": 184347,
+      "kotlinKmpRuntimeBreakdown": {
+        "kotlin": 81511,
+        "kotlinx": 102836,
+        "okio": 0
+      }
+    },
+    "flickr": {
+      "module": ":samples:flickr",
+      "apkFile": "samples/flickr/build/outputs/apk/release/flickr-release.apk",
+      "apkSizeBytes": 973393,
+      "totalDexSizeBytes": 1164424,
+      "dexMethodCount": 9923,
+      "glideDexSizeBytes": 215346,
+      "kotlinKmpRuntimeDexSizeBytes": 18166,
+      "kotlinKmpRuntimeBreakdown": {
+        "kotlin": 17660,
+        "kotlinx": 506,
+        "okio": 0
+      }
+    }
+  },
+  "thresholds": {
+    "gallery": {
+      "maxGlideDexIncreaseBytes": 102400,
+      "maxGlideDexIncreasePercent": 10.0
+    },
+    "flickr": {
+      "warnTotalDexIncreaseBytes": 256000,
+      "maxTotalDexIncreaseBytes": 307200
+    }
+  },
+  "iosArm64Xcframework": {
+    "enabled": false,
+    "maxStrippedBytes": 2097152
+  },
+  "wasmJsBundle": {
+    "enabled": false,
+    "targetGzipBytes": 512000,
+    "maxIncreasePercent": 10.0
+  },
+  "buildVelocity": {
+    "tasks": [
+      ":library:compileDebugJavaWithJavac",
+      ":kmpMetricsCheck",
+      ":samples:flickr:assembleRelease",
+      ":samples:gallery:assembleRelease"
+    ],
+    "coldBuildSeconds": 11.47,
+    "warmBuildSeconds": 3.8,
+    "maxRegressionPercent": 15.0,
+    "requiredHitRatePercent": 100
+  }
+}

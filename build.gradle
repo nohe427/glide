@@ -36,7 +36,7 @@ apply plugin: 'org.jetbrains.dokka'
 // and the Gradle daemon easily trigger swap thrashing OOM freezes on GHA.
 // We dynamically scale down the test heap to 2GB on GHA to prevent VM freezes,
 // while retaining the high-performance 4GB heap locally for fast workstation compilations.
-if (System.getenv("GITHUB_ACTIONS") == "true") {
+if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
     ext.TEST_JVM_MEMORY_SIZE = "2048M"
 } else {
     ext.TEST_JVM_MEMORY_SIZE = "4096M"
@@ -163,7 +163,7 @@ subprojects { project ->
         }
         // Limit parallel test execution to a single fork on GHA to prevent
         // concurrent memory starvations alongside compiling daemons.
-        if (System.getenv("GITHUB_ACTIONS") == "true") {
+        if (project.providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
             maxParallelForks = 1
         }
         testLogging {
@@ -218,7 +218,7 @@ subprojects { project ->
         ]
         doFirst {
             // Ensure the directory exists to prevent the Violations task from failing if no reports were generated yet.
-            file(dir).mkdirs()
+            new File(dir).mkdirs()
         }
     }
 
@@ -466,8 +466,8 @@ tasks.register("verifyBuildHygiene") {
                 failIf(dfBounds == null, "ViolationsTask must define a doFirst block for directory creation")
                 if (dfBounds != null) {
                     def doFirstBody = violationsBody.substring(dfBounds[1] + 1, dfBounds[2])
-                    failIf(!(doFirstBody =~ /file\(\s*dir\s*\)\.mkdirs\(\)/).find(),
-                        "ViolationsTask doFirst block must invoke file(dir).mkdirs()")
+                    failIf(!(doFirstBody =~ /new\s+File\(\s*dir\s*\)\.mkdirs\(\)/).find(),
+                        "ViolationsTask doFirst block must invoke new File(dir).mkdirs()")
                     def outsideDoFirst = violationsBody.substring(0, dfBounds[0]) +
                         violationsBody.substring(dfBounds[2] + 1)
                     failIf(outsideDoFirst.contains("mkdirs"),
@@ -609,6 +609,7 @@ tasks.register("verifyBuildHygiene") {
         }
 
         def buildLintSamplesTokens = null
+        def buildLintSamplesBody = null
         if (buildWorkflowFile.isFile()) {
             def buildCode = stripYamlComments(buildWorkflowFile.getText("UTF-8"))
             int totalJavaVersions = verifyJava21Only(".github/workflows/build.yml", buildCode)
@@ -734,7 +735,8 @@ tasks.register("verifyBuildHygiene") {
                 }
 
                 if (jobBlocks.containsKey("build-lint-samples")) {
-                    def tokens = extractTokens(jobBlocks["build-lint-samples"].join("\n"))
+                    buildLintSamplesBody = jobBlocks["build-lint-samples"].join("\n")
+                    def tokens = extractTokens(buildLintSamplesBody)
                     buildLintSamplesTokens = tokens
                     [
                         "build",
@@ -1370,6 +1372,185 @@ tasks.register("verifyBuildHygiene") {
                 failIf(!benchWorkflowText.contains(reqCmd),
                     ".github/workflows/benchmarks-kmp.yml must invoke ${reqCmd}")
             }
+        }
+
+        // 17. Binary footprint & Configuration Cache build velocity gates (#47)
+        def measureScriptFile = new File(hygieneRootDir, "scripts/measure_footprint.sh")
+        failIf(!measureScriptFile.isFile() || measureScriptFile.length() == 0L,
+            "Missing or empty scripts/measure_footprint.sh")
+        if (measureScriptFile.isFile()) {
+            failIf(!java.nio.file.Files.isExecutable(measureScriptFile.toPath()),
+                "scripts/measure_footprint.sh must be executable")
+            def measureText = measureScriptFile.getText("UTF-8")
+            [
+                "apkanalyzer",
+                "dex",
+                "references",
+                "packages",
+                "com.bumptech.glide",
+                "kotlin",
+                "kotlinx",
+                "okio",
+                "iosArm64Xcframework",
+                "wasmJsBundle",
+                "diffuse",
+                "GITHUB_STEP_SUMMARY",
+                "102400",
+                "256000",
+                "307200",
+                "2097152",
+                "512000",
+            ].each { reqToken ->
+                failIf(!measureText.contains(reqToken),
+                    "scripts/measure_footprint.sh must include ${reqToken}")
+            }
+        }
+
+        def ccScriptFile = new File(hygieneRootDir, "scripts/verify_config_cache.sh")
+        failIf(!ccScriptFile.isFile() || ccScriptFile.length() == 0L,
+            "Missing or empty scripts/verify_config_cache.sh")
+        if (ccScriptFile.isFile()) {
+            failIf(!java.nio.file.Files.isExecutable(ccScriptFile.toPath()),
+                "scripts/verify_config_cache.sh must be executable")
+            def ccText = ccScriptFile.getText("UTF-8")
+            [
+                "--configuration-cache",
+                "Reusing configuration cache.",
+                "Configuration cache entry stored.",
+                "configuration-cache",
+                "buildVelocity",
+                "15.0",
+                "requiredHitRatePercent",
+                "--enforce-timing",
+            ].each { reqToken ->
+                failIf(!ccText.contains(reqToken),
+                    "scripts/verify_config_cache.sh must include ${reqToken}")
+            }
+        }
+
+        def footprintTestFile = new File(hygieneRootDir, "scripts/test_measure_footprint.py")
+        failIf(!footprintTestFile.isFile() || footprintTestFile.length() == 0L,
+            "Missing or empty scripts/test_measure_footprint.py")
+        if (footprintTestFile.isFile()) {
+            failIf(!java.nio.file.Files.isExecutable(footprintTestFile.toPath()),
+                "scripts/test_measure_footprint.py must be executable")
+        }
+
+        def footprintBaselineFile = new File(hygieneRootDir, "footprint-baseline.json")
+        failIf(!footprintBaselineFile.isFile() || footprintBaselineFile.length() == 0L,
+            "Missing or empty footprint-baseline.json")
+        if (footprintBaselineFile.isFile() && footprintBaselineFile.length() > 0L) {
+            try {
+                def parsedFootprint = new groovy.json.JsonSlurper().parse(footprintBaselineFile, "UTF-8")
+                failIf(!(parsedFootprint instanceof Map),
+                    "footprint-baseline.json root must be a JSON object")
+                if (parsedFootprint instanceof Map) {
+                    failIf(!(parsedFootprint.schemaVersion instanceof Number) ||
+                           (parsedFootprint.schemaVersion as Number).intValue() != 1,
+                        "footprint-baseline.json must set schemaVersion == 1")
+                    failIf(!(parsedFootprint.glideVersion instanceof String) ||
+                           parsedFootprint.glideVersion.trim().isEmpty(),
+                        "footprint-baseline.json must set non-empty glideVersion")
+                    failIf(!(parsedFootprint.baselineCommit instanceof String) ||
+                           parsedFootprint.baselineCommit.trim().isEmpty(),
+                        "footprint-baseline.json must set non-empty baselineCommit")
+
+                    def fpSamples = parsedFootprint.samples
+                    failIf(!(fpSamples instanceof Map),
+                        "footprint-baseline.json must contain samples object")
+                    if (fpSamples instanceof Map) {
+                        ["gallery", "flickr"].each { sName ->
+                            def sObj = fpSamples[sName]
+                            failIf(!(sObj instanceof Map),
+                                "footprint-baseline.json samples missing '${sName}'")
+                            if (sObj instanceof Map) {
+                                ["apkSizeBytes", "totalDexSizeBytes", "dexMethodCount", "glideDexSizeBytes"].each { k ->
+                                    failIf(!(sObj[k] instanceof Number) || (sObj[k] as Number).longValue() <= 0L,
+                                        "footprint-baseline.json samples.${sName}.${k} must be > 0")
+                                }
+                                failIf(!(sObj.kotlinKmpRuntimeDexSizeBytes instanceof Number) ||
+                                       (sObj.kotlinKmpRuntimeDexSizeBytes as Number).longValue() < 0L,
+                                    "footprint-baseline.json samples.${sName}.kotlinKmpRuntimeDexSizeBytes must be >= 0")
+                                def bd = sObj.kotlinKmpRuntimeBreakdown
+                                failIf(!(bd instanceof Map),
+                                    "footprint-baseline.json samples.${sName}.kotlinKmpRuntimeBreakdown must be an object")
+                                if (bd instanceof Map) {
+                                    ["kotlin", "kotlinx", "okio"].each { rk ->
+                                        failIf(!(bd[rk] instanceof Number) || (bd[rk] as Number).longValue() < 0L,
+                                            "footprint-baseline.json samples.${sName}.kotlinKmpRuntimeBreakdown.${rk} must be >= 0")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    def fpThresholds = parsedFootprint.thresholds
+                    failIf(!(fpThresholds instanceof Map),
+                        "footprint-baseline.json must contain thresholds object")
+                    if (fpThresholds instanceof Map) {
+                        failIf((fpThresholds.gallery?.maxGlideDexIncreaseBytes as Number)?.longValue() != 102400L,
+                            "footprint-baseline.json thresholds.gallery.maxGlideDexIncreaseBytes must be 102400")
+                        failIf((fpThresholds.gallery?.maxGlideDexIncreasePercent as Number)?.doubleValue() != 10.0d,
+                            "footprint-baseline.json thresholds.gallery.maxGlideDexIncreasePercent must be 10.0")
+                        failIf((fpThresholds.flickr?.warnTotalDexIncreaseBytes as Number)?.longValue() != 256000L,
+                            "footprint-baseline.json thresholds.flickr.warnTotalDexIncreaseBytes must be 256000")
+                        failIf((fpThresholds.flickr?.maxTotalDexIncreaseBytes as Number)?.longValue() != 307200L,
+                            "footprint-baseline.json thresholds.flickr.maxTotalDexIncreaseBytes must be 307200")
+                    }
+
+                    def iosHook = parsedFootprint.iosArm64Xcframework
+                    failIf(!(iosHook instanceof Map) ||
+                           !(iosHook.enabled instanceof Boolean) ||
+                           (iosHook.maxStrippedBytes as Number)?.longValue() != 2097152L,
+                        "footprint-baseline.json iosArm64Xcframework must define enabled boolean and maxStrippedBytes == 2097152")
+
+                    def wasmHook = parsedFootprint.wasmJsBundle
+                    failIf(!(wasmHook instanceof Map) ||
+                           !(wasmHook.enabled instanceof Boolean) ||
+                           (wasmHook.targetGzipBytes as Number)?.longValue() != 512000L ||
+                           (wasmHook.maxIncreasePercent as Number)?.doubleValue() != 10.0d,
+                        "footprint-baseline.json wasmJsBundle must define enabled boolean, targetGzipBytes == 512000, maxIncreasePercent == 10.0")
+
+                    def vel = parsedFootprint.buildVelocity
+                    failIf(!(vel instanceof Map) ||
+                           !(vel.tasks instanceof List) || vel.tasks.isEmpty() ||
+                           !(vel.coldBuildSeconds instanceof Number) || (vel.coldBuildSeconds as Number).doubleValue() <= 0.0d ||
+                           !(vel.warmBuildSeconds instanceof Number) || (vel.warmBuildSeconds as Number).doubleValue() <= 0.0d ||
+                           (vel.maxRegressionPercent as Number)?.doubleValue() != 15.0d ||
+                           !(vel.requiredHitRatePercent instanceof Number) || (vel.requiredHitRatePercent as Number).intValue() != 100,
+                        "footprint-baseline.json buildVelocity must define non-empty tasks, positive cold/warm timings, maxRegressionPercent == 15.0, and requiredHitRatePercent == 100")
+                }
+            } catch (Exception e) {
+                errors << "Failed to parse footprint-baseline.json: ${e.message}"
+            }
+        }
+
+        if (buildLintSamplesBody != null) {
+            [
+                "scripts/test_measure_footprint.py",
+                "scripts/measure_footprint.sh --baseline footprint-baseline.json --check",
+                "scripts/verify_config_cache.sh --baseline footprint-baseline.json",
+            ].each { reqCmd ->
+                failIf(!buildLintSamplesBody.contains(reqCmd),
+                    ".github/workflows/build.yml job build-lint-samples must invoke '${reqCmd}'")
+            }
+        }
+
+        if (rootBuildWithoutVerify != null) {
+            def rootBuildCode = stripComments(rootBuildWithoutVerify)
+            failIf(rootBuildCode.contains('System.getenv("GITHUB_ACTIONS")'),
+                "Root build.gradle must use providers.environmentVariable(\"GITHUB_ACTIONS\") instead of System.getenv(\"GITHUB_ACTIONS\")")
+        }
+        if (libTestBuildFile.isFile()) {
+            def libTestCode = stripComments(libTestBuildFile.getText("UTF-8"))
+            failIf(libTestCode.contains('System.getenv("GITHUB_ACTIONS")'),
+                "library/test/build.gradle.kts must use providers.environmentVariable(\"GITHUB_ACTIONS\") instead of System.getenv(\"GITHUB_ACTIONS\")")
+        }
+        def compatJavaBuildFile = new File(hygieneRootDir, "compat-java-test/build.gradle.kts")
+        if (compatJavaBuildFile.isFile()) {
+            def compatJavaCode = stripComments(compatJavaBuildFile.getText("UTF-8"))
+            failIf(compatJavaCode.contains('System.getenv("GITHUB_ACTIONS")'),
+                "compat-java-test/build.gradle.kts must use providers.environmentVariable(\"GITHUB_ACTIONS\") instead of System.getenv(\"GITHUB_ACTIONS\")")
         }
 
         if (!errors.isEmpty()) {

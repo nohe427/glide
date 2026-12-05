@@ -13,7 +13,7 @@ android {
     testOptions.unitTests.all { testTask ->
         testTask.maxHeapSize = rootProject.extra.get("TEST_JVM_MEMORY_SIZE") as String
 
-        testTask.maxParallelForks = if (System.getenv("GITHUB_ACTIONS") == "true") 1 else 2
+        testTask.maxParallelForks = if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") 1 else 2
     }
 
     namespace = "com.bumptech.glide.test"
