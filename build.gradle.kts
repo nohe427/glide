@@ -17,27 +17,34 @@ import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 import org.gradle.api.GradleException
 import org.gradle.util.GradleVersion
-import org.jetbrains.dokka.gradle.DokkaMultiModuleTask
 
 plugins {
   id("glide.base") apply false
+  id("glide.dokka")
   id("glide.kmp.metrics")
 }
 
-apply(plugin = "org.jetbrains.dokka")
-
-tasks.named<DokkaMultiModuleTask>("dokkaHtmlMultiModule").configure {
+dokka {
   moduleName.set("Glide")
-  val rootDirPath = layout.projectDirectory.asFile.absolutePath
-  pluginsMapConfiguration.set(
-    mapOf(
-      "org.jetbrains.dokka.base.DokkaBase" to
-        """{
-          "customStyleSheets": ["$rootDirPath/static/logo-styles.css"],
-          "customAssets": ["$rootDirPath/static/logo-icon.svg", "$rootDirPath/static/glide_circle_logo.png"]
-        }"""
-    )
-  )
+}
+
+dependencies {
+  dokka(project(":library"))
+  dokka(project(":third_party:disklrucache"))
+  dokka(project(":annotation"))
+  dokka(project(":annotation:ksp"))
+  dokka(project(":mocks"))
+  dokka(project(":integration:avif"))
+  dokka(project(":integration:compose"))
+  dokka(project(":integration:concurrent"))
+  dokka(project(":integration:cronet"))
+  dokka(project(":integration:ktx"))
+  dokka(project(":integration:okhttp"))
+  dokka(project(":integration:okhttp3"))
+  dokka(project(":integration:okhttp4"))
+  dokka(project(":integration:recyclerview"))
+  dokka(project(":integration:sqljournaldiskcache"))
+  dokka(project(":integration:volley"))
 }
 
 private val abiCompatModules =
@@ -323,9 +330,13 @@ tasks.register("verifyBuildHygiene") {
       val stripped = rootBuildWithoutVerify!!
       failIf(
         !stripped.contains("id(\"glide.base\")") ||
-          !stripped.contains("id(\"glide.kmp.metrics\")") ||
-          !stripped.contains("apply(plugin = \"org.jetbrains.dokka\")"),
+          !stripped.contains("id(\"glide.dokka\")") ||
+          !stripped.contains("id(\"glide.kmp.metrics\")"),
         "Root build.gradle.kts sanity check failed",
+      )
+      failIf(
+        stripped.contains("dokkaHtmlMultiModule") || stripped.contains("DokkaMultiModuleTask"),
+        "Root build.gradle.kts must use Dokka v2 (not legacy dokkaHtmlMultiModule)",
       )
 
       val rootBuildCode = stripComments(stripped)
@@ -413,6 +424,8 @@ tasks.register("verifyBuildHygiene") {
     val requiredConventionScripts =
       listOf(
         "glide.base.gradle.kts",
+        "glide.dokka.gradle.kts",
+        "glide.maven.publish.gradle.kts",
         "glide.quality.java.gradle.kts",
         "glide.quality.kotlin.gradle.kts",
         "glide.api.compat.gradle.kts",
@@ -1436,9 +1449,12 @@ tasks.register("verifyBuildHygiene") {
         "compat-java-test/build.gradle.kts must apply id(\"glide.android.library\")",
       )
       failIf(
-        !Pattern.compile("\\benableDokka\\.set\\(\\s*false\\s*\\)").matcher(compatCode).find() ||
-          !Pattern.compile("\\benableKtfmt\\.set\\(\\s*false\\s*\\)").matcher(compatCode).find(),
-        "compat-java-test/build.gradle.kts must disable Dokka and ktfmt via glideBase",
+        !Pattern.compile("\\benableKtfmt\\.set\\(\\s*false\\s*\\)").matcher(compatCode).find(),
+        "compat-java-test/build.gradle.kts must disable ktfmt via glideBase",
+      )
+      failIf(
+        compatCode.contains("glide.dokka") || compatCode.contains("glide.maven.publish"),
+        "compat-java-test/build.gradle.kts must not apply glide.dokka or glide.maven.publish",
       )
       failIf(
         compatCode.contains("VERSION_11") ||
@@ -1643,8 +1659,8 @@ tasks.register("verifyBuildHygiene") {
         "benchmark-kmp/build.gradle.kts must apply id(\"glide.base\")",
       )
       failIf(
-        !Pattern.compile("\\benableDokka\\.set\\(\\s*false\\s*\\)").matcher(benchCode).find(),
-        "benchmark-kmp/build.gradle.kts must disable Dokka via glideBase { enableDokka.set(false) }",
+        benchCode.contains("glide.dokka") || benchCode.contains("glide.maven.publish"),
+        "benchmark-kmp/build.gradle.kts must not apply glide.dokka or glide.maven.publish",
       )
       failIf(
         !benchCode.contains("libs.plugins.kotlinx.benchmark"),
@@ -1979,6 +1995,121 @@ tasks.register("verifyBuildHygiene") {
           )
         }
     }
+
+    // 18. Dokka v2 & typed Maven publishing (P1-4)
+    if (tomlFile.isFile) {
+      val tomlText = tomlFile.readText(StandardCharsets.UTF_8)
+      val dokkaMatcher =
+        Pattern.compile("(?m)^\\s*dokka-gradle\\s*=\\s*\"([^\"]+)\"\\s*$").matcher(tomlText)
+      if (dokkaMatcher.find()) {
+        val dokkaVersion = dokkaMatcher.group(1)
+        failIf(
+          GradleVersion.version(dokkaVersion) < GradleVersion.version("2.0.0"),
+          "dokka-gradle version $dokkaVersion must be >= 2.0.0 (Dokka v2)",
+        )
+      } else {
+        errors.add("gradle/libs.versions.toml missing dokka-gradle version")
+      }
+      val vanniktechMatcher =
+        Pattern.compile("(?m)^\\s*vanniktech\\s*=\\s*\"([^\"]+)\"\\s*$").matcher(tomlText)
+      if (vanniktechMatcher.find()) {
+        val vanniktechVersion = vanniktechMatcher.group(1)
+        failIf(
+          GradleVersion.version(vanniktechVersion) < GradleVersion.version("0.37.0"),
+          "vanniktech version $vanniktechVersion must be >= 0.37.0",
+        )
+      } else {
+        errors.add("gradle/libs.versions.toml missing vanniktech version")
+      }
+    }
+
+    failIf(
+      File(hygieneRootDir, "scripts/upload.gradle.kts").exists(),
+      "Legacy scripts/upload.gradle.kts must be deleted (replaced by glide.maven.publish)",
+    )
+
+    val publishPluginFile = File(conventionDir, "src/main/kotlin/glide.maven.publish.gradle.kts")
+    if (publishPluginFile.isFile) {
+      val publishCode = stripComments(publishPluginFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        publishCode.contains("withGroovyBuilder"),
+        "glide.maven.publish.gradle.kts must not use withGroovyBuilder reflection",
+      )
+      listOf("KotlinMultiplatform", "AndroidSingleVariantLibrary", "JavaLibrary").forEach { reqType ->
+        failIf(
+          !publishCode.contains(reqType),
+          "glide.maven.publish.gradle.kts must configure typed platform $reqType",
+        )
+      }
+    }
+
+    val dokkaPluginFile = File(conventionDir, "src/main/kotlin/glide.dokka.gradle.kts")
+    if (dokkaPluginFile.isFile) {
+      val dokkaCode = stripComments(dokkaPluginFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        dokkaCode.contains("DokkaTaskPartial") || dokkaCode.contains("DokkaMultiModuleTask"),
+        "glide.dokka.gradle.kts must not reference legacy Dokka v1 task types",
+      )
+    }
+
+    val updateJavadocsFile = File(hygieneRootDir, "scripts/update_javadocs.sh")
+    if (updateJavadocsFile.isFile) {
+      val updateJavadocsText = updateJavadocsFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        updateJavadocsText.contains("dokkaHtmlMultiModule") ||
+          updateJavadocsText.contains("htmlMultiModule"),
+        "scripts/update_javadocs.sh must not reference legacy dokkaHtmlMultiModule",
+      )
+      failIf(
+        !updateJavadocsText.contains(":dokkaGeneratePublicationHtml") ||
+          !updateJavadocsText.contains("build/dokka/html"),
+        "scripts/update_javadocs.sh must invoke :dokkaGeneratePublicationHtml and read build/dokka/html",
+      )
+    }
+
+    buildLintSamplesTokens?.let { tokens ->
+      failIf(
+        !tokens.contains(":dokkaGeneratePublicationHtml"),
+        "build.yml job build-lint-samples must invoke :dokkaGeneratePublicationHtml",
+      )
+    }
+
+    listOf(
+        "library",
+        "third_party/gif_decoder",
+        "third_party/disklrucache",
+        "annotation",
+        "annotation/compiler",
+        "annotation/ksp",
+        "mocks",
+        "integration/avif",
+        "integration/compose",
+        "integration/concurrent",
+        "integration/cronet",
+        "integration/gifencoder",
+        "integration/ktx",
+        "integration/okhttp",
+        "integration/okhttp3",
+        "integration/okhttp4",
+        "integration/recyclerview",
+        "integration/sqljournaldiskcache",
+        "integration/volley",
+      )
+      .forEach { pubMod ->
+        val pubBuildFile = File(hygieneRootDir, "$pubMod/build.gradle.kts")
+        failIf(!pubBuildFile.isFile, "Missing published module build file: $pubMod/build.gradle.kts")
+        if (pubBuildFile.isFile) {
+          val pubCode = stripComments(pubBuildFile.readText(StandardCharsets.UTF_8))
+          failIf(
+            !Pattern.compile("\\bid\\(\\s*\"glide\\.maven\\.publish\"\\s*\\)").matcher(pubCode).find(),
+            "$pubMod/build.gradle.kts must apply id(\"glide.maven.publish\")",
+          )
+          failIf(
+            pubCode.contains("upload.gradle"),
+            "$pubMod/build.gradle.kts must not reference deleted scripts/upload.gradle.kts",
+          )
+        }
+      }
 
     if (errors.isNotEmpty()) {
       throw GradleException("Build hygiene check failed:\n - " + errors.joinToString("\n - "))

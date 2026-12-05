@@ -1,6 +1,8 @@
 plugins {
     id("glide.kotlin.jvm")
     id("com.google.devtools.ksp")
+    id("glide.dokka")
+    id("glide.maven.publish")
 }
 
 dependencies {
@@ -15,5 +17,3 @@ dependencies {
     testImplementation(libs.truth)
     testImplementation(libs.kotlin.test)
 }
-
-apply(from = "${rootProject.projectDir}/scripts/upload.gradle.kts")

@@ -1,8 +1,8 @@
-import org.jetbrains.dokka.gradle.DokkaTaskPartial
-
 plugins {
   id("glide.android.library")
   id("glide.api.compat")
+  id("glide.dokka")
+  id("glide.maven.publish")
 }
 
 glideJavaQuality {
@@ -90,12 +90,10 @@ android {
 // Change the name to make it a little more obvious where the main library
 // documentation has gone. Using a capital letter happens to make this first in
 // the list too...
-tasks.named<DokkaTaskPartial>("dokkaHtmlPartial").configure {
+dokka {
   moduleName.set("Glide")
 }
 
 tasks.named("check").configure {
   dependsOn(":library:test:check")
 }
-
-apply(from = "${rootProject.projectDir}/scripts/upload.gradle.kts")

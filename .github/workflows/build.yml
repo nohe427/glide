@@ -55,6 +55,9 @@ jobs:
       - name: Verify Android & KMP Binary Footprint Gate
         run: ./scripts/measure_footprint.sh --baseline footprint-baseline.json --check
 
+      - name: Generate Dokka API Documentation
+        run: ./gradlew :dokkaGeneratePublicationHtml --configuration-cache -Dorg.gradle.unsafe.isolated-projects=true
+
       - name: Verify Gradle Configuration Cache & Build Velocity Gate
         run: ./scripts/verify_config_cache.sh --baseline footprint-baseline.json
 

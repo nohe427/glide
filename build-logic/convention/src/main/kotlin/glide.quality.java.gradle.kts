@@ -23,11 +23,12 @@ pluginManager.apply("checkstyle")
 
 extensions.configure(CheckstyleExtension::class.java) {
   toolVersion = "8.45.1"
-  val rootCheckstyleFile = rootProject.layout.projectDirectory.file("checkstyle.xml").asFile
+  val rootDir = isolated.rootProject.projectDirectory
+  val rootCheckstyleFile = rootDir.file("checkstyle.xml").asFile
   if (rootCheckstyleFile.isFile) {
     configFile = rootCheckstyleFile
   }
-  configProperties["checkStyleConfigDir"] = rootProject.layout.projectDirectory.asFile
+  configProperties["checkStyleConfigDir"] = rootDir.asFile
 }
 
 tasks.register<Checkstyle>("checkstyle") {

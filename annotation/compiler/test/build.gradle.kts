@@ -8,7 +8,6 @@ plugins {
 }
 
 glideBase {
-  enableDokka.set(false)
   enableKtfmt.set(false)
 }
 

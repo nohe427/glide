@@ -33,8 +33,6 @@ plugins {
     alias(libs.plugins.kotlinx.benchmark)
 }
 
-glideBase { enableDokka.set(false) }
-
 abstract class ExtractAndroidClassesTask : DefaultTask() {
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.NONE)
@@ -258,9 +256,10 @@ kotlin {
     sourceSets {
         commonMain.dependencies { implementation(libs.kotlinx.benchmark.runtime) }
         val jvmMain by getting {
-            resources.srcDir(rootProject.file("library/test/src/test/resources"))
-            resources.srcDir(rootProject.file("third_party/gif_decoder/src/test/resources"))
-            resources.srcDir(rootProject.file("exifsamples"))
+            val isolatedRootDir = isolated.rootProject.projectDirectory
+            resources.srcDir(isolatedRootDir.dir("library/test/src/test/resources").asFile)
+            resources.srcDir(isolatedRootDir.dir("third_party/gif_decoder/src/test/resources").asFile)
+            resources.srcDir(isolatedRootDir.dir("exifsamples").asFile)
             resources.include(
                 "test.gif",
                 "partial_gif_decode.gif",
@@ -376,7 +375,7 @@ val verifyBenchmarkRegression =
         explicitResultPath.set(providers.gradleProperty("benchmarkResult"))
         githubStepSummaryPath.set(providers.environmentVariable("GITHUB_STEP_SUMMARY"))
         reportsDir.set(layout.buildDirectory.dir("reports/benchmarks"))
-        rootDirPath.set(rootProject.layout.projectDirectory.asFile.absolutePath)
+        rootDirPath.set(isolated.rootProject.projectDirectory.asFile.absolutePath)
         projectDirPath.set(layout.projectDirectory.asFile.absolutePath)
         reportMarkdownFile.set(
             layout.buildDirectory.file("reports/benchmark-regression-summary.md")

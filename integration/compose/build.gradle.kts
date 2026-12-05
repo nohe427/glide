@@ -5,6 +5,8 @@ plugins {
   id("org.jetbrains.kotlin.plugin.compose")
   id("glide.quality.kotlin")
   id("glide.api.compat")
+  id("glide.dokka")
+  id("glide.maven.publish")
 }
 
 glideApiCompat {
@@ -73,5 +75,3 @@ dependencies {
   androidTestImplementation(libs.truth)
   androidTestImplementation(project(":testutil"))
 }
-
-apply(from = "${rootProject.projectDir}/scripts/upload.gradle.kts")

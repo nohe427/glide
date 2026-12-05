@@ -198,7 +198,7 @@ class ConventionPluginsTest {
   }
 
   @Test
-  fun glideBaseExtension_controlsWarningsAsErrors_ktfmt_dokka_andGhaTestScaling() {
+  fun glideBaseExtension_controlsWarningsAsErrors_ktfmt_andGhaTestScaling() {
     val root = tempFolder.newFolder("base-fixture")
     setupSyntheticSettings(root, ":strict-java", ":lenient-java", ":kotlin-mod")
 
@@ -286,7 +286,6 @@ class ConventionPluginsTest {
         glideBase {
           warningsAsErrors.set(false)
           enableKtfmt.set(false)
-          enableDokka.set(false)
         }
         """
           .trimIndent()
@@ -325,19 +324,15 @@ class ConventionPluginsTest {
     assertThat(disableEpPass.task(":strict-java:compileJava")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
 
     // 3. Lenient Java (warningsAsErrors = false) succeeds without -Werror / -Xlint:all
-    //    AND skips dokkaHtmlPartial via enableDokka=false
     val lenientPass =
       gradleRunner(
           root,
           emptyMap(),
           ":lenient-java:compileJava",
-          ":lenient-java:dokkaHtmlPartial",
           "--console=plain",
         )
         .build()
     assertThat(lenientPass.task(":lenient-java:compileJava")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
-    assertThat(lenientPass.task(":lenient-java:dokkaHtmlPartial")?.outcome)
-      .isEqualTo(TaskOutcome.SKIPPED)
 
     // 4. ktfmt enabled by default catches formatting violations on :kotlin-mod;
     //    enableKtfmt=false skips ktfmtCheckMain even with unformatted Kotlin sources
@@ -462,6 +457,15 @@ class ConventionPluginsTest {
       com.google.common.truth.Truth.assertWithMessage(rel)
         .that(code)
         .doesNotContain("binary-compatibility-validator")
+      com.google.common.truth.Truth.assertWithMessage(rel)
+        .that(code)
+        .doesNotContain("withGroovyBuilder")
+      com.google.common.truth.Truth.assertWithMessage(rel)
+        .that(code)
+        .doesNotContain("DokkaTaskPartial")
+      com.google.common.truth.Truth.assertWithMessage(rel)
+        .that(code)
+        .doesNotContain("DokkaMultiModuleTask")
     }
 
     val tomlText = File(repoRoot, "gradle/libs.versions.toml").readText()
@@ -469,6 +473,7 @@ class ConventionPluginsTest {
     assertThat(tomlText).doesNotContain("binary-compatibility-validator")
     assertThat(File(repoRoot, "library/pmd").exists()).isFalse()
     assertThat(File(repoRoot, "scripts/abi-compat.gradle.kts").exists()).isFalse()
+    assertThat(File(repoRoot, "scripts/upload.gradle.kts").exists()).isFalse()
 
     val groovyFiles = mutableListOf<String>()
     val rootPath = repoRoot.toPath()
@@ -852,5 +857,253 @@ class ConventionPluginsTest {
     assertThat(workflowText).doesNotContain(legacyProjDouble)
     assertThat(workflowText).doesNotContain(legacyProjSingle)
     assertThat(workflowText).doesNotContain(legacyTaskPrefix)
+  }
+
+  @Test
+  fun dokkaPlugin_generatesHtmlWithBrandingAssets_underConfigCacheAndIsolatedProjects() {
+    val root = tempFolder.newFolder("dokka-fixture")
+    setupSyntheticSettings(root, ":doc-java")
+
+    val staticDir = File(root, "static").apply { mkdirs() }
+    File(staticDir, "logo-styles.css").writeText("/* test logo styles */\n")
+    File(staticDir, "logo-icon.svg").writeText("<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n")
+    File(staticDir, "glide_circle_logo.png").writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47))
+
+    File(root, "build.gradle.kts")
+      .writeText(
+        """
+        plugins {
+          id("glide.dokka")
+        }
+
+        dokka {
+          moduleName.set("GlideFixture")
+        }
+
+        dependencies {
+          dokka(project(":doc-java"))
+        }
+        """
+          .trimIndent()
+      )
+
+    val modDir = File(root, "doc-java").apply { mkdirs() }
+    File(modDir, "src/main/java/example").mkdirs()
+    File(modDir, "src/main/java/example/DocumentedApi.java")
+      .writeText(
+        """
+        package example;
+
+        /** Documented Java API for Dokka v2 verification. */
+        public final class DocumentedApi {
+          private DocumentedApi() {}
+
+          /** Returns a greeting. */
+          public static String hello() {
+            return "hello";
+          }
+        }
+        """
+          .trimIndent() + "\n"
+      )
+    File(modDir, "build.gradle.kts")
+      .writeText(
+        """
+        plugins {
+          id("glide.java.library")
+          id("glide.dokka")
+        }
+        """
+          .trimIndent()
+      )
+
+    val run1 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":dokkaGeneratePublicationHtml",
+          "--configuration-cache",
+          "-Dorg.gradle.unsafe.isolated-projects=true",
+          "--console=plain",
+        )
+        .build()
+    assertThat(run1.task(":dokkaGeneratePublicationHtml")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.output).contains("Configuration cache entry stored.")
+
+    val htmlDir = File(root, "build/dokka/html")
+    assertThat(File(htmlDir, "index.html").isFile).isTrue()
+    assertThat(File(htmlDir, "styles/logo-styles.css").isFile).isTrue()
+    assertThat(File(htmlDir, "images/logo-icon.svg").isFile).isTrue()
+    assertThat(File(htmlDir, "images/glide_circle_logo.png").isFile).isTrue()
+
+    val run2 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":dokkaGeneratePublicationHtml",
+          "--configuration-cache",
+          "-Dorg.gradle.unsafe.isolated-projects=true",
+          "--console=plain",
+        )
+        .build()
+    assertThat(run2.output).contains("Reusing configuration cache.")
+  }
+
+  @Test
+  fun mavenPublishPlugin_publishesTypedPomSourcesAndJavadoc_underConfigCacheAndIsolatedProjects() {
+    val root = tempFolder.newFolder("publish-fixture")
+    val localRepo = tempFolder.newFolder("m2-repo")
+    setupSyntheticSettings(root, ":java-pub", ":android-pub")
+    File(root, "gradle.properties")
+      .appendText(
+        """
+        GROUP=com.github.bumptech.glide
+        VERSION_NAME=5.0.10
+        POM_URL=https\://github.com/bumptech/glide
+        POM_DEVELOPER_ID=falhassen-sona
+        POM_DEVELOPER_NAME=Fares Alhassen
+        POM_DEVELOPER_EMAIL=falhassen@google.com
+        POM_SCM_CONNECTION=scm\:git@github.com\:bumptech/glide.git
+        POM_SCM_DEV_CONNECTION=scm\:git@github.com\:bumptech/glide.git
+        POM_SCM_URL=https\://github.com/bumptech/glide
+        """
+          .trimIndent() + "\n"
+      )
+
+    val javaDir = File(root, "java-pub").apply { mkdirs() }
+    File(javaDir, "gradle.properties")
+      .writeText(
+        """
+        POM_NAME=Sample Java Artifact
+        POM_ARTIFACT_ID=sample-java
+        POM_DESCRIPTION=A sample Java artifact.
+        """
+          .trimIndent() + "\n"
+      )
+    File(javaDir, "src/main/java/example").mkdirs()
+    File(javaDir, "src/main/java/example/SampleJava.java")
+      .writeText(
+        """
+        package example;
+
+        /** Sample published Java class. */
+        public final class SampleJava {
+          public String value() {
+            return "ok";
+          }
+        }
+        """
+          .trimIndent() + "\n"
+      )
+    File(javaDir, "build.gradle.kts")
+      .writeText(
+        """
+        plugins {
+          id("glide.java.library")
+          id("glide.maven.publish")
+        }
+        """
+          .trimIndent()
+      )
+
+    val androidDir = File(root, "android-pub").apply { mkdirs() }
+    File(androidDir, "gradle.properties")
+      .writeText(
+        """
+        POM_NAME=Sample Android Artifact
+        POM_ARTIFACT_ID=sample-android
+        POM_DESCRIPTION=A sample Android artifact.
+        VERSION_NAME=1.2.3
+        """
+          .trimIndent() + "\n"
+      )
+    File(androidDir, "src/main/java/example").mkdirs()
+    File(androidDir, "src/main/java/example/SampleAndroid.java")
+      .writeText(
+        """
+        package example;
+
+        /** Sample published Android class. */
+        public final class SampleAndroid {
+          public String value() {
+            return "android";
+          }
+        }
+        """
+          .trimIndent() + "\n"
+      )
+    File(androidDir, "build.gradle.kts")
+      .writeText(
+        """
+        plugins {
+          id("glide.android.library")
+          id("glide.maven.publish")
+        }
+
+        android {
+          namespace = "com.bumptech.glide.test.publish"
+        }
+        """
+          .trimIndent()
+      )
+
+    val m2Arg = "-Dmaven.repo.local=${localRepo.absolutePath}"
+    val blankSigningEnv =
+      mapOf(
+        "ORG_GRADLE_PROJECT_signingInMemoryKey" to "",
+        "ORG_GRADLE_PROJECT_signingInMemoryKeyId" to "",
+      )
+    val run1 =
+      gradleRunner(
+          root,
+          blankSigningEnv,
+          "publishToMavenLocal",
+          m2Arg,
+          "--configuration-cache",
+          "-Dorg.gradle.unsafe.isolated-projects=true",
+          "--console=plain",
+        )
+        .build()
+    assertThat(run1.task(":java-pub:publishToMavenLocal")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.task(":android-pub:publishToMavenLocal")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.output).contains("Configuration cache entry stored.")
+
+    val javaArtifactDir = File(localRepo, "com/github/bumptech/glide/sample-java/5.0.10")
+    val javaPom = File(javaArtifactDir, "sample-java-5.0.10.pom").readText()
+    assertThat(javaPom).contains("<groupId>com.github.bumptech.glide</groupId>")
+    assertThat(javaPom).contains("<artifactId>sample-java</artifactId>")
+    assertThat(javaPom).contains("<version>5.0.10</version>")
+    assertThat(javaPom).contains("<name>Sample Java Artifact</name>")
+    assertThat(javaPom).contains("<description>A sample Java artifact.</description>")
+    assertThat(javaPom).contains("<name>Simplified BSD License</name>")
+    assertThat(javaPom).contains("<name>Apache License, Version 2.0</name>")
+    assertThat(javaPom).contains("<id>falhassen-sona</id>")
+    assertThat(File(javaArtifactDir, "sample-java-5.0.10-sources.jar").length()).isGreaterThan(0L)
+    assertThat(File(javaArtifactDir, "sample-java-5.0.10-javadoc.jar").length()).isGreaterThan(0L)
+    assertThat(File(javaArtifactDir, "sample-java-5.0.10.pom.asc").exists()).isFalse()
+
+    val androidArtifactDir = File(localRepo, "com/github/bumptech/glide/sample-android/1.2.3")
+    val androidPom = File(androidArtifactDir, "sample-android-1.2.3.pom").readText()
+    assertThat(androidPom).contains("<groupId>com.github.bumptech.glide</groupId>")
+    assertThat(androidPom).contains("<artifactId>sample-android</artifactId>")
+    assertThat(androidPom).contains("<version>1.2.3</version>")
+    assertThat(androidPom).contains("<packaging>aar</packaging>")
+    assertThat(androidPom).contains("<name>Sample Android Artifact</name>")
+    assertThat(File(androidArtifactDir, "sample-android-1.2.3-sources.jar").length()).isGreaterThan(0L)
+    assertThat(File(androidArtifactDir, "sample-android-1.2.3-javadoc.jar").length()).isGreaterThan(0L)
+    assertThat(File(androidArtifactDir, "sample-android-1.2.3.pom.asc").exists()).isFalse()
+
+    val run2 =
+      gradleRunner(
+          root,
+          blankSigningEnv,
+          "publishToMavenLocal",
+          m2Arg,
+          "--configuration-cache",
+          "-Dorg.gradle.unsafe.isolated-projects=true",
+          "--console=plain",
+        )
+        .build()
+    assertThat(run2.output).contains("Reusing configuration cache.")
   }
 }

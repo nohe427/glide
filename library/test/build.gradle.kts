@@ -7,10 +7,6 @@ plugins {
     id("glide.quality.kotlin")
 }
 
-glideBase {
-    enableDokka.set(false)
-}
-
 tasks.withType<JavaCompile>().configureEach {
     options.setFork(true)
 }

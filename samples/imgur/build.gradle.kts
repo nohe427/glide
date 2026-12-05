@@ -4,7 +4,6 @@ plugins {
 
 glideBase {
     warningsAsErrors.set(false)
-    enableDokka.set(false)
     enableKtfmt.set(false)
 }
 

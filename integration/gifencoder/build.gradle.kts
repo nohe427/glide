@@ -1,11 +1,11 @@
 plugins {
     id("glide.android.library")
     id("glide.api.compat")
+    id("glide.maven.publish")
 }
 
 glideBase {
     warningsAsErrors.set(false)
-    enableDokka.set(false)
     enableKtfmt.set(false)
 }
 
@@ -31,5 +31,3 @@ dependencies {
     testImplementation(libs.androidx.junit)
     testImplementation(libs.androidx.test.runner)
 }
-
-apply(from = "${rootProject.projectDir}/scripts/upload.gradle.kts")

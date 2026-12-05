@@ -43,9 +43,9 @@ fi
 
 git checkout master
 GIT_COMMIT_SHA="$(git rev-parse HEAD)"
-./gradlew :dokkaHtmlMultiModule
+./gradlew :dokkaGeneratePublicationHtml
 rm -rf $TEMP_DIR
-cp -r build/dokka/htmlMultiModule $TEMP_DIR
+cp -r build/dokka/html $TEMP_DIR
 
 git checkout gh-pages
 rm -rf "${JAVADOC_GH_PAGES_DIR}/${version}"

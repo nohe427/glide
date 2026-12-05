@@ -1,6 +1,8 @@
 plugins {
     id("glide.android.library")
     id("glide.api.compat")
+    id("glide.dokka")
+    id("glide.maven.publish")
 }
 
 android {
@@ -13,5 +15,3 @@ dependencies {
     implementation(libs.guava)
     implementation(libs.mockito.core)
 }
-
-apply(from = "${rootProject.projectDir}/scripts/upload.gradle.kts")

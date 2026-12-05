@@ -1,9 +1,9 @@
 plugins {
     id("glide.java.library")
+    id("glide.maven.publish")
 }
 
 glideBase {
-    enableDokka.set(false)
     enableKtfmt.set(false)
 }
 
@@ -26,5 +26,3 @@ dependencies {
 tasks.withType<Javadoc>().configureEach {
     isFailOnError = false
 }
-
-apply(from = "${rootProject.projectDir}/scripts/upload.gradle.kts")

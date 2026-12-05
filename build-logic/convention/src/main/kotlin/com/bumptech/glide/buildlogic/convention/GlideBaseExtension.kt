@@ -11,8 +11,6 @@ import org.gradle.process.CommandLineArgumentProvider
 abstract class GlideBaseExtension {
   abstract val warningsAsErrors: Property<Boolean>
   abstract val enableKtfmt: Property<Boolean>
-  abstract val enableDokka: Property<Boolean>
-  abstract val registerJavaDokkaSourceSet: Property<Boolean>
 }
 
 class GlideJavacWarningArgsProvider(

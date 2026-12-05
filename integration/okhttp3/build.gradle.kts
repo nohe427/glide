@@ -1,6 +1,8 @@
 plugins {
     id("glide.android.library")
     id("glide.api.compat")
+    id("glide.dokka")
+    id("glide.maven.publish")
 }
 
 android {
@@ -14,5 +16,3 @@ dependencies {
     api(libs.okhttp3)
     api(libs.androidx.annotation)
 }
-
-apply(from = "${rootProject.projectDir}/scripts/upload.gradle.kts")

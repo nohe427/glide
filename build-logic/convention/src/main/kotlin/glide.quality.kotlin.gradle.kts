@@ -18,7 +18,9 @@ val kotlinQualityExt =
       enableKtfmt.convention(true)
     }
     enableDetekt.convention(true)
-    detektConfigFile.convention(rootProject.layout.projectDirectory.file("config/detekt/detekt.yml"))
+    detektConfigFile.convention(
+      isolated.rootProject.projectDirectory.file("config/detekt/detekt.yml")
+    )
   }
 
 pluginManager.apply("com.ncorti.ktfmt.gradle")

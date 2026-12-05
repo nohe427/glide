@@ -1,10 +1,10 @@
 plugins {
     id("glide.android.library")
     id("glide.api.compat")
+    id("glide.maven.publish")
 }
 
 glideBase {
-    enableDokka.set(false)
     enableKtfmt.set(false)
 }
 
@@ -22,5 +22,3 @@ dependencies {
     testImplementation(libs.mockito.core)
     testImplementation(libs.robolectric)
 }
-
-apply(from = "${rootProject.projectDir}/scripts/upload.gradle.kts")

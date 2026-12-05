@@ -1,7 +1,6 @@
 plugins { id("glide.android.library") }
 
 glideBase {
-  enableDokka.set(false)
   enableKtfmt.set(false)
 }
 

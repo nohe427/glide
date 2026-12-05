@@ -1,6 +1,8 @@
 plugins {
     id("glide.android.library")
     id("glide.api.compat")
+    id("glide.dokka")
+    id("glide.maven.publish")
 }
 
 checkstyle {
@@ -16,10 +18,4 @@ dependencies {
     implementation(libs.androidx.annotation)
     testImplementation(libs.junit)
     testImplementation(libs.truth)
-}
-
-val uploaderScript = "${rootProject.projectDir}/scripts/upload.gradle.kts"
-
-if (file(uploaderScript).exists()) {
-    apply(from = "${rootProject.projectDir}/scripts/upload.gradle.kts")
 }
