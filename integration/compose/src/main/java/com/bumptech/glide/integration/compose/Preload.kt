@@ -15,7 +15,7 @@ private const val DEFAULT_ITEMS_TO_PRELOAD = 10
 
 /**
  * Preloads ahead of the data access position on the returned [GlidePreloadingData], similar to
- * [ListPreloader] and [com.bumptech.glide.integration.recyclerview.RecyclerViewPreloader].
+ * [ListPreloader] and `RecyclerViewPreloader`.
  *
  * The only time this API is useful is when your UI also loads an item with exactly the same
  * options, model and size. You can ensure you're doing so by using the [RequestBuilder] returned by

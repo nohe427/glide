@@ -3,7 +3,7 @@ plugins {
 }
 
 android {
-    namespace = "com.bumptech.glide.integration.okhttp"
+    namespace = "com.bumptech.glide.integration.okhttp3"
     compileSdk = libs.versions.compile.sdk.version.get().toInt()
 
     defaultConfig {

@@ -1,6 +1,7 @@
 package com.bumptech.glide.integration.avif;
 
 import android.graphics.Bitmap;
+import androidx.annotation.Nullable;
 import com.bumptech.glide.load.ImageHeaderParser;
 import com.bumptech.glide.load.ImageHeaderParser.ImageType;
 import com.bumptech.glide.load.ImageHeaderParserUtils;
@@ -13,7 +14,6 @@ import com.bumptech.glide.util.Preconditions;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
-import javax.annotation.Nullable;
 
 /** A Glide {@link ResourceDecoder} capable of decoding Avif Images. */
 public final class AvifStreamBitmapDecoder implements ResourceDecoder<InputStream, Bitmap> {

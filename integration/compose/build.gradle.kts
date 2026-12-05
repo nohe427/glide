@@ -1,15 +1,16 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
-plugins { id("com.android.library") }
-
-apply(plugin = "org.jetbrains.kotlin.plugin.compose")
+plugins {
+  id("com.android.library")
+  id("org.jetbrains.kotlin.plugin.compose")
+}
 
 android {
   namespace = "com.bumptech.glide.integration.compose"
   compileSdk = libs.versions.compile.sdk.version.get().toInt()
 
   defaultConfig {
-    minSdk = 23
+    minSdk = libs.versions.min.sdk.version.get().toInt()
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -35,15 +36,12 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
 }
 
 dependencies {
-  implementation(project(":library"))
+  api(project(":library"))
   implementation(project(":integration:ktx"))
-
-  implementation(project(":integration:recyclerview")) { isTransitive = false }
 
   implementation(libs.compose.foundation)
   implementation(libs.compose.ui)
   implementation(libs.drawablepainter)
-  implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.lifecycle.runtime.compose)
   debugImplementation(libs.compose.ui.testmanifest)
   testImplementation(libs.compose.ui.testmanifest)

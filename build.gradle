@@ -833,6 +833,205 @@ tasks.register("verifyBuildHygiene") {
             }
         }
 
+        // 12. Integration module cleanup, namespaces, XML validity, and Kotlin target alignment (#27)
+        def okhttp4LintFile = new File(hygieneRootDir, "integration/okhttp4/lint.xml")
+        failIf(!okhttp4LintFile.isFile(), "Missing integration/okhttp4/lint.xml")
+        if (okhttp4LintFile.isFile()) {
+            try {
+                def dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+                dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                def doc = okhttp4LintFile.withInputStream { dbf.newDocumentBuilder().parse(it) }
+                failIf(doc.documentElement?.tagName != "lint",
+                    "integration/okhttp4/lint.xml root element must be <lint>")
+            } catch (Exception e) {
+                errors << "integration/okhttp4/lint.xml is not valid XML: ${e.message}"
+            }
+        }
+
+        def expectedOkhttpNamespaces = [
+            "integration/okhttp/build.gradle.kts": "com.bumptech.glide.integration.okhttp",
+            "integration/okhttp3/build.gradle.kts": "com.bumptech.glide.integration.okhttp3",
+            "integration/okhttp4/build.gradle.kts": "com.bumptech.glide.integration.okhttp4",
+        ]
+        def observedOkhttpNamespaces = [] as Set
+        expectedOkhttpNamespaces.each { path, expectedNs ->
+            def f = new File(hygieneRootDir, path)
+            failIf(!f.isFile(), "Missing ${path}")
+            if (f.isFile()) {
+                def code = stripComments(f.getText("UTF-8"))
+                def m = (code =~ /(?m)^\s*namespace\s*=\s*"([^"]+)"/)
+                def foundNs = []
+                while (m.find()) {
+                    foundNs << m.group(1)
+                }
+                failIf(foundNs.size() != 1 || foundNs[0] != expectedNs,
+                    "${path} must configure namespace = \"${expectedNs}\", found ${foundNs}")
+                observedOkhttpNamespaces.addAll(foundNs)
+            }
+        }
+        failIf(observedOkhttpNamespaces.size() != 3,
+            "OkHttp integration namespaces must all be distinct, found: ${observedOkhttpNamespaces}")
+
+        def okhttp4PkgDir = new File(
+            hygieneRootDir,
+            "integration/okhttp4/src/main/java/com/bumptech/glide/integration/okhttp3"
+        )
+        failIf(!okhttp4PkgDir.isDirectory(),
+            "Missing integration/okhttp4/src/main/java/com/bumptech/glide/integration/okhttp3 directory")
+        if (okhttp4PkgDir.isDirectory()) {
+            def okhttp4JavaFiles = okhttp4PkgDir.listFiles()?.findAll {
+                it.isFile() && it.name.endsWith(".java")
+            } ?: []
+            failIf(okhttp4JavaFiles.isEmpty(),
+                "No Java sources found in integration/okhttp4/src/main/java/com/bumptech/glide/integration/okhttp3")
+            okhttp4JavaFiles.each { jf ->
+                def javaCode = stripComments(jf.getText("UTF-8"))
+                failIf(!(javaCode =~ /(?m)^\s*package\s+com\.bumptech\.glide\.integration\.okhttp3\s*;/).find(),
+                    "${jf.name} in integration/okhttp4 must preserve package com.bumptech.glide.integration.okhttp3;")
+            }
+        }
+
+        def okhttp4BuildFile = new File(hygieneRootDir, "integration/okhttp4/build.gradle.kts")
+        if (okhttp4BuildFile.isFile()) {
+            def okhttp4Code = stripComments(okhttp4BuildFile.getText("UTF-8"))
+            failIf(!(okhttp4Code =~ /\bminSdk\s*=\s*libs\.versions\.min\.sdk\.version\.get\(\)\.toInt\(\)/).find(),
+                "integration/okhttp4/build.gradle.kts must use minSdk = libs.versions.min.sdk.version.get().toInt()")
+            failIf(okhttp4Code.contains("okhttp.min.sdk.version"),
+                "integration/okhttp4/build.gradle.kts must not reference okhttp.min.sdk.version")
+            failIf((okhttp4Code =~ /\bminSdk\s*=\s*21\b/).find(),
+                "integration/okhttp4/build.gradle.kts must not hardcode minSdk = 21")
+        }
+
+        if (tomlFile.isFile()) {
+            def tomlTextNoComments = tomlFile.getText("UTF-8").readLines().collect { line ->
+                line.replaceFirst(/(?m)#.*$/, "")
+            }.join("\n")
+            failIf(tomlTextNoComments.contains("okhttp-min-sdk-version"),
+                "gradle/libs.versions.toml must not contain orphaned okhttp-min-sdk-version")
+        }
+
+        def composeBuildFile = new File(hygieneRootDir, "integration/compose/build.gradle.kts")
+        failIf(!composeBuildFile.isFile(), "Missing integration/compose/build.gradle.kts")
+        if (composeBuildFile.isFile()) {
+            def composeCode = stripComments(composeBuildFile.getText("UTF-8"))
+            def pluginsBounds = findBlockBounds(
+                composeCode,
+                java.util.regex.Pattern.compile(/\bplugins\s*\{/)
+            )
+            failIf(pluginsBounds == null,
+                "integration/compose/build.gradle.kts must declare a plugins {} block")
+            if (pluginsBounds != null) {
+                def pluginsBody = composeCode.substring(pluginsBounds[1] + 1, pluginsBounds[2])
+                failIf(!(pluginsBody =~ /\bid\(\s*"org\.jetbrains\.kotlin\.plugin\.compose"\s*\)/).find(),
+                    "integration/compose/build.gradle.kts must apply id(\"org.jetbrains.kotlin.plugin.compose\") inside plugins {}")
+            }
+            failIf((composeCode =~ /\bapply\s*\(\s*plugin\s*=/).find(),
+                "integration/compose/build.gradle.kts must not apply plugins via apply(plugin = ...)")
+            failIf(!(composeCode =~ /\bapi\(\s*project\(\s*":library"\s*\)\s*\)/).find(),
+                "integration/compose/build.gradle.kts must expose api(project(\":library\"))")
+            failIf((composeCode =~ /\bimplementation\(\s*project\(\s*":library"\s*\)\s*\)/).find(),
+                "integration/compose/build.gradle.kts must not use implementation(project(\":library\"))")
+            failIf(composeCode.contains(":integration:recyclerview"),
+                "integration/compose/build.gradle.kts must not depend on :integration:recyclerview")
+            failIf(composeCode.contains("core.ktx") || composeCode.contains("androidx-core") || composeCode.contains("androidx.core"),
+                "integration/compose/build.gradle.kts must not depend on androidx.core / core-ktx")
+            failIf(!(composeCode =~ /\bminSdk\s*=\s*libs\.versions\.min\.sdk\.version\.get\(\)\.toInt\(\)/).find(),
+                "integration/compose/build.gradle.kts must use minSdk = libs.versions.min.sdk.version.get().toInt()")
+            failIf((composeCode =~ /\bminSdk\s*=\s*23\b/).find(),
+                "integration/compose/build.gradle.kts must not hardcode minSdk = 23")
+        }
+
+        def preloadKtFile = new File(
+            hygieneRootDir,
+            "integration/compose/src/main/java/com/bumptech/glide/integration/compose/Preload.kt"
+        )
+        failIf(!preloadKtFile.isFile(), "Missing integration/compose/.../Preload.kt")
+        if (preloadKtFile.isFile()) {
+            def preloadText = preloadKtFile.getText("UTF-8")
+            failIf(preloadText.contains("[com.bumptech.glide.integration.recyclerview.RecyclerViewPreloader]"),
+                "Preload.kt must not link [com.bumptech.glide.integration.recyclerview.RecyclerViewPreloader]")
+            failIf(!preloadText.contains("`RecyclerViewPreloader`"),
+                "Preload.kt must reference backticked `RecyclerViewPreloader`")
+        }
+
+        def ktxBuildFile = new File(hygieneRootDir, "integration/ktx/build.gradle.kts")
+        failIf(!ktxBuildFile.isFile(), "Missing integration/ktx/build.gradle.kts")
+        if (ktxBuildFile.isFile()) {
+            def ktxCode = stripComments(ktxBuildFile.getText("UTF-8"))
+            failIf(!(ktxCode =~ /\bapi\(\s*libs\.coroutines\.core\s*\)/).find(),
+                "integration/ktx/build.gradle.kts must expose api(libs.coroutines.core)")
+            failIf((ktxCode =~ /\bimplementation\(\s*libs\.coroutines\.core\s*\)/).find(),
+                "integration/ktx/build.gradle.kts must not use implementation(libs.coroutines.core)")
+            failIf(ktxCode.contains("core.ktx") || ktxCode.contains("androidx-core") || ktxCode.contains("androidx.core"),
+                "integration/ktx/build.gradle.kts must not depend on androidx.core / core-ktx")
+            failIf(!(ktxCode =~ /(?m)^\s*import\s+org\.jetbrains\.kotlin\.gradle\.dsl\.JvmTarget\b/).find(),
+                "integration/ktx/build.gradle.kts must import org.jetbrains.kotlin.gradle.dsl.JvmTarget")
+            def ktxKotlinBounds = findBlockBounds(
+                ktxCode,
+                java.util.regex.Pattern.compile(/\bkotlin\s*\{/)
+            )
+            failIf(ktxKotlinBounds == null,
+                "integration/ktx/build.gradle.kts must configure kotlin { compilerOptions { ... } }")
+            if (ktxKotlinBounds != null) {
+                def ktxKotlinBody = ktxCode.substring(ktxKotlinBounds[1] + 1, ktxKotlinBounds[2])
+                def compOptBounds = findBlockBounds(
+                    ktxKotlinBody,
+                    java.util.regex.Pattern.compile(/\bcompilerOptions\s*\{/)
+                )
+                failIf(compOptBounds == null,
+                    "integration/ktx/build.gradle.kts kotlin {} block must configure compilerOptions {}")
+                if (compOptBounds != null) {
+                    def compOptBody = ktxKotlinBody.substring(compOptBounds[1] + 1, compOptBounds[2])
+                    failIf(!(compOptBody =~ /\bjvmTarget\.set\(\s*JvmTarget\.JVM_1_8\s*\)/).find(),
+                        "integration/ktx/build.gradle.kts compilerOptions must set jvmTarget.set(JvmTarget.JVM_1_8)")
+                }
+            }
+        }
+
+        def avifBuildFile = new File(hygieneRootDir, "integration/avif/build.gradle.kts")
+        failIf(!avifBuildFile.isFile(), "Missing integration/avif/build.gradle.kts")
+        if (avifBuildFile.isFile()) {
+            def avifCode = stripComments(avifBuildFile.getText("UTF-8"))
+            failIf(avifCode.contains("guava"),
+                "integration/avif/build.gradle.kts must not depend on guava")
+            failIf(!(avifCode =~ /\bimplementation\(\s*libs\.androidx\.annotation\s*\)/).find(),
+                "integration/avif/build.gradle.kts must declare implementation(libs.androidx.annotation)")
+        }
+
+        def avifSrcPath = new File(hygieneRootDir, "integration/avif/src").toPath()
+        failIf(!java.nio.file.Files.isDirectory(avifSrcPath), "Missing integration/avif/src directory")
+        if (java.nio.file.Files.isDirectory(avifSrcPath)) {
+            def avifJavaFiles = []
+            java.nio.file.Files.walkFileTree(avifSrcPath, new java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                @Override
+                java.nio.file.FileVisitResult visitFile(
+                        java.nio.file.Path file,
+                        java.nio.file.attribute.BasicFileAttributes attrs) {
+                    if (file.fileName.toString().endsWith(".java")) {
+                        avifJavaFiles << file
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+            })
+            failIf(avifJavaFiles.isEmpty(), "No Java sources found in integration/avif/src")
+            def nullableCheckFiles = ["AvifByteBufferBitmapDecoder.java", "AvifStreamBitmapDecoder.java"] as Set
+            def seenNullableCheckFiles = [] as Set
+            avifJavaFiles.each { javaPath ->
+                def rel = rootPath.relativize(javaPath).toString().replace('\\', '/')
+                def javaCode = stripComments(java.nio.file.Files.readString(javaPath))
+                failIf(javaCode.contains("javax.annotation"),
+                    "${rel} must not reference javax.annotation")
+                def fileName = javaPath.fileName.toString()
+                if (nullableCheckFiles.contains(fileName)) {
+                    seenNullableCheckFiles << fileName
+                    failIf(!(javaCode =~ /(?m)^\s*import\s+androidx\.annotation\.Nullable\s*;/).find(),
+                        "${rel} must import androidx.annotation.Nullable")
+                }
+            }
+            failIf(seenNullableCheckFiles.size() != nullableCheckFiles.size(),
+                "Missing expected AVIF decoder files in integration/avif/src: ${nullableCheckFiles - seenNullableCheckFiles}")
+        }
+
         if (!errors.isEmpty()) {
             throw new org.gradle.api.GradleException(
                 "Build hygiene check failed:\n - " + errors.join("\n - ")

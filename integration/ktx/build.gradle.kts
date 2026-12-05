@@ -1,3 +1,4 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
@@ -23,6 +24,12 @@ android {
 
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_1_8)
+    }
+}
+
 // Enable strict mode, but exclude tests.
 tasks.withType(KotlinCompile::class.java).configureEach {
     if (!name.contains("Test")) {
@@ -32,8 +39,7 @@ tasks.withType(KotlinCompile::class.java).configureEach {
 
 dependencies {
     api(project(":library"))
-    implementation(libs.androidx.core.ktx)
-    implementation(libs.coroutines.core)
+    api(libs.coroutines.core)
 
     testImplementation(libs.androidx.espresso)
     testImplementation(libs.androidx.espresso.idling)

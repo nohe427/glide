@@ -19,7 +19,7 @@ android {
 dependencies {
     implementation(project(":library"))
     implementation(libs.avif)
-    implementation(libs.guava)
+    implementation(libs.androidx.annotation)
 
     annotationProcessor(project(":annotation:compiler"))
 }

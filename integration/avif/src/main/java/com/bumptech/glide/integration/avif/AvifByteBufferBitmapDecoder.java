@@ -3,6 +3,7 @@ package com.bumptech.glide.integration.avif;
 import android.graphics.Bitmap;
 import android.graphics.Bitmap.Config;
 import android.util.Log;
+import androidx.annotation.Nullable;
 import com.bumptech.glide.load.DecodeFormat;
 import com.bumptech.glide.load.ImageHeaderParser;
 import com.bumptech.glide.load.ImageHeaderParser.ImageType;
@@ -19,7 +20,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.List;
-import javax.annotation.Nullable;
 import org.aomedia.avif.android.AvifDecoder;
 import org.aomedia.avif.android.AvifDecoder.Info;
 

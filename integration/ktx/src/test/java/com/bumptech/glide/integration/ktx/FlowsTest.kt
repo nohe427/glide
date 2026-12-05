@@ -586,6 +586,33 @@ class FlowsTest {
         assertFailsWith<IllegalArgumentException> { requestBuilder.flow() }
     }
 
+    @Test
+    fun compiledClasses_targetJava8Bytecode() {
+        val classNames =
+            listOf(
+                Status::class.java.name,
+                Class.forName("com.bumptech.glide.integration.ktx.FlowsKt").name,
+            )
+        val classLoader = checkNotNull(Status::class.java.classLoader)
+        for (className in classNames) {
+            val resourcePath = className.replace('.', '/') + ".class"
+            val bytes =
+                checkNotNull(classLoader.getResourceAsStream(resourcePath)) {
+                        "Missing compiled class resource: $resourcePath"
+                    }
+                    .use { it.readBytes() }
+            assertThat(bytes.size).isAtLeast(8)
+            val magic =
+                ((bytes[0].toLong() and 0xFF) shl 24) or
+                    ((bytes[1].toLong() and 0xFF) shl 16) or
+                    ((bytes[2].toLong() and 0xFF) shl 8) or
+                    (bytes[3].toLong() and 0xFF)
+            assertThat(magic).isEqualTo(0xCAFEBABEL)
+            val majorVersion = ((bytes[6].toInt() and 0xFF) shl 8) or (bytes[7].toInt() and 0xFF)
+            assertThat(majorVersion).isEqualTo(52)
+        }
+    }
+
     private val delayForever: suspend () -> Size = {
         delay(kotlin.time.Duration.INFINITE)
         throw RuntimeException()
