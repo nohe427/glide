@@ -766,4 +766,91 @@ class ConventionPluginsTest {
         .build()
     assertThat(run2.output).contains("Reusing configuration cache.")
   }
+
+  @Test
+  fun legacyGlideModule_isRetired_withZeroConsumersAndZeroEvaluationDependsOn() {
+    val repoRoot = findRepoRoot()
+    val legacyModulePath = ":" + "glide"
+    val legacyProjDouble = "project(" + "\"$legacyModulePath\")"
+    val legacyProjSingle = "project(" + "'$legacyModulePath')"
+    val legacyTaskPrefix = legacyModulePath + ":"
+    val eagerEvalToken = "evaluation" + "DependsOn"
+
+    // 1. glide/ directory must not exist
+    assertThat(File(repoRoot, "glide").exists()).isFalse()
+
+    // 2. settings.gradle.kts must not include the retired legacy module (double or single quotes)
+    val settingsFile = File(repoRoot, "settings.gradle.kts")
+    assertThat(settingsFile.isFile).isTrue()
+    val settingsCode = stripComments(settingsFile.readText())
+    val includeLegacyPattern =
+      Pattern.compile("\\binclude\\(\\s*[\"']" + Pattern.quote(legacyModulePath) + "[\"']\\s*\\)")
+    assertThat(includeLegacyPattern.matcher(settingsCode).find()).isFalse()
+
+    // 3. All three migrated test modules must depend on :library and not the retired module
+    listOf(
+        "annotation/ksp/test/build.gradle.kts",
+        "annotation/ksp/integrationtest/build.gradle.kts",
+        "annotation/compiler/test/build.gradle.kts",
+      )
+      .forEach { relPath ->
+        val buildFile = File(repoRoot, relPath)
+        assertThat(buildFile.isFile).isTrue()
+        val raw = buildFile.readText()
+        val code = stripComments(raw)
+        com.google.common.truth.Truth.assertWithMessage(relPath)
+          .that(
+            Pattern.compile("\\btestImplementation\\(\\s*project\\(\\s*\":library\"\\s*\\)\\s*\\)")
+              .matcher(code)
+              .find()
+          )
+          .isTrue()
+        com.google.common.truth.Truth.assertWithMessage(relPath).that(raw).doesNotContain(legacyProjDouble)
+        com.google.common.truth.Truth.assertWithMessage(relPath).that(raw).doesNotContain(legacyProjSingle)
+        com.google.common.truth.Truth.assertWithMessage(relPath).that(raw).doesNotContain(legacyTaskPrefix)
+      }
+
+    // 4. Zero .gradle / .gradle.kts build files across the repo reference legacy module or eager cross-project evaluation
+    val rootPath = repoRoot.toPath()
+    val scannedBuildFiles = mutableListOf<Path>()
+    Files.walkFileTree(
+      rootPath,
+      object : SimpleFileVisitor<Path>() {
+        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+          val name = dir.fileName?.toString()
+          if (dir != rootPath && (name == ".git" || name == ".gradle" || name == "build")) {
+            return FileVisitResult.SKIP_SUBTREE
+          }
+          return FileVisitResult.CONTINUE
+        }
+
+        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+          val fileName = file.fileName.toString()
+          if (fileName.endsWith(".gradle") || fileName.endsWith(".gradle.kts")) {
+            scannedBuildFiles.add(file)
+          }
+          return FileVisitResult.CONTINUE
+        }
+      },
+    )
+    assertThat(scannedBuildFiles).isNotEmpty()
+    for (file in scannedBuildFiles) {
+      val rel = rootPath.relativize(file).toString().replace('\\', '/')
+      val content = Files.readString(file)
+      com.google.common.truth.Truth.assertWithMessage(rel).that(content).doesNotContain(legacyProjDouble)
+      com.google.common.truth.Truth.assertWithMessage(rel).that(content).doesNotContain(legacyProjSingle)
+      com.google.common.truth.Truth.assertWithMessage(rel).that(content).doesNotContain(legacyTaskPrefix)
+      com.google.common.truth.Truth.assertWithMessage(rel)
+        .that(content)
+        .doesNotContain(eagerEvalToken)
+    }
+
+    // 5. .github/workflows/build.yml must not reference legacy module projects or tasks
+    val workflowFile = File(repoRoot, ".github/workflows/build.yml")
+    assertThat(workflowFile.isFile).isTrue()
+    val workflowText = workflowFile.readText()
+    assertThat(workflowText).doesNotContain(legacyProjDouble)
+    assertThat(workflowText).doesNotContain(legacyProjSingle)
+    assertThat(workflowText).doesNotContain(legacyTaskPrefix)
+  }
 }

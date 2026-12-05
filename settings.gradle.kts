@@ -44,8 +44,6 @@ include(":benchmark")
 
 include(":benchmark-kmp")
 
-include(":glide")
-
 include(":third_party:gif_decoder")
 
 include(":third_party:disklrucache")

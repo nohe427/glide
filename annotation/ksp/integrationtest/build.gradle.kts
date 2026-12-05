@@ -40,7 +40,7 @@ dependencies {
     testImplementation(project(":annotation:ksp:test"))
     testImplementation(project(":annotation:ksp"))
     testImplementation(project(":annotation"))
-    testImplementation(project(":glide"))
+    testImplementation(project(":library"))
     testImplementation(project(":integration:okhttp3"))
     testImplementation(libs.ksp.compiletesting)
     testImplementation(libs.truth)

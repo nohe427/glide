@@ -31,7 +31,7 @@ dependencies {
 
     testImplementation(project(":annotation:ksp"))
     testImplementation(project(":annotation"))
-    testImplementation(project(":glide"))
+    testImplementation(project(":library"))
     testImplementation(libs.findbugs.jsr305)
     testImplementation(libs.kotlin.test)
 }

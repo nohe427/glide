@@ -35,7 +35,6 @@ jobs:
             :samples:svg:build \
             :instrumentation:assembleAndroidTest \
             :benchmark:assembleAndroidTest \
-            :glide:releaseJavadoc \
             verifyBuildHygiene \
             verifyR8ConsumerRules \
             checkstyle \

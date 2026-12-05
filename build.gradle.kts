@@ -481,6 +481,11 @@ tasks.register("verifyBuildHygiene") {
     // 4. settings.gradle.kts
     val settingsFile = File(hygieneRootDir, "settings.gradle.kts")
     failIf(!settingsFile.isFile, "Missing settings.gradle.kts")
+    val legacyGlideModulePath = ":" + "glide"
+    val legacyGlideProjDouble = "project(" + "\"$legacyGlideModulePath\")"
+    val legacyGlideProjSingle = "project(" + "'$legacyGlideModulePath')"
+    val legacyGlideTaskPrefix = legacyGlideModulePath + ":"
+    val eagerEvalPattern = "evaluation" + "DependsOn"
     if (settingsFile.isFile) {
       val settingsText = settingsFile.readText(StandardCharsets.UTF_8)
       val settingsCode = stripComments(settingsText)
@@ -499,10 +504,22 @@ tasks.register("verifyBuildHygiene") {
         Pattern.compile("\\binclude\\(\\s*\":library:pmd\"\\s*\\)").matcher(settingsCode).find(),
         "settings.gradle.kts must not include deleted :library:pmd module",
       )
+      failIf(
+        Pattern.compile(
+            "\\binclude\\(\\s*[\"']" + Pattern.quote(legacyGlideModulePath) + "[\"']\\s*\\)"
+          )
+          .matcher(settingsCode)
+          .find(),
+        "settings.gradle.kts must not include retired $legacyGlideModulePath module",
+      )
     }
     failIf(
       File(hygieneRootDir, "library/pmd").exists(),
       "Legacy library/pmd directory must be deleted (PMD is inlined into :library)",
+    )
+    failIf(
+      File(hygieneRootDir, "glide").exists(),
+      "Legacy glide/ directory must be deleted (legacy $legacyGlideModulePath module is retired)",
     )
 
     // 5. Zero Groovy .gradle files and no kotlin.jdk7 / kotlin-jdk7 / kotlin-stdlib-jdk7
@@ -555,7 +572,36 @@ tasks.register("verifyBuildHygiene") {
       listOf("kotlin.jdk7", "kotlin-jdk7", "kotlin-stdlib-jdk7").forEach { forbidden ->
         failIf(content.contains(forbidden), "$rel must not contain deprecated $forbidden")
       }
+      listOf(legacyGlideProjDouble, legacyGlideProjSingle, legacyGlideTaskPrefix).forEach {
+        forbidden ->
+        failIf(
+          content.contains(forbidden),
+          "$rel must not reference retired legacy module token $forbidden",
+        )
+      }
+      failIf(
+        content.contains(eagerEvalPattern),
+        "$rel must not contain forbidden $eagerEvalPattern",
+      )
     }
+    listOf(
+        "annotation/ksp/test/build.gradle.kts",
+        "annotation/ksp/integrationtest/build.gradle.kts",
+        "annotation/compiler/test/build.gradle.kts",
+      )
+      .forEach { migratedBuildPath ->
+        val migratedFile = File(hygieneRootDir, migratedBuildPath)
+        failIf(!migratedFile.isFile, "Missing $migratedBuildPath")
+        if (migratedFile.isFile) {
+          val migratedCode = stripComments(migratedFile.readText(StandardCharsets.UTF_8))
+          failIf(
+            !Pattern.compile("\\btestImplementation\\(\\s*project\\(\\s*\":library\"\\s*\\)\\s*\\)")
+              .matcher(migratedCode)
+              .find(),
+            "$migratedBuildPath must depend on testImplementation(project(\":library\"))",
+          )
+        }
+      }
 
     // 6. gradle.properties
     val gradlePropsFile = File(hygieneRootDir, "gradle.properties")
@@ -642,7 +688,15 @@ tasks.register("verifyBuildHygiene") {
     var buildLintSamplesTokens: List<String>? = null
     var buildLintSamplesBody: String? = null
     if (buildWorkflowFile.isFile) {
-      val buildCode = stripYamlComments(buildWorkflowFile.readText(StandardCharsets.UTF_8))
+      val rawBuildWorkflow = buildWorkflowFile.readText(StandardCharsets.UTF_8)
+      listOf(legacyGlideProjDouble, legacyGlideProjSingle, legacyGlideTaskPrefix).forEach {
+        forbidden ->
+        failIf(
+          rawBuildWorkflow.contains(forbidden),
+          ".github/workflows/build.yml must not reference retired legacy module token $forbidden",
+        )
+      }
+      val buildCode = stripYamlComments(rawBuildWorkflow)
       val totalJavaVersions = verifyJava21Only(".github/workflows/build.yml", buildCode)
       failIf(
         totalJavaVersions < 4,
@@ -813,7 +867,6 @@ tasks.register("verifyBuildHygiene") {
               ":samples:svg:build",
               ":instrumentation:assembleAndroidTest",
               ":benchmark:assembleAndroidTest",
-              ":glide:releaseJavadoc",
               "verifyBuildHygiene",
               "verifyR8ConsumerRules",
               "checkstyle",

@@ -49,12 +49,12 @@ tasks.matching { it.name == "lint" || it.name == "compileReleaseJavaWithJavac" }
   enabled = false
 }
 
-// This special test only submodule exists because adding the :glide dependency seems to break
+// This special test only submodule exists because adding the :library dependency seems to break
 // the annotation processor dependency chain for the internal sample apps. It's also somewhat
 // easier to parse as a separate module given the existing complexity here and in the compiler
-// build.gradle file.
+// build.gradle.kts file.
 dependencies {
-  testImplementation(project(":glide"))
+  testImplementation(project(":library"))
   testImplementation(project(":annotation:compiler"))
   testImplementation(libs.junit)
   testImplementation(libs.javapoet)
