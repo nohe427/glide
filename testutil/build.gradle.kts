@@ -1,10 +1,12 @@
-plugins { id("com.android.library") }
+plugins { id("glide.android.library") }
+
+glideBase {
+  enableDokka.set(false)
+  enableKtfmt.set(false)
+}
 
 android {
   namespace = "com.bumptech.glide.testutil"
-  compileSdk = libs.versions.compile.sdk.version.get().toInt()
-
-  defaultConfig { minSdk = libs.versions.min.sdk.version.get().toInt() }
 
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11

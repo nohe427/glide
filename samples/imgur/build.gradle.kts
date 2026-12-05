@@ -1,21 +1,21 @@
 plugins {
-    id("com.android.application")
+    id("glide.android.application")
+}
+
+glideBase {
+    warningsAsErrors.set(false)
+    enableDokka.set(false)
+    enableKtfmt.set(false)
 }
 
 android {
     namespace = "com.bumptech.glide.samples.imgur"
-    compileSdk = libs.versions.compile.sdk.version.get().toInt()
 
     defaultConfig {
-        minSdk = libs.versions.min.sdk.version.get().toInt()
         versionCode = 1
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    }
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
     }
     buildTypes {
         getByName("release") {

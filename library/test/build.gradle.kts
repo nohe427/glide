@@ -2,7 +2,12 @@ import org.gradle.api.JavaVersion
 import org.gradle.api.tasks.compile.JavaCompile
 
 plugins {
-    id("com.android.library")
+    id("glide.android.library")
+}
+
+glideBase {
+    enableDokka.set(false)
+    enableKtfmt.set(false)
 }
 
 tasks.withType<JavaCompile>().configureEach {
@@ -11,17 +16,10 @@ tasks.withType<JavaCompile>().configureEach {
 
 android {
     testOptions.unitTests.all { testTask ->
-        testTask.maxHeapSize = rootProject.extra.get("TEST_JVM_MEMORY_SIZE") as String
-
         testTask.maxParallelForks = if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") 1 else 2
     }
 
     namespace = "com.bumptech.glide.test"
-    compileSdk = libs.versions.compile.sdk.version.get().toInt()
-
-    defaultConfig {
-        minSdk = libs.versions.min.sdk.version.get().toInt()
-    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -57,8 +55,10 @@ dependencies {
     testImplementation(libs.androidx.test.runner)
 }
 
-afterEvaluate {
-    tasks.named("lint").configure { enabled = false }
-    tasks.named("compileReleaseJavaWithJavac").configure { enabled = false }
-    tasks.named("compileDebugJavaWithJavac").configure { enabled = false }
+tasks.matching {
+    it.name == "lint" ||
+        it.name == "compileReleaseJavaWithJavac" ||
+        it.name == "compileDebugJavaWithJavac"
+}.configureEach {
+    enabled = false
 }

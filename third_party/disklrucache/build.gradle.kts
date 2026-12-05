@@ -1,6 +1,5 @@
 plugins {
-    id("com.android.library")
-    checkstyle
+    id("glide.android.library")
 }
 
 checkstyle {
@@ -10,16 +9,6 @@ checkstyle {
 
 android {
     namespace = "com.bumptech.glide.disklrucache"
-    compileSdk = libs.versions.compile.sdk.version.get().toInt()
-
-    defaultConfig {
-        minSdk = libs.versions.min.sdk.version.get().toInt()
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
-    }
 }
 
 dependencies {

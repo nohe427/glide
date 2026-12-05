@@ -27,9 +27,12 @@ import org.gradle.process.CommandLineArgumentProvider
 import org.gradle.process.ExecOperations
 
 plugins {
+    id("glide.base")
     kotlin("multiplatform")
     alias(libs.plugins.kotlinx.benchmark)
 }
+
+glideBase { enableDokka.set(false) }
 
 abstract class ExtractAndroidClassesTask : DefaultTask() {
     @get:InputFiles
@@ -322,17 +325,20 @@ class StableReportArgumentProvider(@get:OutputFile val stableReportFile: Regular
         listOf("-Dglide.benchmark.stableReport=${stableReportFile.get().asFile.absolutePath}")
 }
 
-afterEvaluate {
-    listOf("jvmSmokeBenchmark" to "smoke", "jvmFullBenchmark" to "full").forEach {
-        (taskName, profileDir) ->
-        tasks.named<JavaExec>(taskName).configure {
-            mainClass.set("com.bumptech.glide.benchmark.kmp.GcProfilerJmhRunnerKt")
-            val stableOut =
-                objects.fileProperty().apply {
-                    set(layout.buildDirectory.file("reports/benchmarks/$profileDir/jvm/jvm.json"))
-                }
-            jvmArgumentProviders.add(StableReportArgumentProvider(stableOut))
+tasks.withType<JavaExec>().configureEach {
+    val profileDir =
+        when (name) {
+            "jvmSmokeBenchmark" -> "smoke"
+            "jvmFullBenchmark" -> "full"
+            else -> null
         }
+    if (profileDir != null) {
+        mainClass.set("com.bumptech.glide.benchmark.kmp.GcProfilerJmhRunnerKt")
+        val stableOut =
+            objects.fileProperty().apply {
+                set(layout.buildDirectory.file("reports/benchmarks/$profileDir/jvm/jvm.json"))
+            }
+        jvmArgumentProviders.add(StableReportArgumentProvider(stableOut))
     }
 }
 

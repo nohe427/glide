@@ -1,14 +1,14 @@
 plugins {
-    id("com.android.library")
+    id("glide.android.library")
+}
+
+glideBase {
+    enableDokka.set(false)
+    enableKtfmt.set(false)
 }
 
 android {
     namespace = "com.bumptech.glide.gifdecoder"
-    compileSdk = libs.versions.compile.sdk.version.get().toInt()
-
-    defaultConfig {
-        minSdk = libs.versions.min.sdk.version.get().toInt()
-    }
 }
 
 dependencies {

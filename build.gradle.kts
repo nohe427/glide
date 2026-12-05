@@ -1,0 +1,2079 @@
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.Locale
+import java.util.Properties
+import java.util.regex.Matcher
+import java.util.regex.Pattern
+import java.util.zip.ZipFile
+import javax.xml.parsers.DocumentBuilderFactory
+import org.gradle.api.GradleException
+import org.gradle.util.GradleVersion
+import org.jetbrains.dokka.gradle.DokkaMultiModuleTask
+
+plugins {
+  id("glide.base") apply false
+  id("glide.kmp.metrics")
+}
+
+apply(plugin = "org.jetbrains.dokka")
+
+tasks.named<DokkaMultiModuleTask>("dokkaHtmlMultiModule").configure {
+  moduleName.set("Glide")
+  val rootDirPath = layout.projectDirectory.asFile.absolutePath
+  pluginsMapConfiguration.set(
+    mapOf(
+      "org.jetbrains.dokka.base.DokkaBase" to
+        """{
+          "customStyleSheets": ["$rootDirPath/static/logo-styles.css"],
+          "customAssets": ["$rootDirPath/static/logo-icon.svg", "$rootDirPath/static/glide_circle_logo.png"]
+        }"""
+    )
+  )
+}
+
+apply(from = "${rootProject.projectDir}/scripts/abi-compat.gradle.kts")
+
+if (gradle.includedBuilds.any { it.name == "build-logic" }) {
+  tasks.named("kmpMetricsCheck").configure {
+    dependsOn(gradle.includedBuild("build-logic").task(":kmp-metrics:test"))
+  }
+}
+
+// BEGIN verifyBuildHygiene
+tasks.register("verifyBuildHygiene") {
+  val hygieneRootDir: File = layout.projectDirectory.asFile
+  val hygieneGradleVersion: String = GradleVersion.current().version
+  group = "verification"
+  description =
+    "Verifies build hygiene invariants across wrapper, version catalog, build scripts, and properties."
+  doLast {
+    val errors = mutableListOf<String>()
+    fun failIf(condition: Boolean, message: String) {
+      if (condition) {
+        errors.add(message)
+      }
+    }
+
+    // Strip comments while preserving Groovy/Kotlin string literals.
+    fun stripComments(src: String): String {
+      val pattern =
+        Pattern.compile(
+          "\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|//[^\\n]*|/\\*[\\s\\S]*?\\*/"
+        )
+      val matcher = pattern.matcher(src)
+      val sb = StringBuffer()
+      while (matcher.find()) {
+        val token = matcher.group()
+        if (token.startsWith("//") || token.startsWith("/*")) {
+          matcher.appendReplacement(sb, "")
+        } else {
+          matcher.appendReplacement(sb, Matcher.quoteReplacement(token))
+        }
+      }
+      matcher.appendTail(sb)
+      return sb.toString()
+    }
+
+    // Find [headerStart, openBraceIdx, closeBraceIdx] for a brace-balanced block.
+    fun findBlockBounds(src: String, headerPattern: Pattern): IntArray? {
+      val m = headerPattern.matcher(src)
+      if (!m.find()) {
+        return null
+      }
+      val openBraceIdx = m.end() - 1
+      var depth = 0
+      for (i in openBraceIdx until src.length) {
+        val c = src[i]
+        if (c == '{') {
+          depth++
+        } else if (c == '}') {
+          depth--
+          if (depth == 0) {
+            return intArrayOf(m.start(), openBraceIdx, i)
+          }
+        }
+      }
+      return null
+    }
+
+    fun JsonObject.objOrNull(key: String): JsonObject? =
+      get(key)?.takeIf { it.isJsonObject }?.asJsonObject
+
+    fun JsonObject.arrOrNull(key: String): JsonArray? =
+      get(key)?.takeIf { it.isJsonArray }?.asJsonArray
+
+    fun JsonObject.strOrNull(key: String): String? =
+      get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+
+    fun JsonObject.numOrNull(key: String): Number? =
+      get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asNumber
+
+    fun JsonObject.boolOrNull(key: String): Boolean? =
+      get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean
+
+    // 1. Gradle wrapper checks
+    val wrapperPropsFile = File(hygieneRootDir, "gradle/wrapper/gradle-wrapper.properties")
+    val wrapperJarFile = File(hygieneRootDir, "gradle/wrapper/gradle-wrapper.jar")
+    val gradlewFile = File(hygieneRootDir, "gradlew")
+    val gradlewBatFile = File(hygieneRootDir, "gradlew.bat")
+
+    listOf(wrapperPropsFile, wrapperJarFile, gradlewFile, gradlewBatFile).forEach { f ->
+      failIf(!f.isFile || f.length() == 0L, "Missing or empty wrapper file: ${f.path}")
+    }
+    if (wrapperJarFile.isFile && wrapperJarFile.length() > 0L) {
+      ZipFile(wrapperJarFile).use { zf ->
+        failIf(
+          zf.getEntry("org/gradle/wrapper/GradleWrapperMain.class") == null,
+          "gradle-wrapper.jar does not contain GradleWrapperMain.class",
+        )
+      }
+    }
+    if (wrapperPropsFile.isFile) {
+      val props = Properties()
+      wrapperPropsFile.reader(StandardCharsets.UTF_8).use { props.load(it) }
+      val distUrl = props.getProperty("distributionUrl")
+      failIf(distUrl == null, "gradle-wrapper.properties is missing distributionUrl")
+      if (distUrl != null) {
+        val distMatcher =
+          Pattern.compile("gradle-(\\d+(?:\\.\\d+)*)-(?:bin|all)\\.zip$").matcher(distUrl)
+        if (distMatcher.find()) {
+          val wrapperVersion = distMatcher.group(1)
+          val parsedWrapper = GradleVersion.version(wrapperVersion)
+          val maxAllowed = GradleVersion.version("9.8.1")
+          failIf(
+            parsedWrapper > maxAllowed,
+            "Pinned Gradle wrapper version $wrapperVersion exceeds 9.8.1",
+          )
+          failIf(
+            wrapperVersion != hygieneGradleVersion,
+            "Pinned Gradle wrapper version $wrapperVersion does not match running Gradle $hygieneGradleVersion",
+          )
+        } else {
+          errors.add("Could not parse Gradle version from distributionUrl: $distUrl")
+        }
+      }
+    }
+
+    // 2. Version catalog (gradle/libs.versions.toml)
+    val tomlFile = File(hygieneRootDir, "gradle/libs.versions.toml")
+    failIf(!tomlFile.isFile, "Missing gradle/libs.versions.toml")
+    if (tomlFile.isFile) {
+      val tomlText = tomlFile.readText(StandardCharsets.UTF_8)
+      val coroutinesMatcher =
+        Pattern.compile("(?m)^\\s*coroutines\\s*=\\s*\"([^\"]+)\"\\s*$").matcher(tomlText)
+      if (coroutinesMatcher.find()) {
+        val coroutinesVersion = coroutinesMatcher.group(1)
+        failIf(
+          GradleVersion.version(coroutinesVersion) < GradleVersion.version("1.10.2"),
+          "coroutines version $coroutinesVersion must be >= 1.10.2",
+        )
+      } else {
+        errors.add("gradle/libs.versions.toml missing coroutines version")
+      }
+
+      val composeAliasMatcher =
+        Pattern.compile("(?m)^\\s*kotlin-compose-gradle\\s*=\\s*\\{([^}\\n]*)\\}\\s*$")
+          .matcher(tomlText)
+      if (composeAliasMatcher.find()) {
+        val body = composeAliasMatcher.group(1)
+        failIf(
+          !Pattern.compile("group\\s*=\\s*\"org\\.jetbrains\\.kotlin\"").matcher(body).find(),
+          "kotlin-compose-gradle must specify group = \"org.jetbrains.kotlin\"",
+        )
+        failIf(
+          !Pattern.compile("name\\s*=\\s*\"compose-compiler-gradle-plugin\"").matcher(body).find(),
+          "kotlin-compose-gradle must specify name = \"compose-compiler-gradle-plugin\"",
+        )
+        failIf(
+          !Pattern.compile("version\\.ref\\s*=\\s*\"kotlin\"").matcher(body).find(),
+          "kotlin-compose-gradle must specify version.ref = \"kotlin\"",
+        )
+      } else {
+        errors.add("gradle/libs.versions.toml missing kotlin-compose-gradle alias")
+      }
+
+      failIf(
+        tomlText.contains("coroutines-binarycompat-gradle") ||
+          tomlText.contains("binary-compatibility-validator"),
+        "gradle/libs.versions.toml must not contain obsolete BCV entry (coroutines-binarycompat-gradle / binary-compatibility-validator)",
+      )
+
+      listOf(
+          "proguard-gradle",
+          "kotlin-compiler-extension",
+          "kotlin-jdk7",
+          "kotlin-stdlib-jdk7",
+          "tschuchortdev",
+        )
+        .forEach { forbidden ->
+          failIf(
+            tomlText.contains(forbidden),
+            "gradle/libs.versions.toml must not contain obsolete entry: $forbidden",
+          )
+        }
+    }
+
+    // 3. Root build.gradle.kts (excluding verifyBuildHygiene task itself) & build-logic/convention/
+    val legacyGroovyRoot = File(hygieneRootDir, "build.gradle")
+    failIf(legacyGroovyRoot.exists(), "Legacy Groovy root build.gradle must be deleted")
+    val rootBuildFile = File(hygieneRootDir, "build.gradle.kts")
+    failIf(!rootBuildFile.isFile, "Missing root build.gradle.kts")
+    var rootBuildWithoutVerify: String? = null
+    if (rootBuildFile.isFile) {
+      val rawBuildGradle = rootBuildFile.readText(StandardCharsets.UTF_8)
+      val beginMarker = "/" + "/ BEGIN verifyBuildHygiene"
+      val endMarker = "/" + "/ END verifyBuildHygiene"
+      val beginIdx = rawBuildGradle.indexOf(beginMarker)
+      val endIdx = rawBuildGradle.indexOf(endMarker)
+      failIf(
+        beginIdx < 0 || endIdx < 0 || endIdx <= beginIdx,
+        "build.gradle.kts must delimit verifyBuildHygiene with BEGIN/END markers",
+      )
+      failIf(
+        beginIdx >= 0 && rawBuildGradle.indexOf(beginMarker, beginIdx + 1) >= 0,
+        "Duplicate BEGIN verifyBuildHygiene marker in build.gradle.kts",
+      )
+      failIf(
+        endIdx >= 0 && rawBuildGradle.indexOf(endMarker, endIdx + 1) >= 0,
+        "Duplicate END verifyBuildHygiene marker in build.gradle.kts",
+      )
+      if (beginIdx >= 0 && endIdx > beginIdx) {
+        val excludedSlice = rawBuildGradle.substring(beginIdx, endIdx + endMarker.length)
+        failIf(
+          !excludedSlice.contains("tasks.register(\"verifyBuildHygiene\")"),
+          "Excluded verifyBuildHygiene block does not contain verifyBuildHygiene task",
+        )
+        rootBuildWithoutVerify =
+          rawBuildGradle.substring(0, beginIdx) +
+            rawBuildGradle.substring(endIdx + endMarker.length)
+      }
+    }
+
+    val subprojectsPattern = "subprojects" + " {"
+    val allprojectsPattern = "allprojects" + " {"
+    val rootExtraPattern = "rootProject." + "extra"
+    val hasAndroidPropPattern = "hasProperty" + "(\"android\")"
+    val afterEvaluatePattern = "after" + "Evaluate"
+    val sysGetenvGhaPattern = "System.getenv" + "(\"GITHUB_ACTIONS\")"
+
+    if (rootBuildWithoutVerify != null) {
+      val stripped = rootBuildWithoutVerify!!
+      failIf(
+        !stripped.contains("id(\"glide.base\")") ||
+          !stripped.contains("id(\"glide.kmp.metrics\")") ||
+          !stripped.contains("apply(plugin = \"org.jetbrains.dokka\")"),
+        "Root build.gradle.kts sanity check failed",
+      )
+
+      val rootBuildCode = stripComments(stripped)
+      failIf(
+        Pattern.compile("org\\.jetbrains\\.kotlin\\.plugin\\.compose").matcher(rootBuildCode).find(),
+        "Root build.gradle.kts must not reference org.jetbrains.kotlin.plugin.compose coordinates directly",
+      )
+      failIf(
+        Pattern.compile("compose-compiler-gradle-plugin\\s*:").matcher(rootBuildCode).find(),
+        "Root build.gradle.kts must not hardcode a version on compose-compiler-gradle-plugin",
+      )
+      failIf(
+        rootBuildCode.contains("2.0.20"),
+        "Root build.gradle.kts must not contain hardcoded Compose plugin version 2.0.20 in code",
+      )
+      failIf(
+        Pattern.compile("\\bcoroutines\\.binarycompat\\.gradle\\b").matcher(rootBuildCode).find() ||
+          rootBuildCode.contains("coroutines-binarycompat-gradle") ||
+          rootBuildCode.contains("binary-compatibility-validator"),
+        "Root build.gradle.kts must not reference broken BCV (coroutines.binarycompat.gradle)",
+      )
+      failIf(
+        !Pattern.compile("(?m)apply\\(\\s*from\\s*=\\s*\"\\$\\{rootProject\\.projectDir\\}/scripts/abi-compat\\.gradle\\.kts\"\\s*\\)")
+          .matcher(rootBuildCode)
+          .find() &&
+          !Pattern.compile("(?m)apply\\(\\s*from\\s*=\\s*\"scripts/abi-compat\\.gradle\\.kts\"\\s*\\)")
+            .matcher(rootBuildCode)
+            .find(),
+        "Root build.gradle.kts must apply scripts/abi-compat.gradle.kts",
+      )
+
+      listOf("proguard-gradle", "proguard.gradle", "com.guardsquare").forEach { forbidden ->
+        failIf(
+          stripped.contains(forbidden),
+          "Root build.gradle.kts must not contain $forbidden",
+        )
+      }
+      failIf(
+        stripped.contains("isJava8Compatible"),
+        "Root build.gradle.kts must not contain obsolete isJava8Compatible() guard",
+      )
+      failIf(
+        rootBuildCode.contains("buildscript {") ||
+          rootBuildCode.contains(subprojectsPattern) ||
+          rootBuildCode.contains(allprojectsPattern) ||
+          rootBuildCode.contains(rootExtraPattern) ||
+          rootBuildCode.contains(hasAndroidPropPattern) ||
+          Pattern.compile("\\b" + afterEvaluatePattern + "\\b").matcher(rootBuildCode).find(),
+        "Root build.gradle.kts must not contain buildscript {}, $subprojectsPattern, $allprojectsPattern, $rootExtraPattern, $hasAndroidPropPattern, or $afterEvaluatePattern",
+      )
+      failIf(
+        rootBuildCode.contains(sysGetenvGhaPattern),
+        "Root build.gradle.kts must use providers.environmentVariable(\"GITHUB_ACTIONS\") instead of $sysGetenvGhaPattern",
+      )
+    }
+
+    val conventionDir = File(hygieneRootDir, "build-logic/convention")
+    val conventionBuildFile = File(conventionDir, "build.gradle.kts")
+    failIf(!conventionBuildFile.isFile, "Missing build-logic/convention/build.gradle.kts")
+    if (conventionBuildFile.isFile) {
+      val convBuildCode = stripComments(conventionBuildFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !Pattern.compile("\\bimplementation\\(\\s*libs\\.kotlin\\.compose\\.gradle\\s*\\)")
+          .matcher(convBuildCode)
+          .find(),
+        "build-logic/convention/build.gradle.kts must depend on libs.kotlin.compose.gradle",
+      )
+      failIf(
+        !Pattern.compile("\\bimplementation\\(\\s*libs\\.android\\.kmp\\.gradle\\s*\\)")
+          .matcher(convBuildCode)
+          .find(),
+        "build-logic/convention/build.gradle.kts must depend on libs.android.kmp.gradle",
+      )
+    }
+
+    val requiredConventionScripts =
+      listOf(
+        "glide.base.gradle.kts",
+        "glide.android.library.gradle.kts",
+        "glide.android.application.gradle.kts",
+        "glide.java.library.gradle.kts",
+        "glide.kotlin.jvm.gradle.kts",
+        "glide.kmp.library.gradle.kts",
+      )
+    requiredConventionScripts.forEach { scriptName ->
+      val scriptFile = File(conventionDir, "src/main/kotlin/$scriptName")
+      failIf(
+        !scriptFile.isFile || scriptFile.length() == 0L,
+        "Missing or empty convention plugin: build-logic/convention/src/main/kotlin/$scriptName",
+      )
+      if (scriptFile.isFile) {
+        val scriptCode = stripComments(scriptFile.readText(StandardCharsets.UTF_8))
+        failIf(
+          scriptCode.contains(subprojectsPattern) ||
+            scriptCode.contains(allprojectsPattern) ||
+            scriptCode.contains(rootExtraPattern) ||
+            scriptCode.contains(hasAndroidPropPattern) ||
+            Pattern.compile("\\b" + afterEvaluatePattern + "\\b").matcher(scriptCode).find() ||
+            scriptCode.contains(sysGetenvGhaPattern),
+          "build-logic/convention/src/main/kotlin/$scriptName must not contain forbidden cross-project or eager APIs",
+        )
+      }
+    }
+
+    val glideBaseScriptFile = File(conventionDir, "src/main/kotlin/glide.base.gradle.kts")
+    if (glideBaseScriptFile.isFile) {
+      val baseCode = stripComments(glideBaseScriptFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !Pattern.compile("(?s)tasks\\.withType<Javadoc>\\(\\)\\.configureEach\\s*\\{[^}]*Xdoclint:none")
+          .matcher(baseCode)
+          .find(),
+        "glide.base.gradle.kts must retain Javadoc Xdoclint:none configuration",
+      )
+      val vBounds =
+        findBlockBounds(
+          baseCode,
+          Pattern.compile("tasks\\.register<ViolationsTask>\\(\\s*\"violations\"\\s*\\)\\s*\\{"),
+        )
+      failIf(vBounds == null, "Could not locate ViolationsTask block in glide.base.gradle.kts")
+      if (vBounds != null) {
+        val violationsBody = baseCode.substring(vBounds[1] + 1, vBounds[2])
+        val dfBounds = findBlockBounds(violationsBody, Pattern.compile("doFirst\\s*\\{"))
+        failIf(dfBounds == null, "ViolationsTask must define a doFirst block for directory creation")
+        if (dfBounds != null) {
+          val doFirstBody = violationsBody.substring(dfBounds[1] + 1, dfBounds[2])
+          failIf(
+            !Pattern.compile("File\\([^)]*\\)\\.mkdirs\\(\\)").matcher(doFirstBody).find(),
+            "ViolationsTask doFirst block must invoke File(...).mkdirs()",
+          )
+          val outsideDoFirst =
+            violationsBody.substring(0, dfBounds[0]) + violationsBody.substring(dfBounds[2] + 1)
+          failIf(
+            outsideDoFirst.contains("mkdirs"),
+            "ViolationsTask must not call mkdirs() at configuration time outside doFirst",
+          )
+        }
+      }
+    }
+
+    val glideAndroidLibFile = File(conventionDir, "src/main/kotlin/glide.android.library.gradle.kts")
+    if (glideAndroidLibFile.isFile) {
+      val libConvCode = stripComments(glideAndroidLibFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !libConvCode.contains("\"compile-sdk-version\"") ||
+          !libConvCode.contains("\"min-sdk-version\""),
+        "glide.android.library.gradle.kts must read compile-sdk-version and min-sdk-version from libs",
+      )
+      failIf(
+        !libConvCode.contains("JavaVersion.VERSION_1_8"),
+        "glide.android.library.gradle.kts must default compileOptions to JavaVersion.VERSION_1_8",
+      )
+    }
+
+    // 4. settings.gradle.kts
+    val settingsFile = File(hygieneRootDir, "settings.gradle.kts")
+    failIf(!settingsFile.isFile, "Missing settings.gradle.kts")
+    if (settingsFile.isFile) {
+      val settingsText = settingsFile.readText(StandardCharsets.UTF_8)
+      val settingsCode = stripComments(settingsText)
+      failIf(
+        !Pattern.compile("id\\(\\s*\"org\\.gradle\\.toolchains\\.foojay-resolver-convention\"\\s*\\)\\s*version\\s*\"[^\"]+\"")
+          .matcher(settingsCode)
+          .find(),
+        "settings.gradle.kts must configure org.gradle.toolchains.foojay-resolver-convention",
+      )
+      failIf(
+        settingsText.contains("oss.sonatype.org/content/repositories/snapshots") ||
+          settingsText.contains("oss.sonatype.org"),
+        "settings.gradle.kts must not reference sunset oss.sonatype.org repository",
+      )
+    }
+
+    // 5. Zero Groovy .gradle files and no kotlin.jdk7 / kotlin-jdk7 / kotlin-stdlib-jdk7
+    val galleryBuildFile = File(hygieneRootDir, "samples/gallery/build.gradle.kts")
+    failIf(!galleryBuildFile.isFile, "Missing samples/gallery/build.gradle.kts")
+    if (galleryBuildFile.isFile) {
+      val galleryText = galleryBuildFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        !galleryText.contains("id(\"org.jetbrains.kotlin.plugin.compose\")"),
+        "samples/gallery/build.gradle.kts must apply org.jetbrains.kotlin.plugin.compose",
+      )
+    }
+    val rootPath = hygieneRootDir.toPath()
+    val discoveredBuildFiles = mutableListOf<Path>()
+    val leftoverGroovyFiles = mutableListOf<String>()
+    Files.walkFileTree(
+      rootPath,
+      object : SimpleFileVisitor<Path>() {
+        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+          val name = dir.fileName?.toString()
+          if (dir != rootPath && (name == ".git" || name == ".gradle" || name == "build")) {
+            return FileVisitResult.SKIP_SUBTREE
+          }
+          return FileVisitResult.CONTINUE
+        }
+
+        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+          val fileName = file.fileName.toString()
+          if (fileName.endsWith(".gradle")) {
+            leftoverGroovyFiles.add(rootPath.relativize(file).toString().replace('\\', '/'))
+            discoveredBuildFiles.add(file)
+          } else if (fileName.endsWith(".gradle.kts")) {
+            discoveredBuildFiles.add(file)
+          }
+          return FileVisitResult.CONTINUE
+        }
+      },
+    )
+    failIf(
+      leftoverGroovyFiles.isNotEmpty(),
+      "Zero Groovy .gradle files may remain in the repository, found: $leftoverGroovyFiles",
+    )
+    failIf(discoveredBuildFiles.isEmpty(), "No Gradle build files discovered during hygiene scan")
+    discoveredBuildFiles.forEach { file ->
+      val rel = rootPath.relativize(file).toString().replace('\\', '/')
+      var content = Files.readString(file)
+      if (rel == "build.gradle.kts" && rootBuildWithoutVerify != null) {
+        content = rootBuildWithoutVerify!!
+      }
+      listOf("kotlin.jdk7", "kotlin-jdk7", "kotlin-stdlib-jdk7").forEach { forbidden ->
+        failIf(content.contains(forbidden), "$rel must not contain deprecated $forbidden")
+      }
+    }
+
+    // 6. gradle.properties
+    val gradlePropsFile = File(hygieneRootDir, "gradle.properties")
+    failIf(!gradlePropsFile.isFile, "Missing gradle.properties")
+    if (gradlePropsFile.isFile) {
+      val propsText = gradlePropsFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        propsText.contains("TEST_JVM_MEMORY_SIZE"),
+        "gradle.properties must not define duplicate TEST_JVM_MEMORY_SIZE",
+      )
+      val lines = propsText.lines()
+      val disallowIdx = lines.indexOfFirst { it.trim() == "android.disallowKotlinSourceSets=false" }
+      failIf(
+        disallowIdx < 0,
+        "gradle.properties must contain android.disallowKotlinSourceSets=false",
+      )
+      if (disallowIdx >= 0) {
+        var prevIdx = disallowIdx - 1
+        while (prevIdx >= 0 && lines[prevIdx].trim().isEmpty()) {
+          prevIdx--
+        }
+        failIf(
+          prevIdx < 0 || !lines[prevIdx].trim().startsWith("#") || lines[prevIdx].trim().length <= 1,
+          "gradle.properties must have an explanatory comment directly above android.disallowKotlinSourceSets=false",
+        )
+      }
+    }
+
+    // 7. Deleted orphan annotation/compiler/proguard.pro
+    val orphanProguard = File(hygieneRootDir, "annotation/compiler/proguard.pro")
+    failIf(orphanProguard.exists(), "Orphan annotation/compiler/proguard.pro must be deleted")
+
+    // 8. CI workflows (.github/workflows/build.yml and publish-manual.yml)
+    fun stripYamlComments(yaml: String): String {
+      val pattern =
+        Pattern.compile(
+          "'(?:''|[^'])*'|\"(?:\\\\.|[^\"\\\\])*\"|(?:(?<=^)|(?<=\\s))#[^\\n]*"
+        )
+      val matcher = pattern.matcher(yaml)
+      val sb = StringBuffer()
+      while (matcher.find()) {
+        val token = matcher.group()
+        if (token.startsWith("#")) {
+          matcher.appendReplacement(sb, "")
+        } else {
+          matcher.appendReplacement(sb, Matcher.quoteReplacement(token))
+        }
+      }
+      matcher.appendTail(sb)
+      return sb.toString()
+    }
+
+    val buildWorkflowFile = File(hygieneRootDir, ".github/workflows/build.yml")
+    val publishWorkflowFile = File(hygieneRootDir, ".github/workflows/publish-manual.yml")
+    failIf(!buildWorkflowFile.isFile, "Missing .github/workflows/build.yml")
+    failIf(!publishWorkflowFile.isFile, "Missing .github/workflows/publish-manual.yml")
+
+    fun verifyJava21Only(wfName: String, wfCode: String): Int {
+      val jvMatcher = Pattern.compile("(?m)\\bjava-version\\s*:\\s*([^\\n]+)").matcher(wfCode)
+      val versions = mutableListOf<String>()
+      while (jvMatcher.find()) {
+        var rawVal = jvMatcher.group(1).trim()
+        if (
+          (rawVal.startsWith("\"") && rawVal.endsWith("\"")) ||
+            (rawVal.startsWith("'") && rawVal.endsWith("'"))
+        ) {
+          rawVal = rawVal.substring(1, rawVal.length - 1)
+        }
+        versions.add(rawVal)
+      }
+      failIf(versions.isEmpty(), "$wfName must configure java-version: \"21\"")
+      versions.forEach { v ->
+        failIf(v == "17", "$wfName must not pin obsolete java-version 17")
+        failIf(v != "21", "$wfName must pin java-version \"21\", found \"$v\"")
+      }
+      return versions.size
+    }
+
+    if (publishWorkflowFile.isFile) {
+      val publishCode = stripYamlComments(publishWorkflowFile.readText(StandardCharsets.UTF_8))
+      verifyJava21Only(".github/workflows/publish-manual.yml", publishCode)
+    }
+
+    var buildLintSamplesTokens: List<String>? = null
+    var buildLintSamplesBody: String? = null
+    if (buildWorkflowFile.isFile) {
+      val buildCode = stripYamlComments(buildWorkflowFile.readText(StandardCharsets.UTF_8))
+      val totalJavaVersions = verifyJava21Only(".github/workflows/build.yml", buildCode)
+      failIf(
+        totalJavaVersions < 4,
+        ".github/workflows/build.yml must pin java-version \"21\" across all 4 jobs",
+      )
+
+      val buildLines = buildCode.lines()
+      val jobsLineIdx = buildLines.indexOfFirst { Pattern.compile("^\\s*jobs\\s*:\\s*$").matcher(it).matches() }
+      failIf(jobsLineIdx < 0, ".github/workflows/build.yml must define jobs:")
+
+      fun hasBoundedGradleJvmArgs(yamlSlice: String): Boolean {
+        val jvmArgsMatcher =
+          Pattern.compile("(?m)^\\s*ORG_GRADLE_JVMARGS\\s*:\\s*([^\\n]+)").matcher(yamlSlice)
+        if (!jvmArgsMatcher.find()) {
+          return false
+        }
+        var rawArgs = jvmArgsMatcher.group(1).trim()
+        if (
+          (rawArgs.startsWith("\"") && rawArgs.endsWith("\"")) ||
+            (rawArgs.startsWith("'") && rawArgs.endsWith("'"))
+        ) {
+          rawArgs = rawArgs.substring(1, rawArgs.length - 1)
+        }
+        return rawArgs.contains("-Xmx2560M") && rawArgs.contains("-XX:MaxMetaspaceSize=768M")
+      }
+
+      if (jobsLineIdx >= 0) {
+        val topLevelSlice = buildLines.subList(0, jobsLineIdx).joinToString("\n")
+        val topLevelJvmArgs = hasBoundedGradleJvmArgs(topLevelSlice)
+
+        val jobBlocks = linkedMapOf<String, MutableList<String>>()
+        var currentJob: String? = null
+        var jobIndentLen: Int? = null
+        val indentRegex = Pattern.compile("^(\\s*)")
+        val firstJobRegex = Pattern.compile("^(\\s+)([A-Za-z0-9_-]+)\\s*:\\s*$")
+        val jobHeaderRegex = Pattern.compile("^\\s+([A-Za-z0-9_-]+)\\s*:\\s*$")
+
+        for (i in (jobsLineIdx + 1) until buildLines.size) {
+          val line = buildLines[i]
+          if (line.trim().isEmpty()) {
+            currentJob?.let { jobBlocks.getOrPut(it) { mutableListOf() }.add(line) }
+            continue
+          }
+          val indentMatcher = indentRegex.matcher(line)
+          val indentLen = if (indentMatcher.find()) indentMatcher.group(1).length else 0
+          if (indentLen == 0) {
+            break
+          }
+          if (jobIndentLen == null) {
+            val firstJobMatcher = firstJobRegex.matcher(line)
+            if (firstJobMatcher.matches()) {
+              jobIndentLen = firstJobMatcher.group(1).length
+              currentJob = firstJobMatcher.group(2)
+              jobBlocks.getOrPut(currentJob) { mutableListOf() }
+              continue
+            }
+          } else if (indentLen == jobIndentLen) {
+            val jobHeaderMatcher = jobHeaderRegex.matcher(line)
+            if (jobHeaderMatcher.matches()) {
+              currentJob = jobHeaderMatcher.group(1)
+              jobBlocks.getOrPut(currentJob) { mutableListOf() }
+              continue
+            }
+          }
+          currentJob?.let { jobBlocks.getOrPut(it) { mutableListOf() }.add(line) }
+        }
+
+        val requiredJobs =
+          listOf("build-lint-samples", "unit-tests-core", "unit-tests-integrations", "api-abi-check")
+        requiredJobs.forEach { jobName ->
+          failIf(
+            !jobBlocks.containsKey(jobName),
+            ".github/workflows/build.yml missing required job: $jobName",
+          )
+          jobBlocks[jobName]?.let { linesList ->
+            val jobBody = linesList.joinToString("\n")
+            failIf(
+              !jobBody.contains("actions/checkout@v4"),
+              "build.yml job $jobName must use actions/checkout@v4",
+            )
+            failIf(
+              !jobBody.contains("actions/setup-java@v4"),
+              "build.yml job $jobName must use actions/setup-java@v4",
+            )
+            failIf(
+              !jobBody.contains("gradle/actions/setup-gradle@v4"),
+              "build.yml job $jobName must use gradle/actions/setup-gradle@v4",
+            )
+            failIf(
+              !Pattern.compile("(?m)\\bdistribution\\s*:\\s*[\"']?zulu[\"']?\\s*$")
+                .matcher(jobBody)
+                .find(),
+              "build.yml job $jobName must set distribution: \"zulu\"",
+            )
+            verifyJava21Only("build.yml job $jobName", jobBody)
+            failIf(
+              !topLevelJvmArgs && !hasBoundedGradleJvmArgs(jobBody),
+              "build.yml job $jobName must inherit or define ORG_GRADLE_JVMARGS with -Xmx2560M -XX:MaxMetaspaceSize=768M",
+            )
+          }
+        }
+
+        val normalizedBuildCode = buildCode.replace(Regex("\\\\\\r?\\n"), " ")
+        val coreSuites =
+          listOf(
+            ":library:testDebugUnitTest",
+            ":library:test:testDebugUnitTest",
+            ":compat-java-test:testDebugUnitTest",
+            ":third_party:disklrucache:testDebugUnitTest",
+            ":third_party:gif_decoder:testDebugUnitTest",
+            ":annotation:ksp:test:testDebugUnitTest",
+            ":annotation:ksp:integrationtest:testDebugUnitTest",
+          )
+        val integrationSuites =
+          listOf(
+            ":integration:compose:testDebugUnitTest",
+            ":integration:ktx:testDebugUnitTest",
+            ":integration:cronet:testDebugUnitTest",
+            ":integration:gifencoder:testDebugUnitTest",
+            ":integration:concurrent:testDebugUnitTest",
+            ":integration:volley:testDebugUnitTest",
+            ":integration:sqljournaldiskcache:testDebugUnitTest",
+          )
+        val allSuiteTasks = coreSuites + integrationSuites
+
+        allSuiteTasks.forEach { suite ->
+          val excludePattern =
+            Pattern.compile(
+              "(?:-x|--exclude-task)\\s+[\"']?" + Pattern.quote(suite) + "[\"']?(?=\\s|$)"
+            )
+          failIf(
+            excludePattern.matcher(normalizedBuildCode).find(),
+            ".github/workflows/build.yml must not exclude $suite",
+          )
+        }
+
+        failIf(
+          normalizedBuildCode.contains(":library:pmd:violations"),
+          ".github/workflows/build.yml must not invoke :library:pmd:violations (deferred to #7)",
+        )
+
+        fun extractTokens(jobBody: String): List<String> {
+          val normalized = jobBody.replace(Regex("\\\\\\r?\\n"), " ")
+          val gradlewMatcher = Pattern.compile("(?m)\\./gradlew\\b([^\\n]*)").matcher(normalized)
+          val tokens = mutableListOf<String>()
+          while (gradlewMatcher.find()) {
+            tokens.addAll(
+              gradlewMatcher.group(1).trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            )
+          }
+          return tokens
+        }
+
+        jobBlocks["build-lint-samples"]?.let { linesList ->
+          val body = linesList.joinToString("\n")
+          buildLintSamplesBody = body
+          val tokens = extractTokens(body)
+          buildLintSamplesTokens = tokens
+          listOf(
+              "build",
+              ":samples:flickr:build",
+              ":samples:giphy:build",
+              ":samples:contacturi:build",
+              ":samples:gallery:build",
+              ":samples:imgur:build",
+              ":samples:svg:build",
+              ":instrumentation:assembleAndroidTest",
+              ":benchmark:assembleAndroidTest",
+              ":glide:releaseJavadoc",
+              "verifyBuildHygiene",
+              "verifyR8ConsumerRules",
+              "checkstyle",
+              ":library:pmd:pmd",
+              ":library:violations",
+              "lint",
+            )
+            .forEach { reqTask ->
+              failIf(
+                !tokens.contains(reqTask),
+                "build.yml job build-lint-samples must invoke $reqTask",
+              )
+            }
+          var excludesUnqualifiedTests = false
+          for (idx in 0 until (tokens.size - 1)) {
+            if (
+              (tokens[idx] == "-x" || tokens[idx] == "--exclude-task") &&
+                tokens[idx + 1] == "testDebugUnitTest"
+            ) {
+              excludesUnqualifiedTests = true
+            }
+          }
+          failIf(
+            !excludesUnqualifiedTests,
+            "build.yml job build-lint-samples must pass -x testDebugUnitTest",
+          )
+          failIf(
+            tokens.contains("violations"),
+            "build.yml job build-lint-samples must not pass bare 'violations' (which triggers :library:pmd:violations)",
+          )
+        }
+
+        jobBlocks["unit-tests-core"]?.let { linesList ->
+          val tokens = extractTokens(linesList.joinToString("\n"))
+          failIf(
+            tokens.contains("-x") || tokens.contains("--exclude-task"),
+            "build.yml job unit-tests-core must not exclude tasks",
+          )
+          coreSuites.forEach { suite ->
+            failIf(
+              !tokens.contains(suite),
+              "build.yml job unit-tests-core must invoke $suite",
+            )
+          }
+        }
+
+        jobBlocks["unit-tests-integrations"]?.let { linesList ->
+          val tokens = extractTokens(linesList.joinToString("\n"))
+          failIf(
+            tokens.contains("-x") || tokens.contains("--exclude-task"),
+            "build.yml job unit-tests-integrations must not exclude tasks",
+          )
+          integrationSuites.forEach { suite ->
+            failIf(
+              !tokens.contains(suite),
+              "build.yml job unit-tests-integrations must invoke $suite",
+            )
+          }
+        }
+
+        jobBlocks["api-abi-check"]?.let { linesList ->
+          val tokens = extractTokens(linesList.joinToString("\n"))
+          failIf(
+            tokens.contains("-x") || tokens.contains("--exclude-task"),
+            "build.yml job api-abi-check must not exclude tasks",
+          )
+          listOf("checkApi", "japicmpCheck").forEach { reqTask ->
+            failIf(
+              !tokens.contains(reqTask),
+              "build.yml job api-abi-check must invoke $reqTask",
+            )
+          }
+        }
+      }
+    }
+
+    // 9. library/test/build.gradle.kts
+    val libTestBuildFile = File(hygieneRootDir, "library/test/build.gradle.kts")
+    failIf(!libTestBuildFile.isFile, "Missing library/test/build.gradle.kts")
+    if (libTestBuildFile.isFile) {
+      val libTestRaw = libTestBuildFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        libTestRaw.contains("MaxPermSize"),
+        "library/test/build.gradle.kts must not contain obsolete MaxPermSize",
+      )
+      val libTestCode = stripComments(libTestRaw)
+      failIf(
+        !Pattern.compile("\\bid\\(\\s*\"glide\\.android\\.library\"\\s*\\)").matcher(libTestCode).find(),
+        "library/test/build.gradle.kts must apply id(\"glide.android.library\")",
+      )
+      failIf(
+        libTestCode.contains(rootExtraPattern) ||
+          Pattern.compile("\\b" + afterEvaluatePattern + "\\b").matcher(libTestCode).find(),
+        "library/test/build.gradle.kts must not use $rootExtraPattern or $afterEvaluatePattern",
+      )
+      failIf(
+        !Pattern.compile("maxParallelForks\\s*=[^\\n;]*GITHUB_ACTIONS[^\\n;]*1\\b")
+          .matcher(libTestCode)
+          .find(),
+        "library/test/build.gradle.kts must gate maxParallelForks to 1 on GITHUB_ACTIONS",
+      )
+      failIf(
+        libTestCode.contains(sysGetenvGhaPattern),
+        "library/test/build.gradle.kts must use providers.environmentVariable(\"GITHUB_ACTIONS\") instead of $sysGetenvGhaPattern",
+      )
+    }
+
+    // 10. Robolectric properties across all 8 Robolectric modules
+    val robolectricModules =
+      listOf(
+        "library",
+        "library/test",
+        "compat-java-test",
+        "integration/compose",
+        "integration/concurrent",
+        "integration/cronet",
+        "integration/ktx",
+        "integration/sqljournaldiskcache",
+      )
+    robolectricModules.forEach { mod ->
+      val propFile = File(hygieneRootDir, "$mod/src/test/resources/robolectric.properties")
+      failIf(!propFile.isFile, "Missing $mod/src/test/resources/robolectric.properties")
+      if (propFile.isFile) {
+        val rawPropText = propFile.readText(StandardCharsets.UTF_8)
+        failIf(
+          rawPropText.contains("4.11.1"),
+          "$mod/src/test/resources/robolectric.properties must not reference stale Robolectric 4.11.1",
+        )
+        val rProps = Properties()
+        propFile.reader(StandardCharsets.UTF_8).use { rProps.load(it) }
+        val sdkStr = rProps.getProperty("sdk")?.trim()
+        failIf(
+          sdkStr == null || sdkStr.isEmpty(),
+          "$mod/src/test/resources/robolectric.properties missing sdk=",
+        )
+        if (!sdkStr.isNullOrEmpty()) {
+          val sdkVal = sdkStr.toIntOrNull()
+          if (sdkVal == null) {
+            errors.add("$mod/src/test/resources/robolectric.properties has non-integer sdk=$sdkStr")
+          } else {
+            failIf(
+              sdkVal < 1 || sdkVal > 36,
+              "$mod/src/test/resources/robolectric.properties sdk=$sdkVal must be in 1..36",
+            )
+            if (mod == "compat-java-test") {
+              failIf(
+                sdkVal != 34,
+                "$mod/src/test/resources/robolectric.properties must set sdk=34",
+              )
+            }
+          }
+        }
+        if (mod == "library" || mod == "library/test" || mod == "compat-java-test") {
+          val gMode = rProps.getProperty("graphicsMode")?.trim()
+          failIf(
+            gMode != "NATIVE",
+            "$mod/src/test/resources/robolectric.properties must set graphicsMode=NATIVE",
+          )
+        }
+      }
+    }
+
+    // 11. KSP compile-testing modules must remain enabled
+    listOf(
+        "annotation/ksp/test/build.gradle.kts",
+        "annotation/ksp/integrationtest/build.gradle.kts",
+      )
+      .forEach { kspTestBuildPath ->
+        val kspTestBuildFile = File(hygieneRootDir, kspTestBuildPath)
+        failIf(!kspTestBuildFile.isFile, "Missing $kspTestBuildPath")
+        if (kspTestBuildFile.isFile) {
+          val kspTestCode = stripComments(kspTestBuildFile.readText(StandardCharsets.UTF_8))
+          failIf(
+            Pattern.compile("\\benabled\\s*=\\s*false\\b").matcher(kspTestCode).find(),
+            "$kspTestBuildPath must not disable test tasks with enabled = false",
+          )
+        }
+      }
+
+    // 12. Integration module cleanup, namespaces, XML validity, and Kotlin target alignment (#27)
+    val okhttp4LintFile = File(hygieneRootDir, "integration/okhttp4/lint.xml")
+    failIf(!okhttp4LintFile.isFile, "Missing integration/okhttp4/lint.xml")
+    if (okhttp4LintFile.isFile) {
+      try {
+        val dbf = DocumentBuilderFactory.newInstance()
+        dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        val doc = okhttp4LintFile.inputStream().use { dbf.newDocumentBuilder().parse(it) }
+        failIf(
+          doc.documentElement?.tagName != "lint",
+          "integration/okhttp4/lint.xml root element must be <lint>",
+        )
+      } catch (e: Exception) {
+        errors.add("integration/okhttp4/lint.xml is not valid XML: ${e.message}")
+      }
+    }
+
+    val expectedOkhttpNamespaces =
+      mapOf(
+        "integration/okhttp/build.gradle.kts" to "com.bumptech.glide.integration.okhttp",
+        "integration/okhttp3/build.gradle.kts" to "com.bumptech.glide.integration.okhttp3",
+        "integration/okhttp4/build.gradle.kts" to "com.bumptech.glide.integration.okhttp4",
+      )
+    val observedOkhttpNamespaces = mutableSetOf<String>()
+    expectedOkhttpNamespaces.forEach { (path, expectedNs) ->
+      val f = File(hygieneRootDir, path)
+      failIf(!f.isFile, "Missing $path")
+      if (f.isFile) {
+        val code = stripComments(f.readText(StandardCharsets.UTF_8))
+        val m = Pattern.compile("(?m)^\\s*namespace\\s*=\\s*\"([^\"]+)\"").matcher(code)
+        val foundNs = mutableListOf<String>()
+        while (m.find()) {
+          foundNs.add(m.group(1))
+        }
+        failIf(
+          foundNs.size != 1 || foundNs[0] != expectedNs,
+          "$path must configure namespace = \"$expectedNs\", found $foundNs",
+        )
+        observedOkhttpNamespaces.addAll(foundNs)
+      }
+    }
+    failIf(
+      observedOkhttpNamespaces.size != 3,
+      "OkHttp integration namespaces must all be distinct, found: $observedOkhttpNamespaces",
+    )
+
+    val okhttp4PkgDir =
+      File(
+        hygieneRootDir,
+        "integration/okhttp4/src/main/java/com/bumptech/glide/integration/okhttp3",
+      )
+    failIf(
+      !okhttp4PkgDir.isDirectory,
+      "Missing integration/okhttp4/src/main/java/com/bumptech/glide/integration/okhttp3 directory",
+    )
+    if (okhttp4PkgDir.isDirectory) {
+      val okhttp4JavaFiles =
+        okhttp4PkgDir.listFiles()?.filter { it.isFile && it.name.endsWith(".java") } ?: emptyList()
+      failIf(
+        okhttp4JavaFiles.isEmpty(),
+        "No Java sources found in integration/okhttp4/src/main/java/com/bumptech/glide/integration/okhttp3",
+      )
+      okhttp4JavaFiles.forEach { jf ->
+        val javaCode = stripComments(jf.readText(StandardCharsets.UTF_8))
+        failIf(
+          !Pattern.compile("(?m)^\\s*package\\s+com\\.bumptech\\.glide\\.integration\\.okhttp3\\s*;")
+            .matcher(javaCode)
+            .find(),
+          "${jf.name} in integration/okhttp4 must preserve package com.bumptech.glide.integration.okhttp3;",
+        )
+      }
+    }
+
+    val okhttp4BuildFile = File(hygieneRootDir, "integration/okhttp4/build.gradle.kts")
+    if (okhttp4BuildFile.isFile) {
+      val okhttp4Code = stripComments(okhttp4BuildFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !Pattern.compile("\\bid\\(\\s*\"glide\\.android\\.library\"\\s*\\)").matcher(okhttp4Code).find(),
+        "integration/okhttp4/build.gradle.kts must apply id(\"glide.android.library\")",
+      )
+      failIf(
+        okhttp4Code.contains("okhttp.min.sdk.version"),
+        "integration/okhttp4/build.gradle.kts must not reference okhttp.min.sdk.version",
+      )
+      failIf(
+        Pattern.compile("\\bminSdk\\s*=\\s*21\\b").matcher(okhttp4Code).find(),
+        "integration/okhttp4/build.gradle.kts must not hardcode minSdk = 21",
+      )
+    }
+
+    if (tomlFile.isFile) {
+      val tomlTextNoComments =
+        tomlFile.readText(StandardCharsets.UTF_8).lines().joinToString("\n") { line ->
+          line.replaceFirst(Regex("(?m)#.*$"), "")
+        }
+      failIf(
+        tomlTextNoComments.contains("okhttp-min-sdk-version"),
+        "gradle/libs.versions.toml must not contain orphaned okhttp-min-sdk-version",
+      )
+    }
+
+    val composeBuildFile = File(hygieneRootDir, "integration/compose/build.gradle.kts")
+    failIf(!composeBuildFile.isFile, "Missing integration/compose/build.gradle.kts")
+    if (composeBuildFile.isFile) {
+      val composeCode = stripComments(composeBuildFile.readText(StandardCharsets.UTF_8))
+      val pluginsBounds = findBlockBounds(composeCode, Pattern.compile("\\bplugins\\s*\\{"))
+      failIf(
+        pluginsBounds == null,
+        "integration/compose/build.gradle.kts must declare a plugins {} block",
+      )
+      if (pluginsBounds != null) {
+        val pluginsBody = composeCode.substring(pluginsBounds[1] + 1, pluginsBounds[2])
+        failIf(
+          !Pattern.compile("\\bid\\(\\s*\"glide\\.android\\.library\"\\s*\\)").matcher(pluginsBody).find(),
+          "integration/compose/build.gradle.kts must apply id(\"glide.android.library\") inside plugins {}",
+        )
+        failIf(
+          !Pattern.compile("\\bid\\(\\s*\"org\\.jetbrains\\.kotlin\\.plugin\\.compose\"\\s*\\)")
+            .matcher(pluginsBody)
+            .find(),
+          "integration/compose/build.gradle.kts must apply id(\"org.jetbrains.kotlin.plugin.compose\") inside plugins {}",
+        )
+      }
+      failIf(
+        Pattern.compile("\\bapply\\s*\\(\\s*plugin\\s*=").matcher(composeCode).find(),
+        "integration/compose/build.gradle.kts must not apply plugins via apply(plugin = ...)",
+      )
+      failIf(
+        !Pattern.compile("\\bapi\\(\\s*project\\(\\s*\":library\"\\s*\\)\\s*\\)").matcher(composeCode).find(),
+        "integration/compose/build.gradle.kts must expose api(project(\":library\"))",
+      )
+      failIf(
+        Pattern.compile("\\bimplementation\\(\\s*project\\(\\s*\":library\"\\s*\\)\\s*\\)").matcher(composeCode).find(),
+        "integration/compose/build.gradle.kts must not use implementation(project(\":library\"))",
+      )
+      failIf(
+        composeCode.contains(":integration:recyclerview"),
+        "integration/compose/build.gradle.kts must not depend on :integration:recyclerview",
+      )
+      failIf(
+        composeCode.contains("core.ktx") ||
+          composeCode.contains("androidx-core") ||
+          composeCode.contains("androidx.core"),
+        "integration/compose/build.gradle.kts must not depend on androidx.core / core-ktx",
+      )
+      failIf(
+        Pattern.compile("\\bminSdk\\s*=\\s*23\\b").matcher(composeCode).find(),
+        "integration/compose/build.gradle.kts must not hardcode minSdk = 23",
+      )
+    }
+
+    val preloadKtFile =
+      File(
+        hygieneRootDir,
+        "integration/compose/src/main/java/com/bumptech/glide/integration/compose/Preload.kt",
+      )
+    failIf(!preloadKtFile.isFile, "Missing integration/compose/.../Preload.kt")
+    if (preloadKtFile.isFile) {
+      val preloadText = preloadKtFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        preloadText.contains("[com.bumptech.glide.integration.recyclerview.RecyclerViewPreloader]"),
+        "Preload.kt must not link [com.bumptech.glide.integration.recyclerview.RecyclerViewPreloader]",
+      )
+      failIf(
+        !preloadText.contains("`RecyclerViewPreloader`"),
+        "Preload.kt must reference backticked `RecyclerViewPreloader`",
+      )
+    }
+
+    val ktxBuildFile = File(hygieneRootDir, "integration/ktx/build.gradle.kts")
+    failIf(!ktxBuildFile.isFile, "Missing integration/ktx/build.gradle.kts")
+    if (ktxBuildFile.isFile) {
+      val ktxCode = stripComments(ktxBuildFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !Pattern.compile("\\bid\\(\\s*\"glide\\.android\\.library\"\\s*\\)").matcher(ktxCode).find(),
+        "integration/ktx/build.gradle.kts must apply id(\"glide.android.library\")",
+      )
+      failIf(
+        !Pattern.compile("\\bapi\\(\\s*libs\\.coroutines\\.core\\s*\\)").matcher(ktxCode).find(),
+        "integration/ktx/build.gradle.kts must expose api(libs.coroutines.core)",
+      )
+      failIf(
+        Pattern.compile("\\bimplementation\\(\\s*libs\\.coroutines\\.core\\s*\\)").matcher(ktxCode).find(),
+        "integration/ktx/build.gradle.kts must not use implementation(libs.coroutines.core)",
+      )
+      failIf(
+        ktxCode.contains("core.ktx") ||
+          ktxCode.contains("androidx-core") ||
+          ktxCode.contains("androidx.core"),
+        "integration/ktx/build.gradle.kts must not depend on androidx.core / core-ktx",
+      )
+      failIf(
+        !Pattern.compile("(?m)^\\s*import\\s+org\\.jetbrains\\.kotlin\\.gradle\\.dsl\\.JvmTarget\\b")
+          .matcher(ktxCode)
+          .find(),
+        "integration/ktx/build.gradle.kts must import org.jetbrains.kotlin.gradle.dsl.JvmTarget",
+      )
+      val ktxKotlinBounds = findBlockBounds(ktxCode, Pattern.compile("\\bkotlin\\s*\\{"))
+      failIf(
+        ktxKotlinBounds == null,
+        "integration/ktx/build.gradle.kts must configure kotlin { compilerOptions { ... } }",
+      )
+      if (ktxKotlinBounds != null) {
+        val ktxKotlinBody = ktxCode.substring(ktxKotlinBounds[1] + 1, ktxKotlinBounds[2])
+        val compOptBounds =
+          findBlockBounds(ktxKotlinBody, Pattern.compile("\\bcompilerOptions\\s*\\{"))
+        failIf(
+          compOptBounds == null,
+          "integration/ktx/build.gradle.kts kotlin {} block must configure compilerOptions {}",
+        )
+        if (compOptBounds != null) {
+          val compOptBody = ktxKotlinBody.substring(compOptBounds[1] + 1, compOptBounds[2])
+          failIf(
+            !Pattern.compile("\\bjvmTarget\\.set\\(\\s*JvmTarget\\.JVM_1_8\\s*\\)")
+              .matcher(compOptBody)
+              .find(),
+            "integration/ktx/build.gradle.kts compilerOptions must set jvmTarget.set(JvmTarget.JVM_1_8)",
+          )
+        }
+      }
+    }
+
+    val avifBuildFile = File(hygieneRootDir, "integration/avif/build.gradle.kts")
+    failIf(!avifBuildFile.isFile, "Missing integration/avif/build.gradle.kts")
+    if (avifBuildFile.isFile) {
+      val avifCode = stripComments(avifBuildFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        avifCode.contains("guava"),
+        "integration/avif/build.gradle.kts must not depend on guava",
+      )
+      failIf(
+        !Pattern.compile("\\bimplementation\\(\\s*libs\\.androidx\\.annotation\\s*\\)").matcher(avifCode).find(),
+        "integration/avif/build.gradle.kts must declare implementation(libs.androidx.annotation)",
+      )
+    }
+
+    val avifSrcPath = File(hygieneRootDir, "integration/avif/src").toPath()
+    failIf(!Files.isDirectory(avifSrcPath), "Missing integration/avif/src directory")
+    if (Files.isDirectory(avifSrcPath)) {
+      val avifJavaFiles = mutableListOf<Path>()
+      Files.walkFileTree(
+        avifSrcPath,
+        object : SimpleFileVisitor<Path>() {
+          override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            if (file.fileName.toString().endsWith(".java")) {
+              avifJavaFiles.add(file)
+            }
+            return FileVisitResult.CONTINUE
+          }
+        },
+      )
+      failIf(avifJavaFiles.isEmpty(), "No Java sources found in integration/avif/src")
+      val nullableCheckFiles =
+        setOf("AvifByteBufferBitmapDecoder.java", "AvifStreamBitmapDecoder.java")
+      val seenNullableCheckFiles = mutableSetOf<String>()
+      avifJavaFiles.forEach { javaPath ->
+        val rel = rootPath.relativize(javaPath).toString().replace('\\', '/')
+        val javaCode = stripComments(Files.readString(javaPath))
+        failIf(
+          javaCode.contains("javax.annotation"),
+          "$rel must not reference javax.annotation",
+        )
+        val fileName = javaPath.fileName.toString()
+        if (nullableCheckFiles.contains(fileName)) {
+          seenNullableCheckFiles.add(fileName)
+          failIf(
+            !Pattern.compile("(?m)^\\s*import\\s+androidx\\.annotation\\.Nullable\\s*;")
+              .matcher(javaCode)
+              .find(),
+            "$rel must import androidx.annotation.Nullable",
+          )
+        }
+      }
+      failIf(
+        seenNullableCheckFiles.size != nullableCheckFiles.size,
+        "Missing expected AVIF decoder files in integration/avif/src: ${nullableCheckFiles - seenNullableCheckFiles}",
+      )
+    }
+
+    // 13. API / ABI compatibility checks (Metalava + japicmp, #33)
+    val abiCompatScript = File(hygieneRootDir, "scripts/abi-compat.gradle.kts")
+    failIf(
+      !abiCompatScript.isFile || abiCompatScript.length() == 0L,
+      "Missing or empty scripts/abi-compat.gradle.kts",
+    )
+
+    listOf(
+        "library/api/current.txt",
+        "annotation/api/current.txt",
+        "integration/ktx/api/current.txt",
+        "integration/compose/api/current.txt",
+      )
+      .forEach { apiFileRel ->
+        val apiFile = File(hygieneRootDir, apiFileRel)
+        failIf(
+          !apiFile.isFile || apiFile.length() == 0L,
+          "Missing or empty Metalava signature file: $apiFileRel",
+        )
+      }
+
+    listOf(
+        "integration/compose/api/compose.api",
+        "integration/ktx/api/ktx.api",
+      )
+      .forEach { staleApiRel ->
+        val staleApiFile = File(hygieneRootDir, staleApiRel)
+        failIf(
+          staleApiFile.exists(),
+          "Stale BCV signature file must be removed: $staleApiRel",
+        )
+      }
+
+    // 14. R8 consumer rules, minified samples, verifyR8ConsumerRules task, and :compat-java-test (#38)
+    val libRulesFile = File(hygieneRootDir, "library/proguard-rules.txt")
+    failIf(
+      !libRulesFile.isFile || libRulesFile.length() == 0L,
+      "Missing or empty library/proguard-rules.txt",
+    )
+    if (libRulesFile.isFile) {
+      val rulesText = libRulesFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        !Pattern.compile("(?s)-keep\\s+public\\s+class\\s+\\*\\s+implements\\s+com\\.bumptech\\.glide\\.module\\.GlideModule\\s*\\{[^}]*<init>\\(\\);[^}]*\\}")
+          .matcher(rulesText)
+          .find(),
+        "library/proguard-rules.txt must keep GlideModule implementations with <init>();",
+      )
+      failIf(
+        !Pattern.compile("(?s)-keep\\s+class\\s+com\\.bumptech\\.glide\\.GeneratedAppGlideModuleImpl\\s*\\{[^}]*public\\s+<init>\\(android\\.content\\.Context\\);[^}]*\\}")
+          .matcher(rulesText)
+          .find(),
+        "library/proguard-rules.txt must keep com.bumptech.glide.GeneratedAppGlideModuleImpl { public <init>(android.content.Context); }",
+      )
+      failIf(
+        !Pattern.compile("(?s)-keep\\s+class\\s+com\\.bumptech\\.glide\\.load\\.data\\.ParcelFileDescriptorRewinder[$]InternalRewinder\\s*\\{[^}]*\\*\\*\\*\\s+rewind\\(\\);[^}]*\\}")
+          .matcher(rulesText)
+          .find(),
+        "library/proguard-rules.txt must keep ParcelFileDescriptorRewinder\$InternalRewinder { *** rewind(); }",
+      )
+    }
+
+    if (settingsFile.isFile) {
+      val settingsCode = stripComments(settingsFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !Pattern.compile("\\binclude\\(\\s*\":compat-java-test\"\\s*\\)").matcher(settingsCode).find(),
+        "settings.gradle.kts must include(\":compat-java-test\")",
+      )
+    }
+
+    if (rootBuildWithoutVerify != null) {
+      val rootBuildCode = stripComments(rootBuildWithoutVerify!!)
+      failIf(
+        !Pattern.compile("tasks\\.register\\(\\s*\"verifyR8ConsumerRules\"\\s*\\)")
+          .matcher(rootBuildCode)
+          .find(),
+        "build.gradle.kts must register verifyR8ConsumerRules outside verifyBuildHygiene",
+      )
+      failIf(
+        !rootBuildCode.contains("\":samples:gallery:assembleRelease\"") ||
+          !rootBuildCode.contains("\":samples:flickr:assembleRelease\""),
+        "verifyR8ConsumerRules in build.gradle.kts must depend on :samples:gallery:assembleRelease and :samples:flickr:assembleRelease",
+      )
+    }
+
+    if (abiCompatScript.isFile) {
+      val abiCode = stripComments(abiCompatScript.readText(StandardCharsets.UTF_8))
+      failIf(
+        abiCode.contains(":compat-java-test"),
+        "scripts/abi-compat.gradle.kts must not include :compat-java-test",
+      )
+    }
+
+    val compatBuildFile = File(hygieneRootDir, "compat-java-test/build.gradle.kts")
+    failIf(!compatBuildFile.isFile, "Missing compat-java-test/build.gradle.kts")
+    if (compatBuildFile.isFile) {
+      val compatRaw = compatBuildFile.readText(StandardCharsets.UTF_8)
+      val compatCode = stripComments(compatRaw)
+      failIf(
+        !Pattern.compile("\\bid\\(\\s*\"glide\\.android\\.library\"\\s*\\)").matcher(compatCode).find(),
+        "compat-java-test/build.gradle.kts must apply id(\"glide.android.library\")",
+      )
+      failIf(
+        !Pattern.compile("\\benableDokka\\.set\\(\\s*false\\s*\\)").matcher(compatCode).find() ||
+          !Pattern.compile("\\benableKtfmt\\.set\\(\\s*false\\s*\\)").matcher(compatCode).find(),
+        "compat-java-test/build.gradle.kts must disable Dokka and ktfmt via glideBase",
+      )
+      failIf(
+        compatCode.contains("VERSION_11") ||
+          compatCode.contains("VERSION_17") ||
+          compatCode.contains("VERSION_21") ||
+          compatCode.contains("jetbrains.kotlin") ||
+          compatCode.contains("kotlin-stdlib") ||
+          compatCode.contains("com.google.devtools.ksp") ||
+          compatCode.contains("upload.gradle") ||
+          compatCode.contains(rootExtraPattern),
+        "compat-java-test/build.gradle.kts must be pure Java 8 with zero Kotlin plugins/deps, no $rootExtraPattern, and no upload.gradle.kts",
+      )
+      failIf(
+        compatCode.contains(sysGetenvGhaPattern),
+        "compat-java-test/build.gradle.kts must use providers.environmentVariable(\"GITHUB_ACTIONS\") instead of $sysGetenvGhaPattern",
+      )
+    }
+
+    val compatSrcDir = File(hygieneRootDir, "compat-java-test/src")
+    failIf(!compatSrcDir.isDirectory, "Missing compat-java-test/src directory")
+    if (compatSrcDir.isDirectory) {
+      val compatKtFiles = mutableListOf<String>()
+      val compatMainJavaFiles = mutableListOf<String>()
+      val compatTestJavaFiles = mutableListOf<String>()
+      Files.walkFileTree(
+        compatSrcDir.toPath(),
+        object : SimpleFileVisitor<Path>() {
+          override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            val name = file.fileName.toString()
+            val rel = compatSrcDir.toPath().relativize(file).toString().replace('\\', '/')
+            if (name.endsWith(".kt") || name.endsWith(".kts")) {
+              compatKtFiles.add(rel)
+            } else if (name.endsWith(".java")) {
+              if (rel.startsWith("main/java/")) {
+                compatMainJavaFiles.add(rel)
+              } else if (rel.startsWith("test/java/")) {
+                compatTestJavaFiles.add(rel)
+              }
+            }
+            return FileVisitResult.CONTINUE
+          }
+        },
+      )
+      failIf(
+        compatKtFiles.isNotEmpty(),
+        "compat-java-test/src must contain zero Kotlin files, found: $compatKtFiles",
+      )
+      failIf(
+        compatMainJavaFiles.isEmpty(),
+        "compat-java-test/src/main/java must contain Java consumer sources",
+      )
+      failIf(
+        compatTestJavaFiles.isEmpty(),
+        "compat-java-test/src/test/java must contain Java unit tests",
+      )
+    }
+
+    listOf("samples/gallery", "samples/flickr").forEach { sampleDir ->
+      val sampleBuild = File(hygieneRootDir, "$sampleDir/build.gradle.kts")
+      failIf(!sampleBuild.isFile, "Missing $sampleDir/build.gradle.kts")
+      if (sampleBuild.isFile) {
+        val sampleCode = stripComments(sampleBuild.readText(StandardCharsets.UTF_8))
+        failIf(
+          !Pattern.compile("\\bisMinifyEnabled\\s*=\\s*true\\b").matcher(sampleCode).find(),
+          "$sampleDir/build.gradle.kts must set isMinifyEnabled = true for release",
+        )
+        failIf(
+          !Pattern.compile("\\bisShrinkResources\\s*=\\s*true\\b").matcher(sampleCode).find(),
+          "$sampleDir/build.gradle.kts must set isShrinkResources = true for release",
+        )
+      }
+      val samplePro = File(hygieneRootDir, "$sampleDir/proguard-rules.pro")
+      failIf(!samplePro.isFile, "Missing $sampleDir/proguard-rules.pro")
+      if (samplePro.isFile) {
+        val sampleProText = samplePro.readText(StandardCharsets.UTF_8)
+        failIf(
+          sampleProText.contains("-dontwarn com.bumptech.glide"),
+          "$sampleDir/proguard-rules.pro must not suppress com.bumptech.glide warnings",
+        )
+      }
+    }
+
+    // 15. KMP readiness metrics plugin, baseline, and CI integration (#41)
+    val kmpBaselineFile = File(hygieneRootDir, "kmp-baseline.json")
+    failIf(
+      !kmpBaselineFile.isFile || kmpBaselineFile.length() == 0L,
+      "Missing or empty kmp-baseline.json",
+    )
+    if (kmpBaselineFile.isFile && kmpBaselineFile.length() > 0L) {
+      try {
+        val parsedEl: JsonElement = JsonParser.parseString(kmpBaselineFile.readText(StandardCharsets.UTF_8))
+        failIf(!parsedEl.isJsonObject, "kmp-baseline.json root must be a JSON object")
+        if (parsedEl.isJsonObject) {
+          val parsedBaseline = parsedEl.asJsonObject
+          failIf(
+            parsedBaseline.numOrNull("schemaVersion")?.toInt() != 1,
+            "kmp-baseline.json must set schemaVersion == 1",
+          )
+          failIf(
+            parsedBaseline.strOrNull("glideVersion").isNullOrBlank(),
+            "kmp-baseline.json must set non-empty glideVersion",
+          )
+          failIf(
+            parsedBaseline.strOrNull("baselineCommit").isNullOrBlank(),
+            "kmp-baseline.json must set non-empty baselineCommit",
+          )
+          failIf(
+            parsedBaseline.objOrNull("kmpModules") == null,
+            "kmp-baseline.json must contain kmpModules object",
+          )
+          val modulesObj = parsedBaseline.objOrNull("modules")
+          failIf(modulesObj == null, "kmp-baseline.json must contain modules object")
+          if (modulesObj != null) {
+            listOf(
+                ":library",
+                ":library:test",
+                ":third_party:disklrucache",
+                ":third_party:gif_decoder",
+                ":annotation",
+                ":integration:compose",
+                ":integration:ktx",
+              )
+              .forEach { reqMod ->
+                failIf(
+                  modulesObj.objOrNull(reqMod) == null,
+                  "kmp-baseline.json modules missing required entry: $reqMod",
+                )
+              }
+          }
+        }
+      } catch (e: Exception) {
+        errors.add("Failed to parse kmp-baseline.json: ${e.message}")
+      }
+    }
+
+    listOf(
+        "build-logic/settings.gradle.kts",
+        "build-logic/kmp-metrics/build.gradle.kts",
+        "build-logic/convention/build.gradle.kts",
+      )
+      .forEach { blPath ->
+        val blFile = File(hygieneRootDir, blPath)
+        failIf(
+          !blFile.isFile || blFile.length() == 0L,
+          "Missing or empty build-logic file: $blPath",
+        )
+      }
+
+    if (settingsFile.isFile) {
+      val settingsCode = stripComments(settingsFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !Pattern.compile("\\bincludeBuild\\(\\s*\"build-logic\"\\s*\\)").matcher(settingsCode).find(),
+        "settings.gradle.kts must includeBuild(\"build-logic\")",
+      )
+    }
+
+    if (rootBuildWithoutVerify != null) {
+      val rootBuildCode = stripComments(rootBuildWithoutVerify!!)
+      failIf(
+        !Pattern.compile("\\bid\\(\\s*[\"']glide\\.kmp\\.metrics[\"']\\s*\\)")
+          .matcher(rootBuildCode)
+          .find(),
+        "Root build.gradle.kts must apply id(\"glide.kmp.metrics\")",
+      )
+    }
+
+    buildLintSamplesTokens?.let { tokens ->
+      listOf(":kmpMetricsCheck", ":kmp-metrics:test").forEach { reqTask ->
+        failIf(
+          !tokens.contains(reqTask),
+          "build.yml job build-lint-samples must invoke $reqTask",
+        )
+      }
+    }
+
+    // 16. :benchmark-kmp module, baseline-jvm-linux.json, and benchmarks-kmp.yml (#44)
+    if (settingsFile.isFile) {
+      val settingsCode = stripComments(settingsFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !Pattern.compile("\\binclude\\(\\s*\":benchmark-kmp\"\\s*\\)").matcher(settingsCode).find(),
+        "settings.gradle.kts must include(\":benchmark-kmp\")",
+      )
+    }
+
+    if (abiCompatScript.isFile) {
+      val abiCode = stripComments(abiCompatScript.readText(StandardCharsets.UTF_8))
+      failIf(
+        abiCode.contains(":benchmark-kmp"),
+        "scripts/abi-compat.gradle.kts must not include :benchmark-kmp",
+      )
+    }
+
+    val benchKmpBuildFile = File(hygieneRootDir, "benchmark-kmp/build.gradle.kts")
+    failIf(
+      !benchKmpBuildFile.isFile || benchKmpBuildFile.length() == 0L,
+      "Missing or empty benchmark-kmp/build.gradle.kts",
+    )
+    if (benchKmpBuildFile.isFile) {
+      val benchCode = stripComments(benchKmpBuildFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !Pattern.compile("\\bid\\(\\s*\"glide\\.base\"\\s*\\)").matcher(benchCode).find(),
+        "benchmark-kmp/build.gradle.kts must apply id(\"glide.base\")",
+      )
+      failIf(
+        !Pattern.compile("\\benableDokka\\.set\\(\\s*false\\s*\\)").matcher(benchCode).find(),
+        "benchmark-kmp/build.gradle.kts must disable Dokka via glideBase { enableDokka.set(false) }",
+      )
+      failIf(
+        !benchCode.contains("libs.plugins.kotlinx.benchmark"),
+        "benchmark-kmp/build.gradle.kts must apply libs.plugins.kotlinx.benchmark",
+      )
+      failIf(
+        !benchCode.contains("verifyBenchmarkRegression"),
+        "benchmark-kmp/build.gradle.kts must register verifyBenchmarkRegression",
+      )
+      failIf(
+        !benchCode.contains("\"smoke\"") || !benchCode.contains("\"full\""),
+        "benchmark-kmp/build.gradle.kts must configure both smoke and full profiles",
+      )
+    }
+
+    val benchBaselineFile = File(hygieneRootDir, "benchmark-kmp/baseline-jvm-linux.json")
+    failIf(
+      !benchBaselineFile.isFile || benchBaselineFile.length() == 0L,
+      "Missing or empty benchmark-kmp/baseline-jvm-linux.json",
+    )
+    if (benchBaselineFile.isFile && benchBaselineFile.length() > 0L) {
+      try {
+        val parsedEl = JsonParser.parseString(benchBaselineFile.readText(StandardCharsets.UTF_8))
+        failIf(
+          !parsedEl.isJsonArray || parsedEl.asJsonArray.size() == 0,
+          "benchmark-kmp/baseline-jvm-linux.json must be a non-empty JSON array",
+        )
+        if (parsedEl.isJsonArray && parsedEl.asJsonArray.size() > 0) {
+          val seenSuites = mutableSetOf<String>()
+          parsedEl.asJsonArray.forEachIndexed { idx, elem ->
+            failIf(
+              !elem.isJsonObject,
+              "benchmark-kmp/baseline-jvm-linux.json entry #$idx must be an object",
+            )
+            if (elem.isJsonObject) {
+              val entry = elem.asJsonObject
+              val bName = entry.strOrNull("benchmark")
+              failIf(
+                bName.isNullOrBlank(),
+                "benchmark-kmp/baseline-jvm-linux.json entry #$idx missing benchmark name",
+              )
+              if (!bName.isNullOrBlank()) {
+                seenSuites.add(bName)
+              }
+              val pm = entry.objOrNull("primaryMetric")
+              failIf(
+                pm == null || pm.numOrNull("score") == null,
+                "benchmark-kmp/baseline-jvm-linux.json '$bName' missing numeric primaryMetric.score",
+              )
+              val sm = entry.objOrNull("secondaryMetrics")
+              val allocMetric =
+                sm?.objOrNull("\u00b7gc.alloc.rate.norm") ?: sm?.objOrNull("gc.alloc.rate.norm")
+              failIf(
+                allocMetric == null || allocMetric.numOrNull("score") == null,
+                "benchmark-kmp/baseline-jvm-linux.json '$bName' missing numeric gc.alloc.rate.norm in secondaryMetrics",
+              )
+            }
+          }
+          listOf(
+              "EngineMemoryHitBenchmark",
+              "LruCacheBenchmark",
+              "LruArrayPoolBenchmark",
+              "SafeKeyGeneratorBenchmark",
+              "DiskLruCacheBenchmark",
+              "GifDecoderBenchmark",
+            )
+            .forEach { reqSuite ->
+              failIf(
+                seenSuites.none { it.contains(".$reqSuite.") },
+                "benchmark-kmp/baseline-jvm-linux.json missing benchmark suite: $reqSuite",
+              )
+            }
+        }
+      } catch (e: Exception) {
+        errors.add("Failed to parse benchmark-kmp/baseline-jvm-linux.json: ${e.message}")
+      }
+    }
+
+    val benchWorkflowFile = File(hygieneRootDir, ".github/workflows/benchmarks-kmp.yml")
+    failIf(
+      !benchWorkflowFile.isFile || benchWorkflowFile.length() == 0L,
+      "Missing or empty .github/workflows/benchmarks-kmp.yml",
+    )
+    if (benchWorkflowFile.isFile) {
+      val benchWorkflowText = benchWorkflowFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        !benchWorkflowText.contains("pull_request:") ||
+          !benchWorkflowText.contains("schedule:") ||
+          !benchWorkflowText.contains("workflow_dispatch:"),
+        ".github/workflows/benchmarks-kmp.yml must trigger on pull_request, schedule, and workflow_dispatch",
+      )
+      failIf(
+        !benchWorkflowText.contains("java-version: \"21\"") ||
+          !benchWorkflowText.contains("distribution: \"zulu\""),
+        ".github/workflows/benchmarks-kmp.yml must use Zulu JDK 21",
+      )
+      failIf(
+        !benchWorkflowText.contains("-Xmx2560M") ||
+          !benchWorkflowText.contains("-XX:MaxMetaspaceSize=768M"),
+        ".github/workflows/benchmarks-kmp.yml must configure ORG_GRADLE_JVMARGS with -Xmx2560M -XX:MaxMetaspaceSize=768M",
+      )
+      listOf(
+          ":benchmark-kmp:jvmTest",
+          ":benchmark-kmp:smokeJvmBenchmark",
+          ":benchmark-kmp:fullJvmBenchmark",
+          ":benchmark-kmp:verifyBenchmarkRegression",
+        )
+        .forEach { reqCmd ->
+          failIf(
+            !benchWorkflowText.contains(reqCmd),
+            ".github/workflows/benchmarks-kmp.yml must invoke $reqCmd",
+          )
+        }
+    }
+
+    // 17. Binary footprint & Configuration Cache build velocity gates (#47)
+    val measureScriptFile = File(hygieneRootDir, "scripts/measure_footprint.sh")
+    failIf(
+      !measureScriptFile.isFile || measureScriptFile.length() == 0L,
+      "Missing or empty scripts/measure_footprint.sh",
+    )
+    if (measureScriptFile.isFile) {
+      failIf(
+        !Files.isExecutable(measureScriptFile.toPath()),
+        "scripts/measure_footprint.sh must be executable",
+      )
+      val measureText = measureScriptFile.readText(StandardCharsets.UTF_8)
+      listOf(
+          "apkanalyzer",
+          "dex",
+          "references",
+          "packages",
+          "com.bumptech.glide",
+          "kotlin",
+          "kotlinx",
+          "okio",
+          "iosArm64Xcframework",
+          "wasmJsBundle",
+          "diffuse",
+          "GITHUB_STEP_SUMMARY",
+          "102400",
+          "256000",
+          "307200",
+          "2097152",
+          "512000",
+        )
+        .forEach { reqToken ->
+          failIf(
+            !measureText.contains(reqToken),
+            "scripts/measure_footprint.sh must include $reqToken",
+          )
+        }
+    }
+
+    val ccScriptFile = File(hygieneRootDir, "scripts/verify_config_cache.sh")
+    failIf(
+      !ccScriptFile.isFile || ccScriptFile.length() == 0L,
+      "Missing or empty scripts/verify_config_cache.sh",
+    )
+    if (ccScriptFile.isFile) {
+      failIf(
+        !Files.isExecutable(ccScriptFile.toPath()),
+        "scripts/verify_config_cache.sh must be executable",
+      )
+      val ccText = ccScriptFile.readText(StandardCharsets.UTF_8)
+      listOf(
+          "--configuration-cache",
+          "Reusing configuration cache.",
+          "Configuration cache entry stored.",
+          "configuration-cache",
+          "buildVelocity",
+          "15.0",
+          "requiredHitRatePercent",
+          "--enforce-timing",
+        )
+        .forEach { reqToken ->
+          failIf(
+            !ccText.contains(reqToken),
+            "scripts/verify_config_cache.sh must include $reqToken",
+          )
+        }
+    }
+
+    val footprintTestFile = File(hygieneRootDir, "scripts/test_measure_footprint.py")
+    failIf(
+      !footprintTestFile.isFile || footprintTestFile.length() == 0L,
+      "Missing or empty scripts/test_measure_footprint.py",
+    )
+    if (footprintTestFile.isFile) {
+      failIf(
+        !Files.isExecutable(footprintTestFile.toPath()),
+        "scripts/test_measure_footprint.py must be executable",
+      )
+    }
+
+    val footprintBaselineFile = File(hygieneRootDir, "footprint-baseline.json")
+    failIf(
+      !footprintBaselineFile.isFile || footprintBaselineFile.length() == 0L,
+      "Missing or empty footprint-baseline.json",
+    )
+    if (footprintBaselineFile.isFile && footprintBaselineFile.length() > 0L) {
+      try {
+        val parsedEl = JsonParser.parseString(footprintBaselineFile.readText(StandardCharsets.UTF_8))
+        failIf(!parsedEl.isJsonObject, "footprint-baseline.json root must be a JSON object")
+        if (parsedEl.isJsonObject) {
+          val parsedFootprint = parsedEl.asJsonObject
+          failIf(
+            parsedFootprint.numOrNull("schemaVersion")?.toInt() != 1,
+            "footprint-baseline.json must set schemaVersion == 1",
+          )
+          failIf(
+            parsedFootprint.strOrNull("glideVersion").isNullOrBlank(),
+            "footprint-baseline.json must set non-empty glideVersion",
+          )
+          failIf(
+            parsedFootprint.strOrNull("baselineCommit").isNullOrBlank(),
+            "footprint-baseline.json must set non-empty baselineCommit",
+          )
+
+          val fpSamples = parsedFootprint.objOrNull("samples")
+          failIf(fpSamples == null, "footprint-baseline.json must contain samples object")
+          if (fpSamples != null) {
+            listOf("gallery", "flickr").forEach { sName ->
+              val sObj = fpSamples.objOrNull(sName)
+              failIf(sObj == null, "footprint-baseline.json samples missing '$sName'")
+              if (sObj != null) {
+                listOf("apkSizeBytes", "totalDexSizeBytes", "dexMethodCount", "glideDexSizeBytes")
+                  .forEach { k ->
+                    val n = sObj.numOrNull(k)?.toLong()
+                    failIf(
+                      n == null || n <= 0L,
+                      "footprint-baseline.json samples.$sName.$k must be > 0",
+                    )
+                  }
+                val kmpSize = sObj.numOrNull("kotlinKmpRuntimeDexSizeBytes")?.toLong()
+                failIf(
+                  kmpSize == null || kmpSize < 0L,
+                  "footprint-baseline.json samples.$sName.kotlinKmpRuntimeDexSizeBytes must be >= 0",
+                )
+                val bd = sObj.objOrNull("kotlinKmpRuntimeBreakdown")
+                failIf(
+                  bd == null,
+                  "footprint-baseline.json samples.$sName.kotlinKmpRuntimeBreakdown must be an object",
+                )
+                if (bd != null) {
+                  listOf("kotlin", "kotlinx", "okio").forEach { rk ->
+                    val rn = bd.numOrNull(rk)?.toLong()
+                    failIf(
+                      rn == null || rn < 0L,
+                      "footprint-baseline.json samples.$sName.kotlinKmpRuntimeBreakdown.$rk must be >= 0",
+                    )
+                  }
+                }
+              }
+            }
+          }
+
+          val fpThresholds = parsedFootprint.objOrNull("thresholds")
+          failIf(fpThresholds == null, "footprint-baseline.json must contain thresholds object")
+          if (fpThresholds != null) {
+            val galleryTh = fpThresholds.objOrNull("gallery")
+            val flickrTh = fpThresholds.objOrNull("flickr")
+            failIf(
+              galleryTh?.numOrNull("maxGlideDexIncreaseBytes")?.toLong() != 102400L,
+              "footprint-baseline.json thresholds.gallery.maxGlideDexIncreaseBytes must be 102400",
+            )
+            failIf(
+              galleryTh?.numOrNull("maxGlideDexIncreasePercent")?.toDouble() != 10.0,
+              "footprint-baseline.json thresholds.gallery.maxGlideDexIncreasePercent must be 10.0",
+            )
+            failIf(
+              flickrTh?.numOrNull("warnTotalDexIncreaseBytes")?.toLong() != 256000L,
+              "footprint-baseline.json thresholds.flickr.warnTotalDexIncreaseBytes must be 256000",
+            )
+            failIf(
+              flickrTh?.numOrNull("maxTotalDexIncreaseBytes")?.toLong() != 307200L,
+              "footprint-baseline.json thresholds.flickr.maxTotalDexIncreaseBytes must be 307200",
+            )
+          }
+
+          val iosHook = parsedFootprint.objOrNull("iosArm64Xcframework")
+          failIf(
+            iosHook == null ||
+              iosHook.boolOrNull("enabled") == null ||
+              iosHook.numOrNull("maxStrippedBytes")?.toLong() != 2097152L,
+            "footprint-baseline.json iosArm64Xcframework must define enabled boolean and maxStrippedBytes == 2097152",
+          )
+
+          val wasmHook = parsedFootprint.objOrNull("wasmJsBundle")
+          failIf(
+            wasmHook == null ||
+              wasmHook.boolOrNull("enabled") == null ||
+              wasmHook.numOrNull("targetGzipBytes")?.toLong() != 512000L ||
+              wasmHook.numOrNull("maxIncreasePercent")?.toDouble() != 10.0,
+            "footprint-baseline.json wasmJsBundle must define enabled boolean, targetGzipBytes == 512000, maxIncreasePercent == 10.0",
+          )
+
+          val vel = parsedFootprint.objOrNull("buildVelocity")
+          val velTasks = vel?.arrOrNull("tasks")
+          val coldSec = vel?.numOrNull("coldBuildSeconds")?.toDouble()
+          val warmSec = vel?.numOrNull("warmBuildSeconds")?.toDouble()
+          val maxReg = vel?.numOrNull("maxRegressionPercent")?.toDouble()
+          val reqHit = vel?.numOrNull("requiredHitRatePercent")?.toInt()
+          failIf(
+            vel == null ||
+              velTasks == null ||
+              velTasks.size() == 0 ||
+              coldSec == null ||
+              coldSec <= 0.0 ||
+              warmSec == null ||
+              warmSec <= 0.0 ||
+              maxReg != 15.0 ||
+              reqHit != 100,
+            "footprint-baseline.json buildVelocity must define non-empty tasks, positive cold/warm timings, maxRegressionPercent == 15.0, and requiredHitRatePercent == 100",
+          )
+        }
+      } catch (e: Exception) {
+        errors.add("Failed to parse footprint-baseline.json: ${e.message}")
+      }
+    }
+
+    buildLintSamplesBody?.let { body ->
+      listOf(
+          "scripts/test_measure_footprint.py",
+          "scripts/measure_footprint.sh --baseline footprint-baseline.json --check",
+          "scripts/verify_config_cache.sh --baseline footprint-baseline.json",
+        )
+        .forEach { reqCmd ->
+          failIf(
+            !body.contains(reqCmd),
+            ".github/workflows/build.yml job build-lint-samples must invoke '$reqCmd'",
+          )
+        }
+    }
+
+    if (errors.isNotEmpty()) {
+      throw GradleException("Build hygiene check failed:\n - " + errors.joinToString("\n - "))
+    }
+    logger.lifecycle("verifyBuildHygiene passed all checks.")
+  }
+}
+// END verifyBuildHygiene
+
+tasks.register("verifyR8ConsumerRules") {
+  val r8RootDir: File = layout.projectDirectory.asFile
+  group = "verification"
+  description =
+    "Verifies R8 full-mode consumer rules in :samples:gallery (KSP) and :samples:flickr (APT) release APKs."
+  dependsOn(":samples:gallery:assembleRelease", ":samples:flickr:assembleRelease")
+  doLast {
+    val isWindows =
+      System.getProperty("os.name").lowercase(Locale.ROOT).contains("windows")
+    val exeName = if (isWindows) "apkanalyzer.bat" else "apkanalyzer"
+    val sdkCandidates = mutableListOf<File>()
+    listOf(System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT")).forEach { envVal ->
+      if (!envVal.isNullOrBlank()) {
+        sdkCandidates.add(File(envVal.trim()))
+      }
+    }
+    val localPropsFile = File(r8RootDir, "local.properties")
+    if (localPropsFile.isFile) {
+      val localProps = Properties()
+      localPropsFile.reader(StandardCharsets.UTF_8).use { localProps.load(it) }
+      val sdkDirProp = localProps.getProperty("sdk.dir")
+      if (!sdkDirProp.isNullOrBlank()) {
+        sdkCandidates.add(File(sdkDirProp.trim()))
+      }
+    }
+    sdkCandidates.add(File("/opt/android-sdk"))
+
+    var apkanalyzerExe: File? = null
+    for (sdkRoot in sdkCandidates) {
+      if (!sdkRoot.isDirectory) {
+        continue
+      }
+      val latestExe = File(sdkRoot, "cmdline-tools/latest/bin/$exeName")
+      if (latestExe.isFile && latestExe.canExecute()) {
+        apkanalyzerExe = latestExe
+        break
+      }
+      val cmdlineToolsDir = File(sdkRoot, "cmdline-tools")
+      if (cmdlineToolsDir.isDirectory) {
+        val versionDirs =
+          cmdlineToolsDir
+            .listFiles()
+            ?.filter { it.isDirectory && it.name != "latest" }
+            ?.sortedWith { a, b ->
+              val pa = a.name.split('.').map { it.toIntOrNull() ?: -1 }
+              val pb = b.name.split('.').map { it.toIntOrNull() ?: -1 }
+              val maxLen = maxOf(pa.size, pb.size)
+              var cmp = 0
+              for (i in 0 until maxLen) {
+                val va = if (i < pa.size) pa[i] else 0
+                val vb = if (i < pb.size) pb[i] else 0
+                if (va != vb) {
+                  cmp = vb.compareTo(va)
+                  break
+                }
+              }
+              if (cmp != 0) cmp else b.name.compareTo(a.name)
+            } ?: emptyList()
+        for (vDir in versionDirs) {
+          val candidate = File(vDir, "bin/$exeName")
+          if (candidate.isFile && candidate.canExecute()) {
+            apkanalyzerExe = candidate
+            break
+          }
+        }
+      }
+      if (apkanalyzerExe != null) {
+        break
+      }
+      val legacyExe = File(sdkRoot, "tools/bin/$exeName")
+      if (legacyExe.isFile && legacyExe.canExecute()) {
+        apkanalyzerExe = legacyExe
+        break
+      }
+    }
+    if (apkanalyzerExe == null) {
+      val pathEnv = System.getenv("PATH") ?: ""
+      for (entry in pathEnv.split(Pattern.quote(File.pathSeparator).toRegex())) {
+        if (entry.isNotBlank()) {
+          val candidate = File(entry.trim(), exeName)
+          if (candidate.isFile && candidate.canExecute()) {
+            apkanalyzerExe = candidate
+            break
+          }
+        }
+      }
+    }
+    val resolvedApkanalyzer =
+      apkanalyzerExe
+        ?: throw GradleException(
+          "Could not locate $exeName via ANDROID_HOME, ANDROID_SDK_ROOT, local.properties sdk.dir, /opt/android-sdk, or PATH."
+        )
+
+    data class CmdResult(val exitCode: Int, val output: String, val cmd: String)
+
+    fun runApkanalyzer(cmdArgs: List<String>): CmdResult {
+      val cmd = listOf(resolvedApkanalyzer.absolutePath) + cmdArgs
+      val pb = ProcessBuilder(cmd)
+      pb.redirectErrorStream(true)
+      val proc = pb.start()
+      val output = proc.inputStream.bufferedReader(StandardCharsets.UTF_8).readText()
+      val exitCode = proc.waitFor()
+      return CmdResult(exitCode, output, cmd.joinToString(" "))
+    }
+
+    val samplesToVerify =
+      listOf(
+        "gallery" to "com.bumptech.glide.samples.gallery.GalleryModule",
+        "flickr" to "com.bumptech.glide.samples.flickr.FlickrGlideModule",
+      )
+
+    samplesToVerify.forEach { (sampleName, moduleClass) ->
+      val apkDir = File(r8RootDir, "samples/$sampleName/build/outputs/apk/release")
+      if (!apkDir.isDirectory) {
+        throw GradleException("Missing release APK directory: ${apkDir.path}")
+      }
+      val allApks = apkDir.listFiles()?.filter { it.isFile && it.name.endsWith(".apk") } ?: emptyList()
+      val signedApks = allApks.filter { !it.name.endsWith("-unsigned.apk") }
+      val candidateApks = signedApks.ifEmpty { allApks }
+      if (candidateApks.size != 1) {
+        throw GradleException(
+          "Expected exactly 1 release APK in ${apkDir.path}, found: ${candidateApks.map { it.name }}"
+        )
+      }
+      val apkFile = candidateApks[0]
+
+      // Inspect DEX without passing mapping.txt to verify un-obfuscated runtime symbols.
+      val packagesResult =
+        runApkanalyzer(listOf("dex", "packages", "--defined-only", apkFile.absolutePath))
+      if (packagesResult.exitCode != 0) {
+        throw GradleException(
+          "Command failed (${packagesResult.exitCode}): ${packagesResult.cmd}\n${packagesResult.output}"
+        )
+      }
+      val pkgLines = packagesResult.output.lines()
+      listOf(
+          "com.bumptech.glide.GeneratedAppGlideModuleImpl",
+          moduleClass,
+          "com.bumptech.glide.load.data.ParcelFileDescriptorRewinder\$InternalRewinder",
+          "com.bumptech.glide.load.ImageHeaderParser\$ImageType",
+        )
+        .forEach { expectedClass ->
+          val classPattern =
+            Pattern.compile(
+              "^C\\s+\\S+\\s+\\d+\\s+\\d+\\s+\\d+\\s+" + Pattern.quote(expectedClass) + "$"
+            )
+          if (pkgLines.none { classPattern.matcher(it.trim()).matches() }) {
+            throw GradleException(
+              "Expected un-obfuscated class '$expectedClass' missing from ${apkFile.name} (apkanalyzer dex packages --defined-only)"
+            )
+          }
+        }
+
+      val ctorCodeResult =
+        runApkanalyzer(
+          listOf(
+            "dex",
+            "code",
+            "--class",
+            "com.bumptech.glide.GeneratedAppGlideModuleImpl",
+            "--method",
+            "<init>(Landroid/content/Context;)V",
+            apkFile.absolutePath,
+          )
+        )
+      if (
+        ctorCodeResult.exitCode != 0 ||
+          ctorCodeResult.output.trim().isEmpty() ||
+          !ctorCodeResult.output.contains(".method")
+      ) {
+        throw GradleException(
+          "Missing or empty bytecode for GeneratedAppGlideModuleImpl.<init>(Landroid/content/Context;)V in ${apkFile.name} (exit=${ctorCodeResult.exitCode}):\n${ctorCodeResult.output}"
+        )
+      }
+
+      val mappingFile = File(r8RootDir, "samples/$sampleName/build/outputs/mapping/release/mapping.txt")
+      if (!mappingFile.isFile || mappingFile.length() == 0L) {
+        throw GradleException("Missing or empty R8 mapping file: ${mappingFile.path}")
+      }
+      var hasIdentityMapping = false
+      mappingFile.forEachLine(StandardCharsets.UTF_8) { line ->
+        if (
+          line.trim() ==
+            "com.bumptech.glide.GeneratedAppGlideModuleImpl -> com.bumptech.glide.GeneratedAppGlideModuleImpl:"
+        ) {
+          hasIdentityMapping = true
+        }
+      }
+      if (!hasIdentityMapping) {
+        throw GradleException(
+          "${mappingFile.path} does not confirm identity mapping for com.bumptech.glide.GeneratedAppGlideModuleImpl"
+        )
+      }
+
+      val missingRulesFile =
+        File(r8RootDir, "samples/$sampleName/build/outputs/mapping/release/missing_rules.txt")
+      if (missingRulesFile.isFile) {
+        val glideMissing =
+          missingRulesFile.readLines(StandardCharsets.UTF_8).filter {
+            it.contains("com.bumptech.glide")
+          }
+        if (glideMissing.isNotEmpty()) {
+          throw GradleException(
+            "${missingRulesFile.path} reported missing rules for com.bumptech.glide:\n" +
+              glideMissing.joinToString("\n")
+          )
+        }
+      }
+    }
+    logger.lifecycle(
+      "verifyR8ConsumerRules passed for :samples:gallery and :samples:flickr using ${resolvedApkanalyzer.absolutePath}."
+    )
+  }
+}

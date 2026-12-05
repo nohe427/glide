@@ -1,17 +1,14 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
-  id("com.android.library")
+  id("glide.android.library")
   id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
   namespace = "com.bumptech.glide.integration.compose"
-  compileSdk = libs.versions.compile.sdk.version.get().toInt()
 
   defaultConfig {
-    minSdk = libs.versions.min.sdk.version.get().toInt()
-
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 

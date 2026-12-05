@@ -1,5 +1,15 @@
 plugins {
-    id("java")
+    id("glide.java.library")
+}
+
+glideBase {
+    enableDokka.set(false)
+    enableKtfmt.set(false)
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
 }
 
 dependencies {
@@ -13,7 +23,7 @@ dependencies {
     annotationProcessor(libs.autoservice)
 }
 
-tasks.withType<Javadoc> {
+tasks.withType<Javadoc>().configureEach {
     isFailOnError = false
 }
 

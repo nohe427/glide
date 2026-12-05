@@ -1,24 +1,20 @@
 plugins {
-    id("com.android.library")
+    id("glide.android.library")
+}
+
+glideBase {
+    warningsAsErrors.set(false)
+    enableDokka.set(false)
+    enableKtfmt.set(false)
 }
 
 android {
     namespace = "com.bumptech.glide.integration.gifencoder"
-    compileSdk = libs.versions.compile.sdk.version.get().toInt()
 
     sourceSets {
         getByName("main") {
             java.directories.addAll(listOf("src/main/java", "../../third_party/gif_encoder/src/main/java"))
         }
-    }
-
-    defaultConfig {
-        minSdk = libs.versions.min.sdk.version.get().toInt()
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
     }
 }
 

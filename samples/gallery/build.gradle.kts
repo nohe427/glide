@@ -1,7 +1,12 @@
 plugins {
-    id("com.android.application")
+    id("glide.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
+}
+
+glideBase {
+    enableDokka.set(false)
+    enableKtfmt.set(false)
 }
 
 kotlin {
@@ -12,7 +17,6 @@ kotlin {
 
 android {
     namespace = "com.bumptech.glide.samples.gallery"
-    compileSdk = libs.versions.compile.sdk.version.get().toInt()
 
     defaultConfig {
         minSdk = 29

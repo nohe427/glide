@@ -1,9 +1,7 @@
 plugins {
-    id("org.jetbrains.kotlin.jvm")
+    id("glide.kotlin.jvm")
     id("com.google.devtools.ksp")
 }
-
-kotlin { jvmToolchain { languageVersion.set(JavaLanguageVersion.of(11)) } }
 
 dependencies {
     implementation(libs.kotlinpoet)

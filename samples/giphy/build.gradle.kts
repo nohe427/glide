@@ -1,20 +1,18 @@
 plugins {
-    id("com.android.application")
+    id("glide.android.application")
+}
+
+glideBase {
+    enableDokka.set(false)
+    enableKtfmt.set(false)
 }
 
 android {
     namespace = "com.bumptech.glide.samples.giphy"
-    compileSdk = libs.versions.compile.sdk.version.get().toInt()
 
     defaultConfig {
-        minSdk = libs.versions.min.sdk.version.get().toInt()
         versionCode = 1
         versionName = "1.0"
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
     }
 }
 

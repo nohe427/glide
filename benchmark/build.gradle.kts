@@ -1,20 +1,17 @@
 plugins {
-  id("com.android.library")
+  id("glide.android.library")
   id("androidx.benchmark")
+}
+
+glideBase {
+  enableDokka.set(false)
+  enableKtfmt.set(false)
 }
 
 android {
   namespace = "com.bumptech.glide.benchmark"
-  compileSdk = libs.versions.compile.sdk.version.get().toInt()
-
-  compileOptions {
-    sourceCompatibility = JavaVersion.VERSION_1_8
-    targetCompatibility = JavaVersion.VERSION_1_8
-  }
 
   defaultConfig {
-    minSdk = libs.versions.min.sdk.version.get().toInt()
-
     testInstrumentationRunner = "androidx.benchmark.junit4.AndroidBenchmarkRunner"
     multiDexEnabled = true
   }

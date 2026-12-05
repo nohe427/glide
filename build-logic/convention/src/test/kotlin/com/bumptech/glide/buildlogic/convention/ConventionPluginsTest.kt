@@ -1,0 +1,486 @@
+package com.bumptech.glide.buildlogic.convention
+
+import com.google.common.truth.Truth.assertThat
+import java.io.File
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.regex.Pattern
+import org.gradle.testkit.runner.GradleRunner
+import org.gradle.testkit.runner.TaskOutcome
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class ConventionPluginsTest {
+
+  @get:Rule val tempFolder = TemporaryFolder()
+
+  private fun findRepoRoot(): File {
+    var cur: File? = File(".").canonicalFile
+    while (cur != null) {
+      if (
+        File(cur, "settings.gradle.kts").isFile &&
+          File(cur, "build.gradle.kts").isFile &&
+          File(cur, "build-logic/convention").isDirectory
+      ) {
+        return cur
+      }
+      cur = cur.parentFile
+    }
+    error("Could not locate Glide repository root from ${File(".").canonicalPath}")
+  }
+
+  private fun stripComments(src: String): String {
+    val pattern =
+      Pattern.compile(
+        "\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|//[^\\n]*|/\\*[\\s\\S]*?\\*/"
+      )
+    val matcher = pattern.matcher(src)
+    val sb = StringBuffer()
+    while (matcher.find()) {
+      val token = matcher.group()
+      if (token.startsWith("//") || token.startsWith("/*")) {
+        matcher.appendReplacement(sb, "")
+      } else {
+        matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(token))
+      }
+    }
+    matcher.appendTail(sb)
+    return sb.toString()
+  }
+
+  private fun gradleRunner(
+    projectDir: File,
+    envOverrides: Map<String, String?> = emptyMap(),
+    vararg arguments: String,
+  ): GradleRunner {
+    val env = LinkedHashMap<String, String>(System.getenv())
+    env.remove("GITHUB_ACTIONS")
+    for ((k, v) in envOverrides) {
+      if (v == null) {
+        env.remove(k)
+      } else {
+        env[k] = v
+      }
+    }
+    return GradleRunner.create()
+      .withProjectDir(projectDir)
+      .withPluginClasspath()
+      .withEnvironment(env)
+      .withArguments(*arguments)
+  }
+
+  private fun setupSyntheticSettings(root: File, vararg includes: String) {
+    File(root, "gradle.properties")
+      .writeText(
+        "android.useAndroidX=true\norg.gradle.jvmargs=-Xmx1024m -XX:MaxMetaspaceSize=512m\n"
+      )
+    File(root, "settings.gradle.kts")
+      .writeText(
+        buildString {
+          appendLine("pluginManagement {")
+          appendLine("  repositories {")
+          appendLine("    google()")
+          appendLine("    mavenCentral()")
+          appendLine("    gradlePluginPortal()")
+          appendLine("  }")
+          appendLine("}")
+          appendLine("dependencyResolutionManagement {")
+          appendLine("  repositories {")
+          appendLine("    google()")
+          appendLine("    mavenCentral()")
+          appendLine("  }")
+          appendLine("}")
+          appendLine("rootProject.name = \"convention-test-fixture\"")
+          includes.forEach { inc -> appendLine("include(\"$inc\")") }
+        }
+      )
+    File(root, "build.gradle.kts").writeText("")
+  }
+
+  @Test
+  fun kmpLibraryPlugin_configuresAndroidTargetWithoutLibraryExtension_andPassesConfigurationCache() {
+    val root = tempFolder.newFolder("kmp-fixture")
+    setupSyntheticSettings(root, ":kmp-lib")
+    val kmpDir = File(root, "kmp-lib").apply { mkdirs() }
+    File(kmpDir, "src/commonMain/kotlin/com/bumptech/glide/test/kmp").apply { mkdirs() }.also { dir ->
+      File(dir, "SampleKmp.kt")
+        .writeText(
+          """
+          package com.bumptech.glide.test.kmp
+
+          class SampleKmp {
+            fun greet(): String = "hello"
+          }
+          """
+            .trimIndent()
+        )
+    }
+
+    File(kmpDir, "build.gradle.kts")
+      .writeText(
+        """
+        import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
+        import org.gradle.api.DefaultTask
+        import org.gradle.api.plugins.ExtensionAware
+        import org.gradle.api.provider.Property
+        import org.gradle.api.tasks.Input
+        import org.gradle.api.tasks.TaskAction
+
+        plugins {
+          id("glide.kmp.library")
+        }
+
+        kotlin {
+          jvm()
+          (this as ExtensionAware).extensions.configure(KotlinMultiplatformAndroidLibraryTarget::class.java) {
+            namespace = "com.bumptech.glide.test.kmp"
+          }
+        }
+
+        abstract class InspectKmpTask : DefaultTask() {
+          @get:Input abstract val hasProjectAndroidExtension: Property<Boolean>
+          @get:Input abstract val compileSdkVal: Property<Int>
+          @get:Input abstract val minSdkVal: Property<Int>
+          @get:Input abstract val lintWarningsAsErrors: Property<Boolean>
+          @get:Input abstract val lintQuiet: Property<Boolean>
+          @get:Input abstract val lintAbortOnError: Property<Boolean>
+
+          @TaskAction
+          fun printInfo() {
+            println("HAS_PROJECT_ANDROID=" + hasProjectAndroidExtension.get())
+            println("COMPILE_SDK=" + compileSdkVal.get())
+            println("MIN_SDK=" + minSdkVal.get())
+            println("LINT_WARNINGS_AS_ERRORS=" + lintWarningsAsErrors.get())
+            println("LINT_QUIET=" + lintQuiet.get())
+            println("LINT_ABORT_ON_ERROR=" + lintAbortOnError.get())
+          }
+        }
+
+        val androidTarget =
+          (kotlin as ExtensionAware).extensions.getByType(KotlinMultiplatformAndroidLibraryTarget::class.java)
+
+        tasks.register("inspectKmpConfig", InspectKmpTask::class.java) {
+          hasProjectAndroidExtension.set(project.extensions.findByName("android") != null)
+          compileSdkVal.set(androidTarget.compileSdk)
+          minSdkVal.set(androidTarget.minSdk)
+          lintWarningsAsErrors.set(androidTarget.lint.warningsAsErrors)
+          lintQuiet.set(androidTarget.lint.quiet)
+          lintAbortOnError.set(androidTarget.lint.abortOnError)
+        }
+        """
+          .trimIndent()
+      )
+
+    val run1 =
+      gradleRunner(root, emptyMap(), ":kmp-lib:inspectKmpConfig", "--configuration-cache", "--console=plain")
+        .build()
+
+    assertThat(run1.task(":kmp-lib:inspectKmpConfig")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.output).contains("Configuration cache entry stored.")
+    assertThat(run1.output).contains("HAS_PROJECT_ANDROID=false")
+    assertThat(run1.output).contains("COMPILE_SDK=37")
+    assertThat(run1.output).contains("MIN_SDK=23")
+    assertThat(run1.output).contains("LINT_WARNINGS_AS_ERRORS=true")
+    assertThat(run1.output).contains("LINT_QUIET=true")
+    assertThat(run1.output).contains("LINT_ABORT_ON_ERROR=false")
+
+    val run2 =
+      gradleRunner(root, emptyMap(), ":kmp-lib:inspectKmpConfig", "--configuration-cache", "--console=plain")
+        .build()
+
+    assertThat(run2.task(":kmp-lib:inspectKmpConfig")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run2.output).contains("Reusing configuration cache.")
+    assertThat(run2.output).contains("HAS_PROJECT_ANDROID=false")
+  }
+
+  @Test
+  fun glideBaseExtension_controlsWarningsAsErrors_ktfmt_dokka_andGhaTestScaling() {
+    val root = tempFolder.newFolder("base-fixture")
+    setupSyntheticSettings(root, ":strict-java", ":lenient-java", ":kotlin-mod")
+
+    val strictDir = File(root, "strict-java").apply { mkdirs() }
+    File(strictDir, "src/main/java/example").mkdirs()
+    File(strictDir, "src/main/java/example/WarnSample.java")
+      .writeText(
+        """
+        package example;
+        import java.util.ArrayList;
+        import java.util.List;
+        public class WarnSample {
+          public void rawList() {
+            List list = new ArrayList();
+          }
+        }
+        """
+          .trimIndent()
+      )
+    File(strictDir, "build.gradle.kts")
+      .writeText(
+        """
+        import com.bumptech.glide.buildlogic.convention.glideTestJvmMemorySize
+        import org.gradle.api.DefaultTask
+        import org.gradle.api.provider.Property
+        import org.gradle.api.tasks.Input
+        import org.gradle.api.tasks.TaskAction
+        import org.gradle.api.tasks.testing.Test
+
+        plugins {
+          id("glide.java.library")
+        }
+
+        abstract class PrintTestSettingsTask : DefaultTask() {
+          @get:Input abstract val heap: Property<String>
+          @get:Input abstract val forks: Property<Int>
+          @get:Input abstract val helperHeap: Property<String>
+
+          @get:Input abstract val launcherVersion: Property<Int>
+
+          @TaskAction
+          fun run() {
+            println("TEST_HEAP=" + heap.get())
+            println("TEST_FORKS=" + forks.get())
+            println("HELPER_HEAP=" + helperHeap.get())
+            println("TEST_LAUNCHER_VERSION=" + launcherVersion.get())
+          }
+        }
+
+        val testTask = tasks.named("test", Test::class.java).get()
+        val helperHeapProvider = glideTestJvmMemorySize()
+        tasks.register("printTestSettings", PrintTestSettingsTask::class.java) {
+          heap.set(testTask.maxHeapSize ?: "")
+          forks.set(testTask.maxParallelForks)
+          helperHeap.set(helperHeapProvider)
+          launcherVersion.set(testTask.javaLauncher.map { it.metadata.languageVersion.asInt() })
+        }
+        """
+          .trimIndent()
+      )
+
+    val lenientDir = File(root, "lenient-java").apply { mkdirs() }
+    File(lenientDir, "src/main/java/example").mkdirs()
+    File(lenientDir, "src/main/java/example/WarnSample.java")
+      .writeText(
+        """
+        package example;
+        import java.util.ArrayList;
+        import java.util.List;
+        public class WarnSample {
+          public void rawList() {
+            List list = new ArrayList();
+          }
+        }
+        """
+          .trimIndent()
+      )
+    File(lenientDir, "build.gradle.kts")
+      .writeText(
+        """
+        plugins {
+          id("glide.java.library")
+        }
+
+        glideBase {
+          warningsAsErrors.set(false)
+          enableKtfmt.set(false)
+          enableDokka.set(false)
+        }
+        """
+          .trimIndent()
+      )
+
+    val kotlinDir = File(root, "kotlin-mod").apply { mkdirs() }
+    File(kotlinDir, "src/main/kotlin/example").mkdirs()
+    // Intentionally valid but violates ktfmt kotlinLangStyle formatting (extra spaces)
+    File(kotlinDir, "src/main/kotlin/example/Sample.kt")
+      .writeText("package example\n\nclass Sample {   fun x(   ): Int = 1   }\n")
+    File(kotlinDir, "build.gradle.kts")
+      .writeText(
+        """
+        plugins {
+          id("glide.kotlin.jvm")
+        }
+        """
+          .trimIndent()
+      )
+
+    // 1. Strict Java fails with -Werror on compiler warnings
+    val strictFail =
+      gradleRunner(root, emptyMap(), ":strict-java:compileJava", "--console=plain").buildAndFail()
+    assertThat(strictFail.output).contains("warnings found and -Werror specified")
+
+    // 2. -PDISABLE_ERROR_PRONE switches -Werror -> -nowarn and allows compileJava to pass
+    val disableEpPass =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":strict-java:compileJava",
+          "-PDISABLE_ERROR_PRONE",
+          "--console=plain",
+        )
+        .build()
+    assertThat(disableEpPass.task(":strict-java:compileJava")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+
+    // 3. Lenient Java (warningsAsErrors = false) succeeds without -Werror / -Xlint:all
+    //    AND skips dokkaHtmlPartial via enableDokka=false
+    val lenientPass =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":lenient-java:compileJava",
+          ":lenient-java:dokkaHtmlPartial",
+          "--console=plain",
+        )
+        .build()
+    assertThat(lenientPass.task(":lenient-java:compileJava")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(lenientPass.task(":lenient-java:dokkaHtmlPartial")?.outcome)
+      .isEqualTo(TaskOutcome.SKIPPED)
+
+    // 4. ktfmt enabled by default catches formatting violations on :kotlin-mod;
+    //    enableKtfmt=false skips ktfmtCheckMain even with unformatted Kotlin sources
+    val ktfmtFail =
+      gradleRunner(root, emptyMap(), ":kotlin-mod:ktfmtCheck", "--console=plain").buildAndFail()
+    assertThat(ktfmtFail.output).contains("Sample.kt")
+
+    File(kotlinDir, "build.gradle.kts")
+      .writeText(
+        """
+        import org.gradle.api.DefaultTask
+        import org.gradle.api.provider.Property
+        import org.gradle.api.tasks.Input
+        import org.gradle.api.tasks.TaskAction
+        import org.gradle.api.tasks.testing.Test
+
+        plugins {
+          id("glide.kotlin.jvm")
+        }
+
+        glideBase {
+          enableKtfmt.set(false)
+        }
+
+        abstract class PrintLauncherTask : DefaultTask() {
+          @get:Input abstract val launcherVersion: Property<Int>
+          @TaskAction fun run() { println("KOTLIN_TEST_LAUNCHER=" + launcherVersion.get()) }
+        }
+        val kotlinTestTask = tasks.named("test", Test::class.java).get()
+        tasks.register("printLauncher", PrintLauncherTask::class.java) {
+          launcherVersion.set(kotlinTestTask.javaLauncher.map { it.metadata.languageVersion.asInt() })
+        }
+        """
+          .trimIndent()
+      )
+    val ktfmtSkipped =
+      gradleRunner(root, emptyMap(), ":kotlin-mod:ktfmtCheck", ":kotlin-mod:printLauncher", "--console=plain").build()
+    assertThat(ktfmtSkipped.task(":kotlin-mod:ktfmtCheckMain")?.outcome)
+      .isEqualTo(TaskOutcome.SKIPPED)
+    assertThat(ktfmtSkipped.task(":kotlin-mod:ktfmtCheck")?.outcome)
+      .isEqualTo(TaskOutcome.UP_TO_DATE)
+    assertThat(ktfmtSkipped.output).contains("KOTLIN_TEST_LAUNCHER=21")
+
+    // 5. GITHUB_ACTIONS unset -> 4096M heap; GITHUB_ACTIONS=true -> 2048M heap & maxParallelForks=1
+    val localHeapRes =
+      gradleRunner(
+          root,
+          mapOf("GITHUB_ACTIONS" to null),
+          ":strict-java:printTestSettings",
+          "--console=plain",
+        )
+        .build()
+    assertThat(localHeapRes.output).contains("TEST_HEAP=4096M")
+    assertThat(localHeapRes.output).contains("HELPER_HEAP=4096M")
+    assertThat(localHeapRes.output).contains("TEST_LAUNCHER_VERSION=21")
+
+    val ghaHeapRes =
+      gradleRunner(
+          root,
+          mapOf("GITHUB_ACTIONS" to "true"),
+          ":strict-java:printTestSettings",
+          "--console=plain",
+        )
+        .build()
+    assertThat(ghaHeapRes.output).contains("TEST_HEAP=2048M")
+    assertThat(ghaHeapRes.output).contains("TEST_FORKS=1")
+    assertThat(ghaHeapRes.output).contains("HELPER_HEAP=2048M")
+  }
+
+  @Test
+  fun conventionPluginsAndRootBuild_containZeroForbiddenPatterns_andZeroGroovyFiles() {
+    val repoRoot = findRepoRoot()
+    val conventionDir = File(repoRoot, "build-logic/convention/src/main/kotlin")
+    assertThat(conventionDir.isDirectory).isTrue()
+
+    val rootBuildFile = File(repoRoot, "build.gradle.kts")
+    assertThat(rootBuildFile.isFile).isTrue()
+    assertThat(File(repoRoot, "build.gradle").exists()).isFalse()
+
+    val rawRoot = rootBuildFile.readText()
+    val beginMarker = "/" + "/ BEGIN verifyBuildHygiene"
+    val endMarker = "/" + "/ END verifyBuildHygiene"
+    val beginIdx = rawRoot.indexOf(beginMarker)
+    val endIdx = rawRoot.indexOf(endMarker)
+    assertThat(beginIdx).isAtLeast(0)
+    assertThat(endIdx).isGreaterThan(beginIdx)
+    val rootWithoutVerify =
+      rawRoot.substring(0, beginIdx) + rawRoot.substring(endIdx + endMarker.length)
+
+    val filesToCheck = mutableListOf<Pair<String, String>>()
+    filesToCheck.add("build.gradle.kts" to stripComments(rootWithoutVerify))
+
+    Files.walkFileTree(
+      conventionDir.toPath(),
+      object : SimpleFileVisitor<Path>() {
+        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+          val name = file.fileName.toString()
+          if (name.endsWith(".gradle.kts") || name.endsWith(".kt")) {
+            val rel = repoRoot.toPath().relativize(file).toString().replace('\\', '/')
+            filesToCheck.add(rel to stripComments(Files.readString(file)))
+          }
+          return FileVisitResult.CONTINUE
+        }
+      },
+    )
+
+    val forbiddenSubprojects = "subprojects" + " {"
+    val forbiddenAllprojects = "allprojects" + " {"
+    val forbiddenExtra = "rootProject." + "extra"
+    val forbiddenHasProp = "hasProperty" + "(\"android\")"
+    val forbiddenAfterEval = "after" + "Evaluate"
+    val forbiddenSysGetenv = "System.getenv" + "(\"GITHUB_ACTIONS\")"
+
+    for ((rel, code) in filesToCheck) {
+      com.google.common.truth.Truth.assertWithMessage(rel).that(code).doesNotContain(forbiddenSubprojects)
+      com.google.common.truth.Truth.assertWithMessage(rel).that(code).doesNotContain(forbiddenAllprojects)
+      com.google.common.truth.Truth.assertWithMessage(rel).that(code).doesNotContain(forbiddenExtra)
+      com.google.common.truth.Truth.assertWithMessage(rel).that(code).doesNotContain(forbiddenHasProp)
+      com.google.common.truth.Truth.assertWithMessage(rel).that(code).doesNotContain(forbiddenAfterEval)
+      com.google.common.truth.Truth.assertWithMessage(rel).that(code).doesNotContain(forbiddenSysGetenv)
+    }
+
+    val groovyFiles = mutableListOf<String>()
+    val rootPath = repoRoot.toPath()
+    Files.walkFileTree(
+      rootPath,
+      object : SimpleFileVisitor<Path>() {
+        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+          val name = dir.fileName?.toString()
+          if (dir != rootPath && (name == ".git" || name == ".gradle" || name == "build")) {
+            return FileVisitResult.SKIP_SUBTREE
+          }
+          return FileVisitResult.CONTINUE
+        }
+
+        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+          if (file.fileName.toString().endsWith(".gradle")) {
+            groovyFiles.add(rootPath.relativize(file).toString().replace('\\', '/'))
+          }
+          return FileVisitResult.CONTINUE
+        }
+      },
+    )
+    assertThat(groovyFiles).isEmpty()
+  }
+}

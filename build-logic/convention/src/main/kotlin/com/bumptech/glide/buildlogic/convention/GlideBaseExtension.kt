@@ -1,0 +1,54 @@
+package com.bumptech.glide.buildlogic.convention
+
+import org.gradle.api.Project
+import org.gradle.api.artifacts.MinimalExternalModuleDependency
+import org.gradle.api.artifacts.VersionCatalogsExtension
+import org.gradle.api.provider.Property
+import org.gradle.api.provider.Provider
+import org.gradle.api.tasks.Input
+import org.gradle.process.CommandLineArgumentProvider
+
+abstract class GlideBaseExtension {
+  abstract val warningsAsErrors: Property<Boolean>
+  abstract val enableKtfmt: Property<Boolean>
+  abstract val enableDokka: Property<Boolean>
+  abstract val registerJavaDokkaSourceSet: Property<Boolean>
+}
+
+class GlideJavacWarningArgsProvider(
+  @get:Input val warningsAsErrors: Property<Boolean>,
+  @get:Input val disableErrorProne: Provider<Boolean>,
+) : CommandLineArgumentProvider {
+  override fun asArguments(): Iterable<String> {
+    if (!warningsAsErrors.get()) {
+      return emptyList()
+    }
+    val warnFlag = if (disableErrorProne.get()) "-nowarn" else "-Werror"
+    return listOf(
+      warnFlag,
+      "-Xlint:all",
+      "-Xlint:-options",
+      "-Xlint:-processing",
+      "-Xlint:-classfile",
+      "-Xlint:-deprecation",
+    )
+  }
+}
+
+fun Project.glideTestJvmMemorySize(): Provider<String> =
+  providers
+    .environmentVariable("GITHUB_ACTIONS")
+    .map { if (it == "true") "2048M" else "4096M" }
+    .orElse("4096M")
+
+internal fun Project.glideCatalogVersionInt(name: String, fallback: Int): Int {
+  val catalog =
+    extensions.findByType(VersionCatalogsExtension::class.java)?.find("libs")?.orElse(null)
+  return catalog?.findVersion(name)?.orElse(null)?.requiredVersion?.toIntOrNull() ?: fallback
+}
+
+internal fun Project.glideCatalogLibrary(name: String): Provider<MinimalExternalModuleDependency>? {
+  val catalog =
+    extensions.findByType(VersionCatalogsExtension::class.java)?.find("libs")?.orElse(null)
+  return catalog?.findLibrary(name)?.orElse(null)
+}

@@ -1,20 +1,20 @@
-tasks.configureEach {
-    if (name == "lint") {
-        enabled = false
-    }
+plugins {
+    id("glide.android.application")
 }
 
-plugins {
-    id("com.android.application")
+glideBase {
+    enableDokka.set(false)
+    enableKtfmt.set(false)
+}
+
+tasks.matching { it.name == "lint" }.configureEach {
+    enabled = false
 }
 
 android {
     namespace = "com.bumptech.glide.instrumentation"
-    compileSdk = libs.versions.compile.sdk.version.get().toInt()
 
     defaultConfig {
-        minSdk = libs.versions.min.sdk.version.get().toInt()
-
         versionCode = 1
         versionName = "1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -1,14 +1,15 @@
 plugins {
-    id("com.android.library")
+    id("glide.android.library")
+}
+
+glideBase {
+    enableDokka.set(false)
+    enableKtfmt.set(false)
 }
 
 android {
     namespace = "com.bumptech.glide.annotation.ksp.test"
-    compileSdk = libs.versions.compile.sdk.version.get().toInt()
 
-    defaultConfig {
-        minSdk = libs.versions.min.sdk.version.get().toInt()
-    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11

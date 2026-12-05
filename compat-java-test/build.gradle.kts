@@ -1,23 +1,17 @@
 plugins {
-    id("com.android.library")
+    id("glide.android.library")
+}
+
+glideBase {
+    enableDokka.set(false)
+    enableKtfmt.set(false)
 }
 
 android {
     namespace = "com.bumptech.glide.compatjavatest"
-    compileSdk = libs.versions.compile.sdk.version.get().toInt()
-
-    defaultConfig {
-        minSdk = libs.versions.min.sdk.version.get().toInt()
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
-    }
 
     testOptions.unitTests.isIncludeAndroidResources = true
     testOptions.unitTests.all { testTask ->
-        testTask.maxHeapSize = rootProject.extra.get("TEST_JVM_MEMORY_SIZE") as String
         testTask.maxParallelForks = if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") 1 else 2
     }
 }
