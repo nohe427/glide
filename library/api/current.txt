@@ -2258,8 +2258,8 @@ package com.bumptech.glide.request {
 
   @Deprecated public abstract class ExperimentalRequestListener<ResourceT> implements com.bumptech.glide.request.RequestListener<ResourceT> {
     ctor @Deprecated public ExperimentalRequestListener();
-    method @Deprecated public void onRequestStarted(Object!);
-    method @Deprecated public abstract boolean onResourceReady(ResourceT, Object!, com.bumptech.glide.request.target.Target<ResourceT>!, com.bumptech.glide.load.DataSource!, boolean, boolean);
+    method @Deprecated public void onRequestStarted(Object);
+    method @Deprecated public abstract boolean onResourceReady(ResourceT, Object, com.bumptech.glide.request.target.Target<ResourceT>, com.bumptech.glide.load.DataSource, boolean, boolean);
   }
 
   public interface FutureTarget<R> extends java.util.concurrent.Future<R> com.bumptech.glide.request.target.Target<R> {
@@ -2306,10 +2306,10 @@ package com.bumptech.glide.request {
     method public void onDestroy();
     method public void onLoadCleared(android.graphics.drawable.Drawable?);
     method public void onLoadFailed(android.graphics.drawable.Drawable?);
-    method public boolean onLoadFailed(com.bumptech.glide.load.engine.GlideException?, Object!, com.bumptech.glide.request.target.Target<R>!, boolean);
+    method public boolean onLoadFailed(com.bumptech.glide.load.engine.GlideException?, Object?, com.bumptech.glide.request.target.Target<R>, boolean);
     method public void onLoadStarted(android.graphics.drawable.Drawable?);
     method public void onResourceReady(R, com.bumptech.glide.request.transition.Transition<? super R>?);
-    method public boolean onResourceReady(R, Object!, com.bumptech.glide.request.target.Target<R>!, com.bumptech.glide.load.DataSource!, boolean);
+    method public boolean onResourceReady(R, Object, com.bumptech.glide.request.target.Target<R>, com.bumptech.glide.load.DataSource, boolean);
     method public void onStart();
     method public void onStop();
     method public void removeCallback(com.bumptech.glide.request.target.SizeReadyCallback);
@@ -2317,8 +2317,8 @@ package com.bumptech.glide.request {
   }
 
   public interface RequestListener<R> {
-    method public boolean onLoadFailed(com.bumptech.glide.load.engine.GlideException?, Object!, com.bumptech.glide.request.target.Target<R>!, boolean);
-    method public boolean onResourceReady(R, Object!, com.bumptech.glide.request.target.Target<R>!, com.bumptech.glide.load.DataSource!, boolean);
+    method public boolean onLoadFailed(com.bumptech.glide.load.engine.GlideException?, Object?, com.bumptech.glide.request.target.Target<R>, boolean);
+    method public boolean onResourceReady(R, Object, com.bumptech.glide.request.target.Target<R>, com.bumptech.glide.load.DataSource, boolean);
   }
 
   public class RequestOptions extends com.bumptech.glide.request.BaseRequestOptions<com.bumptech.glide.request.RequestOptions!> {

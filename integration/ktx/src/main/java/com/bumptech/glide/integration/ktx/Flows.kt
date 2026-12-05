@@ -359,7 +359,7 @@ private class FlowTarget<ResourceT : Any>(
     override fun onLoadFailed(
         e: GlideException?,
         model: Any?,
-        target: Target<ResourceT>?,
+        target: Target<ResourceT>,
         isFirstResource: Boolean,
     ): Boolean {
         val localLastResource = lastResource
@@ -376,9 +376,9 @@ private class FlowTarget<ResourceT : Any>(
 
     override fun onResourceReady(
         resource: ResourceT,
-        model: Any?,
-        target: Target<ResourceT>?,
-        dataSource: DataSource?,
+        model: Any,
+        target: Target<ResourceT>,
+        dataSource: DataSource,
         isFirstResource: Boolean,
     ): Boolean {
         return false

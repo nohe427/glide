@@ -1,5 +1,6 @@
 package com.bumptech.glide.request;
 
+import androidx.annotation.NonNull;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.request.target.Target;
 
@@ -16,7 +17,7 @@ import com.bumptech.glide.request.target.Target;
 @Deprecated
 public abstract class ExperimentalRequestListener<ResourceT> implements RequestListener<ResourceT> {
 
-  public void onRequestStarted(Object model) {}
+  public void onRequestStarted(@NonNull Object model) {}
 
   /**
    * Identical to {@link #onResourceReady(Object, Object, Target, DataSource, boolean)} except that
@@ -29,10 +30,10 @@ public abstract class ExperimentalRequestListener<ResourceT> implements RequestL
    *     DataSource#RESOURCE_DISK_CACHE}.
    */
   public abstract boolean onResourceReady(
-      ResourceT resource,
-      Object model,
-      Target<ResourceT> target,
-      DataSource dataSource,
+      @NonNull ResourceT resource,
+      @NonNull Object model,
+      @NonNull Target<ResourceT> target,
+      @NonNull DataSource dataSource,
       boolean isFirstResource,
       boolean isAlternateCacheKey);
 }

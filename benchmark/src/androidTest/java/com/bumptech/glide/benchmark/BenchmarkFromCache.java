@@ -111,7 +111,7 @@ public class BenchmarkFromCache {
                   @Override
                   public boolean onLoadFailed(
                       @Nullable GlideException e,
-                      Object model,
+                      @Nullable Object model,
                       @NonNull Target<Bitmap> target,
                       boolean isFirstResource) {
                     return false;
@@ -121,7 +121,7 @@ public class BenchmarkFromCache {
                   public boolean onResourceReady(
                       @NonNull Bitmap resource,
                       @NonNull Object model,
-                      Target<Bitmap> target,
+                      @NonNull Target<Bitmap> target,
                       @NonNull DataSource dataSource,
                       boolean isFirstResource) {
                     dataSourceRef.set(dataSource);

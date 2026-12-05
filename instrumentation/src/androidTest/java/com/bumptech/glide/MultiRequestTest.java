@@ -67,7 +67,7 @@ public class MultiRequestTest {
                   @Override
                   public boolean onLoadFailed(
                       @Nullable GlideException e,
-                      Object model,
+                      @Nullable Object model,
                       @NonNull Target<Drawable> target,
                       boolean isFirstResource) {
                     return false;
@@ -77,7 +77,7 @@ public class MultiRequestTest {
                   public boolean onResourceReady(
                       @NonNull Drawable resource,
                       @NonNull Object model,
-                      Target<Drawable> target,
+                      @NonNull Target<Drawable> target,
                       @NonNull DataSource dataSource,
                       boolean isFirstResource) {
                     isPrimaryRequestComplete.set(target.getRequest().isComplete());
@@ -114,7 +114,7 @@ public class MultiRequestTest {
                   @Override
                   public boolean onLoadFailed(
                       @Nullable GlideException e,
-                      Object model,
+                      @Nullable Object model,
                       @NonNull Target<Drawable> target,
                       boolean isFirstResource) {
                     Request request = target.getRequest();
@@ -127,7 +127,7 @@ public class MultiRequestTest {
                   public boolean onResourceReady(
                       @NonNull Drawable resource,
                       @NonNull Object model,
-                      Target<Drawable> target,
+                      @NonNull Target<Drawable> target,
                       @NonNull DataSource dataSource,
                       boolean isFirstResource) {
                     return false;

@@ -309,7 +309,7 @@ public class RequestBuilderTest {
           @Override
           public boolean onLoadFailed(
               @Nullable GlideException e,
-              Object model,
+              @Nullable Object model,
               @NonNull Target<Object> target,
               boolean isFirstResource) {
             return false;
@@ -319,7 +319,7 @@ public class RequestBuilderTest {
           public boolean onResourceReady(
               @NonNull Object resource,
               @NonNull Object model,
-              Target<Object> target,
+              @NonNull Target<Object> target,
               @NonNull DataSource dataSource,
               boolean isFirstResource) {
             return false;
@@ -330,7 +330,7 @@ public class RequestBuilderTest {
           @Override
           public boolean onLoadFailed(
               @Nullable GlideException e,
-              Object model,
+              @Nullable Object model,
               @NonNull Target<Object> target,
               boolean isFirstResource) {
             return false;
@@ -340,7 +340,7 @@ public class RequestBuilderTest {
           public boolean onResourceReady(
               @NonNull Object resource,
               @NonNull Object model,
-              Target<Object> target,
+              @NonNull Target<Object> target,
               @NonNull DataSource dataSource,
               boolean isFirstResource) {
             return false;

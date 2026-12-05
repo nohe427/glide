@@ -2,6 +2,7 @@ package com.bumptech.glide.request;
 
 import android.graphics.drawable.Drawable;
 import android.widget.ImageView;
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.bumptech.glide.RequestBuilder;
 import com.bumptech.glide.load.DataSource;
@@ -44,14 +45,18 @@ public interface RequestListener<R> {
    * <p>For example:
    *
    * <pre>{@code
-   * public boolean onLoadFailed(Exception e, T model, Target target, boolean isFirstResource) {
-   *     target.setPlaceholder(R.drawable.a_specific_error_for_my_exception);
-   *     return true; // Prevent onLoadFailed from being called on the Target.
+   * public boolean onLoadFailed(
+   *     @Nullable GlideException e,
+   *     @Nullable Object model,
+   *     @NonNull Target<R> target,
+   *     boolean isFirstResource) {
+   *   target.setPlaceholder(R.drawable.a_specific_error_for_my_exception);
+   *   return true; // Prevent onLoadFailed from being called on the Target.
    * }
    * }</pre>
    *
    * @param e The maybe {@code null} exception containing information about why the request failed.
-   * @param model The model we were trying to load when the exception occurred.
+   * @param model The maybe {@code null} model we were trying to load when the exception occurred.
    * @param target The {@link Target} we were trying to load the image into.
    * @param isFirstResource {@code true} if this exception is for the first resource to load.
    * @return {@code true} to prevent {@link Target#onLoadFailed(Drawable)} from being called on
@@ -60,7 +65,10 @@ public interface RequestListener<R> {
    *     Target#onLoadFailed(Drawable)} to be called on {@code target}.
    */
   boolean onLoadFailed(
-      @Nullable GlideException e, Object model, Target<R> target, boolean isFirstResource);
+      @Nullable GlideException e,
+      @Nullable Object model,
+      @NonNull Target<R> target,
+      boolean isFirstResource);
 
   /**
    * Called when a load completes successfully, immediately before {@link
@@ -85,5 +93,9 @@ public interface RequestListener<R> {
    *     Target#onResourceReady(Object, Transition)} to be called on {@code target}.
    */
   boolean onResourceReady(
-      R resource, Object model, Target<R> target, DataSource dataSource, boolean isFirstResource);
+      @NonNull R resource,
+      @NonNull Object model,
+      @NonNull Target<R> target,
+      @NonNull DataSource dataSource,
+      boolean isFirstResource);
 }

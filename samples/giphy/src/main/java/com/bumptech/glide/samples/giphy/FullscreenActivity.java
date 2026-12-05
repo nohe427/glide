@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.widget.ImageView;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import com.bumptech.glide.RequestBuilder;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.engine.GlideException;
@@ -69,8 +70,8 @@ public class FullscreenActivity extends Activity {
             new RequestListener<Drawable>() {
               @Override
               public boolean onLoadFailed(
-                  GlideException e,
-                  Object model,
+                  @Nullable GlideException e,
+                  @Nullable Object model,
                   @NonNull Target<Drawable> target,
                   boolean isFirstResource) {
                 return false;
@@ -80,7 +81,7 @@ public class FullscreenActivity extends Activity {
               public boolean onResourceReady(
                   @NonNull Drawable resource,
                   @NonNull Object model,
-                  Target<Drawable> target,
+                  @NonNull Target<Drawable> target,
                   @NonNull DataSource dataSource,
                   boolean isFirstResource) {
                 if (resource instanceof GifDrawable) {

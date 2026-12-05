@@ -426,8 +426,8 @@ public class GlideTest {
             new RequestListener<Drawable>() {
               @Override
               public boolean onLoadFailed(
-                  GlideException e,
-                  Object model,
+                  @Nullable GlideException e,
+                  @Nullable Object model,
                   @NonNull Target<Drawable> target,
                   boolean isFirstResource) {
                 throw new RuntimeException("Load failed");
@@ -437,7 +437,7 @@ public class GlideTest {
               public boolean onResourceReady(
                   @NonNull Drawable resource,
                   @NonNull Object model,
-                  Target<Drawable> target,
+                  @NonNull Target<Drawable> target,
                   @NonNull DataSource dataSource,
                   boolean isFirstResource) {
                 return false;

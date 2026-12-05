@@ -11,6 +11,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -581,6 +582,15 @@ public class SingleRequestTest {
   }
 
   @Test
+  public void requestListenerIsCalledWithNullModelOnLoadFailed() {
+    SingleRequest<List> request = builder.setModel(null).addRequestListener(listener1).build();
+    request.begin();
+
+    verify(listener1)
+        .onLoadFailed(isAGlideException(), isNull(), eq(builder.target), anyBoolean());
+  }
+
+  @Test
   public void requestListenerIsCalledWithTarget() {
     SingleRequest<List> request = builder.addRequestListener(listener1).build();
     request.onResourceReady(
@@ -725,7 +735,7 @@ public class SingleRequestTest {
                   @Override
                   public boolean onLoadFailed(
                       @Nullable GlideException e,
-                      Object model,
+                      @Nullable Object model,
                       @NonNull Target<List> target,
                       boolean isFirstResource) {
                     return false;
@@ -735,7 +745,7 @@ public class SingleRequestTest {
                   public boolean onResourceReady(
                       @NonNull List resource,
                       @NonNull Object model,
-                      Target<List> target,
+                      @NonNull Target<List> target,
                       @NonNull DataSource dataSource,
                       boolean isFirstResource) {
                     verify(builder.requestCoordinator).onRequestSuccess(target.getRequest());
@@ -762,7 +772,7 @@ public class SingleRequestTest {
                   @Override
                   public boolean onLoadFailed(
                       @Nullable GlideException e,
-                      Object model,
+                      @Nullable Object model,
                       @NonNull Target<List> target,
                       boolean isFirstResource) {
                     verify(builder.requestCoordinator).onRequestFailed(target.getRequest());
@@ -774,7 +784,7 @@ public class SingleRequestTest {
                   public boolean onResourceReady(
                       @NonNull List resource,
                       @NonNull Object model,
-                      Target<List> target,
+                      @NonNull Target<List> target,
                       @NonNull DataSource dataSource,
                       boolean isFirstResource) {
                     return false;

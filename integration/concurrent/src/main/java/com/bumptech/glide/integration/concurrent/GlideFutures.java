@@ -212,7 +212,10 @@ public final class GlideFutures {
 
     @Override
     public boolean onLoadFailed(
-        @Nullable GlideException e, Object model, @NonNull Target<T> target, boolean isFirst) {
+        @Nullable GlideException e,
+        @Nullable Object model,
+        @NonNull Target<T> target,
+        boolean isFirst) {
       setException(e != null ? e : new RuntimeException("Unknown error"));
       return true;
     }
@@ -221,7 +224,7 @@ public final class GlideFutures {
     public boolean onResourceReady(
         @NonNull T resource,
         @NonNull Object model,
-        Target<T> target,
+        @NonNull Target<T> target,
         @NonNull DataSource dataSource,
         boolean isFirst) {
       try {
