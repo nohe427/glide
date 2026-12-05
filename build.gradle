@@ -25,6 +25,7 @@ buildscript {
 
 plugins {
     alias libs.plugins.ktfmt
+    id("glide.kmp.metrics")
 }
 
 apply plugin: 'org.jetbrains.dokka'
@@ -248,6 +249,12 @@ subprojects { project ->
 }
 
 apply from: "${rootProject.projectDir}/scripts/abi-compat.gradle.kts"
+
+if (gradle.includedBuilds.any { it.name == "build-logic" }) {
+    tasks.named("kmpMetricsCheck").configure {
+        dependsOn(gradle.includedBuild("build-logic").task(":kmp-metrics:test"))
+    }
+}
 
 // BEGIN verifyBuildHygiene
 def hygieneRootDir = layout.projectDirectory.asFile
@@ -594,6 +601,7 @@ tasks.register("verifyBuildHygiene") {
             verifyJava21Only(".github/workflows/publish-manual.yml", publishCode)
         }
 
+        def buildLintSamplesTokens = null
         if (buildWorkflowFile.isFile()) {
             def buildCode = stripYamlComments(buildWorkflowFile.getText("UTF-8"))
             int totalJavaVersions = verifyJava21Only(".github/workflows/build.yml", buildCode)
@@ -720,6 +728,7 @@ tasks.register("verifyBuildHygiene") {
 
                 if (jobBlocks.containsKey("build-lint-samples")) {
                     def tokens = extractTokens(jobBlocks["build-lint-samples"].join("\n"))
+                    buildLintSamplesTokens = tokens
                     [
                         "build",
                         ":samples:flickr:build",
@@ -1184,6 +1193,76 @@ tasks.register("verifyBuildHygiene") {
                 def sampleProText = samplePro.getText("UTF-8")
                 failIf(sampleProText.contains("-dontwarn com.bumptech.glide"),
                     "${sampleDir}/proguard-rules.pro must not suppress com.bumptech.glide warnings")
+            }
+        }
+
+        // 15. KMP readiness metrics plugin, baseline, and CI integration (#41)
+        def kmpBaselineFile = new File(hygieneRootDir, "kmp-baseline.json")
+        failIf(!kmpBaselineFile.isFile() || kmpBaselineFile.length() == 0L,
+            "Missing or empty kmp-baseline.json")
+        if (kmpBaselineFile.isFile() && kmpBaselineFile.length() > 0L) {
+            try {
+                def parsedBaseline = new groovy.json.JsonSlurper().parse(kmpBaselineFile, "UTF-8")
+                failIf(!(parsedBaseline instanceof Map), "kmp-baseline.json root must be a JSON object")
+                if (parsedBaseline instanceof Map) {
+                    failIf(!(parsedBaseline.schemaVersion instanceof Number) ||
+                           (parsedBaseline.schemaVersion as Number).intValue() != 1,
+                        "kmp-baseline.json must set schemaVersion == 1")
+                    failIf(!(parsedBaseline.glideVersion instanceof String) ||
+                           parsedBaseline.glideVersion.trim().isEmpty(),
+                        "kmp-baseline.json must set non-empty glideVersion")
+                    failIf(!(parsedBaseline.baselineCommit instanceof String) ||
+                           parsedBaseline.baselineCommit.trim().isEmpty(),
+                        "kmp-baseline.json must set non-empty baselineCommit")
+                    failIf(!(parsedBaseline.kmpModules instanceof Map),
+                        "kmp-baseline.json must contain kmpModules object")
+                    failIf(!(parsedBaseline.modules instanceof Map),
+                        "kmp-baseline.json must contain modules object")
+                    if (parsedBaseline.modules instanceof Map) {
+                        [
+                            ":library",
+                            ":library:test",
+                            ":third_party:disklrucache",
+                            ":third_party:gif_decoder",
+                            ":annotation",
+                            ":integration:compose",
+                            ":integration:ktx",
+                        ].each { reqMod ->
+                            failIf(!(parsedBaseline.modules[reqMod] instanceof Map),
+                                "kmp-baseline.json modules missing required entry: ${reqMod}")
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                errors << "Failed to parse kmp-baseline.json: ${e.message}"
+            }
+        }
+
+        [
+            "build-logic/settings.gradle.kts",
+            "build-logic/kmp-metrics/build.gradle.kts",
+        ].each { blPath ->
+            def blFile = new File(hygieneRootDir, blPath)
+            failIf(!blFile.isFile() || blFile.length() == 0L,
+                "Missing or empty build-logic file: ${blPath}")
+        }
+
+        if (settingsFile.isFile()) {
+            def settingsCode = stripComments(settingsFile.getText("UTF-8"))
+            failIf(!(settingsCode =~ /\bincludeBuild\(\s*"build-logic"\s*\)/).find(),
+                "settings.gradle.kts must includeBuild(\"build-logic\")")
+        }
+
+        if (rootBuildWithoutVerify != null) {
+            def rootBuildCode = stripComments(rootBuildWithoutVerify)
+            failIf(!(rootBuildCode =~ /\bid\(\s*["']glide\.kmp\.metrics["']\s*\)/).find(),
+                "Root build.gradle must apply id(\"glide.kmp.metrics\")")
+        }
+
+        if (buildLintSamplesTokens != null) {
+            [":kmpMetricsCheck", ":kmp-metrics:test"].each { reqTask ->
+                failIf(!buildLintSamplesTokens.contains(reqTask),
+                    "build.yml job build-lint-samples must invoke ${reqTask}")
             }
         }
 

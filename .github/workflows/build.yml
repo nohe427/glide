@@ -44,6 +44,11 @@ jobs:
             lint \
             --parallel
 
+      - name: Run KMP Metrics Plugin Tests and Ratchet Check
+        run: |
+          ./gradlew -p build-logic :kmp-metrics:test
+          ./gradlew :kmpMetricsCheck
+
   unit-tests-core:
     runs-on: ubuntu-latest
     steps:

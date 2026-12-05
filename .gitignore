@@ -5,6 +5,7 @@ local.properties
 
 # Gradle
 .gradle
+.kotlin
 build
 jacoco.exec
 
