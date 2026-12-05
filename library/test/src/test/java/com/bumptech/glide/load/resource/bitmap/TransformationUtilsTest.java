@@ -30,6 +30,7 @@ import org.mockito.MockitoAnnotations;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowNativeBitmap;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28)
@@ -359,8 +360,9 @@ public class TransformationUtilsTest {
     assertTrue(toRotate == zero);
 
     Bitmap ninety = TransformationUtils.rotateImage(toRotate, 90);
-    // Checks if native graphics is enabled.
-    if (System.getProperty("robolectric.graphicsMode", "").equals("NATIVE")) {
+    // Checks if native graphics is enabled (via system property or robolectric.properties).
+    if (System.getProperty("robolectric.graphicsMode", "").equals("NATIVE")
+        || Shadows.shadowOf(ninety) instanceof ShadowNativeBitmap) {
       assertThat(ninety.getPixel(0, 0)).isEqualTo(Color.RED);
       assertThat(ninety.getPixel(1, 0)).isEqualTo(Color.BLUE);
     } else {

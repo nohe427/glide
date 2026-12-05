@@ -1,11 +1,14 @@
 name: Android CI
 
 on:
-    push:
-    pull_request:
+  push:
+  pull_request:
+
+env:
+  ORG_GRADLE_JVMARGS: "-Xmx2560M -XX:MaxMetaspaceSize=768M"
 
 jobs:
-  build:
+  build-lint-samples:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout project
@@ -15,36 +18,15 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: "zulu"
-          java-version: "17"
+          java-version: "21"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Gradle Build
+      - name: Build Libraries, Samples, Lint, and Static Analysis
         run: |
           ./gradlew build \
-            -x :library:test:testDebugUnitTest \
-            :library:test:assembleDebugUnitTest \
-            -x :library:testDebugUnitTest \
-            :library:assembleDebugUnitTest \
-            -x :annotation:ksp:test:testDebugUnitTest \
-            :annotation:ksp:test:assembleDebugUnitTest \
-            -x :third_party:disklrucache:testDebugUnitTest \
-            :third_party:disklrucache:assembleDebugUnitTest \
-            -x :integration:cronet:testDebugUnitTest \
-            :integration:cronet:assembleDebugUnitTest \
-            -x :integration:gifencoder:testDebugUnitTest \
-            :integration:gifencoder:assembleDebugUnitTest \
-            -x :integration:ktx:testDebugUnitTest \
-            :integration:ktx:assembleDebugUnitTest \
-            -x :integration:concurrent:testDebugUnitTest \
-            :integration:concurrent:assembleDebugUnitTest \
-            -x :integration:volley:testDebugUnitTest \
-            :integration:volley:assembleDebugUnitTest \
-            -x :integration:sqljournaldiskcache:testDebugUnitTest \
-            :integration:sqljournaldiskcache:assembleDebugUnitTest \
-            -x :third_party:gif_decoder:testDebugUnitTest \
-            :third_party:gif_decoder:assembleDebugUnitTest \
+            -x testDebugUnitTest \
             :samples:flickr:build \
             :samples:giphy:build \
             :samples:contacturi:build \
@@ -54,4 +36,58 @@ jobs:
             :instrumentation:assembleAndroidTest \
             :benchmark:assembleAndroidTest \
             :glide:releaseJavadoc \
+            verifyBuildHygiene \
+            checkstyle \
+            :library:pmd:pmd \
+            :library:violations \
+            lint \
             --parallel
+
+  unit-tests-core:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "zulu"
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Core Unit Tests
+        run: |
+          ./gradlew \
+            :library:testDebugUnitTest \
+            :library:test:testDebugUnitTest \
+            :third_party:disklrucache:testDebugUnitTest \
+            :third_party:gif_decoder:testDebugUnitTest
+
+  unit-tests-integrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "zulu"
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Integration Unit Tests
+        run: |
+          ./gradlew \
+            :integration:compose:testDebugUnitTest \
+            :integration:ktx:testDebugUnitTest \
+            :integration:cronet:testDebugUnitTest \
+            :integration:gifencoder:testDebugUnitTest \
+            :integration:concurrent:testDebugUnitTest \
+            :integration:volley:testDebugUnitTest \
+            :integration:sqljournaldiskcache:testDebugUnitTest

@@ -540,6 +540,283 @@ tasks.register("verifyBuildHygiene") {
         def orphanProguard = new File(hygieneRootDir, "annotation/compiler/proguard.pro")
         failIf(orphanProguard.exists(), "Orphan annotation/compiler/proguard.pro must be deleted")
 
+        // 8. CI workflows (.github/workflows/build.yml and publish-manual.yml)
+        def stripYamlComments = { String yaml ->
+            def pattern = java.util.regex.Pattern.compile(
+                "'(?:''|[^'])*'|\"(?:\\\\.|[^\"\\\\])*\"|(?:(?<=^)|(?<=\\s))#[^\\n]*"
+            )
+            def matcher = pattern.matcher(yaml)
+            def sb = new StringBuffer()
+            while (matcher.find()) {
+                def token = matcher.group()
+                if (token.startsWith("#")) {
+                    matcher.appendReplacement(sb, "")
+                } else {
+                    matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(token))
+                }
+            }
+            matcher.appendTail(sb)
+            return sb.toString()
+        }
+
+        def buildWorkflowFile = new File(hygieneRootDir, ".github/workflows/build.yml")
+        def publishWorkflowFile = new File(hygieneRootDir, ".github/workflows/publish-manual.yml")
+        failIf(!buildWorkflowFile.isFile(), "Missing .github/workflows/build.yml")
+        failIf(!publishWorkflowFile.isFile(), "Missing .github/workflows/publish-manual.yml")
+
+        def verifyJava21Only = { String wfName, String wfCode ->
+            def jvMatcher = (wfCode =~ /(?m)\bjava-version\s*:\s*([^\n]+)/)
+            def versions = []
+            while (jvMatcher.find()) {
+                def rawVal = jvMatcher.group(1).trim()
+                if ((rawVal.startsWith('"') && rawVal.endsWith('"')) ||
+                    (rawVal.startsWith("'") && rawVal.endsWith("'"))) {
+                    rawVal = rawVal.substring(1, rawVal.length() - 1)
+                }
+                versions << rawVal
+            }
+            failIf(versions.isEmpty(), "${wfName} must configure java-version: \"21\"")
+            versions.each { v ->
+                failIf(v == "17", "${wfName} must not pin obsolete java-version 17")
+                failIf(v != "21", "${wfName} must pin java-version \"21\", found \"${v}\"")
+            }
+            return versions.size()
+        }
+
+        if (publishWorkflowFile.isFile()) {
+            def publishCode = stripYamlComments(publishWorkflowFile.getText("UTF-8"))
+            verifyJava21Only(".github/workflows/publish-manual.yml", publishCode)
+        }
+
+        if (buildWorkflowFile.isFile()) {
+            def buildCode = stripYamlComments(buildWorkflowFile.getText("UTF-8"))
+            int totalJavaVersions = verifyJava21Only(".github/workflows/build.yml", buildCode)
+            failIf(totalJavaVersions < 3,
+                ".github/workflows/build.yml must pin java-version \"21\" across all 3 jobs")
+
+            def buildLines = buildCode.readLines()
+            int jobsLineIdx = buildLines.findIndexOf { (it =~ /^\s*jobs\s*:\s*$/).matches() }
+            failIf(jobsLineIdx < 0, ".github/workflows/build.yml must define jobs:")
+
+            def hasBoundedGradleJvmArgs = { String yamlSlice ->
+                def jvmArgsMatcher = (yamlSlice =~ /(?m)^\s*ORG_GRADLE_JVMARGS\s*:\s*([^\n]+)/)
+                if (!jvmArgsMatcher.find()) {
+                    return false
+                }
+                def rawArgs = jvmArgsMatcher.group(1).trim()
+                if ((rawArgs.startsWith('"') && rawArgs.endsWith('"')) ||
+                    (rawArgs.startsWith("'") && rawArgs.endsWith("'"))) {
+                    rawArgs = rawArgs.substring(1, rawArgs.length() - 1)
+                }
+                return rawArgs.contains("-Xmx2560M") && rawArgs.contains("-XX:MaxMetaspaceSize=768M")
+            }
+
+            if (jobsLineIdx >= 0) {
+                def topLevelSlice = buildLines.subList(0, jobsLineIdx).join("\n")
+                boolean topLevelJvmArgs = hasBoundedGradleJvmArgs(topLevelSlice)
+
+                def jobBlocks = [:].withDefault { [] }
+                def currentJob = null
+                Integer jobIndentLen = null
+                for (int i = jobsLineIdx + 1; i < buildLines.size(); i++) {
+                    def line = buildLines[i]
+                    if (line.trim().isEmpty()) {
+                        if (currentJob != null) {
+                            jobBlocks[currentJob] << line
+                        }
+                        continue
+                    }
+                    def indentMatcher = (line =~ /^(\s*)/)
+                    int indentLen = indentMatcher.find() ? indentMatcher.group(1).length() : 0
+                    if (indentLen == 0) {
+                        break
+                    }
+                    if (jobIndentLen == null) {
+                        def firstJobMatcher = (line =~ /^(\s+)([A-Za-z0-9_-]+)\s*:\s*$/)
+                        if (firstJobMatcher.matches()) {
+                            jobIndentLen = firstJobMatcher.group(1).length()
+                            currentJob = firstJobMatcher.group(2)
+                            continue
+                        }
+                    } else if (indentLen == jobIndentLen) {
+                        def jobHeaderMatcher = (line =~ /^\s+([A-Za-z0-9_-]+)\s*:\s*$/)
+                        if (jobHeaderMatcher.matches()) {
+                            currentJob = jobHeaderMatcher.group(1)
+                            continue
+                        }
+                    }
+                    if (currentJob != null) {
+                        jobBlocks[currentJob] << line
+                    }
+                }
+
+                def requiredJobs = ["build-lint-samples", "unit-tests-core", "unit-tests-integrations"]
+                requiredJobs.each { jobName ->
+                    failIf(!jobBlocks.containsKey(jobName),
+                        ".github/workflows/build.yml missing required job: ${jobName}")
+                    if (jobBlocks.containsKey(jobName)) {
+                        def jobBody = jobBlocks[jobName].join("\n")
+                        failIf(!jobBody.contains("actions/checkout@v4"),
+                            "build.yml job ${jobName} must use actions/checkout@v4")
+                        failIf(!jobBody.contains("actions/setup-java@v4"),
+                            "build.yml job ${jobName} must use actions/setup-java@v4")
+                        failIf(!jobBody.contains("gradle/actions/setup-gradle@v4"),
+                            "build.yml job ${jobName} must use gradle/actions/setup-gradle@v4")
+                        failIf(!(jobBody =~ /(?m)\bdistribution\s*:\s*["']?zulu["']?\s*$/).find(),
+                            "build.yml job ${jobName} must set distribution: \"zulu\"")
+                        verifyJava21Only("build.yml job ${jobName}", jobBody)
+                        failIf(!topLevelJvmArgs && !hasBoundedGradleJvmArgs(jobBody),
+                            "build.yml job ${jobName} must inherit or define ORG_GRADLE_JVMARGS with -Xmx2560M -XX:MaxMetaspaceSize=768M")
+                    }
+                }
+
+                def normalizedBuildCode = buildCode.replaceAll(/\\\r?\n/, " ")
+                def coreSuites = [
+                    ":library:testDebugUnitTest",
+                    ":library:test:testDebugUnitTest",
+                    ":third_party:disklrucache:testDebugUnitTest",
+                    ":third_party:gif_decoder:testDebugUnitTest",
+                ]
+                def integrationSuites = [
+                    ":integration:compose:testDebugUnitTest",
+                    ":integration:ktx:testDebugUnitTest",
+                    ":integration:cronet:testDebugUnitTest",
+                    ":integration:gifencoder:testDebugUnitTest",
+                    ":integration:concurrent:testDebugUnitTest",
+                    ":integration:volley:testDebugUnitTest",
+                    ":integration:sqljournaldiskcache:testDebugUnitTest",
+                ]
+                def allSuiteTasks = coreSuites + integrationSuites
+
+                allSuiteTasks.each { suite ->
+                    def excludePattern = java.util.regex.Pattern.compile(
+                        "(?:-x|--exclude-task)\\s+[\"']?" + java.util.regex.Pattern.quote(suite) + "[\"']?(?=\\s|\$)"
+                    )
+                    failIf(excludePattern.matcher(normalizedBuildCode).find(),
+                        ".github/workflows/build.yml must not exclude ${suite}")
+                }
+
+                failIf(normalizedBuildCode.contains(":library:pmd:violations"),
+                    ".github/workflows/build.yml must not invoke :library:pmd:violations (deferred to #7)")
+
+                def extractTokens = { String jobBody ->
+                    def normalized = jobBody.replaceAll(/\\\r?\n/, " ")
+                    def gradlewMatcher = (normalized =~ /(?m)\.\/gradlew\b([^\n]*)/)
+                    def tokens = []
+                    while (gradlewMatcher.find()) {
+                        tokens.addAll(gradlewMatcher.group(1).trim().split(/\s+/).findAll { !it.isEmpty() })
+                    }
+                    return tokens
+                }
+
+                if (jobBlocks.containsKey("build-lint-samples")) {
+                    def tokens = extractTokens(jobBlocks["build-lint-samples"].join("\n"))
+                    [
+                        "build",
+                        ":samples:flickr:build",
+                        ":samples:giphy:build",
+                        ":samples:contacturi:build",
+                        ":samples:gallery:build",
+                        ":samples:imgur:build",
+                        ":samples:svg:build",
+                        ":instrumentation:assembleAndroidTest",
+                        ":benchmark:assembleAndroidTest",
+                        ":glide:releaseJavadoc",
+                        "verifyBuildHygiene",
+                        "checkstyle",
+                        ":library:pmd:pmd",
+                        ":library:violations",
+                        "lint",
+                    ].each { reqTask ->
+                        failIf(!tokens.contains(reqTask),
+                            "build.yml job build-lint-samples must invoke ${reqTask}")
+                    }
+                    boolean excludesUnqualifiedTests = false
+                    for (int idx = 0; idx < tokens.size() - 1; idx++) {
+                        if ((tokens[idx] == "-x" || tokens[idx] == "--exclude-task") &&
+                            tokens[idx + 1] == "testDebugUnitTest") {
+                            excludesUnqualifiedTests = true
+                        }
+                    }
+                    failIf(!excludesUnqualifiedTests,
+                        "build.yml job build-lint-samples must pass -x testDebugUnitTest")
+                    failIf(tokens.contains("violations"),
+                        "build.yml job build-lint-samples must not pass bare 'violations' (which triggers :library:pmd:violations)")
+                }
+
+                if (jobBlocks.containsKey("unit-tests-core")) {
+                    def tokens = extractTokens(jobBlocks["unit-tests-core"].join("\n"))
+                    failIf(tokens.contains("-x") || tokens.contains("--exclude-task"),
+                        "build.yml job unit-tests-core must not exclude tasks")
+                    coreSuites.each { suite ->
+                        failIf(!tokens.contains(suite),
+                            "build.yml job unit-tests-core must invoke ${suite}")
+                    }
+                }
+
+                if (jobBlocks.containsKey("unit-tests-integrations")) {
+                    def tokens = extractTokens(jobBlocks["unit-tests-integrations"].join("\n"))
+                    failIf(tokens.contains("-x") || tokens.contains("--exclude-task"),
+                        "build.yml job unit-tests-integrations must not exclude tasks")
+                    integrationSuites.each { suite ->
+                        failIf(!tokens.contains(suite),
+                            "build.yml job unit-tests-integrations must invoke ${suite}")
+                    }
+                }
+            }
+        }
+
+        // 9. library/test/build.gradle.kts
+        def libTestBuildFile = new File(hygieneRootDir, "library/test/build.gradle.kts")
+        failIf(!libTestBuildFile.isFile(), "Missing library/test/build.gradle.kts")
+        if (libTestBuildFile.isFile()) {
+            def libTestRaw = libTestBuildFile.getText("UTF-8")
+            failIf(libTestRaw.contains("MaxPermSize"),
+                "library/test/build.gradle.kts must not contain obsolete MaxPermSize")
+            def libTestCode = stripComments(libTestRaw)
+            failIf(!(libTestCode =~ /maxParallelForks\s*=[^\n;]*GITHUB_ACTIONS[^\n;]*1\b/).find(),
+                "library/test/build.gradle.kts must gate maxParallelForks to 1 on GITHUB_ACTIONS")
+        }
+
+        // 10. Robolectric properties across all 7 Robolectric modules
+        def robolectricModules = [
+            "library",
+            "library/test",
+            "integration/compose",
+            "integration/concurrent",
+            "integration/cronet",
+            "integration/ktx",
+            "integration/sqljournaldiskcache",
+        ]
+        robolectricModules.each { mod ->
+            def propFile = new File(hygieneRootDir, "${mod}/src/test/resources/robolectric.properties")
+            failIf(!propFile.isFile(), "Missing ${mod}/src/test/resources/robolectric.properties")
+            if (propFile.isFile()) {
+                def rawPropText = propFile.getText("UTF-8")
+                failIf(rawPropText.contains("4.11.1"),
+                    "${mod}/src/test/resources/robolectric.properties must not reference stale Robolectric 4.11.1")
+                def rProps = new java.util.Properties()
+                propFile.withReader("UTF-8") { rProps.load(it) }
+                def sdkStr = rProps.getProperty("sdk")?.trim()
+                failIf(sdkStr == null || sdkStr.isEmpty(),
+                    "${mod}/src/test/resources/robolectric.properties missing sdk=")
+                if (sdkStr != null && !sdkStr.isEmpty()) {
+                    try {
+                        int sdkVal = Integer.parseInt(sdkStr)
+                        failIf(sdkVal < 1 || sdkVal > 36,
+                            "${mod}/src/test/resources/robolectric.properties sdk=${sdkVal} must be in 1..36")
+                    } catch (NumberFormatException ignored) {
+                        errors << "${mod}/src/test/resources/robolectric.properties has non-integer sdk=${sdkStr}"
+                    }
+                }
+                if (mod == "library" || mod == "library/test") {
+                    def gMode = rProps.getProperty("graphicsMode")?.trim()
+                    failIf(gMode != "NATIVE",
+                        "${mod}/src/test/resources/robolectric.properties must set graphicsMode=NATIVE")
+                }
+            }
+        }
+
         if (!errors.isEmpty()) {
             throw new org.gradle.api.GradleException(
                 "Build hygiene check failed:\n - " + errors.join("\n - ")
