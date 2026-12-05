@@ -1,6 +1,5 @@
 package com.bumptech.glide.load.model;
 
-import android.text.TextUtils;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
@@ -46,7 +45,7 @@ public final class LazyHeaders implements Headers {
 
     for (Map.Entry<String, List<LazyHeaderFactory>> entry : headers.entrySet()) {
       String values = buildHeaderValue(entry.getValue());
-      if (!TextUtils.isEmpty(values)) {
+      if (!values.isEmpty()) {
         combinedHeaders.put(entry.getKey(), values);
       }
     }
@@ -61,7 +60,7 @@ public final class LazyHeaders implements Headers {
     for (int i = 0; i < size; i++) {
       LazyHeaderFactory factory = factories.get(i);
       String header = factory.buildHeader();
-      if (!TextUtils.isEmpty(header)) {
+      if (header != null && !header.isEmpty()) {
         sb.append(header);
         if (i != factories.size() - 1) {
           sb.append(',');
@@ -111,7 +110,7 @@ public final class LazyHeaders implements Headers {
     // rendering. See #440.
     static {
       Map<String, List<LazyHeaderFactory>> temp = new HashMap<>(2);
-      if (!TextUtils.isEmpty(DEFAULT_USER_AGENT)) {
+      if (DEFAULT_USER_AGENT != null && !DEFAULT_USER_AGENT.isEmpty()) {
         temp.put(
             USER_AGENT_HEADER,
             Collections.<LazyHeaderFactory>singletonList(
@@ -236,7 +235,7 @@ public final class LazyHeaders implements Headers {
     @VisibleForTesting
     static String getSanitizedUserAgent() {
       String defaultUserAgent = System.getProperty("http.agent");
-      if (TextUtils.isEmpty(defaultUserAgent)) {
+      if (defaultUserAgent == null || defaultUserAgent.isEmpty()) {
         return defaultUserAgent;
       }
 

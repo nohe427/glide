@@ -54,7 +54,6 @@ public final class PureCoreArchitectureTest {
                   "com.bumptech.glide.signature.AndroidResourceSignature",
                   "com.bumptech.glide.signature.ApplicationVersionSignature",
                   // load.engine.cache
-                  "com.bumptech.glide.load.engine.cache.DiskLruCacheWrapper",
                   "com.bumptech.glide.load.engine.cache.ExternalCacheDiskCacheFactory",
                   "com.bumptech.glide.load.engine.cache.ExternalPreferredCacheDiskCacheFactory",
                   "com.bumptech.glide.load.engine.cache.InternalCacheDiskCacheFactory",
@@ -63,15 +62,11 @@ public final class PureCoreArchitectureTest {
                   // load.engine.bitmap_recycle
                   "com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool",
                   "com.bumptech.glide.load.engine.bitmap_recycle.BitmapPoolAdapter",
-                  "com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool",
                   "com.bumptech.glide.load.engine.bitmap_recycle.LruBitmapPool",
                   "com.bumptech.glide.load.engine.bitmap_recycle.LruPoolStrategy",
                   "com.bumptech.glide.load.engine.bitmap_recycle.SizeConfigStrategy",
                   "com.bumptech.glide.load.engine.bitmap_recycle.SizeStrategy",
                   // util
-                  "com.bumptech.glide.util.ContentLengthInputStream",
-                  "com.bumptech.glide.util.LogTime",
-                  "com.bumptech.glide.util.Preconditions",
                   "com.bumptech.glide.util.Util",
                   "com.bumptech.glide.util.ViewPreloadSizeProvider")));
 
@@ -111,7 +106,59 @@ public final class PureCoreArchitectureTest {
                   // util
                   "com.bumptech.glide.util.ByteBufferUtil")));
 
+  private static final String[] PLATFORM_DECOUPLED_PACKAGES = {
+    "com.bumptech.glide.load.data",
+    "com.bumptech.glide.load.engine",
+    "com.bumptech.glide.load.engine.bitmap_recycle",
+    "com.bumptech.glide.load.engine.cache",
+    "com.bumptech.glide.load.engine.executor",
+    "com.bumptech.glide.load.model",
+    "com.bumptech.glide.load.model.stream",
+    "com.bumptech.glide.load.resource.bitmap",
+    "com.bumptech.glide.load.resource.gif",
+    "com.bumptech.glide.manager",
+    "com.bumptech.glide.util",
+    "com.bumptech.glide.util.pool",
+  };
+
+  private static final Set<String> NO_ANDROID_LOG_CLASSES =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList(
+                  "com.bumptech.glide.load.engine.DecodePath",
+                  "com.bumptech.glide.load.engine.SourceGenerator",
+                  "com.bumptech.glide.load.engine.GlideException",
+                  "com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool",
+                  "com.bumptech.glide.load.engine.cache.DiskLruCacheWrapper",
+                  "com.bumptech.glide.load.data.HttpUrlFetcher",
+                  "com.bumptech.glide.load.model.StreamEncoder",
+                  "com.bumptech.glide.load.resource.bitmap.DefaultImageHeaderParser",
+                  "com.bumptech.glide.load.resource.gif.StreamGifDecoder",
+                  "com.bumptech.glide.manager.RequestTracker",
+                  "com.bumptech.glide.util.ContentLengthInputStream",
+                  "com.bumptech.glide.util.Util")));
+
+  private static final Set<String> NO_TEXT_UTILS_CLASSES =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList(
+                  "com.bumptech.glide.util.Preconditions",
+                  "com.bumptech.glide.util.ContentLengthInputStream",
+                  "com.bumptech.glide.load.data.HttpUrlFetcher",
+                  "com.bumptech.glide.load.model.LazyHeaders",
+                  "com.bumptech.glide.load.model.stream.BaseGlideUrlLoader",
+                  "com.bumptech.glide.load.model.GlideUrl",
+                  "com.bumptech.glide.load.engine.executor.GlideExecutor")));
+
+  private static final Set<String> NO_HANDLER_LOOPER_CLASSES =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList(
+                  "com.bumptech.glide.load.engine.ResourceRecycler",
+                  "com.bumptech.glide.util.Util")));
+
   private static JavaClasses pureCoreClasses;
+  private static JavaClasses platformDecoupledClasses;
 
   @BeforeClass
   public static void importPureCoreClasses() {
@@ -129,6 +176,15 @@ public final class PureCoreArchitectureTest {
     assertWithMessage("ArchUnit must import real classes from Glide pure-core packages")
         .that(pureCoreClasses.size())
         .isGreaterThan(30);
+
+    platformDecoupledClasses =
+        new ClassFileImporter()
+            .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+            .withImportOption(excludeAndroidTestFixtures)
+            .importPackages(PLATFORM_DECOUPLED_PACKAGES);
+    assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_ANDROID_LOG_CLASSES);
+    assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_TEXT_UTILS_CLASSES);
+    assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_HANDLER_LOOPER_CLASSES);
   }
 
   @Test
@@ -193,8 +249,94 @@ public final class PureCoreArchitectureTest {
         target -> target.getName().equals("java.io.File"));
   }
 
+  @Test
+  public void migratedCoreClasses_mustNotDependOnAndroidUtilLog() {
+    noClasses()
+        .that(inTopLevelSet(NO_ANDROID_LOG_CLASSES))
+        .should()
+        .dependOnClassesThat()
+        .haveFullyQualifiedName("android.util.Log")
+        .allowEmptyShould(false)
+        .because("Migrated core classes must route logging through GlideLogger.")
+        .check(platformDecoupledClasses);
+  }
+
+  @Test
+  public void migratedCoreClasses_mustNotDependOnAndroidTextUtils() {
+    noClasses()
+        .that(inTopLevelSet(NO_TEXT_UTILS_CLASSES))
+        .should()
+        .dependOnClassesThat()
+        .haveFullyQualifiedName("android.text.TextUtils")
+        .allowEmptyShould(false)
+        .because("Migrated core classes must use pure Java string checks instead of TextUtils.")
+        .check(platformDecoupledClasses);
+  }
+
+  @Test
+  public void logTime_mustNotDependOnSystemClock() {
+    noClasses()
+        .that(inTopLevelSet(Collections.singleton("com.bumptech.glide.util.LogTime")))
+        .should()
+        .dependOnClassesThat()
+        .haveFullyQualifiedName("android.os.SystemClock")
+        .allowEmptyShould(false)
+        .because("LogTime must delegate to MonotonicClock instead of android.os.SystemClock.")
+        .check(pureCoreClasses);
+  }
+
+  @Test
+  public void glideTrace_mustNotDependOnAndroidxTrace() {
+    noClasses()
+        .that(inTopLevelSet(Collections.singleton("com.bumptech.glide.util.pool.GlideTrace")))
+        .should()
+        .dependOnClassesThat()
+        .haveFullyQualifiedName("androidx.tracing.Trace")
+        .allowEmptyShould(false)
+        .because("GlideTrace must delegate to GlideTracer instead of androidx.tracing.Trace.")
+        .check(pureCoreClasses);
+  }
+
+  @Test
+  public void resourceRecyclerAndUtil_mustNotDependOnHandlerOrLooper() {
+    noClasses()
+        .that(inTopLevelSet(NO_HANDLER_LOOPER_CLASSES))
+        .should()
+        .dependOnClassesThat()
+        .haveNameMatching("android\\.os\\.(Handler|Looper|Message)")
+        .allowEmptyShould(false)
+        .because(
+            "ResourceRecycler and Util must delegate main-thread dispatch to MainThreadDispatcher.")
+        .check(platformDecoupledClasses);
+  }
+
+  @Test
+  public void util_mustNotDependOnAndroidOsBuild() {
+    noClasses()
+        .that(inTopLevelSet(Collections.singleton("com.bumptech.glide.util.Util")))
+        .should()
+        .dependOnClassesThat()
+        .haveFullyQualifiedName("android.os.Build")
+        .allowEmptyShould(false)
+        .because(
+            "Util must delegate memory tracking logging to AndroidBitmapMemoryLogger instead of"
+                + " referencing android.os.Build.")
+        .check(pureCoreClasses);
+  }
+
   private interface TargetPredicate {
     boolean matches(JavaClass target);
+  }
+
+  private static void assertAllTopLevelClassesPresent(
+      JavaClasses importedClasses, Set<String> expectedTopLevelClasses) {
+    Set<String> present = new HashSet<>();
+    for (JavaClass javaClass : importedClasses) {
+      present.add(topLevelName(javaClass));
+    }
+    Set<String> missing = new HashSet<>(expectedTopLevelClasses);
+    missing.removeAll(present);
+    assertWithMessage("Expected ArchUnit to import all guarded classes").that(missing).isEmpty();
   }
 
   private static void assertAllowlistIsTight(
@@ -220,6 +362,15 @@ public final class PureCoreArchitectureTest {
                 + " Remove them to ratchet down the boundary!")
         .that(stale)
         .isEmpty();
+  }
+
+  private static DescribedPredicate<JavaClass> inTopLevelSet(final Set<String> targetClasses) {
+    return new DescribedPredicate<JavaClass>("in guarded set of " + targetClasses.size() + " classes") {
+      @Override
+      public boolean test(JavaClass input) {
+        return targetClasses.contains(topLevelName(input));
+      }
+    };
   }
 
   private static DescribedPredicate<JavaClass> notInTopLevelAllowlist(

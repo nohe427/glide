@@ -1,10 +1,10 @@
 package com.bumptech.glide.load.model;
 
-import android.util.Log;
 import androidx.annotation.NonNull;
 import com.bumptech.glide.load.Encoder;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
+import com.bumptech.glide.util.GlideLogger;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -36,8 +36,8 @@ public class StreamEncoder implements Encoder<InputStream> {
       os.close();
       success = true;
     } catch (IOException e) {
-      if (Log.isLoggable(TAG, Log.DEBUG)) {
-        Log.d(TAG, "Failed to encode data onto the OutputStream", e);
+      if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+        GlideLogger.d(TAG, "Failed to encode data onto the OutputStream", e);
       }
     } finally {
       if (os != null) {

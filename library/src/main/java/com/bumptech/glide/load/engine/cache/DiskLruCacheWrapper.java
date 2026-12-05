@@ -4,10 +4,10 @@
 
 package com.bumptech.glide.load.engine.cache;
 
-import android.util.Log;
 import com.bumptech.glide.disklrucache.DiskLruCache;
 import com.bumptech.glide.disklrucache.DiskLruCache.Value;
 import com.bumptech.glide.load.Key;
+import com.bumptech.glide.util.GlideLogger;
 import java.io.File;
 import java.io.IOException;
 
@@ -83,8 +83,8 @@ public class DiskLruCacheWrapper implements DiskCache {
   @Override
   public File get(Key key) {
     String safeKey = safeKeyGenerator.getSafeKey(key);
-    if (Log.isLoggable(TAG, Log.VERBOSE)) {
-      Log.v(TAG, "Get: Obtained: " + safeKey + " for for Key: " + key);
+    if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
+      GlideLogger.v(TAG, "Get: Obtained: " + safeKey + " for for Key: " + key);
     }
     File result = null;
     try {
@@ -96,8 +96,8 @@ public class DiskLruCacheWrapper implements DiskCache {
         result = value.getFile();
       }
     } catch (IOException e) {
-      if (Log.isLoggable(TAG, Log.WARN)) {
-        Log.w(TAG, "Unable to get from disk cache", e);
+      if (GlideLogger.isLoggable(TAG, GlideLogger.WARN)) {
+        GlideLogger.w(TAG, "Unable to get from disk cache", e);
       }
     }
     return result;
@@ -110,8 +110,8 @@ public class DiskLruCacheWrapper implements DiskCache {
     String safeKey = safeKeyGenerator.getSafeKey(key);
     writeLocker.acquire(safeKey);
     try {
-      if (Log.isLoggable(TAG, Log.VERBOSE)) {
-        Log.v(TAG, "Put: Obtained: " + safeKey + " for for Key: " + key);
+      if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
+        GlideLogger.v(TAG, "Put: Obtained: " + safeKey + " for for Key: " + key);
       }
       try {
         // We assume we only need to put once, so if data was written while we were trying to get
@@ -135,8 +135,8 @@ public class DiskLruCacheWrapper implements DiskCache {
           editor.abortUnlessCommitted();
         }
       } catch (IOException e) {
-        if (Log.isLoggable(TAG, Log.WARN)) {
-          Log.w(TAG, "Unable to put to disk cache", e);
+        if (GlideLogger.isLoggable(TAG, GlideLogger.WARN)) {
+          GlideLogger.w(TAG, "Unable to put to disk cache", e);
         }
       }
     } finally {
@@ -150,8 +150,8 @@ public class DiskLruCacheWrapper implements DiskCache {
     try {
       getDiskCache().remove(safeKey);
     } catch (IOException e) {
-      if (Log.isLoggable(TAG, Log.WARN)) {
-        Log.w(TAG, "Unable to delete from disk cache", e);
+      if (GlideLogger.isLoggable(TAG, GlideLogger.WARN)) {
+        GlideLogger.w(TAG, "Unable to delete from disk cache", e);
       }
     }
   }
@@ -161,8 +161,8 @@ public class DiskLruCacheWrapper implements DiskCache {
     try {
       getDiskCache().delete();
     } catch (IOException e) {
-      if (Log.isLoggable(TAG, Log.WARN)) {
-        Log.w(TAG, "Unable to clear disk cache or disk cache cleared externally", e);
+      if (GlideLogger.isLoggable(TAG, GlideLogger.WARN)) {
+        GlideLogger.w(TAG, "Unable to clear disk cache or disk cache cleared externally", e);
       }
     } finally {
       // Delete can close the cache but still throw. If we don't null out the disk cache here, every

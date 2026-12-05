@@ -1,10 +1,10 @@
 package com.bumptech.glide.manager;
 
-import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import com.bumptech.glide.request.Request;
+import com.bumptech.glide.util.GlideLogger;
 import com.bumptech.glide.util.Util;
 import java.util.Collections;
 import java.util.HashSet;
@@ -41,8 +41,8 @@ public class RequestTracker {
       request.begin();
     } else {
       request.clear();
-      if (Log.isLoggable(TAG, Log.VERBOSE)) {
-        Log.v(TAG, "Paused, delaying request");
+      if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
+        GlideLogger.v(TAG, "Paused, delaying request");
       }
       pendingRequests.add(request);
     }

@@ -10,10 +10,10 @@ import static com.bumptech.glide.load.ImageHeaderParser.ImageType.PNG;
 import static com.bumptech.glide.load.ImageHeaderParser.ImageType.PNG_A;
 import static com.bumptech.glide.load.ImageHeaderParser.ImageType.UNKNOWN;
 
-import android.util.Log;
 import androidx.annotation.NonNull;
 import com.bumptech.glide.load.ImageHeaderParser;
 import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
+import com.bumptech.glide.util.GlideLogger;
 import com.bumptech.glide.util.Preconditions;
 import java.io.IOException;
 import java.io.InputStream;
@@ -140,8 +140,8 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
       }
       app2SegmentLength = moveToApp2SegmentAndGetLength(reader);
     }
-    if (Log.isLoggable(TAG, Log.VERBOSE)) {
-      Log.v(
+    if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
+      GlideLogger.v(
           TAG,
           "hasMpf: Failed to parse APP2 segment length, or no APP2 segment with MPF metadata not"
               + " found");
@@ -299,15 +299,15 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
       final int magicNumber = reader.getUInt16();
 
       if (!handles(magicNumber)) {
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-          Log.d(TAG, "Parser doesn't handle magic number: " + magicNumber);
+        if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+          GlideLogger.d(TAG, "Parser doesn't handle magic number: " + magicNumber);
         }
         return UNKNOWN_ORIENTATION;
       } else {
         int exifSegmentLength = moveToExifSegmentAndGetLength(reader);
         if (exifSegmentLength == -1) {
-          if (Log.isLoggable(TAG, Log.DEBUG)) {
-            Log.d(TAG, "Failed to parse exif segment length, or exif segment not found");
+          if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+            GlideLogger.d(TAG, "Failed to parse exif segment length, or exif segment not found");
           }
           return UNKNOWN_ORIENTATION;
         }
@@ -332,8 +332,8 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
       throws IOException {
     int read = reader.read(tempArray, exifSegmentLength);
     if (read != exifSegmentLength) {
-      if (Log.isLoggable(TAG, Log.DEBUG)) {
-        Log.d(
+      if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+        GlideLogger.d(
             TAG,
             "Unable to read exif segment data"
                 + ", length: "
@@ -348,8 +348,8 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
     if (hasJpegExifPreamble) {
       return parseExifSegment(new RandomAccessReader(tempArray, exifSegmentLength));
     } else {
-      if (Log.isLoggable(TAG, Log.DEBUG)) {
-        Log.d(TAG, "Missing jpeg exif preamble");
+      if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+        GlideLogger.d(TAG, "Missing jpeg exif preamble");
       }
       return UNKNOWN_ORIENTATION;
     }
@@ -395,8 +395,8 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
       throws IOException {
     int read = reader.read(tempArray, app2SegmentLength);
     if (read != app2SegmentLength) {
-      if (Log.isLoggable(TAG, Log.DEBUG)) {
-        Log.d(
+      if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+        GlideLogger.d(
             TAG,
             "Unable to read APP2 segment data"
                 + ", length: "
@@ -422,8 +422,8 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
     while (true) {
       short segmentId = reader.getUInt8();
       if (segmentId != SEGMENT_START_ID) {
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-          Log.d(TAG, "Unknown segmentId=" + segmentId);
+        if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+          GlideLogger.d(TAG, "Unknown segmentId=" + segmentId);
         }
         return -1;
       }
@@ -432,8 +432,8 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
       if (segmentType == SEGMENT_SOS) {
         return -1;
       } else if (segmentType == MARKER_EOI) {
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-          Log.d(TAG, "Found MARKER_EOI in " + requestedSegmentType + " segment");
+        if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+          GlideLogger.d(TAG, "Found MARKER_EOI in " + requestedSegmentType + " segment");
         }
         return -1;
       }
@@ -444,8 +444,8 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
       if (segmentType != requestedSegmentType) {
         long skipped = reader.skip(segmentContentsLength);
         if (skipped != segmentContentsLength) {
-          if (Log.isLoggable(TAG, Log.DEBUG)) {
-            Log.d(
+          if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+            GlideLogger.d(
                 TAG,
                 "Unable to skip enough data"
                     + ", type: "
@@ -476,8 +476,8 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
         byteOrder = ByteOrder.LITTLE_ENDIAN;
         break;
       default:
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-          Log.d(TAG, "Unknown endianness = " + byteOrderIdentifier);
+        if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+          GlideLogger.d(TAG, "Unknown endianness = " + byteOrderIdentifier);
         }
         byteOrder = ByteOrder.BIG_ENDIAN;
         break;
@@ -499,22 +499,22 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
       final int formatCode = segmentData.getInt16(tagOffset + 2);
       // 12 is max format code.
       if (formatCode < 1 || formatCode > 12) {
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-          Log.d(TAG, "Got invalid format code = " + formatCode);
+        if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+          GlideLogger.d(TAG, "Got invalid format code = " + formatCode);
         }
         continue;
       }
 
       final int componentCount = segmentData.getInt32(tagOffset + 4);
       if (componentCount < 0) {
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-          Log.d(TAG, "Negative tiff component count");
+        if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+          GlideLogger.d(TAG, "Negative tiff component count");
         }
         continue;
       }
 
-      if (Log.isLoggable(TAG, Log.DEBUG)) {
-        Log.d(
+      if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+        GlideLogger.d(
             TAG,
             "Got tagIndex="
                 + i
@@ -528,23 +528,24 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
 
       final int byteCount = componentCount + BYTES_PER_FORMAT[formatCode];
       if (byteCount > 4) {
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-          Log.d(TAG, "Got byte count > 4, not orientation, continuing, formatCode=" + formatCode);
+        if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+          GlideLogger.d(
+              TAG, "Got byte count > 4, not orientation, continuing, formatCode=" + formatCode);
         }
         continue;
       }
 
       final int tagValueOffset = tagOffset + 8;
       if (tagValueOffset < 0 || tagValueOffset > segmentData.length()) {
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-          Log.d(TAG, "Illegal tagValueOffset=" + tagValueOffset + " tagType=" + tagType);
+        if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+          GlideLogger.d(TAG, "Illegal tagValueOffset=" + tagValueOffset + " tagType=" + tagType);
         }
         continue;
       }
 
       if (byteCount < 0 || tagValueOffset + byteCount > segmentData.length()) {
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-          Log.d(TAG, "Illegal number of bytes for TI tag data tagType=" + tagType);
+        if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+          GlideLogger.d(TAG, "Illegal number of bytes for TI tag data tagType=" + tagType);
         }
         continue;
       }

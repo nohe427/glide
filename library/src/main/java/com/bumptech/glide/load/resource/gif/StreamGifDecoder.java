@@ -1,6 +1,5 @@
 package com.bumptech.glide.load.resource.gif;
 
-import android.util.Log;
 import androidx.annotation.NonNull;
 import com.bumptech.glide.load.ImageHeaderParser;
 import com.bumptech.glide.load.ImageHeaderParser.ImageType;
@@ -9,6 +8,7 @@ import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.ResourceDecoder;
 import com.bumptech.glide.load.engine.Resource;
 import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
+import com.bumptech.glide.util.GlideLogger;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -65,8 +65,8 @@ public class StreamGifDecoder implements ResourceDecoder<InputStream, GifDrawabl
       }
       buffer.flush();
     } catch (IOException e) {
-      if (Log.isLoggable(TAG, Log.WARN)) {
-        Log.w(TAG, "Error reading data from stream", e);
+      if (GlideLogger.isLoggable(TAG, GlideLogger.WARN)) {
+        GlideLogger.w(TAG, "Error reading data from stream", e);
       }
       return null;
     }

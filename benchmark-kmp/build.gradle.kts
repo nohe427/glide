@@ -258,7 +258,9 @@ kotlin {
         val jvmMain by getting {
             val isolatedRootDir = isolated.rootProject.projectDirectory
             resources.srcDir(isolatedRootDir.dir("library/test/src/test/resources").asFile)
-            resources.srcDir(isolatedRootDir.dir("third_party/gif_decoder/src/test/resources").asFile)
+            resources.srcDir(
+                isolatedRootDir.dir("third_party/gif_decoder/src/test/resources").asFile
+            )
             resources.srcDir(isolatedRootDir.dir("exifsamples").asFile)
             resources.include(
                 "test.gif",

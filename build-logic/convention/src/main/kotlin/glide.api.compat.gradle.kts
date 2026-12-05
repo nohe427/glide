@@ -6,6 +6,7 @@ import com.bumptech.glide.buildlogic.convention.GlideApiCompatExtension
 import com.bumptech.glide.buildlogic.convention.INTERNAL_GLIDE_API_ANNOTATION
 import com.bumptech.glide.buildlogic.convention.JapicmpCheckTask
 import com.bumptech.glide.buildlogic.convention.MetalavaApiBaseTask
+import com.bumptech.glide.buildlogic.convention.RESTRICT_TO_ANNOTATION
 import com.bumptech.glide.buildlogic.convention.UpdateMetalavaApiTask
 import com.bumptech.glide.buildlogic.convention.glideCatalogLibrary
 import com.bumptech.glide.buildlogic.convention.resolveModuleProperty
@@ -23,7 +24,7 @@ val apiCompatExt =
   extensions.create("glideApiCompat", GlideApiCompatExtension::class.java).apply {
     enableMetalava.convention(false)
     japicmpExcludes.convention(emptyList())
-    hideAnnotations.convention(listOf(INTERNAL_GLIDE_API_ANNOTATION))
+    hideAnnotations.convention(listOf(INTERNAL_GLIDE_API_ANNOTATION, RESTRICT_TO_ANNOTATION))
     metalavaJavaSourceLevel.convention("1.8")
     signatureFile.convention(layout.projectDirectory.file("api/current.txt"))
   }

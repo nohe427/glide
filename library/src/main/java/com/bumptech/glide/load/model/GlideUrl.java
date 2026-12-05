@@ -1,7 +1,6 @@
 package com.bumptech.glide.load.model;
 
 import android.net.Uri;
-import android.text.TextUtils;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.bumptech.glide.load.Key;
@@ -83,9 +82,9 @@ public class GlideUrl implements Key {
   }
 
   private String getSafeStringUrl() {
-    if (TextUtils.isEmpty(safeStringUrl)) {
+    if (safeStringUrl == null || safeStringUrl.isEmpty()) {
       String unsafeStringUrl = stringUrl;
-      if (TextUtils.isEmpty(unsafeStringUrl)) {
+      if (unsafeStringUrl == null || unsafeStringUrl.isEmpty()) {
         unsafeStringUrl = Preconditions.checkNotNull(url).toString();
       }
       safeStringUrl = Uri.encode(unsafeStringUrl, ALLOWED_URI_CHARS);

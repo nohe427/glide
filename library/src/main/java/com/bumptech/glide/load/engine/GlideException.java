@@ -1,10 +1,10 @@
 package com.bumptech.glide.load.engine;
 
-import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.Key;
+import com.bumptech.glide.util.GlideLogger;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.io.PrintWriter;
@@ -118,7 +118,7 @@ public final class GlideException extends Exception {
   public void logRootCauses(String tag) {
     List<Throwable> causes = getRootCauses();
     for (int i = 0, size = causes.size(); i < size; i++) {
-      Log.i(tag, "Root cause (" + (i + 1) + " of " + size + ")", causes.get(i));
+      GlideLogger.i(tag, "Root cause (" + (i + 1) + " of " + size + ")", causes.get(i));
     }
   }
 

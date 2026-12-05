@@ -3,9 +3,10 @@
     <issue id="AllowBackup" severity="ignore"/>
     <issue id="ExifInterface" severity="ignore"/>
     <issue id="GradleDependency" severity="ignore"/>
-    <!-- GlideTrace wraps beginSection/endSection across separate helper methods. -->
+    <!-- GlideTrace and AndroidGlideTracer wrap beginSection/endSection across separate helper methods. -->
     <issue id="UnclosedTrace">
         <ignore path="src/main/java/com/bumptech/glide/util/pool/GlideTrace.java"/>
+        <ignore path="src/main/java/com/bumptech/glide/platform/android/AndroidGlideTracer.java"/>
     </issue>
     <!-- Intentional dynamic android.resource:// URI name lookup. -->
     <issue id="DiscouragedApi">

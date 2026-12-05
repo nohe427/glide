@@ -1,6 +1,5 @@
 package com.bumptech.glide.util;
 
-import android.text.TextUtils;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import java.util.Collection;
@@ -37,7 +36,7 @@ public final class Preconditions {
 
   @NonNull
   public static String checkNotEmpty(@Nullable String string) {
-    if (TextUtils.isEmpty(string)) {
+    if (string == null || string.isEmpty()) {
       throw new IllegalArgumentException("Must not be null or empty");
     }
     return string;

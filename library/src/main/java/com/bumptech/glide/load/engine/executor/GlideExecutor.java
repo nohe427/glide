@@ -2,7 +2,6 @@ package com.bumptech.glide.load.engine.executor;
 
 import android.os.StrictMode;
 import android.os.StrictMode.ThreadPolicy;
-import android.text.TextUtils;
 import android.util.Log;
 import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
@@ -548,7 +547,7 @@ public final class GlideExecutor implements ExecutorService {
 
     /** Builds a new {@link GlideExecutor} with any previously specified options. */
     public GlideExecutor build() {
-      if (TextUtils.isEmpty(name)) {
+      if (name == null || name.isEmpty()) {
         throw new IllegalArgumentException(
             "Name must be non-null and non-empty, but given: " + name);
       }

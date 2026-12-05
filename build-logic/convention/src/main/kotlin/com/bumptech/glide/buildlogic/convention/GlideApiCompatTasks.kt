@@ -31,8 +31,10 @@ import org.gradle.process.ExecOperations
 internal const val INTERNAL_GLIDE_API_ANNOTATION =
   "com.bumptech.glide.integration.ktx.InternalGlideApi"
 
+internal const val RESTRICT_TO_ANNOTATION = "androidx.annotation.RestrictTo"
+
 internal val BASE_JAPICMP_EXCLUDES =
-  listOf("*.R", "*.R\$*", "@$INTERNAL_GLIDE_API_ANNOTATION")
+  listOf("*.R", "*.R\$*", "@$INTERNAL_GLIDE_API_ANNOTATION", "@$RESTRICT_TO_ANNOTATION")
 
 internal fun Project.resolveModuleProperty(key: String): Provider<String> {
   val localPropsFile = layout.projectDirectory.file("gradle.properties")

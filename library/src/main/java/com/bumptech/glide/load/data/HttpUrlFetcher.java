@@ -1,7 +1,5 @@
 package com.bumptech.glide.load.data;
 
-import android.text.TextUtils;
-import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.VisibleForTesting;
 import com.bumptech.glide.Priority;
@@ -9,6 +7,7 @@ import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.HttpException;
 import com.bumptech.glide.load.model.GlideUrl;
 import com.bumptech.glide.util.ContentLengthInputStream;
+import com.bumptech.glide.util.GlideLogger;
 import com.bumptech.glide.util.LogTime;
 import com.bumptech.glide.util.Synthetic;
 import java.io.IOException;
@@ -85,13 +84,14 @@ public class HttpUrlFetcher implements DataFetcher<InputStream> {
       InputStream result = loadDataWithRedirects(glideUrl.toURL(), 0, null, glideUrl.getHeaders());
       callback.onDataReady(result);
     } catch (IOException e) {
-      if (Log.isLoggable(TAG, Log.DEBUG)) {
-        Log.d(TAG, "Failed to load data for url", e);
+      if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+        GlideLogger.d(TAG, "Failed to load data for url", e);
       }
       callback.onLoadFailed(e);
     } finally {
-      if (Log.isLoggable(TAG, Log.VERBOSE)) {
-        Log.v(TAG, "Finished http url fetcher fetch in " + LogTime.getElapsedMillis(startTime));
+      if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
+        GlideLogger.v(
+            TAG, "Finished http url fetcher fetch in " + LogTime.getElapsedMillis(startTime));
       }
     }
   }
@@ -134,7 +134,7 @@ public class HttpUrlFetcher implements DataFetcher<InputStream> {
       return getStreamForSuccessfulRequest(urlConnection);
     } else if (isHttpRedirect(statusCode)) {
       String redirectUrlString = urlConnection.getHeaderField(REDIRECT_HEADER_FIELD);
-      if (TextUtils.isEmpty(redirectUrlString)) {
+      if (redirectUrlString == null || redirectUrlString.isEmpty()) {
         throw new HttpException("Received empty or null redirect url", statusCode);
       }
       URL redirectUrl;
@@ -197,8 +197,8 @@ public class HttpUrlFetcher implements DataFetcher<InputStream> {
     try {
       return urlConnection.getResponseCode();
     } catch (IOException e) {
-      if (Log.isLoggable(TAG, Log.DEBUG)) {
-        Log.d(TAG, "Failed to get a response code", e);
+      if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+        GlideLogger.d(TAG, "Failed to get a response code", e);
       }
     }
     return INVALID_STATUS_CODE;
@@ -238,12 +238,13 @@ public class HttpUrlFetcher implements DataFetcher<InputStream> {
   private InputStream getStreamForSuccessfulRequest(HttpURLConnection urlConnection)
       throws HttpException {
     try {
-      if (TextUtils.isEmpty(urlConnection.getContentEncoding())) {
+      String contentEncoding = urlConnection.getContentEncoding();
+      if (contentEncoding == null || contentEncoding.isEmpty()) {
         int contentLength = urlConnection.getContentLength();
         stream = ContentLengthInputStream.obtain(urlConnection.getInputStream(), contentLength);
       } else {
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-          Log.d(TAG, "Got non empty content encoding: " + urlConnection.getContentEncoding());
+        if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+          GlideLogger.d(TAG, "Got non empty content encoding: " + contentEncoding);
         }
         stream = urlConnection.getInputStream();
       }

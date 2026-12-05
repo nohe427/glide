@@ -1,6 +1,5 @@
 package com.bumptech.glide.load.engine;
 
-import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.bumptech.glide.load.DataSource;
@@ -12,6 +11,7 @@ import com.bumptech.glide.load.data.DataRewinder;
 import com.bumptech.glide.load.engine.cache.DiskCache;
 import com.bumptech.glide.load.model.ModelLoader;
 import com.bumptech.glide.load.model.ModelLoader.LoadData;
+import com.bumptech.glide.util.GlideLogger;
 import com.bumptech.glide.util.LogTime;
 import com.bumptech.glide.util.Synthetic;
 import java.io.IOException;
@@ -66,8 +66,8 @@ class SourceGenerator implements DataFetcherGenerator, DataFetcherGenerator.Fetc
         // An IOException means we weren't able to write data to cache or we weren't able to rewind
         // it after a disk cache write failed. In either case we can just move on and try the next
         // fetch below.
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-          Log.d(TAG, "Failed to properly rewind or write data to cache", e);
+        if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+          GlideLogger.d(TAG, "Failed to properly rewind or write data to cache", e);
         }
       }
     }
@@ -139,8 +139,8 @@ class SourceGenerator implements DataFetcherGenerator, DataFetcherGenerator.Fetc
       DataCacheKey newOriginalKey = new DataCacheKey(loadData.sourceKey, helper.getSignature());
       DiskCache diskCache = helper.getDiskCache();
       diskCache.put(newOriginalKey, writer);
-      if (Log.isLoggable(TAG, Log.VERBOSE)) {
-        Log.v(
+      if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
+        GlideLogger.v(
             TAG,
             "Finished encoding source to cache"
                 + ", key: "
@@ -160,8 +160,8 @@ class SourceGenerator implements DataFetcherGenerator, DataFetcherGenerator.Fetc
         // We were able to write the data to cache.
         return true;
       } else {
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-          Log.d(
+        if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+          GlideLogger.d(
               TAG,
               "Attempt to write: "
                   + originalKey

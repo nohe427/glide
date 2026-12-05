@@ -1,7 +1,5 @@
 package com.bumptech.glide.util;
 
-import android.text.TextUtils;
-import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import java.io.FilterInputStream;
@@ -32,12 +30,12 @@ public final class ContentLengthInputStream extends FilterInputStream {
 
   private static int parseContentLength(@Nullable String contentLengthHeader) {
     int result = UNKNOWN;
-    if (!TextUtils.isEmpty(contentLengthHeader)) {
+    if (contentLengthHeader != null && !contentLengthHeader.isEmpty()) {
       try {
         result = Integer.parseInt(contentLengthHeader);
       } catch (NumberFormatException e) {
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-          Log.d(TAG, "failed to parse content length header: " + contentLengthHeader, e);
+        if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+          GlideLogger.d(TAG, "failed to parse content length header: " + contentLengthHeader, e);
         }
       }
     }

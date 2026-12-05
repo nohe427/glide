@@ -1,8 +1,8 @@
 package com.bumptech.glide.load.engine.bitmap_recycle;
 
-import android.util.Log;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import com.bumptech.glide.util.GlideLogger;
 import com.bumptech.glide.util.Preconditions;
 import com.bumptech.glide.util.Synthetic;
 import java.util.HashMap;
@@ -102,8 +102,8 @@ public final class LruArrayPool implements ArrayPool {
     }
 
     if (result == null) {
-      if (Log.isLoggable(arrayAdapter.getTag(), Log.VERBOSE)) {
-        Log.v(arrayAdapter.getTag(), "Allocated " + key.size + " bytes");
+      if (GlideLogger.isLoggable(arrayAdapter.getTag(), GlideLogger.VERBOSE)) {
+        GlideLogger.v(arrayAdapter.getTag(), "Allocated " + key.size + " bytes");
       }
       result = arrayAdapter.newArray(key.size);
     }
@@ -156,8 +156,8 @@ public final class LruArrayPool implements ArrayPool {
       ArrayAdapterInterface<Object> arrayAdapter = getAdapterFromObject(evicted);
       currentSize -= arrayAdapter.getArrayLength(evicted) * arrayAdapter.getElementSizeInBytes();
       decrementArrayOfSize(arrayAdapter.getArrayLength(evicted), evicted.getClass());
-      if (Log.isLoggable(arrayAdapter.getTag(), Log.VERBOSE)) {
-        Log.v(arrayAdapter.getTag(), "evicted: " + arrayAdapter.getArrayLength(evicted));
+      if (GlideLogger.isLoggable(arrayAdapter.getTag(), GlideLogger.VERBOSE)) {
+        GlideLogger.v(arrayAdapter.getTag(), "evicted: " + arrayAdapter.getArrayLength(evicted));
       }
     }
   }

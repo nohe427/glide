@@ -1,12 +1,12 @@
 package com.bumptech.glide.load.engine;
 
-import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.core.util.Pools.Pool;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.ResourceDecoder;
 import com.bumptech.glide.load.data.DataRewinder;
 import com.bumptech.glide.load.resource.transcode.ResourceTranscoder;
+import com.bumptech.glide.util.GlideLogger;
 import com.bumptech.glide.util.Preconditions;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -94,8 +94,8 @@ public class DecodePath<DataType, ResourceType, Transcode> {
         // Some decoders throw unexpectedly. If they do, we shouldn't fail the entire load path, but
         // instead log and continue. See #2406 for an example.
       } catch (IOException | RuntimeException | OutOfMemoryError e) {
-        if (Log.isLoggable(TAG, Log.VERBOSE)) {
-          Log.v(TAG, "Failed to decode data for " + decoder, e);
+        if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
+          GlideLogger.v(TAG, "Failed to decode data for " + decoder, e);
         }
         exceptions.add(e);
       }

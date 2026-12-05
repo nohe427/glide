@@ -1,6 +1,5 @@
 package com.bumptech.glide.load.model.stream;
 
-import android.text.TextUtils;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.bumptech.glide.load.Key;
@@ -47,7 +46,7 @@ public abstract class BaseGlideUrlLoader<Model> implements ModelLoader<Model, In
 
     if (result == null) {
       String stringURL = getUrl(model, width, height, options);
-      if (TextUtils.isEmpty(stringURL)) {
+      if (stringURL == null || stringURL.isEmpty()) {
         return null;
       }
 
