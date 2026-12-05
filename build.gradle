@@ -81,6 +81,7 @@ subprojects { project ->
           "gifencoder",
           "compiler",
           "benchmark",
+          "benchmark-kmp",
           "integrationtest",
           "instrumentation",
           "glide-parent",
@@ -89,6 +90,12 @@ subprojects { project ->
           "third_party",
           "compat-java-test"
     ].contains(project.getName())) {
+        if ("benchmark-kmp" == project.getName()) {
+            apply plugin: "com.ncorti.ktfmt.gradle"
+            ktfmt {
+                kotlinLangStyle()
+            }
+        }
         afterEvaluate {
             project.apply plugin: 'org.jetbrains.dokka'
 
@@ -1263,6 +1270,105 @@ tasks.register("verifyBuildHygiene") {
             [":kmpMetricsCheck", ":kmp-metrics:test"].each { reqTask ->
                 failIf(!buildLintSamplesTokens.contains(reqTask),
                     "build.yml job build-lint-samples must invoke ${reqTask}")
+            }
+        }
+
+        // 16. :benchmark-kmp module, baseline-jvm-linux.json, and benchmarks-kmp.yml (#44)
+        if (settingsFile.isFile()) {
+            def settingsCode = stripComments(settingsFile.getText("UTF-8"))
+            failIf(!(settingsCode =~ /\binclude\(\s*":benchmark-kmp"\s*\)/).find(),
+                "settings.gradle.kts must include(\":benchmark-kmp\")")
+        }
+
+        if (rootBuildWithoutVerify != null) {
+            def rootBuildCode = stripComments(rootBuildWithoutVerify)
+            failIf(!rootBuildCode.contains('"benchmark-kmp"'),
+                "build.gradle subprojects Dokka exclusion list must include \"benchmark-kmp\"")
+        }
+
+        if (abiCompatScript.isFile()) {
+            def abiCode = stripComments(abiCompatScript.getText("UTF-8"))
+            failIf(abiCode.contains(":benchmark-kmp"),
+                "scripts/abi-compat.gradle.kts must not include :benchmark-kmp")
+        }
+
+        def benchKmpBuildFile = new File(hygieneRootDir, "benchmark-kmp/build.gradle.kts")
+        failIf(!benchKmpBuildFile.isFile() || benchKmpBuildFile.length() == 0L,
+            "Missing or empty benchmark-kmp/build.gradle.kts")
+        if (benchKmpBuildFile.isFile()) {
+            def benchCode = stripComments(benchKmpBuildFile.getText("UTF-8"))
+            failIf(!benchCode.contains("libs.plugins.kotlinx.benchmark"),
+                "benchmark-kmp/build.gradle.kts must apply libs.plugins.kotlinx.benchmark")
+            failIf(!benchCode.contains("verifyBenchmarkRegression"),
+                "benchmark-kmp/build.gradle.kts must register verifyBenchmarkRegression")
+            failIf(!benchCode.contains('"smoke"') || !benchCode.contains('"full"'),
+                "benchmark-kmp/build.gradle.kts must configure both smoke and full profiles")
+        }
+
+        def benchBaselineFile = new File(hygieneRootDir, "benchmark-kmp/baseline-jvm-linux.json")
+        failIf(!benchBaselineFile.isFile() || benchBaselineFile.length() == 0L,
+            "Missing or empty benchmark-kmp/baseline-jvm-linux.json")
+        if (benchBaselineFile.isFile() && benchBaselineFile.length() > 0L) {
+            try {
+                def parsedBench = new groovy.json.JsonSlurper().parse(benchBaselineFile, "UTF-8")
+                failIf(!(parsedBench instanceof List) || parsedBench.isEmpty(),
+                    "benchmark-kmp/baseline-jvm-linux.json must be a non-empty JSON array")
+                if (parsedBench instanceof List && !parsedBench.isEmpty()) {
+                    def seenSuites = [] as Set
+                    parsedBench.eachWithIndex { entry, idx ->
+                        failIf(!(entry instanceof Map),
+                            "benchmark-kmp/baseline-jvm-linux.json entry #${idx} must be an object")
+                        if (entry instanceof Map) {
+                            def bName = entry.benchmark
+                            failIf(!(bName instanceof String) || bName.trim().isEmpty(),
+                                "benchmark-kmp/baseline-jvm-linux.json entry #${idx} missing benchmark name")
+                            if (bName instanceof String) {
+                                seenSuites << bName
+                            }
+                            def pm = entry.primaryMetric
+                            failIf(!(pm instanceof Map) || !(pm.score instanceof Number),
+                                "benchmark-kmp/baseline-jvm-linux.json '${bName}' missing numeric primaryMetric.score")
+                            def sm = entry.secondaryMetrics
+                            def allocMetric = (sm instanceof Map) ? (sm["\u00b7gc.alloc.rate.norm"] ?: sm["gc.alloc.rate.norm"]) : null
+                            failIf(!(allocMetric instanceof Map) || !(allocMetric.score instanceof Number),
+                                "benchmark-kmp/baseline-jvm-linux.json '${bName}' missing numeric gc.alloc.rate.norm in secondaryMetrics")
+                        }
+                    }
+                    [
+                        "EngineMemoryHitBenchmark",
+                        "LruCacheBenchmark",
+                        "LruArrayPoolBenchmark",
+                        "SafeKeyGeneratorBenchmark",
+                        "DiskLruCacheBenchmark",
+                        "GifDecoderBenchmark",
+                    ].each { reqSuite ->
+                        failIf(!seenSuites.any { it.contains(".${reqSuite}.") },
+                            "benchmark-kmp/baseline-jvm-linux.json missing benchmark suite: ${reqSuite}")
+                    }
+                }
+            } catch (Exception e) {
+                errors << "Failed to parse benchmark-kmp/baseline-jvm-linux.json: ${e.message}"
+            }
+        }
+
+        def benchWorkflowFile = new File(hygieneRootDir, ".github/workflows/benchmarks-kmp.yml")
+        failIf(!benchWorkflowFile.isFile() || benchWorkflowFile.length() == 0L,
+            "Missing or empty .github/workflows/benchmarks-kmp.yml")
+        if (benchWorkflowFile.isFile()) {
+            def benchWorkflowText = benchWorkflowFile.getText("UTF-8")
+            failIf(!benchWorkflowText.contains("pull_request:") ||
+                   !benchWorkflowText.contains("schedule:") ||
+                   !benchWorkflowText.contains("workflow_dispatch:"),
+                ".github/workflows/benchmarks-kmp.yml must trigger on pull_request, schedule, and workflow_dispatch")
+            failIf(!benchWorkflowText.contains('java-version: "21"') ||
+                   !benchWorkflowText.contains('distribution: "zulu"'),
+                ".github/workflows/benchmarks-kmp.yml must use Zulu JDK 21")
+            failIf(!benchWorkflowText.contains("-Xmx2560M") ||
+                   !benchWorkflowText.contains("-XX:MaxMetaspaceSize=768M"),
+                ".github/workflows/benchmarks-kmp.yml must configure ORG_GRADLE_JVMARGS with -Xmx2560M -XX:MaxMetaspaceSize=768M")
+            [":benchmark-kmp:jvmTest", ":benchmark-kmp:smokeJvmBenchmark", ":benchmark-kmp:fullJvmBenchmark", ":benchmark-kmp:verifyBenchmarkRegression"].each { reqCmd ->
+                failIf(!benchWorkflowText.contains(reqCmd),
+                    ".github/workflows/benchmarks-kmp.yml must invoke ${reqCmd}")
             }
         }
 

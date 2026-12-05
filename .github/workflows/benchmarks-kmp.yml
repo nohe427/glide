@@ -1,0 +1,97 @@
+name: KMP Benchmarks
+
+on:
+  pull_request:
+    paths:
+      - "library/**"
+      - "third_party/**"
+      - "annotation/**"
+      - "benchmark-kmp/**"
+      - "gradle/**"
+      - ".github/workflows/benchmarks-kmp.yml"
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Benchmark profile mode (smoke or full)"
+        required: false
+        default: "smoke"
+        type: choice
+        options:
+          - smoke
+          - full
+
+env:
+  ORG_GRADLE_JVMARGS: "-Xmx2560M -XX:MaxMetaspaceSize=768M"
+
+jobs:
+  benchmark-smoke:
+    name: Smoke Benchmarks (-prof gc)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'full')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "zulu"
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Benchmark Unit Tests, Smoke Benchmarks, and Regression Gate
+        run: |
+          ./gradlew \
+            :benchmark-kmp:jvmTest \
+            :benchmark-kmp:smokeJvmBenchmark \
+            :benchmark-kmp:verifyBenchmarkRegression \
+            -PbenchmarkMode=smoke
+
+      - name: Upload Smoke Benchmark Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-kmp-smoke-reports
+          path: |
+            benchmark-kmp/build/reports/benchmarks/smoke/jvm/jvm.json
+            benchmark-kmp/build/reports/benchmark-regression-summary.md
+          if-no-files-found: ignore
+
+  benchmark-full:
+    name: Nightly Full Benchmarks (-prof gc)
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'full')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "zulu"
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Benchmark Unit Tests, Full Benchmarks, and Regression Gate
+        run: |
+          ./gradlew \
+            :benchmark-kmp:jvmTest \
+            :benchmark-kmp:fullJvmBenchmark \
+            :benchmark-kmp:verifyBenchmarkRegression \
+            -PbenchmarkMode=full
+
+      - name: Upload Full Benchmark Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-kmp-full-reports
+          path: |
+            benchmark-kmp/build/reports/benchmarks/full/jvm/jvm.json
+            benchmark-kmp/build/reports/benchmark-regression-summary.md
+          if-no-files-found: ignore
