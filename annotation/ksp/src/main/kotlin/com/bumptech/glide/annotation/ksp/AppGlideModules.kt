@@ -43,6 +43,8 @@ object AppGlideModuleConstants {
     internal const val GLIDE_PACKAGE_NAME = "com.bumptech.glide"
     internal const val CONTEXT_QUALIFIED_NAME = "$CONTEXT_PACKAGE.$CONTEXT_NAME"
     internal const val GENERATED_ROOT_MODULE_PACKAGE_NAME = GLIDE_PACKAGE_NAME
+    internal const val INDEX_EXTENSIONS_NAME = "extensions"
+    internal const val JAVA_INDEX_QUALIFIED_NAME = "com.bumptech.glide.annotation.compiler.Index"
 
     internal val CONTEXT_CLASS_NAME = ClassName(CONTEXT_PACKAGE, CONTEXT_NAME)
 }
@@ -69,7 +71,12 @@ internal class AppGlideModuleParser(
 
     fun parseAppGlideModule(): AppGlideModuleData {
         val constructor = parseAppGlideModuleConstructorOrThrow()
-        val name = ClassName.bestGuess(appGlideModuleClass.qualifiedName!!.asString())
+        val qualifiedName =
+            appGlideModuleClass.qualifiedName?.asString()
+                ?: throw InvalidGlideSourceException(
+                    "AppGlideModule ${appGlideModuleClass.simpleName.asString()} at ${appGlideModuleClass.location} must have a qualified name."
+                )
+        val name = ClassName.bestGuess(qualifiedName)
 
         val (indexFiles, allLibraryModuleNames) = getIndexesAndLibraryGlideModuleNames()
         val excludedGlideModuleClassNames = getExcludedGlideModuleClassNames()
@@ -150,13 +157,17 @@ internal class AppGlideModuleParser(
      */
     private inline fun <reified T> KSAnnotation.valueArgumentList(): List<T>? {
         // Require that the annotation has a single value argument that points either to a single
-        // thing
-        // or a list of things (A or [A, B, C]). First validate that there's exactly one parameter
-        // and
-        // that it has the expected name.
+        // thing or a list of things (A or [A, B, C]). Search explicit arguments first (requiring at
+        // most one argument named "value") and fall back to defaultArguments when arguments is
+        // empty.
         // e.g. @Excludes(value = (A or [A, B, C])) -> (A or [A, B, C])
-        val valueParameterValue: Any? =
-            arguments.singleOrNull().takeIf { it?.name?.asString() == "value" }?.value
+        val valueArgument =
+            when (arguments.size) {
+                0 -> defaultArguments.singleOrNull { it.name?.asString() == "value" }
+                1 -> arguments.single().takeIf { it.name?.asString() == "value" }
+                else -> null
+            }
+        val valueParameterValue: Any? = valueArgument?.value
 
         // Next unify the types by verifying that it either has a single value of T, or a List of
         // T and converting both to List<T>
@@ -204,7 +215,25 @@ internal class AppGlideModuleParser(
             allLibraryGlideModuleNames.addAll(libraryGlideModuleNames)
         }
 
-        return IndexFilesAndLibraryModuleNames(allIndexFiles, allLibraryGlideModuleNames)
+        // Deduplicate and sort globally by ASCII/UTF-16 lexicographical order (String.compareTo)
+        // for exact deterministic parity with APT's AppModuleGenerator.java (Collections.sort),
+        // regardless of whether each library dependency was compiled with APT or KSP.
+        // In ASCII order, uppercase letters (e.g., default-package "LibraryModule", 'L') precede
+        // lowercase package prefixes (e.g.,
+        // "com.bumptech.glide.integration.okhttp3.OkHttpLibraryGlideModule", 'c').
+        return IndexFilesAndLibraryModuleNames(
+            indexFiles =
+                allIndexFiles
+                    .distinctBy { it.qualifiedName?.asString() ?: it }
+                    .sortedWith(
+                        compareBy(
+                            { it.qualifiedName?.asString() ?: "" },
+                            { it.simpleName.asString() },
+                            { it.containingFile?.filePath ?: "" },
+                        )
+                    ),
+            libraryModuleNames = allLibraryGlideModuleNames.distinct().sorted(),
+        )
     }
 
     internal data class IndexAndLibraryModuleNames(
@@ -252,19 +281,45 @@ internal class AppGlideModuleParser(
     }
 
     private fun KSAnnotation.getModuleArgumentValues(): List<String> {
-        val result =
-            arguments
-                .find { it.name?.getShortName().equals(IndexGenerator.INDEX_MODULES_NAME) }
-                ?.value
-        if (result is List<*> && result.all { it is String }) {
-            @Suppress("UNCHECKED_CAST")
-            return result as List<String>
+        val modulesArgument =
+            arguments.find { it.name?.getShortName() == IndexGenerator.INDEX_MODULES_NAME }
+                ?: defaultArguments.find {
+                    it.name?.getShortName() == IndexGenerator.INDEX_MODULES_NAME
+                }
+
+        if (modulesArgument == null) {
+            val hasExtensionsArgument =
+                arguments.any {
+                    it.name?.getShortName() == AppGlideModuleConstants.INDEX_EXTENSIONS_NAME
+                }
+            val isJavaCompilerIndex =
+                annotationType.resolve().declaration.qualifiedName?.asString() ==
+                    AppGlideModuleConstants.JAVA_INDEX_QUALIFIED_NAME
+            if (isJavaCompilerIndex && hasExtensionsArgument) {
+                return emptyList()
+            }
+            throw InvalidGlideSourceException("Found an invalid internal Glide index: $this")
         }
-        throw InvalidGlideSourceException("Found an invalid internal Glide index: $this")
+
+        return when (val result = modulesArgument.value) {
+            is String -> listOf(result)
+            is List<*> -> {
+                if (result.all { it is String }) {
+                    @Suppress("UNCHECKED_CAST")
+                    result as List<String>
+                } else {
+                    throw InvalidGlideSourceException(
+                        "Found an invalid internal Glide index: $this"
+                    )
+                }
+            }
+            else ->
+                throw InvalidGlideSourceException("Found an invalid internal Glide index: $this")
+        }
     }
 
     private fun KSDeclaration.atMostOneJavaIndexAnnotation() =
-        atMostOneAnnotation("com.bumptech.glide.annotation.compiler.Index")
+        atMostOneAnnotation(AppGlideModuleConstants.JAVA_INDEX_QUALIFIED_NAME)
 
     private fun KSDeclaration.atMostOneKspIndexAnnotation() = atMostOneAnnotation(Index::class)
 

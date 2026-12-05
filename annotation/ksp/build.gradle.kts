@@ -12,6 +12,10 @@ dependencies {
     implementation(libs.autoservice.annotations)
 
     ksp(libs.ksp.autoservice)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.truth)
+    testImplementation(libs.kotlin.test)
 }
 
 apply(from = "${rootProject.projectDir}/scripts/upload.gradle.kts")

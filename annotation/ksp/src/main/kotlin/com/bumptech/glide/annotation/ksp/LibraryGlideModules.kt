@@ -28,14 +28,14 @@ internal class LibraryGlideModulesParser(
 
     fun parseUnique(): List<LibraryGlideModuleData> {
         val allLibraryGlideModules =
-            libraryGlideModules
-                .map {
-                    LibraryGlideModuleData(
-                        LibraryModuleName(it.qualifiedName!!.asString()),
-                        it.containingFile,
-                    )
-                }
-                .toList()
+            libraryGlideModules.map {
+                val qualifiedName =
+                    it.qualifiedName?.asString()
+                        ?: throw InvalidGlideSourceException(
+                            "LibraryGlideModule ${it.simpleName.asString()} at ${it.location} must have a qualified name."
+                        )
+                LibraryGlideModuleData(LibraryModuleName(qualifiedName), it.containingFile)
+            }
         val uniqueLibraryGlideModules =
             allLibraryGlideModules.associateBy { it.name }.values.sortedBy { it.name.qualifiedName }
         if (uniqueLibraryGlideModules.size != libraryGlideModules.size) {
@@ -50,7 +50,7 @@ internal class LibraryGlideModulesParser(
                     .eachCount()
                     .filter { it.value > 1 }
                     .keys
-                    .toList()
+                    .sorted()
             environment.logger.warn(
                 GlideSymbolProcessorConstants.DUPLICATE_LIBRARY_MODULE_ERROR.format(
                     duplicateModules

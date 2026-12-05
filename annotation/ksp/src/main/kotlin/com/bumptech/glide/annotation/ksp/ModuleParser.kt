@@ -23,15 +23,31 @@ object ModuleParser {
         return GlideModules(appModules, libraryModules)
     }
 
-    private fun KSClassDeclaration.hasSuperType(superTypeQualifiedName: String): Boolean {
-        val superDeclarations = superTypes.map { superType -> superType.resolve().declaration }
+    private class IdentityKey(val value: Any) {
+        override fun equals(other: Any?): Boolean = other is IdentityKey && value === other.value
+
+        override fun hashCode(): Int = System.identityHashCode(value)
+    }
+
+    private fun KSClassDeclaration.hasSuperType(
+        superTypeQualifiedName: String,
+        visited: MutableSet<Any> = mutableSetOf(),
+    ): Boolean {
+        val key: Any = qualifiedName?.asString() ?: IdentityKey(this)
+        if (!visited.add(key)) {
+            return false
+        }
+        val superDeclarations =
+            superTypes.map { superType -> superType.resolve().declaration }.toList()
         val hasInDirectParent =
-            superDeclarations.map { it.qualifiedName!!.asString() }.contains(superTypeQualifiedName)
+            superDeclarations
+                .mapNotNull { it.qualifiedName?.asString() }
+                .contains(superTypeQualifiedName)
         return if (hasInDirectParent) {
             true
         } else {
             superDeclarations.filterIsInstance(KSClassDeclaration::class.java).any {
-                it.hasSuperType(superTypeQualifiedName)
+                it.hasSuperType(superTypeQualifiedName, visited)
             }
         }
     }

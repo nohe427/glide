@@ -339,6 +339,10 @@ class IntegrationLibraryGlideModuleTests(override val sourceType: SourceType) : 
 }
 
 // generated code always includes public and Unit
+// LibraryGlideModules are sorted globally in ASCII/UTF-16 lexicographical order by qualified name
+// for parity with APT AppModuleGenerator.java (Collections.sort), regardless of whether a
+// dependency uses APT or KSP, so default-package LibraryModule ('L') precedes
+// com.bumptech.glide.integration.okhttp3.OkHttpLibraryGlideModule ('c').
 @Suppress("RedundantVisibilityModifier", "RedundantUnitReturnType")
 @Language("kotlin")
 const val appGlideModuleWithLibraryModuleAndDependencyLibraryModules =
@@ -367,8 +371,8 @@ internal class GeneratedAppGlideModuleImpl(
     glide: Glide,
     registry: Registry,
   ): Unit {
-    OkHttpLibraryGlideModule().registerComponents(context, glide, registry)
     LibraryModule().registerComponents(context, glide, registry)
+    OkHttpLibraryGlideModule().registerComponents(context, glide, registry)
     appGlideModule.registerComponents(context, glide, registry)
   }
 

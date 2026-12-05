@@ -1,0 +1,210 @@
+package com.bumptech.glide.annotation.ksp
+
+import com.google.common.truth.Truth.assertThat
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.JUnit4
+
+@RunWith(JUnit4::class)
+class ModuleParserTest {
+
+    @Test
+    fun extractGlideModules_withDirectAppAndLibraryModules_separatesCorrectly() {
+        // AppGlideModule itself extends LibraryGlideModule in Glide, so we include an intermediate
+        // AppGlideModule node that extends LibraryGlideModule to verify AppGlideModule takes
+        // precedence over LibraryGlideModule.
+        val appBase =
+            FakeKSClassDeclaration(
+                simpleName = "AppGlideModule",
+                qualifiedName = "com.bumptech.glide.module.AppGlideModule",
+                superTypeRefs =
+                    listOf(FakeKSTypeReference(FakeKSType(KspFixtures.libraryGlideModuleClass))),
+            )
+        val appModule =
+            FakeKSClassDeclaration(
+                simpleName = "MyAppModule",
+                qualifiedName = "com.example.MyAppModule",
+                superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(appBase))),
+            )
+        val libraryModule = KspFixtures.libraryGlideModuleDeclaration("com.example.MyLibraryModule")
+        val unrelated =
+            FakeKSClassDeclaration(
+                simpleName = "Unrelated",
+                qualifiedName = "com.example.Unrelated",
+            )
+
+        val result = ModuleParser.extractGlideModules(listOf(appModule, libraryModule, unrelated))
+
+        assertThat(result.appModules).containsExactly(appModule)
+        assertThat(result.libraryModules).containsExactly(libraryModule)
+    }
+
+    @Test
+    fun extractGlideModules_withTransitiveSuperTypes_extractsAppAndLibraryModules() {
+        val baseApp =
+            FakeKSClassDeclaration(
+                simpleName = "BaseApp",
+                qualifiedName = "com.example.BaseApp",
+                superTypeRefs =
+                    listOf(FakeKSTypeReference(FakeKSType(KspFixtures.appGlideModuleClass))),
+            )
+        val childApp =
+            FakeKSClassDeclaration(
+                simpleName = "ChildApp",
+                qualifiedName = "com.example.ChildApp",
+                superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(baseApp))),
+            )
+
+        val baseLib =
+            FakeKSClassDeclaration(
+                simpleName = "BaseLib",
+                qualifiedName = "com.example.BaseLib",
+                superTypeRefs =
+                    listOf(FakeKSTypeReference(FakeKSType(KspFixtures.libraryGlideModuleClass))),
+            )
+        val midLib =
+            FakeKSClassDeclaration(
+                simpleName = "MidLib",
+                qualifiedName = "com.example.MidLib",
+                superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(baseLib))),
+            )
+        val childLib =
+            FakeKSClassDeclaration(
+                simpleName = "ChildLib",
+                qualifiedName = "com.example.ChildLib",
+                superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(midLib))),
+            )
+
+        val result = ModuleParser.extractGlideModules(listOf(childApp, childLib))
+
+        assertThat(result.appModules).containsExactly(childApp)
+        assertThat(result.libraryModules).containsExactly(childLib)
+    }
+
+    @Test
+    fun extractGlideModules_withNullQualifiedNameOnSuperTypes_doesNotThrowNpe() {
+        val unnamedClassSuper =
+            FakeKSClassDeclaration(simpleName = "LocalSuper", qualifiedName = null)
+        val unnamedNonClassSuper =
+            FakeKSDeclaration(simpleName = "ErrorTypeParam", qualifiedName = null)
+
+        val unrelatedWithNullSupers =
+            FakeKSClassDeclaration(
+                simpleName = "Unrelated",
+                qualifiedName = "com.example.Unrelated",
+                superTypeRefs =
+                    listOf(
+                        FakeKSTypeReference(FakeKSType(unnamedClassSuper)),
+                        FakeKSTypeReference(FakeKSType(unnamedNonClassSuper)),
+                    ),
+            )
+        val libraryWithNullAndValidSuper =
+            FakeKSClassDeclaration(
+                simpleName = "ValidLib",
+                qualifiedName = "com.example.ValidLib",
+                superTypeRefs =
+                    listOf(
+                        FakeKSTypeReference(FakeKSType(unnamedClassSuper)),
+                        FakeKSTypeReference(FakeKSType(unnamedNonClassSuper)),
+                        FakeKSTypeReference(FakeKSType(KspFixtures.libraryGlideModuleClass)),
+                    ),
+            )
+
+        val result =
+            ModuleParser.extractGlideModules(
+                listOf(unrelatedWithNullSupers, libraryWithNullAndValidSuper)
+            )
+
+        assertThat(result.appModules).isEmpty()
+        assertThat(result.libraryModules).containsExactly(libraryWithNullAndValidSuper)
+    }
+
+    @Test
+    fun extractGlideModules_withNullQualifiedNameOnAnnotatedDeclaration_doesNotThrowNpe() {
+        val unnamedParent =
+            FakeKSClassDeclaration(
+                simpleName = "UnnamedParent",
+                qualifiedName = null,
+                superTypeRefs =
+                    listOf(FakeKSTypeReference(FakeKSType(KspFixtures.libraryGlideModuleClass))),
+            )
+        val unnamedLibraryModule =
+            FakeKSClassDeclaration(
+                simpleName = "UnnamedLib",
+                qualifiedName = null,
+                superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(unnamedParent))),
+            )
+        val unnamedUnrelated =
+            FakeKSClassDeclaration(simpleName = "UnnamedOther", qualifiedName = null)
+
+        val result =
+            ModuleParser.extractGlideModules(listOf(unnamedLibraryModule, unnamedUnrelated))
+
+        assertThat(result.appModules).isEmpty()
+        assertThat(result.libraryModules).containsExactly(unnamedLibraryModule)
+    }
+
+    @Test
+    fun extractGlideModules_withNamedSelfCycleSuperType_returnsWithoutStackOverflow() {
+        val selfCyclic =
+            FakeKSClassDeclaration(simpleName = "SelfCyclic", qualifiedName = "com.example.Self")
+        selfCyclic.superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(selfCyclic)))
+
+        val result = ModuleParser.extractGlideModules(listOf(selfCyclic))
+
+        assertThat(result.appModules).isEmpty()
+        assertThat(result.libraryModules).isEmpty()
+    }
+
+    @Test
+    fun extractGlideModules_withNamedMutualCycleSuperTypes_returnsWithoutStackOverflow() {
+        val nodeA =
+            FakeKSClassDeclaration(simpleName = "NodeA", qualifiedName = "com.example.NodeA")
+        val nodeB =
+            FakeKSClassDeclaration(simpleName = "NodeB", qualifiedName = "com.example.NodeB")
+        nodeA.superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(nodeB)))
+        nodeB.superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(nodeA)))
+
+        val cyclicBranchPlusValid =
+            FakeKSClassDeclaration(
+                simpleName = "Mixed",
+                qualifiedName = "com.example.Mixed",
+                superTypeRefs =
+                    listOf(
+                        FakeKSTypeReference(FakeKSType(nodeA)),
+                        FakeKSTypeReference(FakeKSType(KspFixtures.libraryGlideModuleClass)),
+                    ),
+            )
+
+        val result = ModuleParser.extractGlideModules(listOf(nodeA, cyclicBranchPlusValid))
+
+        assertThat(result.appModules).isEmpty()
+        assertThat(result.libraryModules).containsExactly(cyclicBranchPlusValid)
+    }
+
+    @Test
+    fun extractGlideModules_withUnnamedCycleSuperTypes_returnsWithoutStackOverflow() {
+        val unnamedSelf = FakeKSClassDeclaration(simpleName = "Self", qualifiedName = null)
+        unnamedSelf.superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(unnamedSelf)))
+
+        val unnamedA = FakeKSClassDeclaration(simpleName = "UnnamedA", qualifiedName = null)
+        val unnamedB = FakeKSClassDeclaration(simpleName = "UnnamedB", qualifiedName = null)
+        unnamedA.superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(unnamedB)))
+        unnamedB.superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(unnamedA)))
+
+        val result = ModuleParser.extractGlideModules(listOf(unnamedSelf, unnamedA))
+
+        assertThat(result.appModules).isEmpty()
+        assertThat(result.libraryModules).isEmpty()
+    }
+
+    @Test
+    fun extractGlideModules_ignoresNonClassNodes() {
+        val nonClassNode = FakeKSAnnotated()
+
+        val result = ModuleParser.extractGlideModules(listOf(nonClassNode))
+
+        assertThat(result.appModules).isEmpty()
+        assertThat(result.libraryModules).isEmpty()
+    }
+}
