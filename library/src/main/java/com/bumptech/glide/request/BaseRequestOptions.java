@@ -444,7 +444,7 @@ public abstract class BaseRequestOptions<T extends BaseRequestOptions<T>> implem
   @CheckResult
   public T skipMemoryCache(boolean skip) {
     if (isAutoCloneEnabled) {
-      return clone().skipMemoryCache(true);
+      return clone().skipMemoryCache(skip);
     }
 
     this.isCacheable = !skip;

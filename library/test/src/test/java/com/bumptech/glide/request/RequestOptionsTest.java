@@ -276,6 +276,99 @@ public class RequestOptionsTest {
   }
 
   @Test
+  public void skipMemoryCache_withFalseAfterAutoClone_isMemoryCacheableAndClones() {
+    RequestOptions autoCloned = new RequestOptions().autoClone();
+    RequestOptions updated = autoCloned.skipMemoryCache(false);
+
+    assertThat(updated).isNotSameInstanceAs(autoCloned);
+    assertThat(updated.isMemoryCacheable()).isTrue();
+    assertThat(updated.isSkipMemoryCacheSet()).isTrue();
+    assertThat(updated.isAutoCloneEnabled()).isFalse();
+    assertThat(updated.isLocked()).isFalse();
+
+    assertThat(autoCloned.isSkipMemoryCacheSet()).isFalse();
+    assertThat(autoCloned.isMemoryCacheable()).isTrue();
+    assertThat(autoCloned.isAutoCloneEnabled()).isTrue();
+    assertThat(autoCloned.isLocked()).isTrue();
+  }
+
+  @Test
+  public void skipMemoryCache_withFalseAfterSkipTrueAndAutoClone_isMemoryCacheable() {
+    RequestOptions autoCloned = new RequestOptions().skipMemoryCache(true).autoClone();
+    RequestOptions updated = autoCloned.skipMemoryCache(false);
+
+    assertThat(updated).isNotSameInstanceAs(autoCloned);
+    assertThat(updated.isMemoryCacheable()).isTrue();
+    assertThat(updated.isSkipMemoryCacheSet()).isTrue();
+    assertThat(updated.isAutoCloneEnabled()).isFalse();
+    assertThat(updated.isLocked()).isFalse();
+
+    assertThat(autoCloned.isMemoryCacheable()).isFalse();
+    assertThat(autoCloned.isSkipMemoryCacheSet()).isTrue();
+    assertThat(autoCloned.isAutoCloneEnabled()).isTrue();
+    assertThat(autoCloned.isLocked()).isTrue();
+  }
+
+  @Test
+  public void skipMemoryCache_withTrueAfterAutoClone_isNotMemoryCacheableAndClones() {
+    RequestOptions autoCloned = new RequestOptions().autoClone();
+    RequestOptions updated = autoCloned.skipMemoryCache(true);
+
+    assertThat(updated).isNotSameInstanceAs(autoCloned);
+    assertThat(updated.isMemoryCacheable()).isFalse();
+    assertThat(updated.isSkipMemoryCacheSet()).isTrue();
+    assertThat(updated.isAutoCloneEnabled()).isFalse();
+    assertThat(updated.isLocked()).isFalse();
+
+    assertThat(autoCloned.isSkipMemoryCacheSet()).isFalse();
+    assertThat(autoCloned.isMemoryCacheable()).isTrue();
+    assertThat(autoCloned.isAutoCloneEnabled()).isTrue();
+    assertThat(autoCloned.isLocked()).isTrue();
+  }
+
+  @Test
+  public void skipMemoryCache_withFalseAfterSkipMemoryCacheOfTrue_isMemoryCacheable() {
+    RequestOptions singleton = RequestOptions.skipMemoryCacheOf(true);
+    RequestOptions updated = singleton.skipMemoryCache(false);
+
+    assertThat(updated).isNotSameInstanceAs(singleton);
+    assertThat(updated.isMemoryCacheable()).isTrue();
+    assertThat(updated.isSkipMemoryCacheSet()).isTrue();
+    assertThat(updated.isAutoCloneEnabled()).isFalse();
+    assertThat(updated.isLocked()).isFalse();
+
+    assertThat(singleton.isMemoryCacheable()).isFalse();
+    assertThat(singleton.isSkipMemoryCacheSet()).isTrue();
+    assertThat(singleton.isAutoCloneEnabled()).isTrue();
+    assertThat(singleton.isLocked()).isTrue();
+
+    RequestOptions singletonAgain = RequestOptions.skipMemoryCacheOf(true);
+    assertThat(singletonAgain).isSameInstanceAs(singleton);
+    assertThat(singletonAgain.isMemoryCacheable()).isFalse();
+  }
+
+  @Test
+  public void skipMemoryCache_withTrueAfterSkipMemoryCacheOfFalse_isNotMemoryCacheable() {
+    RequestOptions singleton = RequestOptions.skipMemoryCacheOf(false);
+    RequestOptions updated = singleton.skipMemoryCache(true);
+
+    assertThat(updated).isNotSameInstanceAs(singleton);
+    assertThat(updated.isMemoryCacheable()).isFalse();
+    assertThat(updated.isSkipMemoryCacheSet()).isTrue();
+    assertThat(updated.isAutoCloneEnabled()).isFalse();
+    assertThat(updated.isLocked()).isFalse();
+
+    assertThat(singleton.isMemoryCacheable()).isTrue();
+    assertThat(singleton.isSkipMemoryCacheSet()).isTrue();
+    assertThat(singleton.isAutoCloneEnabled()).isTrue();
+    assertThat(singleton.isLocked()).isTrue();
+
+    RequestOptions singletonAgain = RequestOptions.skipMemoryCacheOf(false);
+    assertThat(singletonAgain).isSameInstanceAs(singleton);
+    assertThat(singletonAgain.isMemoryCacheable()).isTrue();
+  }
+
+  @Test
   public void isDiskCacheStrategySet_withoutDiskCacheStrategy_isFalse() {
     assertThat(options.isDiskCacheStrategySet()).isFalse();
   }
