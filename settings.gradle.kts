@@ -90,3 +90,5 @@ include(":integration:volley")
 include(":testutil")
 
 include(":mocks")
+
+include(":compat-java-test")

@@ -1,11 +1,18 @@
--keep public class * implements com.bumptech.glide.module.GlideModule
+-keep public class * implements com.bumptech.glide.module.GlideModule {
+  <init>();
+}
 -keep class * extends com.bumptech.glide.module.AppGlideModule {
  <init>(...);
+}
+# Protect reflective instantiation in Glide.getAnnotationGeneratedGlideModules(Context).
+-keep class com.bumptech.glide.GeneratedAppGlideModuleImpl {
+  public <init>(android.content.Context);
 }
 -keep public enum com.bumptech.glide.load.ImageHeaderParser$** {
   **[] $VALUES;
   public *;
 }
+# Prevent R8 from inlining ErrnoException catch into ParcelFileDescriptorRewinder, avoiding VerifyError on API < 21.
 -keep class com.bumptech.glide.load.data.ParcelFileDescriptorRewinder$InternalRewinder {
   *** rewind();
 }

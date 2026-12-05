@@ -85,7 +85,8 @@ subprojects { project ->
           "glide-parent",
           "integration",
           "samples",
-          "third_party"
+          "third_party",
+          "compat-java-test"
     ].contains(project.getName())) {
         afterEvaluate {
             project.apply plugin: 'org.jetbrains.dokka'
@@ -679,6 +680,7 @@ tasks.register("verifyBuildHygiene") {
                 def coreSuites = [
                     ":library:testDebugUnitTest",
                     ":library:test:testDebugUnitTest",
+                    ":compat-java-test:testDebugUnitTest",
                     ":third_party:disklrucache:testDebugUnitTest",
                     ":third_party:gif_decoder:testDebugUnitTest",
                     ":annotation:ksp:test:testDebugUnitTest",
@@ -730,6 +732,7 @@ tasks.register("verifyBuildHygiene") {
                         ":benchmark:assembleAndroidTest",
                         ":glide:releaseJavadoc",
                         "verifyBuildHygiene",
+                        "verifyR8ConsumerRules",
                         "checkstyle",
                         ":library:pmd:pmd",
                         ":library:violations",
@@ -795,10 +798,11 @@ tasks.register("verifyBuildHygiene") {
                 "library/test/build.gradle.kts must gate maxParallelForks to 1 on GITHUB_ACTIONS")
         }
 
-        // 10. Robolectric properties across all 7 Robolectric modules
+        // 10. Robolectric properties across all 8 Robolectric modules
         def robolectricModules = [
             "library",
             "library/test",
+            "compat-java-test",
             "integration/compose",
             "integration/concurrent",
             "integration/cronet",
@@ -822,11 +826,15 @@ tasks.register("verifyBuildHygiene") {
                         int sdkVal = Integer.parseInt(sdkStr)
                         failIf(sdkVal < 1 || sdkVal > 36,
                             "${mod}/src/test/resources/robolectric.properties sdk=${sdkVal} must be in 1..36")
+                        if (mod == "compat-java-test") {
+                            failIf(sdkVal != 34,
+                                "${mod}/src/test/resources/robolectric.properties must set sdk=34")
+                        }
                     } catch (NumberFormatException ignored) {
                         errors << "${mod}/src/test/resources/robolectric.properties has non-integer sdk=${sdkStr}"
                     }
                 }
-                if (mod == "library" || mod == "library/test") {
+                if (mod == "library" || mod == "library/test" || mod == "compat-java-test") {
                     def gMode = rProps.getProperty("graphicsMode")?.trim()
                     failIf(gMode != "NATIVE",
                         "${mod}/src/test/resources/robolectric.properties must set graphicsMode=NATIVE")
@@ -1072,6 +1080,113 @@ tasks.register("verifyBuildHygiene") {
                 "Stale BCV signature file must be removed: ${staleApiRel}")
         }
 
+        // 14. R8 consumer rules, minified samples, verifyR8ConsumerRules task, and :compat-java-test (#38)
+        def libRulesFile = new File(hygieneRootDir, "library/proguard-rules.txt")
+        failIf(!libRulesFile.isFile() || libRulesFile.length() == 0L,
+            "Missing or empty library/proguard-rules.txt")
+        if (libRulesFile.isFile()) {
+            def rulesText = libRulesFile.getText("UTF-8")
+            failIf(!(rulesText =~ /(?s)-keep\s+public\s+class\s+\*\s+implements\s+com\.bumptech\.glide\.module\.GlideModule\s*\{[^}]*<init>\(\);[^}]*\}/).find(),
+                "library/proguard-rules.txt must keep GlideModule implementations with <init>();")
+            failIf(!(rulesText =~ /(?s)-keep\s+class\s+com\.bumptech\.glide\.GeneratedAppGlideModuleImpl\s*\{[^}]*public\s+<init>\(android\.content\.Context\);[^}]*\}/).find(),
+                "library/proguard-rules.txt must keep com.bumptech.glide.GeneratedAppGlideModuleImpl { public <init>(android.content.Context); }")
+            failIf(!(rulesText =~ /(?s)-keep\s+class\s+com\.bumptech\.glide\.load\.data\.ParcelFileDescriptorRewinder[$]InternalRewinder\s*\{[^}]*\*\*\*\s+rewind\(\);[^}]*\}/).find(),
+                'library/proguard-rules.txt must keep ParcelFileDescriptorRewinder$InternalRewinder { *** rewind(); }')
+        }
+
+        if (settingsFile.isFile()) {
+            def settingsCode = stripComments(settingsFile.getText("UTF-8"))
+            failIf(!(settingsCode =~ /\binclude\(\s*":compat-java-test"\s*\)/).find(),
+                "settings.gradle.kts must include(\":compat-java-test\")")
+        }
+
+        if (rootBuildWithoutVerify != null) {
+            def rootBuildCode = stripComments(rootBuildWithoutVerify)
+            failIf(!rootBuildCode.contains('"compat-java-test"'),
+                "build.gradle subprojects Dokka/ktfmt exclusion list must include \"compat-java-test\"")
+            failIf(!(rootBuildCode =~ /tasks\.register\(\s*"verifyR8ConsumerRules"\s*\)/).find(),
+                "build.gradle must register verifyR8ConsumerRules outside verifyBuildHygiene")
+            failIf(!rootBuildCode.contains('":samples:gallery:assembleRelease"') ||
+                   !rootBuildCode.contains('":samples:flickr:assembleRelease"'),
+                "verifyR8ConsumerRules in build.gradle must depend on :samples:gallery:assembleRelease and :samples:flickr:assembleRelease")
+        }
+
+        if (abiCompatScript.isFile()) {
+            def abiCode = stripComments(abiCompatScript.getText("UTF-8"))
+            failIf(abiCode.contains(":compat-java-test"),
+                "scripts/abi-compat.gradle.kts must not include :compat-java-test")
+        }
+
+        def compatBuildFile = new File(hygieneRootDir, "compat-java-test/build.gradle.kts")
+        failIf(!compatBuildFile.isFile(), "Missing compat-java-test/build.gradle.kts")
+        if (compatBuildFile.isFile()) {
+            def compatRaw = compatBuildFile.getText("UTF-8")
+            def compatCode = stripComments(compatRaw)
+            failIf(!(compatCode =~ /\bid\(\s*"com\.android\.library"\s*\)/).find(),
+                "compat-java-test/build.gradle.kts must apply com.android.library")
+            failIf(!(compatCode =~ /\bsourceCompatibility\s*=\s*JavaVersion\.VERSION_1_8\b/).find(),
+                "compat-java-test/build.gradle.kts must set sourceCompatibility = JavaVersion.VERSION_1_8")
+            failIf(!(compatCode =~ /\btargetCompatibility\s*=\s*JavaVersion\.VERSION_1_8\b/).find(),
+                "compat-java-test/build.gradle.kts must set targetCompatibility = JavaVersion.VERSION_1_8")
+            failIf(compatCode.contains("jetbrains.kotlin") ||
+                   compatCode.contains("kotlin-stdlib") ||
+                   compatCode.contains("com.google.devtools.ksp") ||
+                   compatCode.contains("upload.gradle"),
+                "compat-java-test/build.gradle.kts must be pure Java 8 with zero Kotlin plugins/deps and no upload.gradle.kts")
+        }
+
+        def compatSrcDir = new File(hygieneRootDir, "compat-java-test/src")
+        failIf(!compatSrcDir.isDirectory(), "Missing compat-java-test/src directory")
+        if (compatSrcDir.isDirectory()) {
+            def compatKtFiles = []
+            def compatMainJavaFiles = []
+            def compatTestJavaFiles = []
+            java.nio.file.Files.walkFileTree(compatSrcDir.toPath(), new java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                @Override
+                java.nio.file.FileVisitResult visitFile(
+                        java.nio.file.Path file,
+                        java.nio.file.attribute.BasicFileAttributes attrs) {
+                    def name = file.fileName.toString()
+                    def rel = compatSrcDir.toPath().relativize(file).toString().replace('\\', '/')
+                    if (name.endsWith(".kt") || name.endsWith(".kts")) {
+                        compatKtFiles << rel
+                    } else if (name.endsWith(".java")) {
+                        if (rel.startsWith("main/java/")) {
+                            compatMainJavaFiles << rel
+                        } else if (rel.startsWith("test/java/")) {
+                            compatTestJavaFiles << rel
+                        }
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+            })
+            failIf(!compatKtFiles.isEmpty(),
+                "compat-java-test/src must contain zero Kotlin files, found: ${compatKtFiles}")
+            failIf(compatMainJavaFiles.isEmpty(),
+                "compat-java-test/src/main/java must contain Java consumer sources")
+            failIf(compatTestJavaFiles.isEmpty(),
+                "compat-java-test/src/test/java must contain Java unit tests")
+        }
+
+        ["samples/gallery", "samples/flickr"].each { sampleDir ->
+            def sampleBuild = new File(hygieneRootDir, "${sampleDir}/build.gradle.kts")
+            failIf(!sampleBuild.isFile(), "Missing ${sampleDir}/build.gradle.kts")
+            if (sampleBuild.isFile()) {
+                def sampleCode = stripComments(sampleBuild.getText("UTF-8"))
+                failIf(!(sampleCode =~ /\bisMinifyEnabled\s*=\s*true\b/).find(),
+                    "${sampleDir}/build.gradle.kts must set isMinifyEnabled = true for release")
+                failIf(!(sampleCode =~ /\bisShrinkResources\s*=\s*true\b/).find(),
+                    "${sampleDir}/build.gradle.kts must set isShrinkResources = true for release")
+            }
+            def samplePro = new File(hygieneRootDir, "${sampleDir}/proguard-rules.pro")
+            failIf(!samplePro.isFile(), "Missing ${sampleDir}/proguard-rules.pro")
+            if (samplePro.isFile()) {
+                def sampleProText = samplePro.getText("UTF-8")
+                failIf(sampleProText.contains("-dontwarn com.bumptech.glide"),
+                    "${sampleDir}/proguard-rules.pro must not suppress com.bumptech.glide warnings")
+            }
+        }
+
         if (!errors.isEmpty()) {
             throw new org.gradle.api.GradleException(
                 "Build hygiene check failed:\n - " + errors.join("\n - ")
@@ -1081,3 +1196,195 @@ tasks.register("verifyBuildHygiene") {
     }
 }
 // END verifyBuildHygiene
+
+def r8RootDir = layout.projectDirectory.asFile
+tasks.register("verifyR8ConsumerRules") {
+    group = "verification"
+    description = "Verifies R8 full-mode consumer rules in :samples:gallery (KSP) and :samples:flickr (APT) release APKs."
+    dependsOn(":samples:gallery:assembleRelease", ":samples:flickr:assembleRelease")
+    doLast {
+        def isWindows = System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("windows")
+        def exeName = isWindows ? "apkanalyzer.bat" : "apkanalyzer"
+        def sdkCandidates = []
+        [System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT")].each { envVal ->
+            if (envVal != null && !envVal.trim().isEmpty()) {
+                sdkCandidates << new File(envVal.trim())
+            }
+        }
+        def localPropsFile = new File(r8RootDir, "local.properties")
+        if (localPropsFile.isFile()) {
+            def localProps = new java.util.Properties()
+            localPropsFile.withReader("UTF-8") { localProps.load(it) }
+            def sdkDirProp = localProps.getProperty("sdk.dir")
+            if (sdkDirProp != null && !sdkDirProp.trim().isEmpty()) {
+                sdkCandidates << new File(sdkDirProp.trim())
+            }
+        }
+        sdkCandidates << new File("/opt/android-sdk")
+
+        File apkanalyzerExe = null
+        for (File sdkRoot : sdkCandidates) {
+            if (!sdkRoot.isDirectory()) {
+                continue
+            }
+            def latestExe = new File(sdkRoot, "cmdline-tools/latest/bin/${exeName}")
+            if (latestExe.isFile() && latestExe.canExecute()) {
+                apkanalyzerExe = latestExe
+                break
+            }
+            def cmdlineToolsDir = new File(sdkRoot, "cmdline-tools")
+            if (cmdlineToolsDir.isDirectory()) {
+                def versionDirs = cmdlineToolsDir.listFiles()?.findAll {
+                    it.isDirectory() && it.name != "latest"
+                } ?: []
+                versionDirs.sort { a, b ->
+                    def pa = a.name.split(/\./).collect { it.isInteger() ? it.toInteger() : -1 }
+                    def pb = b.name.split(/\./).collect { it.isInteger() ? it.toInteger() : -1 }
+                    int maxLen = Math.max(pa.size(), pb.size())
+                    for (int i = 0; i < maxLen; i++) {
+                        int va = i < pa.size() ? pa[i] : 0
+                        int vb = i < pb.size() ? pb[i] : 0
+                        if (va != vb) {
+                            return vb <=> va
+                        }
+                    }
+                    return b.name <=> a.name
+                }
+                for (File vDir : versionDirs) {
+                    def candidate = new File(vDir, "bin/${exeName}")
+                    if (candidate.isFile() && candidate.canExecute()) {
+                        apkanalyzerExe = candidate
+                        break
+                    }
+                }
+            }
+            if (apkanalyzerExe != null) {
+                break
+            }
+            def legacyExe = new File(sdkRoot, "tools/bin/${exeName}")
+            if (legacyExe.isFile() && legacyExe.canExecute()) {
+                apkanalyzerExe = legacyExe
+                break
+            }
+        }
+        if (apkanalyzerExe == null) {
+            def pathEnv = System.getenv("PATH") ?: ""
+            for (String entry : pathEnv.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
+                if (!entry.trim().isEmpty()) {
+                    def candidate = new File(entry.trim(), exeName)
+                    if (candidate.isFile() && candidate.canExecute()) {
+                        apkanalyzerExe = candidate
+                        break
+                    }
+                }
+            }
+        }
+        if (apkanalyzerExe == null) {
+            throw new org.gradle.api.GradleException(
+                "Could not locate ${exeName} via ANDROID_HOME, ANDROID_SDK_ROOT, local.properties sdk.dir, /opt/android-sdk, or PATH."
+            )
+        }
+
+        def runApkanalyzer = { List<String> cmdArgs ->
+            def cmd = [apkanalyzerExe.absolutePath] + cmdArgs
+            def pb = new ProcessBuilder(cmd)
+            pb.redirectErrorStream(true)
+            def proc = pb.start()
+            def output = proc.inputStream.getText("UTF-8")
+            int exitCode = proc.waitFor()
+            return [exitCode: exitCode, output: output, cmd: cmd.join(" ")]
+        }
+
+        def samplesToVerify = [
+            [name: "gallery", moduleClass: "com.bumptech.glide.samples.gallery.GalleryModule"],
+            [name: "flickr", moduleClass: "com.bumptech.glide.samples.flickr.FlickrGlideModule"],
+        ]
+
+        samplesToVerify.each { sample ->
+            def sampleName = sample.name
+            def moduleClass = sample.moduleClass
+            def apkDir = new File(r8RootDir, "samples/${sampleName}/build/outputs/apk/release")
+            if (!apkDir.isDirectory()) {
+                throw new org.gradle.api.GradleException("Missing release APK directory: ${apkDir.path}")
+            }
+            def allApks = apkDir.listFiles()?.findAll { it.isFile() && it.name.endsWith(".apk") } ?: []
+            def signedApks = allApks.findAll { !it.name.endsWith("-unsigned.apk") }
+            def candidateApks = signedApks.isEmpty() ? allApks : signedApks
+            if (candidateApks.size() != 1) {
+                throw new org.gradle.api.GradleException(
+                    "Expected exactly 1 release APK in ${apkDir.path}, found: ${candidateApks*.name}"
+                )
+            }
+            File apkFile = candidateApks[0]
+
+            // Inspect DEX without passing mapping.txt to verify un-obfuscated runtime symbols.
+            def packagesResult = runApkanalyzer(["dex", "packages", "--defined-only", apkFile.absolutePath])
+            if (packagesResult.exitCode != 0) {
+                throw new org.gradle.api.GradleException(
+                    "Command failed (${packagesResult.exitCode}): ${packagesResult.cmd}\n${packagesResult.output}"
+                )
+            }
+            def pkgLines = packagesResult.output.readLines()
+            [
+                "com.bumptech.glide.GeneratedAppGlideModuleImpl",
+                moduleClass,
+                'com.bumptech.glide.load.data.ParcelFileDescriptorRewinder$InternalRewinder',
+                'com.bumptech.glide.load.ImageHeaderParser$ImageType',
+            ].each { expectedClass ->
+                def classPattern = java.util.regex.Pattern.compile(
+                    '^C\\s+\\S+\\s+\\d+\\s+\\d+\\s+\\d+\\s+' + java.util.regex.Pattern.quote(expectedClass) + '$'
+                )
+                if (!pkgLines.any { classPattern.matcher(it.trim()).matches() }) {
+                    throw new org.gradle.api.GradleException(
+                        "Expected un-obfuscated class '${expectedClass}' missing from ${apkFile.name} (apkanalyzer dex packages --defined-only)"
+                    )
+                }
+            }
+
+            def ctorCodeResult = runApkanalyzer([
+                "dex",
+                "code",
+                "--class",
+                "com.bumptech.glide.GeneratedAppGlideModuleImpl",
+                "--method",
+                "<init>(Landroid/content/Context;)V",
+                apkFile.absolutePath,
+            ])
+            if (ctorCodeResult.exitCode != 0 || ctorCodeResult.output.trim().isEmpty() ||
+                !ctorCodeResult.output.contains(".method")) {
+                throw new org.gradle.api.GradleException(
+                    "Missing or empty bytecode for GeneratedAppGlideModuleImpl.<init>(Landroid/content/Context;)V in ${apkFile.name} (exit=${ctorCodeResult.exitCode}):\n${ctorCodeResult.output}"
+                )
+            }
+
+            def mappingFile = new File(r8RootDir, "samples/${sampleName}/build/outputs/mapping/release/mapping.txt")
+            if (!mappingFile.isFile() || mappingFile.length() == 0L) {
+                throw new org.gradle.api.GradleException("Missing or empty R8 mapping file: ${mappingFile.path}")
+            }
+            def hasIdentityMapping = false
+            mappingFile.eachLine("UTF-8") { line ->
+                if (line.trim() == "com.bumptech.glide.GeneratedAppGlideModuleImpl -> com.bumptech.glide.GeneratedAppGlideModuleImpl:") {
+                    hasIdentityMapping = true
+                }
+            }
+            if (!hasIdentityMapping) {
+                throw new org.gradle.api.GradleException(
+                    "${mappingFile.path} does not confirm identity mapping for com.bumptech.glide.GeneratedAppGlideModuleImpl"
+                )
+            }
+
+            def missingRulesFile = new File(r8RootDir, "samples/${sampleName}/build/outputs/mapping/release/missing_rules.txt")
+            if (missingRulesFile.isFile()) {
+                def glideMissing = missingRulesFile.readLines("UTF-8").findAll {
+                    it.contains("com.bumptech.glide")
+                }
+                if (!glideMissing.isEmpty()) {
+                    throw new org.gradle.api.GradleException(
+                        "${missingRulesFile.path} reported missing rules for com.bumptech.glide:\n" + glideMissing.join("\n")
+                    )
+                }
+            }
+        }
+        logger.lifecycle("verifyR8ConsumerRules passed for :samples:gallery and :samples:flickr using ${apkanalyzerExe.absolutePath}.")
+    }
+}

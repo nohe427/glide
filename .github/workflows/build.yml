@@ -37,6 +37,7 @@ jobs:
             :benchmark:assembleAndroidTest \
             :glide:releaseJavadoc \
             verifyBuildHygiene \
+            verifyR8ConsumerRules \
             checkstyle \
             :library:pmd:pmd \
             :library:violations \
@@ -63,6 +64,7 @@ jobs:
           ./gradlew \
             :library:testDebugUnitTest \
             :library:test:testDebugUnitTest \
+            :compat-java-test:testDebugUnitTest \
             :third_party:disklrucache:testDebugUnitTest \
             :third_party:gif_decoder:testDebugUnitTest \
             :annotation:ksp:test:testDebugUnitTest \
