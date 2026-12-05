@@ -41,6 +41,12 @@ fun Project.glideTestJvmMemorySize(): Provider<String> =
     .map { if (it == "true") "2048M" else "4096M" }
     .orElse("4096M")
 
+internal fun Project.glideCatalogVersion(name: String, fallback: String): String {
+  val catalog =
+    extensions.findByType(VersionCatalogsExtension::class.java)?.find("libs")?.orElse(null)
+  return catalog?.findVersion(name)?.orElse(null)?.requiredVersion ?: fallback
+}
+
 internal fun Project.glideCatalogVersionInt(name: String, fallback: Int): Int {
   val catalog =
     extensions.findByType(VersionCatalogsExtension::class.java)?.find("libs")?.orElse(null)

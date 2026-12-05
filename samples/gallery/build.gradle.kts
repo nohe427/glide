@@ -2,6 +2,7 @@ plugins {
     id("glide.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
+    id("glide.quality.kotlin")
 }
 
 glideBase {

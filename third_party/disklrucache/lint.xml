@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- Pre-existing SDK version guards and @TargetApi annotations preserved for binary compatibility. -->
+    <issue id="ObsoleteSdkInt" severity="ignore"/>
+    <issue id="UseRequiresApi" severity="ignore"/>
+</lint>

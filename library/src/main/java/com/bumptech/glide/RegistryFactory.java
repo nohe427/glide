@@ -566,15 +566,13 @@ final class RegistryFactory {
                 bitmapPool, bitmapBytesTranscoder, gifDrawableBytesTranscoder))
         .register(GifDrawable.class, byte[].class, gifDrawableBytesTranscoder);
 
-    {
-      ResourceDecoder<ByteBuffer, Bitmap> byteBufferVideoDecoder =
-          VideoDecoder.byteBuffer(bitmapPool);
-      registry.append(ByteBuffer.class, Bitmap.class, byteBufferVideoDecoder);
-      registry.append(
-          ByteBuffer.class,
-          BitmapDrawable.class,
-          new BitmapDrawableDecoder<>(resources, byteBufferVideoDecoder));
-    }
+    ResourceDecoder<ByteBuffer, Bitmap> byteBufferVideoDecoder =
+        VideoDecoder.byteBuffer(bitmapPool);
+    registry.append(ByteBuffer.class, Bitmap.class, byteBufferVideoDecoder);
+    registry.append(
+        ByteBuffer.class,
+        BitmapDrawable.class,
+        new BitmapDrawableDecoder<>(resources, byteBufferVideoDecoder));
   }
 
   private static void initializeModules(

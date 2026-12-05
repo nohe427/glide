@@ -65,10 +65,7 @@ public final class ByteBufferBitmapImageDecoderResourceDecoder
 
   @Override
   public boolean handles(@NonNull ByteBuffer source, @NonNull Options options) throws IOException {
-    if (rejectExplicitVideoFrames && ImageDecoderSupport.hasExplicitVideoFrame(options)) {
-      return false;
-    }
-    return true;
+    return !(rejectExplicitVideoFrames && ImageDecoderSupport.hasExplicitVideoFrame(options));
   }
 
   @Override

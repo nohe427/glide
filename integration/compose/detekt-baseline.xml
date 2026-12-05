@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>MatchingDeclarationName:Sizes.kt:SizeObserver</ID>
+    <ID>MaxLineLength:GlidePainter.kt:GlidePainter$if</ID>
+    <ID>TooManyFunctions:GlideImage.kt:com.bumptech.glide.integration.compose.GlideImage.kt</ID>
+    <ID>TooManyFunctions:GlidePainter.kt:GlidePainter : PainterRememberObserver</ID>
+  </CurrentIssues>
+</SmellBaseline>

@@ -139,19 +139,18 @@ public final class TransformationUtils {
 
     applyMatrix(inBitmap, result, m);
 
-    if (result != null && !result.equals(inBitmap)) {
+    if (result != null
+        && !result.equals(inBitmap)
+        && (result.getWidth() != inBitmap.getWidth() || result.getHeight() != inBitmap.getHeight())
+        && Log.isLoggable(Engine.GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
       // Log if centerCrop scaled the bitmap (either up or down).
-      if (result.getWidth() != inBitmap.getWidth() || result.getHeight() != inBitmap.getHeight()) {
-        if (Log.isLoggable(Engine.GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
-          Util.logMemoryTracking(
-              Engine.GLIDE_MEMORY_TRACKING_TAG,
-              "TransformationUtils [centerCrop]",
-              null,
-              result,
-              inBitmap.getWidth(),
-              inBitmap.getHeight());
-        }
-      }
+      Util.logMemoryTracking(
+          Engine.GLIDE_MEMORY_TRACKING_TAG,
+          "TransformationUtils [centerCrop]",
+          null,
+          result,
+          inBitmap.getWidth(),
+          inBitmap.getHeight());
     }
 
     return result;
@@ -215,20 +214,19 @@ public final class TransformationUtils {
     matrix.setScale(minPercentage, minPercentage);
     applyMatrix(inBitmap, toReuse, matrix);
 
-    if (toReuse != null && !toReuse.equals(inBitmap)) {
+    if (toReuse != null
+        && !toReuse.equals(inBitmap)
+        && (toReuse.getWidth() != inBitmap.getWidth()
+            || toReuse.getHeight() != inBitmap.getHeight())
+        && Log.isLoggable(Engine.GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
       // Log if fitCenter scaled the bitmap (either up or down).
-      if (toReuse.getWidth() != inBitmap.getWidth()
-          || toReuse.getHeight() != inBitmap.getHeight()) {
-        if (Log.isLoggable(Engine.GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
-          Util.logMemoryTracking(
-              Engine.GLIDE_MEMORY_TRACKING_TAG,
-              "TransformationUtils [fitCenter]",
-              null,
-              toReuse,
-              inBitmap.getWidth(),
-              inBitmap.getHeight());
-        }
-      }
+      Util.logMemoryTracking(
+          Engine.GLIDE_MEMORY_TRACKING_TAG,
+          "TransformationUtils [fitCenter]",
+          null,
+          toReuse,
+          inBitmap.getWidth(),
+          inBitmap.getHeight());
     }
 
     return toReuse;

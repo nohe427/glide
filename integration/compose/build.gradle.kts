@@ -3,6 +3,21 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
   id("glide.android.library")
   id("org.jetbrains.kotlin.plugin.compose")
+  id("glide.quality.kotlin")
+  id("glide.api.compat")
+}
+
+glideApiCompat {
+  enableMetalava.set(true)
+  metalavaJavaSourceLevel.set("11")
+  metalavaKotlinSourceLevel.set("1.9")
+  japicmpExcludes.add(
+    // GlidePainter is a Kotlin `internal class` (absent from Metalava public API)
+    // whose constructor changed in pre-Phase-0 commit 6abfd41; Kotlin compiles
+    // `internal` classes as `public` in JVM bytecode, which japicmp flags without
+    // Kotlin metadata awareness.
+    "com.bumptech.glide.integration.compose.GlidePainter"
+  )
 }
 
 android {

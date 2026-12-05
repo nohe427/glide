@@ -148,6 +148,7 @@ public fun GlideImage(
 }
 
 @OptIn(ExperimentalGlideComposeApi::class)
+@Suppress("LocalContextGetResourceValueCall")
 @Composable
 private fun PreviewResourceOrDrawable(
     loading: Placeholder,

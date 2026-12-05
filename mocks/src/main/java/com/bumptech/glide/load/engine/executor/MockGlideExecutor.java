@@ -1,5 +1,6 @@
 package com.bumptech.glide.load.engine.executor;
 
+import android.annotation.SuppressLint;
 import android.os.StrictMode;
 import androidx.annotation.NonNull;
 import androidx.annotation.VisibleForTesting;
@@ -11,6 +12,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 
 /** Creates mock {@link GlideExecutor}s. */
+@SuppressLint("SupportAnnotationUsage")
 @VisibleForTesting
 public final class MockGlideExecutor {
   private MockGlideExecutor() {

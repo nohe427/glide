@@ -39,8 +39,9 @@ jobs:
             verifyBuildHygiene \
             verifyR8ConsumerRules \
             checkstyle \
-            :library:pmd:pmd \
-            :library:violations \
+            :library:pmd \
+            detekt \
+            ktfmtCheck \
             lint \
             --parallel
 

@@ -1,0 +1,18 @@
+# Detekt configuration for Glide Kotlin modules.
+# Built upon Detekt's default ruleset (`buildUponDefaultConfig = true`).
+# Pre-existing findings in legacy Kotlin modules are tracked in per-module
+# `detekt-baseline.xml` files so all new Kotlin code is strictly enforced at 0 issues.
+
+config:
+  validation: true
+  warningsAsErrors: false
+
+naming:
+  FunctionNaming:
+    ignoreAnnotated:
+      - 'Composable'
+
+style:
+  MaxLineLength:
+    maxLineLength: 100
+    excludeCommentStatements: true

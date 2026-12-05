@@ -1,0 +1,253 @@
+package com.bumptech.glide.architecture;
+
+import static com.google.common.truth.Truth.assertWithMessage;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+
+import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.core.domain.Dependency;
+import com.tngtech.archunit.core.domain.JavaClass;
+import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.importer.ClassFileImporter;
+import com.tngtech.archunit.core.importer.ImportOption;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+import org.junit.BeforeClass;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.junit.runners.JUnit4;
+
+/**
+ * Pure-JVM ArchUnit boundary guardrails for Glide's Phase 1 KMP extraction target packages.
+ *
+ * <p>Enforces zero unapproved {@code android.*}, {@code androidx.*} (excluding {@code
+ * androidx.annotation.*}), and {@code java.io.File} dependencies in pure core packages. Existing
+ * platform-coupled classes are explicitly allowlisted so any new leak fails CI immediately, and
+ * allowlists are strictly checked for tightness so entries must be removed as Phase 1/2 decouples
+ * them.
+ */
+@RunWith(JUnit4.class)
+public final class PureCoreArchitectureTest {
+
+  private static final String[] PURE_CORE_PACKAGES = {
+    "com.bumptech.glide.util.pool",
+    "com.bumptech.glide.signature",
+    "com.bumptech.glide.provider",
+    "com.bumptech.glide.load.engine.cache",
+    "com.bumptech.glide.load.engine.bitmap_recycle",
+    "com.bumptech.glide.util",
+  };
+
+  /**
+   * Top-level classes in pure-core packages that currently depend on {@code android.*} APIs.
+   *
+   * <p>Burn down toward empty as Phase 1 (#10-#13) and Phase 2 decouple pure core from Android.
+   */
+  private static final Set<String> ALLOWLISTED_ANDROID_DEPENDENCIES =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList(
+                  // util.pool
+                  "com.bumptech.glide.util.pool.FactoryPools",
+                  // signature (Android-specific Key implementations)
+                  "com.bumptech.glide.signature.AndroidResourceSignature",
+                  "com.bumptech.glide.signature.ApplicationVersionSignature",
+                  // load.engine.cache
+                  "com.bumptech.glide.load.engine.cache.DiskLruCacheWrapper",
+                  "com.bumptech.glide.load.engine.cache.ExternalCacheDiskCacheFactory",
+                  "com.bumptech.glide.load.engine.cache.ExternalPreferredCacheDiskCacheFactory",
+                  "com.bumptech.glide.load.engine.cache.InternalCacheDiskCacheFactory",
+                  "com.bumptech.glide.load.engine.cache.LruResourceCache",
+                  "com.bumptech.glide.load.engine.cache.MemorySizeCalculator",
+                  // load.engine.bitmap_recycle
+                  "com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool",
+                  "com.bumptech.glide.load.engine.bitmap_recycle.BitmapPoolAdapter",
+                  "com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool",
+                  "com.bumptech.glide.load.engine.bitmap_recycle.LruBitmapPool",
+                  "com.bumptech.glide.load.engine.bitmap_recycle.LruPoolStrategy",
+                  "com.bumptech.glide.load.engine.bitmap_recycle.SizeConfigStrategy",
+                  "com.bumptech.glide.load.engine.bitmap_recycle.SizeStrategy",
+                  // util
+                  "com.bumptech.glide.util.ContentLengthInputStream",
+                  "com.bumptech.glide.util.LogTime",
+                  "com.bumptech.glide.util.Preconditions",
+                  "com.bumptech.glide.util.Util",
+                  "com.bumptech.glide.util.ViewPreloadSizeProvider")));
+
+  /**
+   * Top-level classes in pure-core packages that currently depend on {@code androidx.*} APIs
+   * outside {@code androidx.annotation.*}.
+   */
+  private static final Set<String> ALLOWLISTED_ANDROIDX_DEPENDENCIES =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList(
+                  // util.pool
+                  "com.bumptech.glide.util.pool.FactoryPools",
+                  // provider
+                  "com.bumptech.glide.provider.LoadPathCache",
+                  "com.bumptech.glide.provider.ModelToResourceClassCache",
+                  // load.engine.cache
+                  "com.bumptech.glide.load.engine.cache.SafeKeyGenerator",
+                  // util
+                  "com.bumptech.glide.util.CachedHashCodeArrayMap")));
+
+  /**
+   * Top-level classes in pure-core packages that currently depend on {@code java.io.File}.
+   */
+  private static final Set<String> ALLOWLISTED_JAVA_IO_FILE_DEPENDENCIES =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList(
+                  // load.engine.cache
+                  "com.bumptech.glide.load.engine.cache.DiskCache",
+                  "com.bumptech.glide.load.engine.cache.DiskCacheAdapter",
+                  "com.bumptech.glide.load.engine.cache.DiskLruCacheFactory",
+                  "com.bumptech.glide.load.engine.cache.DiskLruCacheWrapper",
+                  "com.bumptech.glide.load.engine.cache.ExternalCacheDiskCacheFactory",
+                  "com.bumptech.glide.load.engine.cache.ExternalPreferredCacheDiskCacheFactory",
+                  "com.bumptech.glide.load.engine.cache.InternalCacheDiskCacheFactory",
+                  // util
+                  "com.bumptech.glide.util.ByteBufferUtil")));
+
+  private static JavaClasses pureCoreClasses;
+
+  @BeforeClass
+  public static void importPureCoreClasses() {
+    ImportOption excludeAndroidTestFixtures =
+        location ->
+            !location.contains("UnitTest")
+                && !location.contains("/library/test/")
+                && !location.contains("/testutil/")
+                && !location.contains("/mocks/");
+    pureCoreClasses =
+        new ClassFileImporter()
+            .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+            .withImportOption(excludeAndroidTestFixtures)
+            .importPackages(PURE_CORE_PACKAGES);
+    assertWithMessage("ArchUnit must import real classes from Glide pure-core packages")
+        .that(pureCoreClasses.size())
+        .isGreaterThan(30);
+  }
+
+  @Test
+  public void pureCorePackages_mustNotIntroduceNewAndroidDependencies() {
+    noClasses()
+        .that(notInTopLevelAllowlist(ALLOWLISTED_ANDROID_DEPENDENCIES))
+        .should()
+        .dependOnClassesThat()
+        .resideInAPackage("android..")
+        .allowEmptyShould(false)
+        .because(
+            "Pure-core KMP extraction packages must not introduce new android.* dependencies.")
+        .check(pureCoreClasses);
+  }
+
+  @Test
+  public void pureCorePackages_mustNotIntroduceNewNonAnnotationAndroidxDependencies() {
+    noClasses()
+        .that(notInTopLevelAllowlist(ALLOWLISTED_ANDROIDX_DEPENDENCIES))
+        .should()
+        .dependOnClassesThat(nonAnnotationAndroidxPackage())
+        .allowEmptyShould(false)
+        .because(
+            "Pure-core KMP extraction packages must not introduce new androidx.* dependencies"
+                + " outside androidx.annotation.*.")
+        .check(pureCoreClasses);
+  }
+
+  @Test
+  public void pureCorePackages_mustNotIntroduceNewJavaIoFileDependencies() {
+    noClasses()
+        .that(notInTopLevelAllowlist(ALLOWLISTED_JAVA_IO_FILE_DEPENDENCIES))
+        .should()
+        .dependOnClassesThat()
+        .haveFullyQualifiedName("java.io.File")
+        .allowEmptyShould(false)
+        .because(
+            "Pure-core KMP extraction packages must not introduce new java.io.File dependencies.")
+        .check(pureCoreClasses);
+  }
+
+  @Test
+  public void allowlists_mustRemainTightWithNoStaleEntries() {
+    assertAllowlistIsTight(
+        "ALLOWLISTED_ANDROID_DEPENDENCIES",
+        ALLOWLISTED_ANDROID_DEPENDENCIES,
+        target -> target.getPackageName().equals("android")
+            || target.getPackageName().startsWith("android."));
+
+    assertAllowlistIsTight(
+        "ALLOWLISTED_ANDROIDX_DEPENDENCIES",
+        ALLOWLISTED_ANDROIDX_DEPENDENCIES,
+        target ->
+            (target.getPackageName().equals("androidx")
+                    || target.getPackageName().startsWith("androidx."))
+                && !target.getPackageName().equals("androidx.annotation")
+                && !target.getPackageName().startsWith("androidx.annotation."));
+
+    assertAllowlistIsTight(
+        "ALLOWLISTED_JAVA_IO_FILE_DEPENDENCIES",
+        ALLOWLISTED_JAVA_IO_FILE_DEPENDENCIES,
+        target -> target.getName().equals("java.io.File"));
+  }
+
+  private interface TargetPredicate {
+    boolean matches(JavaClass target);
+  }
+
+  private static void assertAllowlistIsTight(
+      String allowlistName, Set<String> allowlist, TargetPredicate targetPredicate) {
+    Set<String> observedTopLevelClasses = new HashSet<>();
+    for (JavaClass javaClass : pureCoreClasses) {
+      String topLevel = topLevelName(javaClass);
+      if (!allowlist.contains(topLevel)) {
+        continue;
+      }
+      for (Dependency dep : javaClass.getDirectDependenciesFromSelf()) {
+        if (targetPredicate.matches(dep.getTargetClass())) {
+          observedTopLevelClasses.add(topLevel);
+          break;
+        }
+      }
+    }
+    Set<String> stale = new HashSet<>(allowlist);
+    stale.removeAll(observedTopLevelClasses);
+    assertWithMessage(
+            allowlistName
+                + " contains stale entries that no longer have matching dependencies."
+                + " Remove them to ratchet down the boundary!")
+        .that(stale)
+        .isEmpty();
+  }
+
+  private static DescribedPredicate<JavaClass> notInTopLevelAllowlist(
+      final Set<String> allowlist) {
+    return new DescribedPredicate<JavaClass>("not in allowlist " + allowlist.size() + " classes") {
+      @Override
+      public boolean test(JavaClass input) {
+        return !allowlist.contains(topLevelName(input));
+      }
+    };
+  }
+
+  private static DescribedPredicate<JavaClass> nonAnnotationAndroidxPackage() {
+    return new DescribedPredicate<JavaClass>("reside in androidx.. excluding androidx.annotation..") {
+      @Override
+      public boolean test(JavaClass input) {
+        String pkg = input.getPackageName();
+        boolean isAndroidx = pkg.equals("androidx") || pkg.startsWith("androidx.");
+        boolean isAnnotation =
+            pkg.equals("androidx.annotation") || pkg.startsWith("androidx.annotation.");
+        return isAndroidx && !isAnnotation;
+      }
+    };
+  }
+
+  private static String topLevelName(JavaClass javaClass) {
+    String name = javaClass.getName();
+    int dollarIdx = name.indexOf('$');
+    return dollarIdx >= 0 ? name.substring(0, dollarIdx) : name;
+  }
+}

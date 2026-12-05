@@ -25,8 +25,6 @@ rootProject.name = "glide-parent"
 
 include(":library")
 
-include(":library:pmd")
-
 include(":library:test")
 
 include(":instrumentation")

@@ -22,8 +22,14 @@ extensions.configure(ApplicationExtension::class.java) {
   lint {
     warningsAsErrors = true
     quiet = true
-    // Caught by the violations plugin.
-    abortOnError = false
+    abortOnError = true
+    disable +=
+      setOf(
+        "AndroidGradlePluginVersion",
+        "GradleDependency",
+        "ExpiredTargetSdkVersion",
+        "SimilarGradleDependency",
+      )
   }
 
   buildFeatures {

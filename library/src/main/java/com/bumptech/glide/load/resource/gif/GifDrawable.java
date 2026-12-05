@@ -224,7 +224,7 @@ public class GifDrawable extends Drawable
   private void startRunning() {
     Preconditions.checkArgument(
         !isRecycled,
-        "You cannot start a recycled Drawable. Ensure that"
+        "You cannot start a recycled Drawable. Ensure that "
             + "you clear any references to the Drawable when clearing the corresponding request.");
     // If we have only a single frame, we don't want to decode it endlessly.
     if (state.frameLoader.getFrameCount() == 1) {

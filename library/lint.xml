@@ -3,4 +3,20 @@
     <issue id="AllowBackup" severity="ignore"/>
     <issue id="ExifInterface" severity="ignore"/>
     <issue id="GradleDependency" severity="ignore"/>
+    <!-- GlideTrace wraps beginSection/endSection across separate helper methods. -->
+    <issue id="UnclosedTrace">
+        <ignore path="src/main/java/com/bumptech/glide/util/pool/GlideTrace.java"/>
+    </issue>
+    <!-- Intentional dynamic android.resource:// URI name lookup. -->
+    <issue id="DiscouragedApi">
+        <ignore path="src/main/java/com/bumptech/glide/load/resource/drawable/ResourceDrawableDecoder.java"/>
+    </issue>
+    <!-- Experimental java.util.function hooks guarded behind opt-in APIs/experiments. -->
+    <issue id="NewApi">
+        <ignore path="src/main/java/com/bumptech/glide/load/engine/DecodeJob.java"/>
+        <ignore path="src/main/java/com/bumptech/glide/load/engine/executor/GlideExecutor.java"/>
+    </issue>
+    <!-- Pre-existing SDK version guards and @TargetApi annotations preserved for binary/API compatibility. -->
+    <issue id="ObsoleteSdkInt" severity="ignore"/>
+    <issue id="UseRequiresApi" severity="ignore"/>
 </lint>

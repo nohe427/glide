@@ -1,0 +1,50 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>CyclomaticComplexMethod:BenchmarkRegressionEvaluator.kt:BenchmarkRegressionEvaluator$fun evaluate: BenchmarkEvaluationResult</ID>
+    <ID>CyclomaticComplexMethod:GcProfilerJmhRunner.kt:fun main</ID>
+    <ID>FunctionNaming:DiskLruCacheBenchmark.kt:DiskLruCacheBenchmark$@Benchmark open fun diskCacheGet_hit</ID>
+    <ID>FunctionNaming:DiskLruCacheBenchmark.kt:DiskLruCacheBenchmark$@Benchmark open fun diskCachePutAndCommit_64KB</ID>
+    <ID>FunctionNaming:DiskLruCacheBenchmark.kt:DiskLruCacheBenchmark$@Benchmark open fun journalOpen_1000Entries</ID>
+    <ID>FunctionNaming:GifDecoderBenchmark.kt:GifDecoderBenchmark$@Benchmark open fun decodeFrames_lzwPipeline</ID>
+    <ID>FunctionNaming:GifDecoderBenchmark.kt:GifDecoderBenchmark$@Benchmark open fun parseHeader_multiFrame</ID>
+    <ID>FunctionNaming:LruArrayPoolBenchmark.kt:LruArrayPoolBenchmark$@Benchmark open fun getAndPut_byteArray64KB_hit</ID>
+    <ID>FunctionNaming:LruArrayPoolBenchmark.kt:LruArrayPoolBenchmark$@Benchmark open fun getAndPut_mixedSizes_ceilingLookup</ID>
+    <ID>FunctionNaming:LruCacheBenchmark.kt:LruCacheBenchmark$@Benchmark open fun getHit_1000Entries</ID>
+    <ID>FunctionNaming:LruCacheBenchmark.kt:LruCacheBenchmark$@Benchmark open fun putAndEvict_steadyState</ID>
+    <ID>FunctionNaming:SafeKeyGeneratorBenchmark.kt:SafeKeyGeneratorBenchmark$@Benchmark open fun getSafeKey_cacheHit</ID>
+    <ID>FunctionNaming:SafeKeyGeneratorBenchmark.kt:SafeKeyGeneratorBenchmark$@Benchmark open fun getSafeKey_cacheMiss_sha256</ID>
+    <ID>LongMethod:BenchmarkRegressionEvaluator.kt:BenchmarkRegressionEvaluator$fun evaluate: BenchmarkEvaluationResult</ID>
+    <ID>LongMethod:BenchmarkRegressionEvaluator.kt:BenchmarkRegressionEvaluator$fun parseJmhReport: Map&lt;String, BenchmarkMetricRecord></ID>
+    <ID>LongMethod:BenchmarkSuitesSmokeTest.kt:BenchmarkSuitesSmokeTest$@Test fun allRepoFixtures_areValidAndExercisedOnPureJvm</ID>
+    <ID>LongMethod:EngineMemoryHitBenchmark.kt:EngineMemoryHitBenchmark$@Setup(Level.Trial) open fun setUp</ID>
+    <ID>LongMethod:GcProfilerJmhRunner.kt:fun main</ID>
+    <ID>MagicNumber:BenchmarkRegressionEvaluator.kt:BenchmarkThresholds$16.0</ID>
+    <ID>MagicNumber:DiskLruCacheBenchmark.kt:DiskLruCacheBenchmark$0xFF</ID>
+    <ID>MagicNumber:EngineMemoryHitBenchmark.kt:EngineMemoryHitBenchmark$1024L</ID>
+    <ID>MagicNumber:EngineMemoryHitBenchmark.kt:EngineMemoryHitBenchmark$16L</ID>
+    <ID>MagicNumber:LruArrayPoolBenchmark.kt:LruArrayPoolBenchmark$1024</ID>
+    <ID>MagicNumber:LruArrayPoolBenchmark.kt:LruArrayPoolBenchmark$16</ID>
+    <ID>MagicNumber:LruArrayPoolBenchmark.kt:LruArrayPoolBenchmark$256</ID>
+    <ID>MagicNumber:LruArrayPoolBenchmark.kt:LruArrayPoolBenchmark$3</ID>
+    <ID>MagicNumber:LruArrayPoolBenchmark.kt:LruArrayPoolBenchmark$4</ID>
+    <ID>MagicNumber:LruArrayPoolBenchmark.kt:LruArrayPoolBenchmark$64</ID>
+    <ID>MaxLineLength:BenchmarkRegressionEvaluator.kt:BenchmarkRegressionEvaluator$"${formatNum(base.allocBytesPerOp)} -> ${formatNum(cur.allocBytesPerOp)} B/op "</ID>
+    <ID>MaxLineLength:BenchmarkRegressionEvaluator.kt:BenchmarkRegressionEvaluator$"${formatNum(base.latencyNsPerOp)} -> ${formatNum(cur.latencyNsPerOp)} ns/op "</ID>
+    <ID>MaxLineLength:BenchmarkRegressionEvaluator.kt:BenchmarkRegressionEvaluator$"${formatNum(row.baselineAllocBytes)} | ${formatNum(row.currentAllocBytes)} | "</ID>
+    <ID>MaxLineLength:BenchmarkRegressionEvaluator.kt:BenchmarkRegressionEvaluator$"Benchmark '$fullName' missing 'secondaryMetrics' (is -prof gc enabled?) in $sourceName"</ID>
+    <ID>MaxLineLength:BenchmarkRegressionEvaluator.kt:BenchmarkRegressionEvaluator$"Benchmark '$fullName' missing finite gc.alloc.rate.norm score in $sourceName"</ID>
+    <ID>MaxLineLength:BenchmarkRegressionEvaluator.kt:BenchmarkRegressionEvaluator$"Benchmark '$fullName' missing gc.alloc.rate.norm in secondaryMetrics in $sourceName"</ID>
+    <ID>MaxLineLength:BenchmarkRegressionEvaluator.kt:BenchmarkRegressionEvaluator$"| Benchmark | Gate | Baseline ns/op | Current ns/op | Latency Δ | Baseline B/op | Current B/op | Alloc Δ | Status |"</ID>
+    <ID>MaxLineLength:BenchmarkSuitesSmokeTest.kt:BenchmarkSuitesSmokeTest$"Today's password is swordfish. I understand instantiating Blackholes directly is dangerous."</ID>
+    <ID>MaxLineLength:GcProfilerJmhRunner.kt:"jvmForks: expected a non-negative integer or \"definedByJmh\" string literal"</ID>
+    <ID>PrintStackTrace:GcProfilerJmhRunner.kt:e</ID>
+    <ID>ReturnCount:BenchmarkRegressionCli.kt:BenchmarkRegressionCli$internal fun resolveCandidateResultFile: File</ID>
+    <ID>ReturnCount:BenchmarkRegressionEvaluator.kt:BenchmarkRegressionEvaluator$fun isZeroAllocHitPath: Boolean</ID>
+    <ID>ReturnCount:BenchmarkRegressionEvaluator.kt:BenchmarkRegressionEvaluator$private fun readFiniteDouble: Double?</ID>
+    <ID>ThrowsCount:BenchmarkRegressionEvaluator.kt:BenchmarkRegressionEvaluator$fun parseJmhReport: Map&lt;String, BenchmarkMetricRecord></ID>
+    <ID>TooGenericExceptionCaught:GcProfilerJmhRunner.kt:e: Exception</ID>
+    <ID>TooManyFunctions:BenchmarkRegressionEvaluator.kt:BenchmarkRegressionEvaluator</ID>
+  </CurrentIssues>
+</SmellBaseline>

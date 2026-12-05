@@ -15,9 +15,9 @@ dependencies {
   implementation(libs.ksp.gradle.plugin)
   implementation(libs.errorprone.gradle)
   implementation(libs.ktfmt.gradle)
+  implementation(libs.detekt.gradle)
   implementation(libs.dokka.gradle)
   implementation(libs.vanniktech)
-  implementation(libs.violations)
   implementation(libs.androidx.benchmark.gradle)
 
   testImplementation(libs.junit)

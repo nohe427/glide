@@ -329,7 +329,7 @@ public class Engine
         logWithTimeAndKey("Loaded resource from active resources", startTime, key);
       }
       if (Log.isLoggable(GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
-        logCacheHit("active", key, active);
+        logCacheHit("active", active);
       }
       return active;
     }
@@ -340,7 +340,7 @@ public class Engine
         logWithTimeAndKey("Loaded resource from cache", startTime, key);
       }
       if (Log.isLoggable(GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
-        logCacheHit("cache", key, cached);
+        logCacheHit("cache", cached);
       }
       return cached;
     }
@@ -356,7 +356,7 @@ public class Engine
    * Logs memory cache hits (from active resources or memory cache). Handles both raw Bitmaps and
    * Bitmaps wrapped inside BitmapDrawable resources.
    */
-  private static void logCacheHit(String source, EngineKey key, EngineResource<?> resource) {
+  private static void logCacheHit(String source, EngineResource<?> resource) {
     if (!Log.isLoggable(GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
       return;
     }

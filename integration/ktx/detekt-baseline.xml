@@ -1,0 +1,15 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>EmptyFunctionBlock:Flows.kt:FlowTarget${}</ID>
+    <ID>EmptyFunctionBlock:FlowsTest.kt:FlowsTest.&lt;no name provided>${}</ID>
+    <ID>EmptyFunctionBlock:FlowsTest.kt:FlowsTest.SizeObservingFakeModelLoader.Factory${}</ID>
+    <ID>EmptyFunctionBlock:RequestListenerKotlinInteropTest.kt:RequestListenerKotlinInteropTest.&lt;no name provided>${}</ID>
+    <ID>MatchingDeclarationName:GlideIdlingResourceInit.kt:GlideIdlingResources</ID>
+    <ID>MaxLineLength:Flows.kt:ExperimentGlideFlows$"Glide's flow integration is very experimental and subject to breaking API or behavior changes"</ID>
+    <ID>MaxLineLength:FlowsTest.kt:FlowsTest$fun</ID>
+    <ID>TooGenericExceptionThrown:FlowsTest.kt:FlowsTest$throw RuntimeException()</ID>
+    <ID>TooManyFunctions:Flows.kt:FlowTarget&lt;ResourceT : Any> : TargetRequestListener</ID>
+  </CurrentIssues>
+</SmellBaseline>

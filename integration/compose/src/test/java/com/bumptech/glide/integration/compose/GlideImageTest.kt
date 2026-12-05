@@ -15,7 +15,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class GlideImageTest {
 
-    @get:Rule(order = 1) val composeRule = createComposeRule()
+    @Suppress("DEPRECATION") @get:Rule(order = 1) val composeRule = createComposeRule()
 
     @Test
     fun glideImage_zeroWidthFillBounds_doesNotCrash() {

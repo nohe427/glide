@@ -12,6 +12,7 @@
 
 plugins {
     id("glide.android.library")
+    id("glide.quality.kotlin")
 }
 
 glideBase {

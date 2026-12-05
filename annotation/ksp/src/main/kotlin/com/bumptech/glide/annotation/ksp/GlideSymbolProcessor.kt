@@ -25,6 +25,7 @@ import com.squareup.kotlinpoet.FileSpec
 class GlideSymbolProcessor(private val environment: SymbolProcessorEnvironment) : SymbolProcessor {
     private var isAppGlideModuleGenerated = false
 
+    @Suppress("DEPRECATION")
     override fun process(resolver: Resolver): List<KSAnnotated> {
         val symbols = resolver.getSymbolsWithAnnotation("com.bumptech.glide.annotation.GlideModule")
         val (validSymbols, invalidSymbols) = symbols.partition { it.validate() }

@@ -175,9 +175,7 @@ public class MultiModelLoaderFactory {
   @NonNull
   @SuppressWarnings("unchecked")
   private <Model, Data> ModelLoader<Model, Data> build(@NonNull Entry<?, ?> entry) {
-    ModelLoader<Model, Data> result =
-        (ModelLoader<Model, Data>) Preconditions.checkNotNull(entry.factory.build(this));
-    return result;
+    return (ModelLoader<Model, Data>) Preconditions.checkNotNull(entry.factory.build(this));
   }
 
   @NonNull

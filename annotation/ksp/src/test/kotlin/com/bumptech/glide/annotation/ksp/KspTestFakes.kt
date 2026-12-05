@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION")
+
 package com.bumptech.glide.annotation.ksp
 
 import com.google.devtools.ksp.KspExperimental

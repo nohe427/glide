@@ -1,5 +1,6 @@
 package com.bumptech.glide.testutil;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
 import androidx.test.core.app.ApplicationProvider;
 import com.bumptech.glide.Glide;
@@ -25,6 +26,7 @@ public final class TearDownGlide implements TestRule {
     };
   }
 
+  @SuppressLint("VisibleForTests")
   public void tearDownGlide() {
     ConcurrencyHelper concurrencyHelper = new ConcurrencyHelper();
     concurrencyHelper.runOnMainThread(

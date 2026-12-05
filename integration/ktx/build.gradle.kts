@@ -3,6 +3,13 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
     id("glide.android.library")
+    id("glide.quality.kotlin")
+    id("glide.api.compat")
+}
+
+glideApiCompat {
+    enableMetalava.set(true)
+    metalavaKotlinSourceLevel.set("1.9")
 }
 
 android {

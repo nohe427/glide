@@ -186,7 +186,7 @@ class ConventionPluginsTest {
     assertThat(run1.output).contains("MIN_SDK=23")
     assertThat(run1.output).contains("LINT_WARNINGS_AS_ERRORS=true")
     assertThat(run1.output).contains("LINT_QUIET=true")
-    assertThat(run1.output).contains("LINT_ABORT_ON_ERROR=false")
+    assertThat(run1.output).contains("LINT_ABORT_ON_ERROR=true")
 
     val run2 =
       gradleRunner(root, emptyMap(), ":kmp-lib:inspectKmpConfig", "--configuration-cache", "--console=plain")
@@ -458,7 +458,17 @@ class ConventionPluginsTest {
       com.google.common.truth.Truth.assertWithMessage(rel).that(code).doesNotContain(forbiddenHasProp)
       com.google.common.truth.Truth.assertWithMessage(rel).that(code).doesNotContain(forbiddenAfterEval)
       com.google.common.truth.Truth.assertWithMessage(rel).that(code).doesNotContain(forbiddenSysGetenv)
+      com.google.common.truth.Truth.assertWithMessage(rel).that(code).doesNotContain("se.bjurr.violations")
+      com.google.common.truth.Truth.assertWithMessage(rel)
+        .that(code)
+        .doesNotContain("binary-compatibility-validator")
     }
+
+    val tomlText = File(repoRoot, "gradle/libs.versions.toml").readText()
+    assertThat(tomlText).doesNotContain("se.bjurr.violations")
+    assertThat(tomlText).doesNotContain("binary-compatibility-validator")
+    assertThat(File(repoRoot, "library/pmd").exists()).isFalse()
+    assertThat(File(repoRoot, "scripts/abi-compat.gradle.kts").exists()).isFalse()
 
     val groovyFiles = mutableListOf<String>()
     val rootPath = repoRoot.toPath()
@@ -482,5 +492,278 @@ class ConventionPluginsTest {
       },
     )
     assertThat(groovyFiles).isEmpty()
+  }
+
+  @Test
+  fun qualityJavaPlugin_enforcesCheckstyleErrorProneAndLazyPmd_withConfigurationCache() {
+    val root = tempFolder.newFolder("quality-java-fixture")
+    setupSyntheticSettings(root, ":android-lib")
+    val repoRoot = findRepoRoot()
+    File(repoRoot, "checkstyle.xml").copyTo(File(root, "checkstyle.xml"))
+    File(repoRoot, "checkstyle_suppressions.xml").copyTo(File(root, "checkstyle_suppressions.xml"))
+
+    val libDir = File(root, "android-lib").apply { mkdirs() }
+    File(libDir, "src/main/java/example").mkdirs()
+    File(libDir, "src/main/java/example/CleanSample.java")
+      .writeText(
+        """
+        package example;
+
+        /** Clean Java sample for Checkstyle and PMD verification. */
+        public final class CleanSample {
+          private CleanSample() {}
+
+          public static int add(int left, int right) {
+            return left + right;
+          }
+        }
+        """
+          .trimIndent() + "\n"
+      )
+    File(libDir, "pmd-ruleset.xml")
+      .writeText(
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <ruleset name="TestPMD" xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+                 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                 xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 http://pmd.sourceforge.net/ruleset_2_0_0.xsd">
+          <description>Minimal PMD ruleset</description>
+          <rule ref="category/java/bestpractices.xml/UnusedFormalParameter"/>
+        </ruleset>
+        """
+          .trimIndent()
+      )
+    File(libDir, "build.gradle.kts")
+      .writeText(
+        """
+        plugins {
+          id("glide.android.library")
+        }
+
+        glideJavaQuality {
+          enableErrorProne.set(true)
+          enablePmd.set(true)
+          pmdRuleSetFile.set(layout.projectDirectory.file("pmd-ruleset.xml"))
+        }
+
+        android {
+          namespace = "com.bumptech.glide.test.qualityjava"
+        }
+        """
+          .trimIndent()
+      )
+
+    val run1 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":android-lib:checkstyle",
+          ":android-lib:pmd",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(run1.task(":android-lib:checkstyle")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.task(":android-lib:pmd")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.output).contains("Configuration cache entry stored.")
+
+    val run2 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":android-lib:checkstyle",
+          ":android-lib:pmd",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(run2.output).contains("Reusing configuration cache.")
+
+    // Introduce a PMD UnusedFormalParameter violation and verify ignoreFailures = false fails the build.
+    File(libDir, "src/main/java/example/CleanSample.java")
+      .writeText(
+        """
+        package example;
+
+        /** Sample with an unused private parameter for PMD verification. */
+        public final class CleanSample {
+          private CleanSample() {}
+
+          private static int unusedParam(int left, int unused) {
+            return left;
+          }
+
+          public static int call(int value) {
+            return unusedParam(value, 0);
+          }
+        }
+        """
+          .trimIndent() + "\n"
+      )
+    val pmdFail =
+      gradleRunner(root, emptyMap(), ":android-lib:pmd", "--console=plain").buildAndFail()
+    assertThat(pmdFail.task(":android-lib:pmd")?.outcome).isEqualTo(TaskOutcome.FAILED)
+  }
+
+  @Test
+  fun qualityKotlinPlugin_enforcesWerrorDetektAndKtfmt_withConfigurationCache() {
+    val root = tempFolder.newFolder("quality-kotlin-fixture")
+    setupSyntheticSettings(root, ":kt-mod")
+    val repoRoot = findRepoRoot()
+    File(root, "config/detekt").mkdirs()
+    File(repoRoot, "config/detekt/detekt.yml").copyTo(File(root, "config/detekt/detekt.yml"))
+
+    val ktDir = File(root, "kt-mod").apply { mkdirs() }
+    File(ktDir, "src/main/kotlin/example").mkdirs()
+    File(ktDir, "src/main/kotlin/example/Sample.kt")
+      .writeText(
+        """
+        package example
+
+        class Sample(private val prefix: String) {
+            fun greet(name: String): String = "${'$'}prefix ${'$'}name"
+        }
+        """
+          .trimIndent() + "\n"
+      )
+    File(ktDir, "build.gradle.kts")
+      .writeText(
+        """
+        plugins { id("glide.kotlin.jvm") }
+
+        kotlin { jvmToolchain(21) }
+        """
+          .trimIndent() + "\n"
+      )
+
+    val run1 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":kt-mod:compileKotlin",
+          ":kt-mod:detekt",
+          ":kt-mod:ktfmtCheck",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(run1.task(":kt-mod:compileKotlin")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.task(":kt-mod:detekt")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.task(":kt-mod:ktfmtCheck")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.output).contains("Configuration cache entry stored.")
+
+    val run2 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":kt-mod:compileKotlin",
+          ":kt-mod:detekt",
+          ":kt-mod:ktfmtCheck",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(run2.output).contains("Reusing configuration cache.")
+
+    // Introduce a Kotlin compiler warning (unnecessary safe call) and verify -Werror fails compilation.
+    File(ktDir, "src/main/kotlin/example/Sample.kt")
+      .writeText(
+        """
+        package example
+
+        class Sample(private val prefix: String) {
+            fun greet(name: String): String = "${'$'}prefix ${'$'}{name?.length}"
+        }
+        """
+          .trimIndent() + "\n"
+      )
+    val werrorFail =
+      gradleRunner(root, emptyMap(), ":kt-mod:compileKotlin", "--console=plain").buildAndFail()
+    assertThat(werrorFail.output).contains("warnings found and -Werror specified")
+  }
+
+  @Test
+  fun apiCompatPlugin_registersJapicmpMetalavaAndApiCheckTasks_withConfigurationCache() {
+    val root = tempFolder.newFolder("api-compat-fixture")
+    setupSyntheticSettings(root, ":api-lib")
+    File(root, "gradle.properties")
+      .appendText("GROUP=com.github.bumptech.glide\nVERSION_NAME=5.0.10\n")
+
+    val apiDir = File(root, "api-lib").apply { mkdirs() }
+    File(apiDir, "gradle.properties").writeText("POM_ARTIFACT_ID=annotations\n")
+    File(apiDir, "src/main/java/example").mkdirs()
+    File(apiDir, "src/main/java/example/PublicApi.java")
+      .writeText(
+        """
+        package example;
+
+        public final class PublicApi {
+          public String hello() {
+            return "hello";
+          }
+        }
+        """
+          .trimIndent() + "\n"
+      )
+    File(apiDir, "build.gradle.kts")
+      .writeText(
+        """
+        import org.gradle.api.DefaultTask
+        import org.gradle.api.provider.ListProperty
+        import org.gradle.api.tasks.Input
+        import org.gradle.api.tasks.TaskAction
+
+        plugins {
+          id("glide.java.library")
+          id("glide.api.compat")
+        }
+
+        glideApiCompat {
+          enableMetalava.set(true)
+        }
+
+        abstract class VerifyApiTasksTask : DefaultTask() {
+          @get:Input abstract val taskNames: ListProperty<String>
+
+          @TaskAction
+          fun printTasks() {
+            println("API_TASKS=" + taskNames.get().sorted().joinToString(","))
+          }
+        }
+
+        tasks.register("verifyApiTasks", VerifyApiTasksTask::class.java) {
+          taskNames.set(
+            listOf("japicmpCheck", "checkApi", "updateApi", "apiCheck").filter {
+              project.tasks.names.contains(it)
+            }
+          )
+        }
+        """
+          .trimIndent()
+      )
+
+    val run1 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":api-lib:verifyApiTasks",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(run1.task(":api-lib:verifyApiTasks")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.output).contains("API_TASKS=apiCheck,checkApi,japicmpCheck,updateApi")
+    assertThat(run1.output).contains("Configuration cache entry stored.")
+
+    val run2 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":api-lib:verifyApiTasks",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(run2.output).contains("Reusing configuration cache.")
   }
 }

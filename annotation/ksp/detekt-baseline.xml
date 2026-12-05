@@ -1,0 +1,26 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>LongMethod:AppGlideModulesTest.kt:AppGlideModulesTest$@Test fun parseAppGlideModule_sortsGloballyInAsciiOrder_andDeduplicatesModulesAndSources</ID>
+    <ID>LongMethod:AppGlideModulesTest.kt:AppGlideModulesTest$@Test fun parseAppGlideModule_withExcludesSingleValueListAndDefaultFallback_excludesExpectedModules</ID>
+    <ID>LongMethod:AppGlideModulesTest.kt:AppGlideModulesTest$@Test fun parseAppGlideModule_withIndexDefaultArgumentsFallback_parsesModules</ID>
+    <ID>LongMethod:GlideSymbolProcessorTest.kt:GlideSymbolProcessorTest$@Test fun process_appGlideModule_writesGeneratedAppGlideModuleImplWithAggregatingTrue</ID>
+    <ID>MaxLineLength:AppGlideModules.kt:AppGlideModuleParser$"AppGlideModule ${appGlideModuleClass.simpleName.asString()} at ${appGlideModuleClass.location} must have a qualified name."</ID>
+    <ID>MaxLineLength:AppGlideModulesTest.kt:AppGlideModulesTest$"${GlideSymbolProcessorConstants.JAVA_ANNOTATION_PACKAGE_NAME}.GlideIndexer_GlideExtension_com_example_BytecodeExt"</ID>
+    <ID>MaxLineLength:AppGlideModulesTest.kt:AppGlideModulesTest$"${GlideSymbolProcessorConstants.JAVA_ANNOTATION_PACKAGE_NAME}.GlideIndexer_GlideExtension_com_example_Ext"</ID>
+    <ID>MaxLineLength:AppGlideModulesTest.kt:AppGlideModulesTest$"${GlideSymbolProcessorConstants.JAVA_ANNOTATION_PACKAGE_NAME}.GlideIndexer_JavaSingle"</ID>
+    <ID>MaxLineLength:AppGlideModulesTest.kt:AppGlideModulesTest$FakeKSType(KspFixtures.libraryGlideModuleDeclaration("com.example.Lib"))</ID>
+    <ID>MaxLineLength:AppGlideModulesTest.kt:AppGlideModulesTest$fun</ID>
+    <ID>MaxLineLength:GlideSymbolProcessorTest.kt:GlideSymbolProcessorTest$"${GlideSymbolProcessorConstants.JAVA_ANNOTATION_PACKAGE_NAME}.GlideIndexer_Classpath"</ID>
+    <ID>MaxLineLength:GlideSymbolProcessorTest.kt:GlideSymbolProcessorTest$"${GlideSymbolProcessorConstants.PACKAGE_NAME}.${codeGenerator.files[0].fileName}"</ID>
+    <ID>MaxLineLength:GlideSymbolProcessorTest.kt:GlideSymbolProcessorTest$"com.bumptech.glide.integration.okhttp3.OkHttpLibraryGlideModule"</ID>
+    <ID>MaxLineLength:GlideSymbolProcessorTest.kt:GlideSymbolProcessorTest$fun</ID>
+    <ID>MaxLineLength:LibraryGlideModules.kt:LibraryGlideModulesParser$"LibraryGlideModule ${it.simpleName.asString()} at ${it.location} must have a qualified name."</ID>
+    <ID>MayBeConstant:GlideSymbolProcessor.kt:GlideSymbolProcessorConstants$val JAVA_ANNOTATION_PACKAGE_NAME: String = "com.bumptech.glide.annotation.compiler"</ID>
+    <ID>ReturnCount:AppGlideModules.kt:AppGlideModuleParser$private fun parseExcludesAnnotationArgumentsOrNull: Set&lt;String>?</ID>
+    <ID>ThrowsCount:AppGlideModules.kt:AppGlideModuleParser$private fun KSAnnotation.getModuleArgumentValues: List&lt;String></ID>
+    <ID>ThrowsCount:GlideSymbolProcessor.kt:GlideSymbolProcessor$private fun processChecked: List&lt;KSAnnotated></ID>
+    <ID>TooManyFunctions:AppGlideModules.kt:AppGlideModuleParser</ID>
+  </CurrentIssues>
+</SmellBaseline>

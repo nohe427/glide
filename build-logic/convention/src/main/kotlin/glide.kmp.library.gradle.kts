@@ -6,6 +6,7 @@ plugins {
   id("org.jetbrains.kotlin.multiplatform")
   id("com.android.kotlin.multiplatform.library")
   id("glide.base")
+  id("glide.quality.kotlin")
 }
 
 private val defaultCompileSdk = glideCatalogVersionInt("compile-sdk-version", 37)
@@ -18,8 +19,14 @@ kotlin {
     lint {
       warningsAsErrors = true
       quiet = true
-      // Caught by the violations plugin.
-      abortOnError = false
+      abortOnError = true
+      disable +=
+        setOf(
+          "AndroidGradlePluginVersion",
+          "GradleDependency",
+          "ExpiredTargetSdkVersion",
+          "SimilarGradleDependency",
+        )
     }
   }
 }

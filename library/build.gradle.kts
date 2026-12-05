@@ -1,13 +1,43 @@
-import net.ltgt.gradle.errorprone.errorprone
 import org.jetbrains.dokka.gradle.DokkaTaskPartial
 
 plugins {
   id("glide.android.library")
+  id("glide.api.compat")
 }
 
-val disableErrorProne = providers.gradleProperty("DISABLE_ERROR_PRONE").isPresent
-if (!disableErrorProne) {
-  pluginManager.apply("net.ltgt.errorprone")
+glideJavaQuality {
+  enableErrorProne.set(true)
+  errorProneDisabledChecks.addAll(
+    // It's often useful to track individual objects when debugging
+    // object pooling.
+    "ObjectToString",
+    // Doesn't apply when we can't use lambadas.
+    "UnnecessaryAnonymousClass",
+    // TODO(judds): Fix these and re-enable this check
+    "BadImport",
+    "UnescapedEntity",
+    "MissingSummary",
+    "InlineMeSuggester",
+    "CanIgnoreReturnValueSuggester",
+    "TypeNameShadowing",
+    "UndefinedEquals",
+    "UnnecessaryParentheses",
+    "UnusedVariable",
+    "EqualsGetClass",
+    "LockNotBeforeTry",
+  )
+  enablePmd.set(true)
+  pmdRuleSetFile.set(layout.projectDirectory.file("pmd-ruleset.xml"))
+}
+
+glideApiCompat {
+  enableMetalava.set(true)
+  japicmpExcludes.addAll(
+    // Intentionally removed in pre-Phase-0 commit bdfcadf; its Javadoc explicitly
+    // marked this experimental flag as removable without deprecation.
+    "com.bumptech.glide.GlideBuilder#setBypassResourceDiskCacheForHardwareBitmaps(boolean)",
+    "com.bumptech.glide.GlideBuilder\$BypassResourceDiskCacheForHardwareBitmaps",
+  )
 }
 
 tasks.withType<JavaCompile>().configureEach {
@@ -26,12 +56,6 @@ dependencies {
   api(libs.errorprone.annotations)
   compileOnly(libs.androidx.appcompat)
 
-  if (!disableErrorProne) {
-    add("errorprone", libs.errorprone.core)
-    annotationProcessor(libs.errorprone.core)
-    testAnnotationProcessor(libs.errorprone.core)
-  }
-
   testImplementation(libs.androidx.appcompat)
   testImplementation(project(":mocks"))
   testImplementation(project(":testutil"))
@@ -45,33 +69,6 @@ dependencies {
   testImplementation(libs.androidx.test.core)
   testImplementation(libs.androidx.junit)
   testImplementation(libs.androidx.test.runner)
-}
-
-if (!disableErrorProne) {
-  tasks.withType<JavaCompile>().configureEach {
-    options.errorprone {
-      isEnabled.set(true)
-      disable(
-        // It's often useful to track individual objects when debugging
-        // object pooling.
-        "ObjectToString",
-        // Doesn't apply when we can't use lambadas.
-        "UnnecessaryAnonymousClass",
-        // TODO(judds): Fix these and re-enable this check
-        "BadImport",
-        "UnescapedEntity",
-        "MissingSummary",
-        "InlineMeSuggester",
-        "CanIgnoreReturnValueSuggester",
-        "TypeNameShadowing",
-        "UndefinedEquals",
-        "UnnecessaryParentheses",
-        "UnusedVariable",
-        "EqualsGetClass",
-        "LockNotBeforeTry",
-      )
-    }
-  }
 }
 
 android {
@@ -98,7 +95,6 @@ tasks.named<DokkaTaskPartial>("dokkaHtmlPartial").configure {
 }
 
 tasks.named("check").configure {
-  dependsOn(":library:pmd:pmd")
   dependsOn(":library:test:check")
 }
 

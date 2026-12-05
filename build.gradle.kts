@@ -40,7 +40,59 @@ tasks.named<DokkaMultiModuleTask>("dokkaHtmlMultiModule").configure {
   )
 }
 
-apply(from = "${rootProject.projectDir}/scripts/abi-compat.gradle.kts")
+private val abiCompatModules =
+  listOf(
+    ":library",
+    ":annotation",
+    ":integration:avif",
+    ":integration:concurrent",
+    ":integration:cronet",
+    ":integration:gifencoder",
+    ":integration:okhttp",
+    ":integration:okhttp3",
+    ":integration:okhttp4",
+    ":integration:recyclerview",
+    ":integration:sqljournaldiskcache",
+    ":integration:volley",
+    ":third_party:disklrucache",
+    ":third_party:gif_decoder",
+    ":mocks",
+    ":integration:compose",
+    ":integration:ktx",
+  )
+
+private val metalavaApiModules =
+  listOf(
+    ":library",
+    ":annotation",
+    ":integration:ktx",
+    ":integration:compose",
+  )
+
+tasks.register("japicmpCheck") {
+  group = "verification"
+  description =
+    "Runs japicmp binary ABI compatibility checks for all 17 published runtime/API modules."
+  dependsOn(abiCompatModules.map { "$it:japicmpCheck" })
+}
+
+tasks.register("checkApi") {
+  group = "verification"
+  description = "Checks Metalava API signature files against api/current.txt."
+  dependsOn(metalavaApiModules.map { "$it:checkApi" })
+}
+
+tasks.register("updateApi") {
+  group = "verification"
+  description = "Updates checked-in Metalava api/current.txt signature files."
+  dependsOn(metalavaApiModules.map { "$it:updateApi" })
+}
+
+tasks.register("apiCheck") {
+  group = "verification"
+  description = "Runs all Metalava API signature and japicmp binary ABI compatibility checks."
+  dependsOn("checkApi", "japicmpCheck")
+}
 
 if (gradle.includedBuilds.any { it.name == "build-logic" }) {
   tasks.named("kmpMetricsCheck").configure {
@@ -213,6 +265,8 @@ tasks.register("verifyBuildHygiene") {
           "kotlin-jdk7",
           "kotlin-stdlib-jdk7",
           "tschuchortdev",
+          "se.bjurr.violations",
+          "violations-gradle-plugin",
         )
         .forEach { forbidden ->
           failIf(
@@ -294,14 +348,19 @@ tasks.register("verifyBuildHygiene") {
         "Root build.gradle.kts must not reference broken BCV (coroutines.binarycompat.gradle)",
       )
       failIf(
-        !Pattern.compile("(?m)apply\\(\\s*from\\s*=\\s*\"\\$\\{rootProject\\.projectDir\\}/scripts/abi-compat\\.gradle\\.kts\"\\s*\\)")
-          .matcher(rootBuildCode)
-          .find() &&
-          !Pattern.compile("(?m)apply\\(\\s*from\\s*=\\s*\"scripts/abi-compat\\.gradle\\.kts\"\\s*\\)")
-            .matcher(rootBuildCode)
-            .find(),
-        "Root build.gradle.kts must apply scripts/abi-compat.gradle.kts",
+        rootBuildCode.contains("abi-compat.gradle.kts"),
+        "Root build.gradle.kts must not apply deleted scripts/abi-compat.gradle.kts",
       )
+      failIf(
+        rootBuildCode.contains("se.bjurr.violations"),
+        "Root build.gradle.kts must not reference obsolete se.bjurr.violations",
+      )
+      listOf("japicmpCheck", "checkApi", "updateApi", "apiCheck").forEach { reqAbiTask ->
+        failIf(
+          !Pattern.compile("tasks\\.register\\(\\s*\"$reqAbiTask\"\\s*\\)").matcher(rootBuildCode).find(),
+          "Root build.gradle.kts must register aggregate task $reqAbiTask",
+        )
+      }
 
       listOf("proguard-gradle", "proguard.gradle", "com.guardsquare").forEach { forbidden ->
         failIf(
@@ -345,17 +404,25 @@ tasks.register("verifyBuildHygiene") {
           .find(),
         "build-logic/convention/build.gradle.kts must depend on libs.android.kmp.gradle",
       )
+      failIf(
+        convBuildCode.contains("libs.violations") || convBuildCode.contains("se.bjurr.violations"),
+        "build-logic/convention/build.gradle.kts must not depend on obsolete se.bjurr.violations",
+      )
     }
 
     val requiredConventionScripts =
       listOf(
         "glide.base.gradle.kts",
+        "glide.quality.java.gradle.kts",
+        "glide.quality.kotlin.gradle.kts",
+        "glide.api.compat.gradle.kts",
         "glide.android.library.gradle.kts",
         "glide.android.application.gradle.kts",
         "glide.java.library.gradle.kts",
         "glide.kotlin.jvm.gradle.kts",
         "glide.kmp.library.gradle.kts",
       )
+    val crossProjectCallPattern = Pattern.compile("\\bproject\\s*\\(\\s*\"[:a-zA-Z0-9_-]+\"\\s*\\)")
     requiredConventionScripts.forEach { scriptName ->
       val scriptFile = File(conventionDir, "src/main/kotlin/$scriptName")
       failIf(
@@ -370,7 +437,9 @@ tasks.register("verifyBuildHygiene") {
             scriptCode.contains(rootExtraPattern) ||
             scriptCode.contains(hasAndroidPropPattern) ||
             Pattern.compile("\\b" + afterEvaluatePattern + "\\b").matcher(scriptCode).find() ||
-            scriptCode.contains(sysGetenvGhaPattern),
+            scriptCode.contains(sysGetenvGhaPattern) ||
+            scriptCode.contains("se.bjurr.violations") ||
+            crossProjectCallPattern.matcher(scriptCode).find(),
           "build-logic/convention/src/main/kotlin/$scriptName must not contain forbidden cross-project or eager APIs",
         )
       }
@@ -385,30 +454,14 @@ tasks.register("verifyBuildHygiene") {
           .find(),
         "glide.base.gradle.kts must retain Javadoc Xdoclint:none configuration",
       )
-      val vBounds =
-        findBlockBounds(
-          baseCode,
-          Pattern.compile("tasks\\.register<ViolationsTask>\\(\\s*\"violations\"\\s*\\)\\s*\\{"),
-        )
-      failIf(vBounds == null, "Could not locate ViolationsTask block in glide.base.gradle.kts")
-      if (vBounds != null) {
-        val violationsBody = baseCode.substring(vBounds[1] + 1, vBounds[2])
-        val dfBounds = findBlockBounds(violationsBody, Pattern.compile("doFirst\\s*\\{"))
-        failIf(dfBounds == null, "ViolationsTask must define a doFirst block for directory creation")
-        if (dfBounds != null) {
-          val doFirstBody = violationsBody.substring(dfBounds[1] + 1, dfBounds[2])
-          failIf(
-            !Pattern.compile("File\\([^)]*\\)\\.mkdirs\\(\\)").matcher(doFirstBody).find(),
-            "ViolationsTask doFirst block must invoke File(...).mkdirs()",
-          )
-          val outsideDoFirst =
-            violationsBody.substring(0, dfBounds[0]) + violationsBody.substring(dfBounds[2] + 1)
-          failIf(
-            outsideDoFirst.contains("mkdirs"),
-            "ViolationsTask must not call mkdirs() at configuration time outside doFirst",
-          )
-        }
-      }
+      failIf(
+        !Pattern.compile("\\bid\\(\\s*\"glide\\.quality\\.java\"\\s*\\)").matcher(baseCode).find(),
+        "glide.base.gradle.kts must apply id(\"glide.quality.java\")",
+      )
+      failIf(
+        baseCode.contains("ViolationsTask") || baseCode.contains("se.bjurr.violations"),
+        "glide.base.gradle.kts must not reference obsolete se.bjurr.violations / ViolationsTask",
+      )
     }
 
     val glideAndroidLibFile = File(conventionDir, "src/main/kotlin/glide.android.library.gradle.kts")
@@ -442,7 +495,15 @@ tasks.register("verifyBuildHygiene") {
           settingsText.contains("oss.sonatype.org"),
         "settings.gradle.kts must not reference sunset oss.sonatype.org repository",
       )
+      failIf(
+        Pattern.compile("\\binclude\\(\\s*\":library:pmd\"\\s*\\)").matcher(settingsCode).find(),
+        "settings.gradle.kts must not include deleted :library:pmd module",
+      )
     }
+    failIf(
+      File(hygieneRootDir, "library/pmd").exists(),
+      "Legacy library/pmd directory must be deleted (PMD is inlined into :library)",
+    )
 
     // 5. Zero Groovy .gradle files and no kotlin.jdk7 / kotlin-jdk7 / kotlin-stdlib-jdk7
     val galleryBuildFile = File(hygieneRootDir, "samples/gallery/build.gradle.kts")
@@ -719,8 +780,10 @@ tasks.register("verifyBuildHygiene") {
         }
 
         failIf(
-          normalizedBuildCode.contains(":library:pmd:violations"),
-          ".github/workflows/build.yml must not invoke :library:pmd:violations (deferred to #7)",
+          normalizedBuildCode.contains(":library:pmd:violations") ||
+            normalizedBuildCode.contains(":library:pmd:pmd") ||
+            normalizedBuildCode.contains(":library:violations"),
+          ".github/workflows/build.yml must not invoke deleted :library:pmd:pmd or violations tasks",
         )
 
         fun extractTokens(jobBody: String): List<String> {
@@ -754,8 +817,9 @@ tasks.register("verifyBuildHygiene") {
               "verifyBuildHygiene",
               "verifyR8ConsumerRules",
               "checkstyle",
-              ":library:pmd:pmd",
-              ":library:violations",
+              ":library:pmd",
+              "detekt",
+              "ktfmtCheck",
               "lint",
             )
             .forEach { reqTask ->
@@ -779,7 +843,7 @@ tasks.register("verifyBuildHygiene") {
           )
           failIf(
             tokens.contains("violations"),
-            "build.yml job build-lint-samples must not pass bare 'violations' (which triggers :library:pmd:violations)",
+            "build.yml job build-lint-samples must not invoke obsolete violations task",
           )
         }
 
@@ -1209,12 +1273,20 @@ tasks.register("verifyBuildHygiene") {
       )
     }
 
-    // 13. API / ABI compatibility checks (Metalava + japicmp, #33)
+    // 13. API / ABI compatibility checks (Metalava + japicmp via glide.api.compat)
     val abiCompatScript = File(hygieneRootDir, "scripts/abi-compat.gradle.kts")
     failIf(
-      !abiCompatScript.isFile || abiCompatScript.length() == 0L,
-      "Missing or empty scripts/abi-compat.gradle.kts",
+      abiCompatScript.exists(),
+      "Legacy scripts/abi-compat.gradle.kts must be deleted (replaced by glide.api.compat)",
     )
+    val apiCompatPluginFile = File(conventionDir, "src/main/kotlin/glide.api.compat.gradle.kts")
+    if (apiCompatPluginFile.isFile) {
+      val apiCompatCode = stripComments(apiCompatPluginFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        apiCompatCode.contains("binary-compatibility-validator"),
+        "glide.api.compat.gradle.kts must not reference standalone binary-compatibility-validator",
+      )
+    }
 
     listOf(
         "library/api/current.txt",
@@ -1293,11 +1365,11 @@ tasks.register("verifyBuildHygiene") {
       )
     }
 
-    if (abiCompatScript.isFile) {
-      val abiCode = stripComments(abiCompatScript.readText(StandardCharsets.UTF_8))
+    if (rootBuildWithoutVerify != null) {
+      val rootBuildCode = stripComments(rootBuildWithoutVerify!!)
       failIf(
-        abiCode.contains(":compat-java-test"),
-        "scripts/abi-compat.gradle.kts must not include :compat-java-test",
+        rootBuildCode.contains("\":compat-java-test\""),
+        "Root build.gradle.kts must not include :compat-java-test in ABI checks",
       )
     }
 
@@ -1498,11 +1570,11 @@ tasks.register("verifyBuildHygiene") {
       )
     }
 
-    if (abiCompatScript.isFile) {
-      val abiCode = stripComments(abiCompatScript.readText(StandardCharsets.UTF_8))
+    if (rootBuildWithoutVerify != null) {
+      val rootBuildCode = stripComments(rootBuildWithoutVerify!!)
       failIf(
-        abiCode.contains(":benchmark-kmp"),
-        "scripts/abi-compat.gradle.kts must not include :benchmark-kmp",
+        rootBuildCode.contains("\":benchmark-kmp\""),
+        "Root build.gradle.kts must not include :benchmark-kmp in ABI checks",
       )
     }
 

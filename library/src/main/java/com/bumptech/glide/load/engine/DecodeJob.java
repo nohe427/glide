@@ -652,7 +652,7 @@ class DecodeJob<R>
     Resource<Z> transformed = decoded;
     if (dataSource != DataSource.RESOURCE_DISK_CACHE) {
       appliedTransformation = decodeHelper.getTransformation(resourceSubClass);
-      if (shouldBypassSoftwareTransformation(decoded, appliedTransformation)) {
+      if (shouldBypassSoftwareTransformation(decoded)) {
         if (Log.isLoggable(TAG, Log.VERBOSE)) {
           Log.v(
               TAG,
@@ -736,8 +736,7 @@ class DecodeJob<R>
    * <p>This is only true if the resource is a hardware bitmap, and both ALLOW_HARDWARE_CONFIG and
    * BYPASS_TRANSFORMATIONS_FOR_HARDWARE_BITMAPS options are enabled.
    */
-  private <Z> boolean shouldBypassSoftwareTransformation(
-      Resource<Z> decoded, Transformation<Z> transformation) {
+  private <Z> boolean shouldBypassSoftwareTransformation(Resource<Z> decoded) {
     Boolean bypassOption = options.get(Downsampler.BYPASS_TRANSFORMATIONS_FOR_HARDWARE_BITMAPS);
     if (bypassOption == null || !bypassOption) {
       return false;

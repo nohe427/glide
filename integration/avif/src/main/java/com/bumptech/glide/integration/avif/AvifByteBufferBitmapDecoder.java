@@ -2,6 +2,7 @@ package com.bumptech.glide.integration.avif;
 
 import android.graphics.Bitmap;
 import android.graphics.Bitmap.Config;
+import android.os.Build;
 import android.util.Log;
 import androidx.annotation.Nullable;
 import com.bumptech.glide.load.DecodeFormat;
@@ -67,7 +68,10 @@ public final class AvifByteBufferBitmapDecoder implements ResourceDecoder<ByteBu
     if (options.get(Downsampler.DECODE_FORMAT) == DecodeFormat.PREFER_RGB_565) {
       config = Config.RGB_565;
     } else {
-      config = (info.depth == 8) ? Config.ARGB_8888 : Config.RGBA_F16;
+      config =
+          (info.depth == 8 || Build.VERSION.SDK_INT < Build.VERSION_CODES.O)
+              ? Config.ARGB_8888
+              : Config.RGBA_F16;
     }
     Bitmap bitmap = bitmapPool.get(info.width, info.height, config);
     if (!AvifDecoder.decode(sourceCopy, sourceCopy.remaining(), bitmap)) {

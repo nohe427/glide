@@ -88,7 +88,7 @@ public final class UriBitmapImageDecoderResourceDecoder implements ResourceDecod
       // but we reject null MIME types for content/file URIs to be safe.
       return ContentResolver.SCHEME_ANDROID_RESOURCE.equals(scheme);
     }
-    return mimeType.startsWith("image/") && !mimeType.equals("image/gif");
+    return mimeType.startsWith("image/") && !"image/gif".equals(mimeType);
   }
 
   @Nullable

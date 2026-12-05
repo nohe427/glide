@@ -458,10 +458,11 @@ public final class Downsampler {
     Bitmap downsampled = decodeStream(imageReader, options, callbacks, bitmapPool);
     callbacks.onDecodeComplete(bitmapPool, downsampled);
 
-    if (downsampled != null && sourceWidth > 0 && sourceHeight > 0) {
-      if (Log.isLoggable(Engine.GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
-        logMemoryTracking(downsampleStrategy, downsampled, sourceWidth, sourceHeight);
-      }
+    if (downsampled != null
+        && sourceWidth > 0
+        && sourceHeight > 0
+        && Log.isLoggable(Engine.GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
+      logMemoryTracking(downsampleStrategy, downsampled, sourceWidth, sourceHeight);
     }
 
     if (Log.isLoggable(TAG, Log.VERBOSE)) {

@@ -1,4 +1,7 @@
-plugins { id("glide.android.library") }
+plugins {
+  id("glide.android.library")
+  id("glide.api.compat")
+}
 
 android {
   namespace = "com.bumptech.glide.integration.concurrent"

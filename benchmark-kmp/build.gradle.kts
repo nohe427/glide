@@ -29,6 +29,7 @@ import org.gradle.process.ExecOperations
 plugins {
     id("glide.base")
     kotlin("multiplatform")
+    id("glide.quality.kotlin")
     alias(libs.plugins.kotlinx.benchmark)
 }
 

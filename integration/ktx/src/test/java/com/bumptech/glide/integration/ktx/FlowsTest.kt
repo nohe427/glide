@@ -773,7 +773,7 @@ private fun IterableSubject.compareStatusAndType() = comparingElementsUsing(stat
 
 private fun statusAndType(): Correspondence<GlideFlowInstant<*>, StatusAndType> =
     ktCorrespondenceFrom("statusAndType") { actual, expected ->
-        actual?.statusAndType() == expected
+        actual.statusAndType() == expected
     }
 
 private fun GlideFlowInstant<*>.statusAndType() =
@@ -788,7 +788,7 @@ private fun GlideFlowInstant<*>.statusAndType() =
 private fun IterableSubject.comparingStatus() = comparingElementsUsing(status())
 
 private fun status(): Correspondence<GlideFlowInstant<*>, Status> =
-    ktCorrespondenceFrom("status") { actual, expected -> actual?.status == expected }
+    ktCorrespondenceFrom("status") { actual, expected -> actual.status == expected }
 
 private fun <A, E> ktCorrespondenceFrom(
     description: String,

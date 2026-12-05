@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- Instrumentation test fixtures load res/raw golden images dynamically by name. -->
+    <issue id="UnusedResources" severity="ignore"/>
+    <issue id="ScopedStorage" severity="ignore"/>
+    <issue id="ObsoleteSdkInt" severity="ignore"/>
+    <issue id="MergeRootFrame" severity="ignore"/>
+    <issue id="IconLocation" severity="ignore"/>
+</lint>

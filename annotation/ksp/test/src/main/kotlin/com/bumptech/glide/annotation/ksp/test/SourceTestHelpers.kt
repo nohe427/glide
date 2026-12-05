@@ -56,7 +56,7 @@ class CompilationResult(
       it.name.equals("GeneratedAppGlideModuleImpl.kt")
     }
       ?: throw FileNotFoundException(
-        "GeneratedAppGlideModuleImpl.kt was not generated or not generated in the expected" +
+        "GeneratedAppGlideModuleImpl.kt was not generated or not generated in the expected " +
           "location"
       )
   }

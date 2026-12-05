@@ -132,6 +132,7 @@ data class MediaStoreData(
   val displayName: String?
 ) : Parcelable {
 
+  @Suppress("DEPRECATION")
   constructor(parcel: Parcel) : this(
     Type.valueOf(parcel.readString() ?: Type.IMAGE.name),
     parcel.readLong(),
