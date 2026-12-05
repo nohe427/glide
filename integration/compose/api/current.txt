@@ -1,0 +1,33 @@
+// Signature format: 4.0
+package com.bumptech.glide.integration.compose {
+
+  @kotlin.RequiresOptIn(level=kotlin.RequiresOptIn.Level.ERROR, message="Glide\'s Compose integration is experimental. APIs may change or be removed without warning.") @kotlin.annotation.Retention(kotlin.annotation.AnnotationRetention.BINARY) @kotlin.annotation.Target(allowedTargets={kotlin.annotation.AnnotationTarget.CLASS, kotlin.annotation.AnnotationTarget.FUNCTION}) public @interface ExperimentalGlideComposeApi {
+  }
+
+  public final class GlideImageKt {
+    method @KotlinOnly @androidx.compose.runtime.Composable @com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi public static void GlideImage(Object? model, String? contentDescription, optional androidx.compose.ui.Modifier modifier, optional androidx.compose.ui.Alignment alignment, optional androidx.compose.ui.layout.ContentScale contentScale, optional float alpha, optional androidx.compose.ui.graphics.ColorFilter? colorFilter, optional com.bumptech.glide.integration.compose.Placeholder? loading, optional com.bumptech.glide.integration.compose.Placeholder? failure, optional kotlin.jvm.functions.Function1<com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>,com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>> requestBuilderTransform);
+    method @com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi public static com.bumptech.glide.integration.compose.Placeholder placeholder(android.graphics.drawable.Drawable? drawable);
+    method @com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi public static com.bumptech.glide.integration.compose.Placeholder placeholder(@DrawableRes int resourceId);
+    method @com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi public static com.bumptech.glide.integration.compose.Placeholder placeholder(kotlin.jvm.functions.Function0<kotlin.Unit> composable);
+  }
+
+  public interface GlidePreloadingData<DataT> {
+    method @KotlinOnly @androidx.compose.runtime.Composable public operator kotlin.Pair<DataT,com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>> get(int index);
+    method @InaccessibleFromKotlin public int getSize();
+    property public abstract int size;
+  }
+
+  @com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi public abstract sealed nonexhaustive class Placeholder {
+  }
+
+  public final class PreloadKt {
+    method @KotlinOnly @androidx.compose.runtime.Composable public static <DataT> com.bumptech.glide.integration.compose.GlidePreloadingData<DataT> rememberGlidePreloadingData(int dataSize, kotlin.jvm.functions.Function1<java.lang.Integer,DataT> dataGetter, androidx.compose.ui.geometry.Size preloadImageSize, optional int numberOfItemsToPreload, optional Integer? fixedVisibleItemCount, kotlin.jvm.functions.Function2<DataT,com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>,com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>> requestBuilderTransform);
+    method @KotlinOnly @androidx.compose.runtime.Composable public static <DataT> com.bumptech.glide.integration.compose.GlidePreloadingData<DataT> rememberGlidePreloadingData(java.util.List<DataT> data, androidx.compose.ui.geometry.Size preloadImageSize, optional int numberOfItemsToPreload, optional Integer? fixedVisibleItemCount, kotlin.jvm.functions.Function2<DataT,com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>,com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>> requestBuilderTransform);
+  }
+
+  public typealias PreloadRequestBuilderTransform<DataTypeT> = kotlin.jvm.functions.Function2<DataTypeT,com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>,com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable>>;
+
+  public typealias RequestBuilderTransform<T> = kotlin.jvm.functions.Function1<com.bumptech.glide.RequestBuilder<T>,com.bumptech.glide.RequestBuilder<T>>;
+
+}
+

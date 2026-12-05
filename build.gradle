@@ -18,7 +18,6 @@ buildscript {
         classpath libs.kotlin.gradle
         classpath libs.kotlin.compose.gradle
         classpath libs.ksp.gradle.plugin
-        classpath libs.coroutines.binarycompat.gradle
         classpath libs.dokka.gradle
         classpath libs.vanniktech
     }
@@ -247,6 +246,8 @@ subprojects { project ->
     }
 }
 
+apply from: "${rootProject.projectDir}/scripts/abi-compat.gradle.kts"
+
 // BEGIN verifyBuildHygiene
 def hygieneRootDir = layout.projectDirectory.asFile
 def hygieneGradleVersion = org.gradle.util.GradleVersion.current().version
@@ -370,10 +371,9 @@ tasks.register("verifyBuildHygiene") {
                 errors << "gradle/libs.versions.toml missing kotlin-compose-gradle alias"
             }
 
-            failIf(!(tomlText =~ /(?m)^\s*coroutines-binarycompat-gradle\s*=\s*"[^"]+"/).find(),
-                "gradle/libs.versions.toml must retain coroutines-binarycompat-gradle version (removal belongs to #33)")
-            failIf(!(tomlText =~ /(?m)^\s*coroutines-binarycompat-gradle\s*=\s*\{/).find(),
-                "gradle/libs.versions.toml must retain coroutines-binarycompat-gradle library (removal belongs to #33)")
+            failIf(tomlText.contains("coroutines-binarycompat-gradle") ||
+                   tomlText.contains("binary-compatibility-validator"),
+                "gradle/libs.versions.toml must not contain obsolete BCV entry (coroutines-binarycompat-gradle / binary-compatibility-validator)")
 
             ["proguard-gradle", "kotlin-compiler-extension", "kotlin-jdk7", "kotlin-stdlib-jdk7", "tschuchortdev"].each { forbidden ->
                 failIf(tomlText.contains(forbidden),
@@ -420,8 +420,13 @@ tasks.register("verifyBuildHygiene") {
                 "Root build.gradle must not contain hardcoded Compose plugin version 2.0.20 in code")
             failIf(!(rootBuildCode =~ /(?m)^\s*classpath\s+libs\.kotlin\.compose\.gradle\b/).find(),
                 "Root build.gradle buildscript must use classpath libs.kotlin.compose.gradle")
-            failIf(!(rootBuildCode =~ /(?m)^\s*classpath\s+libs\.coroutines\.binarycompat\.gradle\b/).find(),
-                "Root build.gradle must retain classpath libs.coroutines.binarycompat.gradle (removal belongs to #33)")
+            failIf((rootBuildCode =~ /\bcoroutines\.binarycompat\.gradle\b/).find() ||
+                   rootBuildCode.contains("coroutines-binarycompat-gradle") ||
+                   rootBuildCode.contains("binary-compatibility-validator"),
+                "Root build.gradle must not reference broken BCV (coroutines.binarycompat.gradle)")
+            failIf(!(rootBuildCode =~ /(?m)apply\s+from\s*:\s*["']\$\{rootProject\.projectDir\}\/scripts\/abi-compat\.gradle\.kts["']/).find() &&
+                   !(rootBuildCode =~ /(?m)apply\s+from\s*:\s*["']scripts\/abi-compat\.gradle\.kts["']/).find(),
+                "Root build.gradle must apply scripts/abi-compat.gradle.kts")
 
             ["proguard-gradle", "proguard.gradle", "com.guardsquare"].each { forbidden ->
                 failIf(rootBuildWithoutVerify.contains(forbidden),
@@ -591,8 +596,8 @@ tasks.register("verifyBuildHygiene") {
         if (buildWorkflowFile.isFile()) {
             def buildCode = stripYamlComments(buildWorkflowFile.getText("UTF-8"))
             int totalJavaVersions = verifyJava21Only(".github/workflows/build.yml", buildCode)
-            failIf(totalJavaVersions < 3,
-                ".github/workflows/build.yml must pin java-version \"21\" across all 3 jobs")
+            failIf(totalJavaVersions < 4,
+                ".github/workflows/build.yml must pin java-version \"21\" across all 4 jobs")
 
             def buildLines = buildCode.readLines()
             int jobsLineIdx = buildLines.findIndexOf { (it =~ /^\s*jobs\s*:\s*$/).matches() }
@@ -650,7 +655,7 @@ tasks.register("verifyBuildHygiene") {
                     }
                 }
 
-                def requiredJobs = ["build-lint-samples", "unit-tests-core", "unit-tests-integrations"]
+                def requiredJobs = ["build-lint-samples", "unit-tests-core", "unit-tests-integrations", "api-abi-check"]
                 requiredJobs.each { jobName ->
                     failIf(!jobBlocks.containsKey(jobName),
                         ".github/workflows/build.yml missing required job: ${jobName}")
@@ -763,6 +768,16 @@ tasks.register("verifyBuildHygiene") {
                     integrationSuites.each { suite ->
                         failIf(!tokens.contains(suite),
                             "build.yml job unit-tests-integrations must invoke ${suite}")
+                    }
+                }
+
+                if (jobBlocks.containsKey("api-abi-check")) {
+                    def tokens = extractTokens(jobBlocks["api-abi-check"].join("\n"))
+                    failIf(tokens.contains("-x") || tokens.contains("--exclude-task"),
+                        "build.yml job api-abi-check must not exclude tasks")
+                    ["checkApi", "japicmpCheck"].each { reqTask ->
+                        failIf(!tokens.contains(reqTask),
+                            "build.yml job api-abi-check must invoke ${reqTask}")
                     }
                 }
             }
@@ -1030,6 +1045,31 @@ tasks.register("verifyBuildHygiene") {
             }
             failIf(seenNullableCheckFiles.size() != nullableCheckFiles.size(),
                 "Missing expected AVIF decoder files in integration/avif/src: ${nullableCheckFiles - seenNullableCheckFiles}")
+        }
+
+        // 13. API / ABI compatibility checks (Metalava + japicmp, #33)
+        def abiCompatScript = new File(hygieneRootDir, "scripts/abi-compat.gradle.kts")
+        failIf(!abiCompatScript.isFile() || abiCompatScript.length() == 0L,
+            "Missing or empty scripts/abi-compat.gradle.kts")
+
+        [
+            "library/api/current.txt",
+            "annotation/api/current.txt",
+            "integration/ktx/api/current.txt",
+            "integration/compose/api/current.txt",
+        ].each { apiFileRel ->
+            def apiFile = new File(hygieneRootDir, apiFileRel)
+            failIf(!apiFile.isFile() || apiFile.length() == 0L,
+                "Missing or empty Metalava signature file: ${apiFileRel}")
+        }
+
+        [
+            "integration/compose/api/compose.api",
+            "integration/ktx/api/ktx.api",
+        ].each { staleApiRel ->
+            def staleApiFile = new File(hygieneRootDir, staleApiRel)
+            failIf(staleApiFile.exists(),
+                "Stale BCV signature file must be removed: ${staleApiRel}")
         }
 
         if (!errors.isEmpty()) {

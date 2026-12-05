@@ -1,0 +1,51 @@
+// Signature format: 4.0
+package com.bumptech.glide.integration.ktx {
+
+  @kotlin.RequiresOptIn(level=kotlin.RequiresOptIn.Level.ERROR, message="Glide\'s flow integration is very experimental and subject to breaking API or behavior changes") @kotlin.annotation.Retention(kotlin.annotation.AnnotationRetention.BINARY) @kotlin.annotation.Target(allowedTargets={kotlin.annotation.AnnotationTarget.CLASS, kotlin.annotation.AnnotationTarget.FUNCTION}) public @interface ExperimentGlideFlows {
+  }
+
+  public final class FlowsKt {
+    method @com.bumptech.glide.integration.ktx.ExperimentGlideFlows public static <ResourceT> kotlinx.coroutines.flow.Flow<com.bumptech.glide.integration.ktx.GlideFlowInstant<ResourceT>> flow(com.bumptech.glide.RequestBuilder<ResourceT>);
+    method @com.bumptech.glide.integration.ktx.ExperimentGlideFlows public static <ResourceT> kotlinx.coroutines.flow.Flow<com.bumptech.glide.integration.ktx.GlideFlowInstant<ResourceT>> flow(com.bumptech.glide.RequestBuilder<ResourceT>, int dimension);
+    method @com.bumptech.glide.integration.ktx.ExperimentGlideFlows public static <ResourceT> kotlinx.coroutines.flow.Flow<com.bumptech.glide.integration.ktx.GlideFlowInstant<ResourceT>> flow(com.bumptech.glide.RequestBuilder<ResourceT>, int width, int height);
+  }
+
+  @com.bumptech.glide.integration.ktx.ExperimentGlideFlows public abstract sealed exhaustive class GlideFlowInstant<ResourceT> {
+    method @InaccessibleFromKotlin public abstract com.bumptech.glide.integration.ktx.Status getStatus();
+    property public abstract com.bumptech.glide.integration.ktx.Status status;
+  }
+
+  @kotlin.RequiresOptIn(level=kotlin.RequiresOptIn.Level.ERROR, message="An internal only API not intended for public use, may change, break or be removed at any time without warning.") @kotlin.annotation.Retention(kotlin.annotation.AnnotationRetention.BINARY) @kotlin.annotation.Target(allowedTargets={kotlin.annotation.AnnotationTarget.CLASS, kotlin.annotation.AnnotationTarget.FUNCTION}) public @interface InternalGlideApi {
+  }
+
+  @com.bumptech.glide.integration.ktx.ExperimentGlideFlows public final class Placeholder<ResourceT> extends com.bumptech.glide.integration.ktx.GlideFlowInstant<ResourceT> {
+    ctor public Placeholder(com.bumptech.glide.integration.ktx.Status status, android.graphics.drawable.Drawable? placeholder);
+    method public com.bumptech.glide.integration.ktx.Status component1();
+    method public android.graphics.drawable.Drawable? component2();
+    method public com.bumptech.glide.integration.ktx.Placeholder<ResourceT> copy(optional com.bumptech.glide.integration.ktx.Status status, optional android.graphics.drawable.Drawable? placeholder);
+    method @InaccessibleFromKotlin public android.graphics.drawable.Drawable? getPlaceholder();
+    method @InaccessibleFromKotlin public com.bumptech.glide.integration.ktx.Status getStatus();
+    property public android.graphics.drawable.Drawable? placeholder;
+    property public com.bumptech.glide.integration.ktx.Status status;
+  }
+
+  @com.bumptech.glide.integration.ktx.ExperimentGlideFlows public final class Resource<ResourceT> extends com.bumptech.glide.integration.ktx.GlideFlowInstant<ResourceT> {
+    ctor public Resource(com.bumptech.glide.integration.ktx.Status status, ResourceT resource);
+    method public com.bumptech.glide.integration.ktx.Status component1();
+    method public ResourceT component2();
+    method public com.bumptech.glide.integration.ktx.Resource<ResourceT> copy(optional com.bumptech.glide.integration.ktx.Status status, optional ResourceT resource);
+    method @InaccessibleFromKotlin public ResourceT getResource();
+    method @InaccessibleFromKotlin public com.bumptech.glide.integration.ktx.Status getStatus();
+    property public ResourceT resource;
+    property public com.bumptech.glide.integration.ktx.Status status;
+  }
+
+  @com.bumptech.glide.integration.ktx.ExperimentGlideFlows public enum Status {
+    enum_constant public static final com.bumptech.glide.integration.ktx.Status CLEARED;
+    enum_constant public static final com.bumptech.glide.integration.ktx.Status FAILED;
+    enum_constant public static final com.bumptech.glide.integration.ktx.Status RUNNING;
+    enum_constant public static final com.bumptech.glide.integration.ktx.Status SUCCEEDED;
+  }
+
+}
+

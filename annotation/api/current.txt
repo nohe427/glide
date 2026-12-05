@@ -1,0 +1,30 @@
+// Signature format: 4.0
+package com.bumptech.glide.annotation {
+
+  @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) @java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE) public @interface Excludes {
+    method public abstract Class<? extends java.lang.Object!>[] value();
+  }
+
+  @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.CLASS) @java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE) public @interface GlideExtension {
+  }
+
+  @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.CLASS) @java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE) public @interface GlideModule {
+    method public abstract String glideName() default "GlideApp";
+  }
+
+  @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.CLASS) @java.lang.annotation.Target(java.lang.annotation.ElementType.METHOD) public @interface GlideOption {
+    method public abstract boolean memoizeStaticMethod() default false;
+    method public abstract int override() default com.bumptech.glide.annotation.GlideOption.OVERRIDE_NONE;
+    method public abstract boolean skipStaticMethod() default false;
+    method public abstract String staticMethodName() default "";
+    field public static final int OVERRIDE_EXTEND = 1; // 0x1
+    field public static final int OVERRIDE_NONE = 0; // 0x0
+    field public static final int OVERRIDE_REPLACE = 2; // 0x2
+  }
+
+  @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.CLASS) @java.lang.annotation.Target(java.lang.annotation.ElementType.METHOD) public @interface GlideType {
+    method public abstract Class<? extends java.lang.Object!> value();
+  }
+
+}
+
