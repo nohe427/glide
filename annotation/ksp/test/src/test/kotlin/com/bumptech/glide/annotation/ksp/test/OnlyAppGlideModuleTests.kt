@@ -89,7 +89,7 @@ class OnlyAppGlideModuleTests(override val sourceType: SourceType) : PerSourceTy
         """
       import com.bumptech.glide.annotation.GlideModule
       import com.bumptech.glide.module.AppGlideModule
-      class BaseAppModule : AppGlideModule()
+      open class BaseAppModule : AppGlideModule()
         @GlideModule class AppModule : BaseAppModule()
         """
       )

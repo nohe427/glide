@@ -119,7 +119,7 @@ class LibraryGlideModuleTests(override val sourceType: SourceType) : PerSourceTy
         import com.bumptech.glide.annotation.GlideModule
         import com.bumptech.glide.module.LibraryGlideModule
 
-        class BaseLibraryModule : LibraryGlideModule()
+        open class BaseLibraryModule : LibraryGlideModule()
         @GlideModule class LibraryModule : BaseLibraryModule()
         """,
       )
@@ -130,7 +130,7 @@ class LibraryGlideModuleTests(override val sourceType: SourceType) : PerSourceTy
         import com.bumptech.glide.annotation.GlideModule
         import com.bumptech.glide.module.AppGlideModule
 
-        class BaseAppModule : AppGlideModule()
+        open class BaseAppModule : AppGlideModule()
         @GlideModule class AppModule : BaseAppModule()
         """,
       )
@@ -308,7 +308,12 @@ class LibraryGlideModuleTests(override val sourceType: SourceType) : PerSourceTy
     compileCurrentSourceType(kotlinAppModule, kotlinLibraryModule1, kotlinLibraryModule2) {
       assertThat(it.generatedAppGlideModuleContents())
         .hasSourceEqualTo(appGlideModuleWithLibraryModule)
-      assertThat(it.exitCode).isEqualTo(ExitCode.OK)
+      // Under KSP2 (kctfork), kotlinc runs after KSP and rejects duplicate class declarations with
+      // Redeclaration, while KSP itself emits no KSP errors, logs the duplicate warning, and
+      // generates GeneratedAppGlideModuleImpl calling the library module once.
+      assertThat(it.exitCode).isEqualTo(ExitCode.COMPILATION_ERROR)
+      assertThat(it.messages).doesNotContainMatch("e: \\[ksp] .*")
+      assertThat(it.messages).contains("Redeclaration")
       assertThat(it.messages)
         .contains(
           GlideSymbolProcessorConstants.DUPLICATE_LIBRARY_MODULE_ERROR.format("[LibraryModule]")

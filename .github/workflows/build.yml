@@ -64,7 +64,9 @@ jobs:
             :library:testDebugUnitTest \
             :library:test:testDebugUnitTest \
             :third_party:disklrucache:testDebugUnitTest \
-            :third_party:gif_decoder:testDebugUnitTest
+            :third_party:gif_decoder:testDebugUnitTest \
+            :annotation:ksp:test:testDebugUnitTest \
+            :annotation:ksp:integrationtest:testDebugUnitTest
 
   unit-tests-integrations:
     runs-on: ubuntu-latest

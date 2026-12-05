@@ -64,7 +64,7 @@ class IntegrationLibraryGlideModuleTests(override val sourceType: SourceType) : 
         import com.bumptech.glide.annotation.GlideModule
         import com.bumptech.glide.module.AppGlideModule
 
-        class BaseAppModule : AppGlideModule()
+        open class BaseAppModule : AppGlideModule()
         @GlideModule class AppModule : BaseAppModule()
         """,
       )
@@ -164,7 +164,7 @@ class IntegrationLibraryGlideModuleTests(override val sourceType: SourceType) : 
         import com.bumptech.glide.annotation.GlideModule
         import com.bumptech.glide.module.LibraryGlideModule
 
-        class BaseLibraryModule : LibraryGlideModule()
+        open class BaseLibraryModule : LibraryGlideModule()
         @GlideModule class LibraryModule : BaseLibraryModule()
         """,
       )
@@ -175,7 +175,7 @@ class IntegrationLibraryGlideModuleTests(override val sourceType: SourceType) : 
         import com.bumptech.glide.annotation.GlideModule
         import com.bumptech.glide.module.AppGlideModule
 
-        class BaseAppModule : AppGlideModule()
+        open class BaseAppModule : AppGlideModule()
         @GlideModule class AppModule : BaseAppModule()
         """,
       )

@@ -2,10 +2,12 @@ package com.bumptech.glide.annotation.ksp.test
 
 import com.bumptech.glide.annotation.ksp.GlideSymbolProcessorProvider
 import com.google.common.truth.StringSubject
+import com.google.devtools.ksp.processing.SymbolProcessorProvider
+import com.tschuchort.compiletesting.JvmCompilationResult
 import com.tschuchort.compiletesting.KotlinCompilation
 import com.tschuchort.compiletesting.SourceFile
+import com.tschuchort.compiletesting.configureKsp
 import com.tschuchort.compiletesting.kspSourcesDir
-import com.tschuchort.compiletesting.symbolProcessorProviders
 import java.io.File
 import java.io.FileNotFoundException
 import org.intellij.lang.annotations.Language
@@ -14,10 +16,11 @@ import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
 @OptIn(ExperimentalCompilerApi::class)
 class CompilationResult(
   private val compilation: KotlinCompilation,
-  result: KotlinCompilation.Result,
+  result: JvmCompilationResult,
 ) {
   val exitCode = result.exitCode
   val messages = result.messages
+  val outputDirectory: File = result.outputDirectory
 
   fun generatedAppGlideModuleContents() = readFile(findAppGlideModule())
 
@@ -73,7 +76,7 @@ class GeneratedSourceFile(
   private val file: File,
   private val currentSourceType: SourceType,
 ) : TypedSourceFile {
-  override fun sourceFile(): SourceFile = SourceFile.fromPath(file)
+  override fun sourceFile(): SourceFile = SourceFile.new(file.name, file.readText())
 
   // Hack alert: We use this class only for generated output of some previous compilation. We rely
   // on the type in that previous compilation to select the proper source. The output however is
@@ -114,12 +117,40 @@ interface PerSourceTypeTest {
 }
 
 @OptIn(ExperimentalCompilerApi::class)
-internal fun compile(sourceFiles: List<SourceFile>): CompilationResult {
+internal fun compile(sourceFiles: List<SourceFile>): CompilationResult =
+  compileWithKsp(sourceFiles)
+
+@OptIn(ExperimentalCompilerApi::class)
+fun compileWithKsp(
+  sourceFiles: List<SourceFile>,
+  additionalClasspaths: List<File> = emptyList(),
+  additionalSymbolProcessorProviders: List<SymbolProcessorProvider> = emptyList(),
+): CompilationResult {
   require(sourceFiles.isNotEmpty())
   val compilation =
     KotlinCompilation().apply {
       sources = sourceFiles
-      symbolProcessorProviders = listOf(GlideSymbolProcessorProvider())
+      classpaths = additionalClasspaths
+      configureKsp {
+        symbolProcessorProviders +=
+          additionalSymbolProcessorProviders + GlideSymbolProcessorProvider()
+      }
+      inheritClassPath = true
+    }
+  val result = compilation.compile()
+  return CompilationResult(compilation, result)
+}
+
+@OptIn(ExperimentalCompilerApi::class)
+fun compileSourcesOnly(
+  sourceFiles: List<SourceFile>,
+  additionalClasspaths: List<File> = emptyList(),
+): CompilationResult {
+  require(sourceFiles.isNotEmpty())
+  val compilation =
+    KotlinCompilation().apply {
+      sources = sourceFiles
+      classpaths = additionalClasspaths
       inheritClassPath = true
     }
   val result = compilation.compile()

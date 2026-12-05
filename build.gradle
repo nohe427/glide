@@ -375,7 +375,7 @@ tasks.register("verifyBuildHygiene") {
             failIf(!(tomlText =~ /(?m)^\s*coroutines-binarycompat-gradle\s*=\s*\{/).find(),
                 "gradle/libs.versions.toml must retain coroutines-binarycompat-gradle library (removal belongs to #33)")
 
-            ["proguard-gradle", "kotlin-compiler-extension", "kotlin-jdk7", "kotlin-stdlib-jdk7"].each { forbidden ->
+            ["proguard-gradle", "kotlin-compiler-extension", "kotlin-jdk7", "kotlin-stdlib-jdk7", "tschuchortdev"].each { forbidden ->
                 failIf(tomlText.contains(forbidden),
                     "gradle/libs.versions.toml must not contain obsolete entry: ${forbidden}")
             }
@@ -676,6 +676,8 @@ tasks.register("verifyBuildHygiene") {
                     ":library:test:testDebugUnitTest",
                     ":third_party:disklrucache:testDebugUnitTest",
                     ":third_party:gif_decoder:testDebugUnitTest",
+                    ":annotation:ksp:test:testDebugUnitTest",
+                    ":annotation:ksp:integrationtest:testDebugUnitTest",
                 ]
                 def integrationSuites = [
                     ":integration:compose:testDebugUnitTest",
@@ -814,6 +816,20 @@ tasks.register("verifyBuildHygiene") {
                     failIf(gMode != "NATIVE",
                         "${mod}/src/test/resources/robolectric.properties must set graphicsMode=NATIVE")
                 }
+            }
+        }
+
+        // 11. KSP compile-testing modules must remain enabled
+        [
+            "annotation/ksp/test/build.gradle.kts",
+            "annotation/ksp/integrationtest/build.gradle.kts",
+        ].each { kspTestBuildPath ->
+            def kspTestBuildFile = new File(hygieneRootDir, kspTestBuildPath)
+            failIf(!kspTestBuildFile.isFile(), "Missing ${kspTestBuildPath}")
+            if (kspTestBuildFile.isFile()) {
+                def kspTestCode = stripComments(kspTestBuildFile.getText("UTF-8"))
+                failIf((kspTestCode =~ /\benabled\s*=\s*false\b/).find(),
+                    "${kspTestBuildPath} must not disable test tasks with enabled = false")
             }
         }
 

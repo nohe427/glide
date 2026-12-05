@@ -43,9 +43,4 @@ dependencies {
     testImplementation(libs.ksp.compiletesting)
     testImplementation(libs.truth)
     testImplementation(libs.kotlin.test)
-    testImplementation(project(":annotation:ksp:test"))
-}
-
-tasks.withType<Test>().configureEach {
-    enabled = false
 }

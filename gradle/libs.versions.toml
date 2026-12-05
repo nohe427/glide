@@ -48,7 +48,7 @@ javapoet = "1.9.0"
 junit = "4.13.2"
 kotlinpoet = "1.12.0"
 ksp-autoservice = "1.2.0"
-ksp-compiletesting = "1.6.0"
+ksp-compiletesting = "0.15.0"
 mockwebserver = "3.0.0-RC1"
 okhttp2 = "2.7.5"
 okhttp3 = "3.10.0"
@@ -102,7 +102,7 @@ javapoet = { group = "com.squareup", name = "javapoet", version.ref = "javapoet"
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 kotlinpoet = { group = "com.squareup", name = "kotlinpoet", version.ref = "kotlinpoet" }
 ksp-autoservice = { group = "dev.zacsweers.autoservice", name = "auto-service-ksp", version.ref = "ksp-autoservice" }
-ksp-compiletesting = { group = "com.github.tschuchortdev", name = "kotlin-compile-testing-ksp", version.ref = "ksp-compiletesting" }
+ksp-compiletesting = { group = "dev.zacsweers.kctfork", name = "ksp", version.ref = "ksp-compiletesting" }
 mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "mockwebserver" }
 okhttp2 = { group = "com.squareup.okhttp", name = "okhttp", version.ref = "okhttp2" }
 okhttp3 = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp3" }
