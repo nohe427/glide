@@ -234,6 +234,38 @@ abstract interface <#A: kotlin/Any> com.bumptech.glide.core.load/CoreTransformat
     abstract fun transform(com.bumptech.glide.core.load.engine/CoreResource<#A>, kotlin/Int, kotlin/Int): com.bumptech.glide.core.load.engine/CoreResource<#A> // com.bumptech.glide.core.load/CoreTransformation.transform|transform(com.bumptech.glide.core.load.engine.CoreResource<1:0>;kotlin.Int;kotlin.Int){}[0]
 }
 
+abstract interface com.bumptech.glide.core.load.engine.cache/CoreDiskCache { // com.bumptech.glide.core.load.engine.cache/CoreDiskCache|null[0]
+    abstract suspend fun clear() // com.bumptech.glide.core.load.engine.cache/CoreDiskCache.clear|clear(){}[0]
+    abstract suspend fun delete(com.bumptech.glide.core.load/CoreKey) // com.bumptech.glide.core.load.engine.cache/CoreDiskCache.delete|delete(com.bumptech.glide.core.load.CoreKey){}[0]
+    abstract suspend fun get(com.bumptech.glide.core.load/CoreKey): com.bumptech.glide.core.load.engine.cache/CoreDiskCache.Snapshot? // com.bumptech.glide.core.load.engine.cache/CoreDiskCache.get|get(com.bumptech.glide.core.load.CoreKey){}[0]
+    abstract suspend fun put(com.bumptech.glide.core.load/CoreKey, kotlin.coroutines/SuspendFunction1<okio/BufferedSink, kotlin/Boolean>) // com.bumptech.glide.core.load.engine.cache/CoreDiskCache.put|put(com.bumptech.glide.core.load.CoreKey;kotlin.coroutines.SuspendFunction1<okio.BufferedSink,kotlin.Boolean>){}[0]
+
+    abstract interface Snapshot : kotlin/AutoCloseable { // com.bumptech.glide.core.load.engine.cache/CoreDiskCache.Snapshot|null[0]
+        abstract val filePath // com.bumptech.glide.core.load.engine.cache/CoreDiskCache.Snapshot.filePath|{}filePath[0]
+            abstract fun <get-filePath>(): okio/Path? // com.bumptech.glide.core.load.engine.cache/CoreDiskCache.Snapshot.filePath.<get-filePath>|<get-filePath>(){}[0]
+
+        abstract fun openSource(): okio/BufferedSource // com.bumptech.glide.core.load.engine.cache/CoreDiskCache.Snapshot.openSource|openSource(){}[0]
+    }
+}
+
+abstract interface com.bumptech.glide.core.load.engine.cache/CoreMemoryCache { // com.bumptech.glide.core.load.engine.cache/CoreMemoryCache|null[0]
+    abstract val currentSize // com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.currentSize|{}currentSize[0]
+        abstract fun <get-currentSize>(): kotlin/Long // com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.currentSize.<get-currentSize>|<get-currentSize>(){}[0]
+    abstract val maxSize // com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.maxSize|{}maxSize[0]
+        abstract fun <get-maxSize>(): kotlin/Long // com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.maxSize.<get-maxSize>|<get-maxSize>(){}[0]
+
+    abstract fun clearMemory() // com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.clearMemory|clearMemory(){}[0]
+    abstract fun put(com.bumptech.glide.core.load/CoreKey, com.bumptech.glide.core.load.engine/CoreResource<*>?): com.bumptech.glide.core.load.engine/CoreResource<*>? // com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.put|put(com.bumptech.glide.core.load.CoreKey;com.bumptech.glide.core.load.engine.CoreResource<*>?){}[0]
+    abstract fun remove(com.bumptech.glide.core.load/CoreKey): com.bumptech.glide.core.load.engine/CoreResource<*>? // com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.remove|remove(com.bumptech.glide.core.load.CoreKey){}[0]
+    abstract fun setResourceRemovedListener(com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.ResourceRemovedListener?) // com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.setResourceRemovedListener|setResourceRemovedListener(com.bumptech.glide.core.load.engine.cache.CoreMemoryCache.ResourceRemovedListener?){}[0]
+    abstract fun setSizeMultiplier(kotlin/Float) // com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.setSizeMultiplier|setSizeMultiplier(kotlin.Float){}[0]
+    abstract fun trimMemory(com.bumptech.glide.core/MemoryPressure) // com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.trimMemory|trimMemory(com.bumptech.glide.core.MemoryPressure){}[0]
+
+    abstract fun interface ResourceRemovedListener { // com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.ResourceRemovedListener|null[0]
+        abstract fun onResourceRemoved(com.bumptech.glide.core.load.engine/CoreResource<*>) // com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.ResourceRemovedListener.onResourceRemoved|onResourceRemoved(com.bumptech.glide.core.load.engine.CoreResource<*>){}[0]
+    }
+}
+
 abstract interface com.bumptech.glide.core.load.model/CoreHeaders { // com.bumptech.glide.core.load.model/CoreHeaders|null[0]
     abstract fun getHeaders(): kotlin.collections/Map<kotlin/String, kotlin/String> // com.bumptech.glide.core.load.model/CoreHeaders.getHeaders|getHeaders(){}[0]
 
@@ -733,10 +765,114 @@ final class com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset
     }
 }
 
+final class com.bumptech.glide.core.load.engine.cache/CoreDiskCacheWriteLocker { // com.bumptech.glide.core.load.engine.cache/CoreDiskCacheWriteLocker|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.engine.cache/CoreDiskCacheWriteLocker.<init>|<init>(){}[0]
+
+    final fun release(kotlin/String) // com.bumptech.glide.core.load.engine.cache/CoreDiskCacheWriteLocker.release|release(kotlin.String){}[0]
+    final suspend fun acquire(kotlin/String) // com.bumptech.glide.core.load.engine.cache/CoreDiskCacheWriteLocker.acquire|acquire(kotlin.String){}[0]
+    final suspend inline fun <#A1: kotlin/Any?> withWriteLock(kotlin/String, kotlin/Function0<#A1>): #A1 // com.bumptech.glide.core.load.engine.cache/CoreDiskCacheWriteLocker.withWriteLock|withWriteLock(kotlin.String;kotlin.Function0<0:0>){0§<kotlin.Any?>}[0]
+}
+
+final class com.bumptech.glide.core.load.engine.cache/CoreDiskLruCacheWrapper : com.bumptech.glide.core.load.engine.cache/CoreDiskCache { // com.bumptech.glide.core.load.engine.cache/CoreDiskLruCacheWrapper|null[0]
+    constructor <init>(okio/FileSystem, okio/Path, kotlin/Long, kotlinx.coroutines/CoroutineDispatcher, kotlin/Int = ..., com.bumptech.glide.core.load.engine.cache/CoreSafeKeyGenerator = ...) // com.bumptech.glide.core.load.engine.cache/CoreDiskLruCacheWrapper.<init>|<init>(okio.FileSystem;okio.Path;kotlin.Long;kotlinx.coroutines.CoroutineDispatcher;kotlin.Int;com.bumptech.glide.core.load.engine.cache.CoreSafeKeyGenerator){}[0]
+
+    final suspend fun clear() // com.bumptech.glide.core.load.engine.cache/CoreDiskLruCacheWrapper.clear|clear(){}[0]
+    final suspend fun delete(com.bumptech.glide.core.load/CoreKey) // com.bumptech.glide.core.load.engine.cache/CoreDiskLruCacheWrapper.delete|delete(com.bumptech.glide.core.load.CoreKey){}[0]
+    final suspend fun get(com.bumptech.glide.core.load/CoreKey): com.bumptech.glide.core.load.engine.cache/CoreDiskCache.Snapshot? // com.bumptech.glide.core.load.engine.cache/CoreDiskLruCacheWrapper.get|get(com.bumptech.glide.core.load.CoreKey){}[0]
+    final suspend fun put(com.bumptech.glide.core.load/CoreKey, kotlin.coroutines/SuspendFunction1<okio/BufferedSink, kotlin/Boolean>) // com.bumptech.glide.core.load.engine.cache/CoreDiskLruCacheWrapper.put|put(com.bumptech.glide.core.load.CoreKey;kotlin.coroutines.SuspendFunction1<okio.BufferedSink,kotlin.Boolean>){}[0]
+}
+
 final class com.bumptech.glide.core.load.engine.cache/CoreSafeKeyGenerator { // com.bumptech.glide.core.load.engine.cache/CoreSafeKeyGenerator|null[0]
     constructor <init>() // com.bumptech.glide.core.load.engine.cache/CoreSafeKeyGenerator.<init>|<init>(){}[0]
 
     final fun getSafeKey(com.bumptech.glide.core.load/CoreKey): kotlin/String // com.bumptech.glide.core.load.engine.cache/CoreSafeKeyGenerator.getSafeKey|getSafeKey(com.bumptech.glide.core.load.CoreKey){}[0]
+}
+
+final class com.bumptech.glide.core.load.engine.cache/NoOpCoreMemoryCache : com.bumptech.glide.core.load.engine.cache/CoreMemoryCache { // com.bumptech.glide.core.load.engine.cache/NoOpCoreMemoryCache|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.engine.cache/NoOpCoreMemoryCache.<init>|<init>(){}[0]
+
+    final val currentSize // com.bumptech.glide.core.load.engine.cache/NoOpCoreMemoryCache.currentSize|{}currentSize[0]
+        final fun <get-currentSize>(): kotlin/Long // com.bumptech.glide.core.load.engine.cache/NoOpCoreMemoryCache.currentSize.<get-currentSize>|<get-currentSize>(){}[0]
+    final val maxSize // com.bumptech.glide.core.load.engine.cache/NoOpCoreMemoryCache.maxSize|{}maxSize[0]
+        final fun <get-maxSize>(): kotlin/Long // com.bumptech.glide.core.load.engine.cache/NoOpCoreMemoryCache.maxSize.<get-maxSize>|<get-maxSize>(){}[0]
+
+    final fun clearMemory() // com.bumptech.glide.core.load.engine.cache/NoOpCoreMemoryCache.clearMemory|clearMemory(){}[0]
+    final fun put(com.bumptech.glide.core.load/CoreKey, com.bumptech.glide.core.load.engine/CoreResource<*>?): com.bumptech.glide.core.load.engine/CoreResource<*>? // com.bumptech.glide.core.load.engine.cache/NoOpCoreMemoryCache.put|put(com.bumptech.glide.core.load.CoreKey;com.bumptech.glide.core.load.engine.CoreResource<*>?){}[0]
+    final fun remove(com.bumptech.glide.core.load/CoreKey): com.bumptech.glide.core.load.engine/CoreResource<*>? // com.bumptech.glide.core.load.engine.cache/NoOpCoreMemoryCache.remove|remove(com.bumptech.glide.core.load.CoreKey){}[0]
+    final fun setResourceRemovedListener(com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.ResourceRemovedListener?) // com.bumptech.glide.core.load.engine.cache/NoOpCoreMemoryCache.setResourceRemovedListener|setResourceRemovedListener(com.bumptech.glide.core.load.engine.cache.CoreMemoryCache.ResourceRemovedListener?){}[0]
+    final fun setSizeMultiplier(kotlin/Float) // com.bumptech.glide.core.load.engine.cache/NoOpCoreMemoryCache.setSizeMultiplier|setSizeMultiplier(kotlin.Float){}[0]
+    final fun trimMemory(com.bumptech.glide.core/MemoryPressure) // com.bumptech.glide.core.load.engine.cache/NoOpCoreMemoryCache.trimMemory|trimMemory(com.bumptech.glide.core.MemoryPressure){}[0]
+}
+
+final class com.bumptech.glide.core.load.engine.cache/NoOpDiskCache : com.bumptech.glide.core.load.engine.cache/CoreDiskCache { // com.bumptech.glide.core.load.engine.cache/NoOpDiskCache|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.engine.cache/NoOpDiskCache.<init>|<init>(){}[0]
+
+    final suspend fun clear() // com.bumptech.glide.core.load.engine.cache/NoOpDiskCache.clear|clear(){}[0]
+    final suspend fun delete(com.bumptech.glide.core.load/CoreKey) // com.bumptech.glide.core.load.engine.cache/NoOpDiskCache.delete|delete(com.bumptech.glide.core.load.CoreKey){}[0]
+    final suspend fun get(com.bumptech.glide.core.load/CoreKey): com.bumptech.glide.core.load.engine.cache/CoreDiskCache.Snapshot? // com.bumptech.glide.core.load.engine.cache/NoOpDiskCache.get|get(com.bumptech.glide.core.load.CoreKey){}[0]
+    final suspend fun put(com.bumptech.glide.core.load/CoreKey, kotlin.coroutines/SuspendFunction1<okio/BufferedSink, kotlin/Boolean>) // com.bumptech.glide.core.load.engine.cache/NoOpDiskCache.put|put(com.bumptech.glide.core.load.CoreKey;kotlin.coroutines.SuspendFunction1<okio.BufferedSink,kotlin.Boolean>){}[0]
+}
+
+final class com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache { // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache|null[0]
+    constructor <init>(okio/FileSystem, okio/Path, kotlin/Long, kotlinx.coroutines/CoroutineDispatcher, kotlin/Int = ..., kotlin/Int = ...) // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.<init>|<init>(okio.FileSystem;okio.Path;kotlin.Long;kotlinx.coroutines.CoroutineDispatcher;kotlin.Int;kotlin.Int){}[0]
+
+    final val appVersion // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.appVersion|{}appVersion[0]
+        final fun <get-appVersion>(): kotlin/Int // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.appVersion.<get-appVersion>|<get-appVersion>(){}[0]
+    final val directory // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.directory|{}directory[0]
+        final fun <get-directory>(): okio/Path // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.directory.<get-directory>|<get-directory>(){}[0]
+    final val isClosed // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.isClosed|{}isClosed[0]
+        final fun <get-isClosed>(): kotlin/Boolean // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.isClosed.<get-isClosed>|<get-isClosed>(){}[0]
+    final val maxSize // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.maxSize|{}maxSize[0]
+        final fun <get-maxSize>(): kotlin/Long // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.maxSize.<get-maxSize>|<get-maxSize>(){}[0]
+    final val valueCount // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.valueCount|{}valueCount[0]
+        final fun <get-valueCount>(): kotlin/Int // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.valueCount.<get-valueCount>|<get-valueCount>(){}[0]
+
+    final suspend fun close() // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.close|close(){}[0]
+    final suspend fun delete() // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.delete|delete(){}[0]
+    final suspend fun edit(kotlin/String): com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Editor? // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.edit|edit(kotlin.String){}[0]
+    final suspend fun flush() // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.flush|flush(){}[0]
+    final suspend fun get(kotlin/String): com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Snapshot? // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.get|get(kotlin.String){}[0]
+    final suspend fun initialize() // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.initialize|initialize(){}[0]
+    final suspend fun remove(kotlin/String): kotlin/Boolean // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.remove|remove(kotlin.String){}[0]
+    final suspend fun setMaxSize(kotlin/Long) // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.setMaxSize|setMaxSize(kotlin.Long){}[0]
+    final suspend fun size(): kotlin/Long // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.size|size(){}[0]
+
+    final inner class Editor { // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Editor|null[0]
+        final suspend fun abort() // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Editor.abort|abort(){}[0]
+        final suspend fun abortUnlessCommitted() // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Editor.abortUnlessCommitted|abortUnlessCommitted(){}[0]
+        final suspend fun commit() // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Editor.commit|commit(){}[0]
+        final suspend fun newSink(kotlin/Int = ...): okio/BufferedSink // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Editor.newSink|newSink(kotlin.Int){}[0]
+        final suspend fun newSource(kotlin/Int = ...): okio/BufferedSource? // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Editor.newSource|newSource(kotlin.Int){}[0]
+    }
+
+    final inner class Snapshot : com.bumptech.glide.core.load.engine.cache/CoreDiskCache.Snapshot { // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Snapshot|null[0]
+        final val filePath // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Snapshot.filePath|{}filePath[0]
+            final fun <get-filePath>(): okio/Path // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Snapshot.filePath.<get-filePath>|<get-filePath>(){}[0]
+        final val key // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Snapshot.key|{}key[0]
+            final fun <get-key>(): kotlin/String // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Snapshot.key.<get-key>|<get-key>(){}[0]
+
+        final fun close() // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Snapshot.close|close(){}[0]
+        final fun filePath(kotlin/Int = ...): okio/Path // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Snapshot.filePath|filePath(kotlin.Int){}[0]
+        final fun getLength(kotlin/Int = ...): kotlin/Long // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Snapshot.getLength|getLength(kotlin.Int){}[0]
+        final fun openSource(): okio/BufferedSource // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Snapshot.openSource|openSource(){}[0]
+        final fun openSource(kotlin/Int = ...): okio/BufferedSource // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Snapshot.openSource|openSource(kotlin.Int){}[0]
+        final suspend fun edit(): com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Editor? // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Snapshot.edit|edit(){}[0]
+    }
+
+    final object Companion { // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Companion|null[0]
+        final const val JOURNAL_FILE // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Companion.JOURNAL_FILE|{}JOURNAL_FILE[0]
+            final fun <get-JOURNAL_FILE>(): kotlin/String // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Companion.JOURNAL_FILE.<get-JOURNAL_FILE>|<get-JOURNAL_FILE>(){}[0]
+        final const val JOURNAL_FILE_BACKUP // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Companion.JOURNAL_FILE_BACKUP|{}JOURNAL_FILE_BACKUP[0]
+            final fun <get-JOURNAL_FILE_BACKUP>(): kotlin/String // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Companion.JOURNAL_FILE_BACKUP.<get-JOURNAL_FILE_BACKUP>|<get-JOURNAL_FILE_BACKUP>(){}[0]
+        final const val JOURNAL_FILE_TEMP // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Companion.JOURNAL_FILE_TEMP|{}JOURNAL_FILE_TEMP[0]
+            final fun <get-JOURNAL_FILE_TEMP>(): kotlin/String // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Companion.JOURNAL_FILE_TEMP.<get-JOURNAL_FILE_TEMP>|<get-JOURNAL_FILE_TEMP>(){}[0]
+        final const val MAGIC // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Companion.MAGIC|{}MAGIC[0]
+            final fun <get-MAGIC>(): kotlin/String // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Companion.MAGIC.<get-MAGIC>|<get-MAGIC>(){}[0]
+        final const val VERSION_1 // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Companion.VERSION_1|{}VERSION_1[0]
+            final fun <get-VERSION_1>(): kotlin/String // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Companion.VERSION_1.<get-VERSION_1>|<get-VERSION_1>(){}[0]
+
+        final suspend fun open(okio/FileSystem, okio/Path, kotlin/Long, kotlinx.coroutines/CoroutineDispatcher, kotlin/Int = ..., kotlin/Int = ...): com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache // com.bumptech.glide.core.load.engine.cache/OkioDiskLruCache.Companion.open|open(okio.FileSystem;okio.Path;kotlin.Long;kotlinx.coroutines.CoroutineDispatcher;kotlin.Int;kotlin.Int){}[0]
+    }
 }
 
 final class com.bumptech.glide.core.load.engine.cache/Sha256Digest : com.bumptech.glide.core.load/KeyDigest { // com.bumptech.glide.core.load.engine.cache/Sha256Digest|null[0]
@@ -747,6 +883,58 @@ final class com.bumptech.glide.core.load.engine.cache/Sha256Digest : com.bumptec
     final fun update(kotlin/ByteArray, kotlin/Int, kotlin/Int) // com.bumptech.glide.core.load.engine.cache/Sha256Digest.update|update(kotlin.ByteArray;kotlin.Int;kotlin.Int){}[0]
     final fun updateByte(kotlin/Byte) // com.bumptech.glide.core.load.engine.cache/Sha256Digest.updateByte|updateByte(kotlin.Byte){}[0]
     final fun updateInt(kotlin/Int) // com.bumptech.glide.core.load.engine.cache/Sha256Digest.updateInt|updateInt(kotlin.Int){}[0]
+}
+
+final class com.bumptech.glide.core.load.engine.executor/GlideDispatchers { // com.bumptech.glide.core.load.engine.executor/GlideDispatchers|null[0]
+    constructor <init>(kotlinx.coroutines/CoroutineDispatcher, kotlinx.coroutines/CoroutineDispatcher, kotlinx.coroutines/CoroutineDispatcher, kotlinx.coroutines/CoroutineDispatcher, kotlin/Int = ..., kotlin/Int = ..., kotlin/Int = ...) // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.<init>|<init>(kotlinx.coroutines.CoroutineDispatcher;kotlinx.coroutines.CoroutineDispatcher;kotlinx.coroutines.CoroutineDispatcher;kotlinx.coroutines.CoroutineDispatcher;kotlin.Int;kotlin.Int;kotlin.Int){}[0]
+
+    final val animationDispatcher // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.animationDispatcher|{}animationDispatcher[0]
+        final fun <get-animationDispatcher>(): kotlinx.coroutines/CoroutineDispatcher // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.animationDispatcher.<get-animationDispatcher>|<get-animationDispatcher>(){}[0]
+    final val animationGate // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.animationGate|{}animationGate[0]
+        final fun <get-animationGate>(): com.bumptech.glide.core.load.engine.executor/PriorityGate // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.animationGate.<get-animationGate>|<get-animationGate>(){}[0]
+    final val diskDispatcher // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.diskDispatcher|{}diskDispatcher[0]
+        final fun <get-diskDispatcher>(): kotlinx.coroutines/CoroutineDispatcher // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.diskDispatcher.<get-diskDispatcher>|<get-diskDispatcher>(){}[0]
+    final val diskGate // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.diskGate|{}diskGate[0]
+        final fun <get-diskGate>(): com.bumptech.glide.core.load.engine.executor/PriorityGate // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.diskGate.<get-diskGate>|<get-diskGate>(){}[0]
+    final val sourceDispatcher // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.sourceDispatcher|{}sourceDispatcher[0]
+        final fun <get-sourceDispatcher>(): kotlinx.coroutines/CoroutineDispatcher // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.sourceDispatcher.<get-sourceDispatcher>|<get-sourceDispatcher>(){}[0]
+    final val sourceGate // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.sourceGate|{}sourceGate[0]
+        final fun <get-sourceGate>(): com.bumptech.glide.core.load.engine.executor/PriorityGate // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.sourceGate.<get-sourceGate>|<get-sourceGate>(){}[0]
+    final val sourceUnlimitedDispatcher // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.sourceUnlimitedDispatcher|{}sourceUnlimitedDispatcher[0]
+        final fun <get-sourceUnlimitedDispatcher>(): kotlinx.coroutines/CoroutineDispatcher // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.sourceUnlimitedDispatcher.<get-sourceUnlimitedDispatcher>|<get-sourceUnlimitedDispatcher>(){}[0]
+
+    final suspend fun <#A1: kotlin/Any?> withAnimation(com.bumptech.glide.core/CorePriority = ..., kotlin.coroutines/SuspendFunction0<#A1>): #A1 // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.withAnimation|withAnimation(com.bumptech.glide.core.CorePriority;kotlin.coroutines.SuspendFunction0<0:0>){0§<kotlin.Any?>}[0]
+    final suspend fun <#A1: kotlin/Any?> withDisk(com.bumptech.glide.core/CorePriority = ..., kotlin.coroutines/SuspendFunction0<#A1>): #A1 // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.withDisk|withDisk(com.bumptech.glide.core.CorePriority;kotlin.coroutines.SuspendFunction0<0:0>){0§<kotlin.Any?>}[0]
+    final suspend fun <#A1: kotlin/Any?> withSource(com.bumptech.glide.core/CorePriority = ..., kotlin.coroutines/SuspendFunction0<#A1>): #A1 // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.withSource|withSource(com.bumptech.glide.core.CorePriority;kotlin.coroutines.SuspendFunction0<0:0>){0§<kotlin.Any?>}[0]
+    final suspend fun <#A1: kotlin/Any?> withUnlimitedSource(kotlin.coroutines/SuspendFunction0<#A1>): #A1 // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.withUnlimitedSource|withUnlimitedSource(kotlin.coroutines.SuspendFunction0<0:0>){0§<kotlin.Any?>}[0]
+
+    final object Companion { // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.Companion|null[0]
+        final const val DEFAULT_ANIMATION_CONCURRENCY // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.Companion.DEFAULT_ANIMATION_CONCURRENCY|{}DEFAULT_ANIMATION_CONCURRENCY[0]
+            final fun <get-DEFAULT_ANIMATION_CONCURRENCY>(): kotlin/Int // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.Companion.DEFAULT_ANIMATION_CONCURRENCY.<get-DEFAULT_ANIMATION_CONCURRENCY>|<get-DEFAULT_ANIMATION_CONCURRENCY>(){}[0]
+        final const val DEFAULT_DISK_CONCURRENCY // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.Companion.DEFAULT_DISK_CONCURRENCY|{}DEFAULT_DISK_CONCURRENCY[0]
+            final fun <get-DEFAULT_DISK_CONCURRENCY>(): kotlin/Int // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.Companion.DEFAULT_DISK_CONCURRENCY.<get-DEFAULT_DISK_CONCURRENCY>|<get-DEFAULT_DISK_CONCURRENCY>(){}[0]
+        final const val DEFAULT_SOURCE_CONCURRENCY // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.Companion.DEFAULT_SOURCE_CONCURRENCY|{}DEFAULT_SOURCE_CONCURRENCY[0]
+            final fun <get-DEFAULT_SOURCE_CONCURRENCY>(): kotlin/Int // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.Companion.DEFAULT_SOURCE_CONCURRENCY.<get-DEFAULT_SOURCE_CONCURRENCY>|<get-DEFAULT_SOURCE_CONCURRENCY>(){}[0]
+
+        final fun default(kotlin/Int = ..., kotlin/Int = ..., kotlin/Int = ...): com.bumptech.glide.core.load.engine.executor/GlideDispatchers // com.bumptech.glide.core.load.engine.executor/GlideDispatchers.Companion.default|default(kotlin.Int;kotlin.Int;kotlin.Int){}[0]
+    }
+}
+
+final class com.bumptech.glide.core.load.engine.executor/PriorityGate { // com.bumptech.glide.core.load.engine.executor/PriorityGate|null[0]
+    constructor <init>(kotlin/Int) // com.bumptech.glide.core.load.engine.executor/PriorityGate.<init>|<init>(kotlin.Int){}[0]
+
+    final val activeCount // com.bumptech.glide.core.load.engine.executor/PriorityGate.activeCount|{}activeCount[0]
+        final fun <get-activeCount>(): kotlin/Int // com.bumptech.glide.core.load.engine.executor/PriorityGate.activeCount.<get-activeCount>|<get-activeCount>(){}[0]
+    final val availablePermits // com.bumptech.glide.core.load.engine.executor/PriorityGate.availablePermits|{}availablePermits[0]
+        final fun <get-availablePermits>(): kotlin/Int // com.bumptech.glide.core.load.engine.executor/PriorityGate.availablePermits.<get-availablePermits>|<get-availablePermits>(){}[0]
+    final val maxConcurrency // com.bumptech.glide.core.load.engine.executor/PriorityGate.maxConcurrency|{}maxConcurrency[0]
+        final fun <get-maxConcurrency>(): kotlin/Int // com.bumptech.glide.core.load.engine.executor/PriorityGate.maxConcurrency.<get-maxConcurrency>|<get-maxConcurrency>(){}[0]
+    final val queuedCount // com.bumptech.glide.core.load.engine.executor/PriorityGate.queuedCount|{}queuedCount[0]
+        final fun <get-queuedCount>(): kotlin/Int // com.bumptech.glide.core.load.engine.executor/PriorityGate.queuedCount.<get-queuedCount>|<get-queuedCount>(){}[0]
+
+    final fun release() // com.bumptech.glide.core.load.engine.executor/PriorityGate.release|release(){}[0]
+    final suspend fun acquire(com.bumptech.glide.core/CorePriority = ...) // com.bumptech.glide.core.load.engine.executor/PriorityGate.acquire|acquire(com.bumptech.glide.core.CorePriority){}[0]
+    final suspend inline fun <#A1: kotlin/Any?> withPermit(com.bumptech.glide.core/CorePriority = ..., kotlin/Function0<#A1>): #A1 // com.bumptech.glide.core.load.engine.executor/PriorityGate.withPermit|withPermit(com.bumptech.glide.core.CorePriority;kotlin.Function0<0:0>){0§<kotlin.Any?>}[0]
 }
 
 final class com.bumptech.glide.core.load.engine/CoreGlideException : kotlin/Exception { // com.bumptech.glide.core.load.engine/CoreGlideException|null[0]
@@ -1023,6 +1211,15 @@ open class <#A: kotlin/Any, #B: kotlin/Any> com.bumptech.glide.core.util/CoreLru
     open fun getSize(#B?): kotlin/Int // com.bumptech.glide.core.util/CoreLruCache.getSize|getSize(1:1?){}[0]
     open fun onItemEvicted(#A, #B?) // com.bumptech.glide.core.util/CoreLruCache.onItemEvicted|onItemEvicted(1:0;1:1?){}[0]
     open fun trimToSize(kotlin/Long) // com.bumptech.glide.core.util/CoreLruCache.trimToSize|trimToSize(kotlin.Long){}[0]
+}
+
+open class com.bumptech.glide.core.load.engine.cache/LruCoreMemoryCache : com.bumptech.glide.core.load.engine.cache/CoreMemoryCache, com.bumptech.glide.core.util/CoreLruCache<com.bumptech.glide.core.load/CoreKey, com.bumptech.glide.core.load.engine/CoreResource<*>> { // com.bumptech.glide.core.load.engine.cache/LruCoreMemoryCache|null[0]
+    constructor <init>(kotlin/Long) // com.bumptech.glide.core.load.engine.cache/LruCoreMemoryCache.<init>|<init>(kotlin.Long){}[0]
+
+    open fun getSize(com.bumptech.glide.core.load.engine/CoreResource<*>?): kotlin/Int // com.bumptech.glide.core.load.engine.cache/LruCoreMemoryCache.getSize|getSize(com.bumptech.glide.core.load.engine.CoreResource<*>?){}[0]
+    open fun onItemEvicted(com.bumptech.glide.core.load/CoreKey, com.bumptech.glide.core.load.engine/CoreResource<*>?) // com.bumptech.glide.core.load.engine.cache/LruCoreMemoryCache.onItemEvicted|onItemEvicted(com.bumptech.glide.core.load.CoreKey;com.bumptech.glide.core.load.engine.CoreResource<*>?){}[0]
+    open fun setResourceRemovedListener(com.bumptech.glide.core.load.engine.cache/CoreMemoryCache.ResourceRemovedListener?) // com.bumptech.glide.core.load.engine.cache/LruCoreMemoryCache.setResourceRemovedListener|setResourceRemovedListener(com.bumptech.glide.core.load.engine.cache.CoreMemoryCache.ResourceRemovedListener?){}[0]
+    open fun trimMemory(com.bumptech.glide.core/MemoryPressure) // com.bumptech.glide.core.load.engine.cache/LruCoreMemoryCache.trimMemory|trimMemory(com.bumptech.glide.core.MemoryPressure){}[0]
 }
 
 open class com.bumptech.glide.core.load.model/CoreGlideUrl : com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.core.load.model/CoreGlideUrl|null[0]

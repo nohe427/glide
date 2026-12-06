@@ -616,9 +616,138 @@ public final class com/bumptech/glide/core/load/engine/bitmap_recycle/IntSortedM
 public final class com/bumptech/glide/core/load/engine/bitmap_recycle/IntSortedMultiset$Companion {
 }
 
+public abstract interface class com/bumptech/glide/core/load/engine/cache/CoreDiskCache {
+	public abstract fun clear (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun delete (Lcom/bumptech/glide/core/load/CoreKey;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun get (Lcom/bumptech/glide/core/load/CoreKey;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun put (Lcom/bumptech/glide/core/load/CoreKey;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public abstract interface class com/bumptech/glide/core/load/engine/cache/CoreDiskCache$Snapshot : java/lang/AutoCloseable {
+	public abstract fun getFilePath ()Lokio/Path;
+	public abstract fun openSource ()Lokio/BufferedSource;
+}
+
+public final class com/bumptech/glide/core/load/engine/cache/CoreDiskCacheWriteLocker {
+	public fun <init> ()V
+	public final fun acquire (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun release (Ljava/lang/String;)V
+	public final fun withWriteLock (Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/bumptech/glide/core/load/engine/cache/CoreDiskLruCacheWrapper : com/bumptech/glide/core/load/engine/cache/CoreDiskCache {
+	public fun <init> (Lokio/FileSystem;Lokio/Path;JLkotlinx/coroutines/CoroutineDispatcher;ILcom/bumptech/glide/core/load/engine/cache/CoreSafeKeyGenerator;)V
+	public synthetic fun <init> (Lokio/FileSystem;Lokio/Path;JLkotlinx/coroutines/CoroutineDispatcher;ILcom/bumptech/glide/core/load/engine/cache/CoreSafeKeyGenerator;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun clear (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun delete (Lcom/bumptech/glide/core/load/CoreKey;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun get (Lcom/bumptech/glide/core/load/CoreKey;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun put (Lcom/bumptech/glide/core/load/CoreKey;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public abstract interface class com/bumptech/glide/core/load/engine/cache/CoreMemoryCache {
+	public abstract fun clearMemory ()V
+	public abstract fun getCurrentSize ()J
+	public abstract fun getMaxSize ()J
+	public abstract fun put (Lcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/core/load/engine/CoreResource;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public abstract fun remove (Lcom/bumptech/glide/core/load/CoreKey;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public abstract fun setResourceRemovedListener (Lcom/bumptech/glide/core/load/engine/cache/CoreMemoryCache$ResourceRemovedListener;)V
+	public abstract fun setSizeMultiplier (F)V
+	public abstract fun trimMemory (Lcom/bumptech/glide/core/MemoryPressure;)V
+}
+
+public abstract interface class com/bumptech/glide/core/load/engine/cache/CoreMemoryCache$ResourceRemovedListener {
+	public abstract fun onResourceRemoved (Lcom/bumptech/glide/core/load/engine/CoreResource;)V
+}
+
 public final class com/bumptech/glide/core/load/engine/cache/CoreSafeKeyGenerator {
 	public fun <init> ()V
 	public final fun getSafeKey (Lcom/bumptech/glide/core/load/CoreKey;)Ljava/lang/String;
+}
+
+public class com/bumptech/glide/core/load/engine/cache/LruCoreMemoryCache : com/bumptech/glide/core/util/CoreLruCache, com/bumptech/glide/core/load/engine/cache/CoreMemoryCache {
+	public fun <init> (J)V
+	protected fun getSize (Lcom/bumptech/glide/core/load/engine/CoreResource;)I
+	public synthetic fun getSize (Ljava/lang/Object;)I
+	protected fun onItemEvicted (Lcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/core/load/engine/CoreResource;)V
+	public synthetic fun onItemEvicted (Ljava/lang/Object;Ljava/lang/Object;)V
+	public synthetic fun put (Lcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/core/load/engine/CoreResource;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public synthetic fun remove (Lcom/bumptech/glide/core/load/CoreKey;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public fun setResourceRemovedListener (Lcom/bumptech/glide/core/load/engine/cache/CoreMemoryCache$ResourceRemovedListener;)V
+	public fun trimMemory (Lcom/bumptech/glide/core/MemoryPressure;)V
+}
+
+public final class com/bumptech/glide/core/load/engine/cache/NoOpCoreMemoryCache : com/bumptech/glide/core/load/engine/cache/CoreMemoryCache {
+	public fun <init> ()V
+	public fun clearMemory ()V
+	public fun getCurrentSize ()J
+	public fun getMaxSize ()J
+	public fun put (Lcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/core/load/engine/CoreResource;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public fun remove (Lcom/bumptech/glide/core/load/CoreKey;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public fun setResourceRemovedListener (Lcom/bumptech/glide/core/load/engine/cache/CoreMemoryCache$ResourceRemovedListener;)V
+	public fun setSizeMultiplier (F)V
+	public fun trimMemory (Lcom/bumptech/glide/core/MemoryPressure;)V
+}
+
+public final class com/bumptech/glide/core/load/engine/cache/NoOpDiskCache : com/bumptech/glide/core/load/engine/cache/CoreDiskCache {
+	public fun <init> ()V
+	public fun clear (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun delete (Lcom/bumptech/glide/core/load/CoreKey;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun get (Lcom/bumptech/glide/core/load/CoreKey;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun put (Lcom/bumptech/glide/core/load/CoreKey;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/bumptech/glide/core/load/engine/cache/OkioDiskLruCache {
+	public static final field Companion Lcom/bumptech/glide/core/load/engine/cache/OkioDiskLruCache$Companion;
+	public static final field JOURNAL_FILE Ljava/lang/String;
+	public static final field JOURNAL_FILE_BACKUP Ljava/lang/String;
+	public static final field JOURNAL_FILE_TEMP Ljava/lang/String;
+	public static final field MAGIC Ljava/lang/String;
+	public static final field VERSION_1 Ljava/lang/String;
+	public fun <init> (Lokio/FileSystem;Lokio/Path;JLkotlinx/coroutines/CoroutineDispatcher;II)V
+	public synthetic fun <init> (Lokio/FileSystem;Lokio/Path;JLkotlinx/coroutines/CoroutineDispatcher;IIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun close (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun delete (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun edit (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun flush (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun get (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun getAppVersion ()I
+	public final fun getDirectory ()Lokio/Path;
+	public final fun getMaxSize ()J
+	public final fun getValueCount ()I
+	public final fun initialize (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun isClosed ()Z
+	public final fun remove (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setMaxSize (JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun size (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/bumptech/glide/core/load/engine/cache/OkioDiskLruCache$Companion {
+	public final fun open (Lokio/FileSystem;Lokio/Path;JLkotlinx/coroutines/CoroutineDispatcher;IILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun open$default (Lcom/bumptech/glide/core/load/engine/cache/OkioDiskLruCache$Companion;Lokio/FileSystem;Lokio/Path;JLkotlinx/coroutines/CoroutineDispatcher;IILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class com/bumptech/glide/core/load/engine/cache/OkioDiskLruCache$Editor {
+	public final fun abort (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun abortUnlessCommitted (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun commit (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun newSink (ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun newSink$default (Lcom/bumptech/glide/core/load/engine/cache/OkioDiskLruCache$Editor;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun newSource (ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun newSource$default (Lcom/bumptech/glide/core/load/engine/cache/OkioDiskLruCache$Editor;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class com/bumptech/glide/core/load/engine/cache/OkioDiskLruCache$Snapshot : com/bumptech/glide/core/load/engine/cache/CoreDiskCache$Snapshot {
+	public fun close ()V
+	public final fun edit (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun filePath (I)Lokio/Path;
+	public static synthetic fun filePath$default (Lcom/bumptech/glide/core/load/engine/cache/OkioDiskLruCache$Snapshot;IILjava/lang/Object;)Lokio/Path;
+	public fun getFilePath ()Lokio/Path;
+	public final fun getKey ()Ljava/lang/String;
+	public final fun getLength (I)J
+	public static synthetic fun getLength$default (Lcom/bumptech/glide/core/load/engine/cache/OkioDiskLruCache$Snapshot;IILjava/lang/Object;)J
+	public fun openSource ()Lokio/BufferedSource;
+	public final fun openSource (I)Lokio/BufferedSource;
+	public static synthetic fun openSource$default (Lcom/bumptech/glide/core/load/engine/cache/OkioDiskLruCache$Snapshot;IILjava/lang/Object;)Lokio/BufferedSource;
 }
 
 public final class com/bumptech/glide/core/load/engine/cache/Sha256Digest : com/bumptech/glide/core/load/KeyDigest {
@@ -629,6 +758,52 @@ public final class com/bumptech/glide/core/load/engine/cache/Sha256Digest : com/
 	public fun updateByte (B)V
 	public fun updateInt (I)V
 	public fun updateUtf8 (Ljava/lang/String;)V
+}
+
+public final class com/bumptech/glide/core/load/engine/executor/GlideDispatchers {
+	public static final field Companion Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers$Companion;
+	public static final field DEFAULT_ANIMATION_CONCURRENCY I
+	public static final field DEFAULT_DISK_CONCURRENCY I
+	public static final field DEFAULT_SOURCE_CONCURRENCY I
+	public fun <init> (Lkotlinx/coroutines/CoroutineDispatcher;Lkotlinx/coroutines/CoroutineDispatcher;Lkotlinx/coroutines/CoroutineDispatcher;Lkotlinx/coroutines/CoroutineDispatcher;III)V
+	public synthetic fun <init> (Lkotlinx/coroutines/CoroutineDispatcher;Lkotlinx/coroutines/CoroutineDispatcher;Lkotlinx/coroutines/CoroutineDispatcher;Lkotlinx/coroutines/CoroutineDispatcher;IIIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getAnimationDispatcher ()Lkotlinx/coroutines/CoroutineDispatcher;
+	public final fun getAnimationGate ()Lcom/bumptech/glide/core/load/engine/executor/PriorityGate;
+	public final fun getDiskDispatcher ()Lkotlinx/coroutines/CoroutineDispatcher;
+	public final fun getDiskGate ()Lcom/bumptech/glide/core/load/engine/executor/PriorityGate;
+	public final fun getSourceDispatcher ()Lkotlinx/coroutines/CoroutineDispatcher;
+	public final fun getSourceGate ()Lcom/bumptech/glide/core/load/engine/executor/PriorityGate;
+	public final fun getSourceUnlimitedDispatcher ()Lkotlinx/coroutines/CoroutineDispatcher;
+	public final fun withAnimation (Lcom/bumptech/glide/core/CorePriority;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun withAnimation$default (Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers;Lcom/bumptech/glide/core/CorePriority;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun withDisk (Lcom/bumptech/glide/core/CorePriority;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun withDisk$default (Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers;Lcom/bumptech/glide/core/CorePriority;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun withSource (Lcom/bumptech/glide/core/CorePriority;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun withSource$default (Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers;Lcom/bumptech/glide/core/CorePriority;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun withUnlimitedSource (Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/bumptech/glide/core/load/engine/executor/GlideDispatchers$Companion {
+	public final fun default (III)Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers;
+	public static synthetic fun default$default (Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers$Companion;IIIILjava/lang/Object;)Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers;
+}
+
+public final class com/bumptech/glide/core/load/engine/executor/GlideDispatchers_jvmCommonKt {
+	public static final fun fromExecutors (Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers$Companion;Ljava/util/concurrent/ExecutorService;Ljava/util/concurrent/ExecutorService;Ljava/util/concurrent/ExecutorService;Ljava/util/concurrent/ExecutorService;III)Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers;
+	public static synthetic fun fromExecutors$default (Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers$Companion;Ljava/util/concurrent/ExecutorService;Ljava/util/concurrent/ExecutorService;Ljava/util/concurrent/ExecutorService;Ljava/util/concurrent/ExecutorService;IIIILjava/lang/Object;)Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers;
+}
+
+public final class com/bumptech/glide/core/load/engine/executor/PriorityGate {
+	public fun <init> (I)V
+	public final fun acquire (Lcom/bumptech/glide/core/CorePriority;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun acquire$default (Lcom/bumptech/glide/core/load/engine/executor/PriorityGate;Lcom/bumptech/glide/core/CorePriority;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun getActiveCount ()I
+	public final fun getAvailablePermits ()I
+	public final fun getMaxConcurrency ()I
+	public final fun getQueuedCount ()I
+	public final fun release ()V
+	public final fun withPermit (Lcom/bumptech/glide/core/CorePriority;Lkotlin/jvm/functions/Function0;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun withPermit$default (Lcom/bumptech/glide/core/load/engine/executor/PriorityGate;Lcom/bumptech/glide/core/CorePriority;Lkotlin/jvm/functions/Function0;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 }
 
 public final class com/bumptech/glide/core/load/model/CoreDataUrlLoader {
