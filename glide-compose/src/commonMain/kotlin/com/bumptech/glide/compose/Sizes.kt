@@ -1,5 +1,7 @@
 package com.bumptech.glide.compose
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
@@ -56,6 +58,25 @@ internal class SizeObserver {
 
     suspend fun getSize(): GlideSize = size.await()
 }
+
+internal data class SizeAndModifier(val size: ResolvableGlideSize, val modifier: Modifier)
+
+@Composable
+internal fun rememberSizeAndModifier(
+    overrideSize: GlideSize?,
+    modifier: Modifier,
+): SizeAndModifier =
+    remember(overrideSize, modifier) {
+        if (overrideSize != null) {
+            SizeAndModifier(ImmediateGlideSize(overrideSize), modifier)
+        } else {
+            val sizeObserver = SizeObserver()
+            SizeAndModifier(
+                AsyncGlideSize(sizeObserver::getSize),
+                modifier.sizeObservingModifier(sizeObserver),
+            )
+        }
+    }
 
 internal fun GlideRequestBuilder.overrideSize(): GlideSize? {
     if (!hasExplicitOverride) {

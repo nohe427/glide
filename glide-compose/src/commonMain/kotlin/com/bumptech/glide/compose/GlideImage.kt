@@ -86,8 +86,9 @@ public fun GlideImage(
     colorFilter: ColorFilter? = null,
     loading: Placeholder? = null,
     failure: Placeholder? = null,
+    transition: Transition.Factory = DoNotTransition,
     requestManager: GlideRequestManager? = LocalGlideRequestManager.current,
-    requestBuilderTransform: (GlideRequestBuilder) -> GlideRequestBuilder = { it },
+    requestBuilderTransform: GlideRequestBuilderTransform = { it },
 ) {
     if (LocalInspectionMode.current && loading is Placeholder.OfPainter) {
         val previewPainter = loading.painter ?: EmptyPlatformImagePainter(0, 0)
@@ -128,6 +129,7 @@ public fun GlideImage(
             size = size,
             loadingPainter = loadingPainter,
             failurePainter = failurePainter,
+            transitionFactory = transition,
         )
 
     val loadingComposable = loading?.maybeComposable()
@@ -166,20 +168,4 @@ private fun GlidePainterStatus.showPlaceholder(): Boolean =
         GlidePainterStatus.CLEARED -> true
         GlidePainterStatus.SUCCEEDED,
         GlidePainterStatus.FAILED -> false
-    }
-
-private data class SizeAndModifier(val size: ResolvableGlideSize, val modifier: Modifier)
-
-@Composable
-private fun rememberSizeAndModifier(overrideSize: GlideSize?, modifier: Modifier): SizeAndModifier =
-    remember(overrideSize, modifier) {
-        if (overrideSize != null) {
-            SizeAndModifier(ImmediateGlideSize(overrideSize), modifier)
-        } else {
-            val sizeObserver = SizeObserver()
-            SizeAndModifier(
-                AsyncGlideSize(sizeObserver::getSize),
-                modifier.sizeObservingModifier(sizeObserver),
-            )
-        }
     }

@@ -50,6 +50,7 @@ public enum class GlidePainterStatus {
  * underlying engine resources cleanly on [onForgotten] and [onAbandoned].
  */
 @Stable
+@Suppress("LongParameterList")
 public class GlidePainter
 internal constructor(
     private val requestBuilder: GlideRequestBuilder,
@@ -58,11 +59,13 @@ internal constructor(
     private val lifecycleState: GlideLifecycleState,
     private val loadingPainter: Painter? = null,
     private val failurePainter: Painter? = null,
+    private val transitionFactory: Transition.Factory = DoNotTransition,
 ) : Painter(), RememberObserver {
     private val clearOnStop: Boolean = requestBuilder.clearOnStop
     private val parentScope: CoroutineScope = scope
 
     private var statusState by mutableStateOf(GlidePainterStatus.CLEARED)
+    private var requestStateState by mutableStateOf<RequestState>(RequestState.Loading)
     private var currentImageState by mutableStateOf<PlatformImage?>(null)
     private var alpha by mutableFloatStateOf(DefaultAlpha)
     private var colorFilter by mutableStateOf<ColorFilter?>(null)
@@ -76,6 +79,10 @@ internal constructor(
     /** Current [GlidePainterStatus] of this painter's load. */
     public val status: GlidePainterStatus
         get() = statusState
+
+    /** Current [RequestState] (`Loading`, `Success`, or `Failure`) of this painter's load. */
+    public val requestState: RequestState
+        get() = requestStateState
 
     /** The most recently loaded [PlatformImage], or `null` when loading, failed, or cleared. */
     public val currentImage: PlatformImage?
@@ -173,10 +180,12 @@ internal constructor(
         setAnimatableRunning(false)
         updateDelegate(newDelegate = null, image = null, abandoned = abandoned)
         statusState = GlidePainterStatus.CLEARED
+        requestStateState = RequestState.Loading
     }
 
     private suspend fun collectRequest() {
         statusState = GlidePainterStatus.RUNNING
+        requestStateState = RequestState.Loading
         updateDelegate(newDelegate = loadingPainter, image = null, abandoned = false)
 
         val resolvedSize =
@@ -190,19 +199,34 @@ internal constructor(
             when (state) {
                 is LoadState.Loading -> {
                     statusState = GlidePainterStatus.RUNNING
+                    requestStateState = RequestState.Loading
                     updateDelegate(newDelegate = loadingPainter, image = null, abandoned = false)
                 }
                 is LoadState.Success -> {
                     val image = state.value
+                    val loadedPainter = image.toPainter()
+                    val activeScope = painterScope ?: parentScope
+                    val transitionedPainter =
+                        transitionFactory
+                            .build()
+                            .createPainter(
+                                placeholder = loadingPainter,
+                                target = loadedPainter,
+                                dataSource = state.dataSource,
+                                scope = activeScope,
+                            )
                     statusState = GlidePainterStatus.SUCCEEDED
+                    requestStateState =
+                        RequestState.Success(painter = loadedPainter, dataSource = state.dataSource)
                     updateDelegate(
-                        newDelegate = image.toPainter(),
+                        newDelegate = transitionedPainter,
                         image = image,
                         abandoned = false,
                     )
                 }
                 is LoadState.Failure -> {
                     statusState = GlidePainterStatus.FAILED
+                    requestStateState = RequestState.Failure(state.exception)
                     updateDelegate(newDelegate = failurePainter, image = null, abandoned = false)
                 }
             }
@@ -243,18 +267,21 @@ internal constructor(
 
 /**
  * Remembers a [GlidePainter] loading [model] with the configured [requestManager] (or
- * [LocalGlideRequestManager] / platform default) and [requestBuilderTransform].
+ * [LocalGlideRequestManager] / platform default), optional [transition], and
+ * [requestBuilderTransform].
  *
  * When [requestBuilderTransform] does not set an explicit `override(width, height)`, this helper
  * loads using [CoreTarget.SIZE_ORIGINAL]. Prefer [GlideImage] when you want automatic layout-based
  * sizing.
  */
 @Composable
+@Suppress("LongParameterList")
 public fun rememberGlidePainter(
     model: Any?,
     contentScale: ContentScale = ContentScale.Fit,
     loading: Painter? = null,
     failure: Painter? = null,
+    transition: Transition.Factory = DoNotTransition,
     requestManager: GlideRequestManager? = LocalGlideRequestManager.current,
     requestBuilderTransform: GlideRequestBuilderTransform = { it },
 ): GlidePainter {
@@ -277,6 +304,7 @@ public fun rememberGlidePainter(
         size = resolvedSize,
         loadingPainter = loading,
         failurePainter = failure ?: loading,
+        transitionFactory = transition,
     )
 }
 
@@ -286,10 +314,18 @@ internal fun rememberGlidePainterInternal(
     size: ResolvableGlideSize,
     loadingPainter: Painter?,
     failurePainter: Painter?,
+    transitionFactory: Transition.Factory = DoNotTransition,
 ): GlidePainter {
     val scope = rememberCoroutineScope()
     val lifecycleState = rememberGlideLifecycleState()
-    return remember(requestBuilder, size, lifecycleState, loadingPainter, failurePainter) {
+    return remember(
+        requestBuilder,
+        size,
+        lifecycleState,
+        loadingPainter,
+        failurePainter,
+        transitionFactory,
+    ) {
         GlidePainter(
             requestBuilder = requestBuilder,
             size = size,
@@ -297,6 +333,7 @@ internal fun rememberGlidePainterInternal(
             lifecycleState = lifecycleState,
             loadingPainter = loadingPainter,
             failurePainter = failurePainter,
+            transitionFactory = transitionFactory,
         )
     }
 }

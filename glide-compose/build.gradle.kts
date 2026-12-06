@@ -69,7 +69,7 @@ kotlin {
             api(libs.compose.mp.runtime)
             api(libs.compose.mp.foundation)
             api(libs.compose.mp.ui)
-            implementation(libs.compose.mp.animation.core)
+            api(libs.compose.mp.animation.core)
         }
         androidMain.dependencies { implementation(libs.androidx.lifecycle.runtime.compose) }
         commonTest.dependencies {
