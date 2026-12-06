@@ -188,6 +188,7 @@ public final class com/bumptech/glide/core/GlideCore {
 	public final fun getRegistry ()Lcom/bumptech/glide/core/CoreRegistry;
 	public final fun loadFlow (Lcom/bumptech/glide/core/ImageRequest;)Lkotlinx/coroutines/flow/Flow;
 	public final fun preload (Lcom/bumptech/glide/core/ImageRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun registerShutdownHook (Lkotlin/jvm/functions/Function0;)V
 	public final fun setMemoryCategory (Lcom/bumptech/glide/core/CoreMemoryCategory;)Lcom/bumptech/glide/core/CoreMemoryCategory;
 	public final fun shutdown ()V
 	public final fun trimMemory (Lcom/bumptech/glide/core/MemoryPressure;)V

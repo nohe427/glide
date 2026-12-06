@@ -60,6 +60,8 @@ rootProject.name = "glide-parent"
 
 include(":glide-core")
 
+include(":glide-ktor")
+
 include(":library")
 
 include(":library:test")

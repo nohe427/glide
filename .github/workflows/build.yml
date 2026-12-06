@@ -163,6 +163,11 @@ jobs:
             :glide-core:wasmJsNodeTest \
             :glide-core:checkKotlinAbi \
             :glide-core:dokkaGeneratePublicationHtml \
+            :glide-ktor:jvmTest \
+            :glide-ktor:testAndroidHostTest \
+            :glide-ktor:wasmJsNodeTest \
+            :glide-ktor:checkKotlinAbi \
+            :glide-ktor:dokkaGeneratePublicationHtml \
             --configuration-cache
 
   glide-core-apple:
@@ -188,6 +193,10 @@ jobs:
             :glide-core:compileKotlinIosArm64 \
             :glide-core:linkReleaseFrameworkIosArm64 \
             :glide-core:checkKotlinAbi \
+            :glide-ktor:iosSimulatorArm64Test \
+            :glide-ktor:macosArm64Test \
+            :glide-ktor:compileKotlinIosArm64 \
+            :glide-ktor:checkKotlinAbi \
             --configuration-cache
 
       - name: Verify iOS arm64 Release Framework Size Gate (<= 2.0 MB)

@@ -51,6 +51,7 @@ dokka {
 
 dependencies {
   dokka(project(":glide-core"))
+  dokka(project(":glide-ktor"))
   dokka(project(":library"))
   dokka(project(":third_party:disklrucache"))
   dokka(project(":annotation"))
@@ -1000,6 +1001,11 @@ tasks.register("verifyBuildHygiene") {
               ":glide-core:wasmJsNodeTest",
               ":glide-core:checkKotlinAbi",
               ":glide-core:dokkaGeneratePublicationHtml",
+              ":glide-ktor:jvmTest",
+              ":glide-ktor:testAndroidHostTest",
+              ":glide-ktor:wasmJsNodeTest",
+              ":glide-ktor:checkKotlinAbi",
+              ":glide-ktor:dokkaGeneratePublicationHtml",
               "--configuration-cache",
             )
             .forEach { reqTask ->
@@ -1023,6 +1029,10 @@ tasks.register("verifyBuildHygiene") {
               ":glide-core:iosSimulatorArm64Test",
               ":glide-core:macosArm64Test",
               ":glide-core:compileKotlinIosArm64",
+              ":glide-ktor:iosSimulatorArm64Test",
+              ":glide-ktor:macosArm64Test",
+              ":glide-ktor:compileKotlinIosArm64",
+              ":glide-ktor:checkKotlinAbi",
             )
             .forEach { reqTask ->
               failIf(
@@ -2516,6 +2526,144 @@ tasks.register("verifyBuildHygiene") {
         failIf(
           kmpModsObj?.objOrNull(":glide-core") == null,
           "kmp-baseline.json kmpModules must record :glide-core",
+        )
+      } catch (_: Exception) {
+        // Parse errors are already reported in section 15.
+      }
+    }
+
+    // 22. :glide-ktor KMP networking module (P3-1)
+    if (settingsFile.isFile) {
+      val settingsCode = stripComments(settingsFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !Pattern.compile("\\binclude\\(\\s*\":glide-ktor\"\\s*\\)").matcher(settingsCode).find(),
+        "settings.gradle.kts must include(\":glide-ktor\")",
+      )
+    }
+
+    if (tomlFile.isFile) {
+      val tomlText = tomlFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        !Pattern.compile("(?m)^\\s*ktor\\s*=\\s*\"[^\"]+\"\\s*$").matcher(tomlText).find(),
+        "gradle/libs.versions.toml must define ktor version",
+      )
+      failIf(
+        !tomlText.contains("ktor-client-core") || !tomlText.contains("ktor-client-mock"),
+        "gradle/libs.versions.toml must define ktor-client-core and ktor-client-mock libraries",
+      )
+    }
+
+    if (rootBuildWithoutVerify != null) {
+      val rootBuildCode = stripComments(rootBuildWithoutVerify!!)
+      failIf(
+        !Pattern.compile("\\bdokka\\(\\s*project\\(\\s*\":glide-ktor\"\\s*\\)\\s*\\)")
+          .matcher(rootBuildCode)
+          .find(),
+        "Root build.gradle.kts must aggregate dokka(project(\":glide-ktor\"))",
+      )
+    }
+
+    val glideKtorBuildFile = File(hygieneRootDir, "glide-ktor/build.gradle.kts")
+    failIf(
+      !glideKtorBuildFile.isFile || glideKtorBuildFile.length() == 0L,
+      "Missing or empty glide-ktor/build.gradle.kts",
+    )
+    if (glideKtorBuildFile.isFile) {
+      val glideKtorCode = stripComments(glideKtorBuildFile.readText(StandardCharsets.UTF_8))
+      listOf(
+          "id(\"glide.kmp.library\")",
+          "id(\"glide.maven.publish\")",
+          "id(\"glide.dokka\")",
+          "explicitApi()",
+          "abiValidation",
+          "namespace = \"com.bumptech.glide.ktor\"",
+          "withHostTest",
+          "jvm()",
+          "iosArm64()",
+          "iosSimulatorArm64()",
+          "macosArm64()",
+          "wasmJs",
+          "api(project(\":glide-core\"))",
+          "api(libs.ktor.client.core)",
+        )
+        .forEach { reqToken ->
+          failIf(
+            !glideKtorCode.contains(reqToken),
+            "glide-ktor/build.gradle.kts must configure $reqToken",
+          )
+        }
+      failIf(
+        glideKtorCode.contains("binary-compatibility-validator"),
+        "glide-ktor/build.gradle.kts must not use standalone binary-compatibility-validator",
+      )
+      failIf(
+        glideKtorCode.contains("project(\":library\")"),
+        "glide-ktor/build.gradle.kts must not depend on :library",
+      )
+      val topLevelLegacyAndroid =
+        Pattern.compile("(?m)^android\\s*\\{").matcher(glideKtorCode).find()
+      failIf(
+        topLevelLegacyAndroid,
+        "glide-ktor/build.gradle.kts must not declare a top-level legacy android {} block",
+      )
+    }
+
+    val glideKtorPropsFile = File(hygieneRootDir, "glide-ktor/gradle.properties")
+    failIf(
+      !glideKtorPropsFile.isFile || glideKtorPropsFile.length() == 0L,
+      "Missing or empty glide-ktor/gradle.properties",
+    )
+    if (glideKtorPropsFile.isFile) {
+      val propsText = glideKtorPropsFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        !Pattern.compile("(?m)^\\s*POM_ARTIFACT_ID\\s*=\\s*glide-ktor\\s*$")
+          .matcher(propsText)
+          .find(),
+        "glide-ktor/gradle.properties must set POM_ARTIFACT_ID=glide-ktor",
+      )
+    }
+
+    val glideKtorSrcDir = File(hygieneRootDir, "glide-ktor/src")
+    if (glideKtorSrcDir.isDirectory) {
+      val forbiddenKtorIdsXml = mutableListOf<String>()
+      Files.walkFileTree(
+        glideKtorSrcDir.toPath(),
+        object : SimpleFileVisitor<Path>() {
+          override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            val rel = glideKtorSrcDir.toPath().relativize(file).toString().replace('\\', '/')
+            if (rel.endsWith("/res/values/ids.xml") || rel == "res/values/ids.xml") {
+              forbiddenKtorIdsXml.add("glide-ktor/src/$rel")
+            }
+            return FileVisitResult.CONTINUE
+          }
+        },
+      )
+      failIf(
+        forbiddenKtorIdsXml.isNotEmpty(),
+        ":glide-ktor must not define Android res/values/ids.xml, found: $forbiddenKtorIdsXml",
+      )
+    }
+
+    listOf(
+        "glide-ktor/api/android/glide-ktor.api",
+        "glide-ktor/api/jvm/glide-ktor.api",
+        "glide-ktor/api/glide-ktor.klib.api",
+      )
+      .forEach { abiRel ->
+        val abiFile = File(hygieneRootDir, abiRel)
+        failIf(
+          !abiFile.isFile || abiFile.length() == 0L,
+          "Missing or empty :glide-ktor KGP ABI validation dump: $abiRel",
+        )
+      }
+
+    if (kmpBaselineFile.isFile && kmpBaselineFile.length() > 0L) {
+      try {
+        val parsedEl = JsonParser.parseString(kmpBaselineFile.readText(StandardCharsets.UTF_8))
+        val kmpModsObj = parsedEl.takeIf { it.isJsonObject }?.asJsonObject?.objOrNull("kmpModules")
+        failIf(
+          kmpModsObj?.objOrNull(":glide-ktor") == null,
+          "kmp-baseline.json kmpModules must record :glide-ktor",
         )
       } catch (_: Exception) {
         // Parse errors are already reported in section 15.

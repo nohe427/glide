@@ -1,0 +1,100 @@
+// Klib ABI Dump
+// Targets: [iosArm64, iosSimulatorArm64, macosArm64, wasmJs]
+// Rendering settings:
+// - Signature version: 2
+// - Show manifest properties: true
+// - Show declarations: true
+
+// Library unique name: <glide-parent:glide-ktor>
+final class com.bumptech.glide.ktor/KtorFetcher : com.bumptech.glide.core.load.data/CoreDataFetcher<okio/BufferedSource> { // com.bumptech.glide.ktor/KtorFetcher|null[0]
+    constructor <init>(io.ktor.client/HttpClient, com.bumptech.glide.core.load.model/CoreGlideUrl, com.bumptech.glide.ktor/KtorFetcherConfig = ..., com.bumptech.glide.ktor/RequestCoalescer? = ...) // com.bumptech.glide.ktor/KtorFetcher.<init>|<init>(io.ktor.client.HttpClient;com.bumptech.glide.core.load.model.CoreGlideUrl;com.bumptech.glide.ktor.KtorFetcherConfig;com.bumptech.glide.ktor.RequestCoalescer?){}[0]
+
+    final val dataClass // com.bumptech.glide.ktor/KtorFetcher.dataClass|{}dataClass[0]
+        final fun <get-dataClass>(): kotlin.reflect/KClass<okio/BufferedSource> // com.bumptech.glide.ktor/KtorFetcher.dataClass.<get-dataClass>|<get-dataClass>(){}[0]
+    final val dataSource // com.bumptech.glide.ktor/KtorFetcher.dataSource|{}dataSource[0]
+        final fun <get-dataSource>(): com.bumptech.glide.core.load/CoreDataSource // com.bumptech.glide.ktor/KtorFetcher.dataSource.<get-dataSource>|<get-dataSource>(){}[0]
+
+    final fun cancel() // com.bumptech.glide.ktor/KtorFetcher.cancel|cancel(){}[0]
+    final fun cleanup() // com.bumptech.glide.ktor/KtorFetcher.cleanup|cleanup(){}[0]
+    final fun loadData(com.bumptech.glide.core/CorePriority, com.bumptech.glide.core.load.data/CoreDataFetcher.DataCallback<in okio/BufferedSource>) // com.bumptech.glide.ktor/KtorFetcher.loadData|loadData(com.bumptech.glide.core.CorePriority;com.bumptech.glide.core.load.data.CoreDataFetcher.DataCallback<in|okio.BufferedSource>){}[0]
+    final suspend fun fetchBytes(): kotlin/ByteArray // com.bumptech.glide.ktor/KtorFetcher.fetchBytes|fetchBytes(){}[0]
+    final suspend fun fetchSource(): okio/BufferedSource // com.bumptech.glide.ktor/KtorFetcher.fetchSource|fetchSource(){}[0]
+}
+
+final class com.bumptech.glide.ktor/KtorFetcherConfig { // com.bumptech.glide.ktor/KtorFetcherConfig|null[0]
+    constructor <init>(kotlin/Int = ..., kotlin/Boolean = ..., kotlin/Boolean = ..., kotlin/Boolean = ..., kotlin.collections/Map<kotlin/String, kotlin/String> = ..., kotlin/Long? = ...) // com.bumptech.glide.ktor/KtorFetcherConfig.<init>|<init>(kotlin.Int;kotlin.Boolean;kotlin.Boolean;kotlin.Boolean;kotlin.collections.Map<kotlin.String,kotlin.String>;kotlin.Long?){}[0]
+
+    final val closeClientOnShutdown // com.bumptech.glide.ktor/KtorFetcherConfig.closeClientOnShutdown|{}closeClientOnShutdown[0]
+        final fun <get-closeClientOnShutdown>(): kotlin/Boolean // com.bumptech.glide.ktor/KtorFetcherConfig.closeClientOnShutdown.<get-closeClientOnShutdown>|<get-closeClientOnShutdown>(){}[0]
+    final val coalesceRequests // com.bumptech.glide.ktor/KtorFetcherConfig.coalesceRequests|{}coalesceRequests[0]
+        final fun <get-coalesceRequests>(): kotlin/Boolean // com.bumptech.glide.ktor/KtorFetcherConfig.coalesceRequests.<get-coalesceRequests>|<get-coalesceRequests>(){}[0]
+    final val defaultHeaders // com.bumptech.glide.ktor/KtorFetcherConfig.defaultHeaders|{}defaultHeaders[0]
+        final fun <get-defaultHeaders>(): kotlin.collections/Map<kotlin/String, kotlin/String> // com.bumptech.glide.ktor/KtorFetcherConfig.defaultHeaders.<get-defaultHeaders>|<get-defaultHeaders>(){}[0]
+    final val maxRedirects // com.bumptech.glide.ktor/KtorFetcherConfig.maxRedirects|{}maxRedirects[0]
+        final fun <get-maxRedirects>(): kotlin/Int // com.bumptech.glide.ktor/KtorFetcherConfig.maxRedirects.<get-maxRedirects>|<get-maxRedirects>(){}[0]
+    final val requestTimeoutMillis // com.bumptech.glide.ktor/KtorFetcherConfig.requestTimeoutMillis|{}requestTimeoutMillis[0]
+        final fun <get-requestTimeoutMillis>(): kotlin/Long? // com.bumptech.glide.ktor/KtorFetcherConfig.requestTimeoutMillis.<get-requestTimeoutMillis>|<get-requestTimeoutMillis>(){}[0]
+    final val stripSensitiveHeadersOnCrossOriginRedirects // com.bumptech.glide.ktor/KtorFetcherConfig.stripSensitiveHeadersOnCrossOriginRedirects|{}stripSensitiveHeadersOnCrossOriginRedirects[0]
+        final fun <get-stripSensitiveHeadersOnCrossOriginRedirects>(): kotlin/Boolean // com.bumptech.glide.ktor/KtorFetcherConfig.stripSensitiveHeadersOnCrossOriginRedirects.<get-stripSensitiveHeadersOnCrossOriginRedirects>|<get-stripSensitiveHeadersOnCrossOriginRedirects>(){}[0]
+
+    final fun component1(): kotlin/Int // com.bumptech.glide.ktor/KtorFetcherConfig.component1|component1(){}[0]
+    final fun component2(): kotlin/Boolean // com.bumptech.glide.ktor/KtorFetcherConfig.component2|component2(){}[0]
+    final fun component3(): kotlin/Boolean // com.bumptech.glide.ktor/KtorFetcherConfig.component3|component3(){}[0]
+    final fun component4(): kotlin/Boolean // com.bumptech.glide.ktor/KtorFetcherConfig.component4|component4(){}[0]
+    final fun component5(): kotlin.collections/Map<kotlin/String, kotlin/String> // com.bumptech.glide.ktor/KtorFetcherConfig.component5|component5(){}[0]
+    final fun component6(): kotlin/Long? // com.bumptech.glide.ktor/KtorFetcherConfig.component6|component6(){}[0]
+    final fun copy(kotlin/Int = ..., kotlin/Boolean = ..., kotlin/Boolean = ..., kotlin/Boolean = ..., kotlin.collections/Map<kotlin/String, kotlin/String> = ..., kotlin/Long? = ...): com.bumptech.glide.ktor/KtorFetcherConfig // com.bumptech.glide.ktor/KtorFetcherConfig.copy|copy(kotlin.Int;kotlin.Boolean;kotlin.Boolean;kotlin.Boolean;kotlin.collections.Map<kotlin.String,kotlin.String>;kotlin.Long?){}[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.ktor/KtorFetcherConfig.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.ktor/KtorFetcherConfig.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.ktor/KtorFetcherConfig.toString|toString(){}[0]
+}
+
+final class com.bumptech.glide.ktor/KtorUrlLoader : com.bumptech.glide.core.load.model/CoreModelLoader<com.bumptech.glide.core.load.model/CoreGlideUrl, okio/BufferedSource>, kotlin/AutoCloseable { // com.bumptech.glide.ktor/KtorUrlLoader|null[0]
+    constructor <init>(io.ktor.client/HttpClient, com.bumptech.glide.ktor/KtorFetcherConfig = ..., com.bumptech.glide.ktor/RequestCoalescer? = ...) // com.bumptech.glide.ktor/KtorUrlLoader.<init>|<init>(io.ktor.client.HttpClient;com.bumptech.glide.ktor.KtorFetcherConfig;com.bumptech.glide.ktor.RequestCoalescer?){}[0]
+
+    final fun buildLoadData(com.bumptech.glide.core.load.model/CoreGlideUrl, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.model/CoreModelLoader.LoadData<okio/BufferedSource> // com.bumptech.glide.ktor/KtorUrlLoader.buildLoadData|buildLoadData(com.bumptech.glide.core.load.model.CoreGlideUrl;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun close() // com.bumptech.glide.ktor/KtorUrlLoader.close|close(){}[0]
+    final fun handles(com.bumptech.glide.core.load.model/CoreGlideUrl): kotlin/Boolean // com.bumptech.glide.ktor/KtorUrlLoader.handles|handles(com.bumptech.glide.core.load.model.CoreGlideUrl){}[0]
+
+    final class Factory : com.bumptech.glide.core.load.model/CoreModelLoaderFactory<com.bumptech.glide.core.load.model/CoreGlideUrl, okio/BufferedSource>, kotlin/AutoCloseable { // com.bumptech.glide.ktor/KtorUrlLoader.Factory|null[0]
+        constructor <init>(io.ktor.client/HttpClient, com.bumptech.glide.ktor/KtorFetcherConfig = ...) // com.bumptech.glide.ktor/KtorUrlLoader.Factory.<init>|<init>(io.ktor.client.HttpClient;com.bumptech.glide.ktor.KtorFetcherConfig){}[0]
+
+        final fun build(com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory): com.bumptech.glide.core.load.model/CoreModelLoader<com.bumptech.glide.core.load.model/CoreGlideUrl, okio/BufferedSource> // com.bumptech.glide.ktor/KtorUrlLoader.Factory.build|build(com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory){}[0]
+        final fun close() // com.bumptech.glide.ktor/KtorUrlLoader.Factory.close|close(){}[0]
+        final fun teardown() // com.bumptech.glide.ktor/KtorUrlLoader.Factory.teardown|teardown(){}[0]
+    }
+}
+
+final class com.bumptech.glide.ktor/RequestCoalescer { // com.bumptech.glide.ktor/RequestCoalescer|null[0]
+    constructor <init>(kotlin.coroutines/CoroutineContext = ...) // com.bumptech.glide.ktor/RequestCoalescer.<init>|<init>(kotlin.coroutines.CoroutineContext){}[0]
+
+    final val inFlightCount // com.bumptech.glide.ktor/RequestCoalescer.inFlightCount|{}inFlightCount[0]
+        final fun <get-inFlightCount>(): kotlin/Int // com.bumptech.glide.ktor/RequestCoalescer.inFlightCount.<get-inFlightCount>|<get-inFlightCount>(){}[0]
+
+    final fun close() // com.bumptech.glide.ktor/RequestCoalescer.close|close(){}[0]
+    final suspend fun coalesce(com.bumptech.glide.ktor/RequestCoalescer.RequestKey, kotlin.coroutines/SuspendFunction0<kotlin/ByteArray>): kotlin/ByteArray // com.bumptech.glide.ktor/RequestCoalescer.coalesce|coalesce(com.bumptech.glide.ktor.RequestCoalescer.RequestKey;kotlin.coroutines.SuspendFunction0<kotlin.ByteArray>){}[0]
+    final suspend fun coalesceSource(com.bumptech.glide.ktor/RequestCoalescer.RequestKey, kotlin.coroutines/SuspendFunction0<kotlin/ByteArray>): okio/BufferedSource // com.bumptech.glide.ktor/RequestCoalescer.coalesceSource|coalesceSource(com.bumptech.glide.ktor.RequestCoalescer.RequestKey;kotlin.coroutines.SuspendFunction0<kotlin.ByteArray>){}[0]
+
+    final class RequestKey { // com.bumptech.glide.ktor/RequestCoalescer.RequestKey|null[0]
+        constructor <init>(kotlin/String, kotlin.collections/List<kotlin/Pair<kotlin/String, kotlin/String>>) // com.bumptech.glide.ktor/RequestCoalescer.RequestKey.<init>|<init>(kotlin.String;kotlin.collections.List<kotlin.Pair<kotlin.String,kotlin.String>>){}[0]
+
+        final val canonicalHeaders // com.bumptech.glide.ktor/RequestCoalescer.RequestKey.canonicalHeaders|{}canonicalHeaders[0]
+            final fun <get-canonicalHeaders>(): kotlin.collections/List<kotlin/Pair<kotlin/String, kotlin/String>> // com.bumptech.glide.ktor/RequestCoalescer.RequestKey.canonicalHeaders.<get-canonicalHeaders>|<get-canonicalHeaders>(){}[0]
+        final val normalizedUrl // com.bumptech.glide.ktor/RequestCoalescer.RequestKey.normalizedUrl|{}normalizedUrl[0]
+            final fun <get-normalizedUrl>(): kotlin/String // com.bumptech.glide.ktor/RequestCoalescer.RequestKey.normalizedUrl.<get-normalizedUrl>|<get-normalizedUrl>(){}[0]
+
+        final fun component1(): kotlin/String // com.bumptech.glide.ktor/RequestCoalescer.RequestKey.component1|component1(){}[0]
+        final fun component2(): kotlin.collections/List<kotlin/Pair<kotlin/String, kotlin/String>> // com.bumptech.glide.ktor/RequestCoalescer.RequestKey.component2|component2(){}[0]
+        final fun copy(kotlin/String = ..., kotlin.collections/List<kotlin/Pair<kotlin/String, kotlin/String>> = ...): com.bumptech.glide.ktor/RequestCoalescer.RequestKey // com.bumptech.glide.ktor/RequestCoalescer.RequestKey.copy|copy(kotlin.String;kotlin.collections.List<kotlin.Pair<kotlin.String,kotlin.String>>){}[0]
+        final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.ktor/RequestCoalescer.RequestKey.equals|equals(kotlin.Any?){}[0]
+        final fun hashCode(): kotlin/Int // com.bumptech.glide.ktor/RequestCoalescer.RequestKey.hashCode|hashCode(){}[0]
+        final fun toString(): kotlin/String // com.bumptech.glide.ktor/RequestCoalescer.RequestKey.toString|toString(){}[0]
+
+        final object Companion { // com.bumptech.glide.ktor/RequestCoalescer.RequestKey.Companion|null[0]
+            final fun from(kotlin/String, kotlin.collections/Map<kotlin/String, kotlin/String> = ...): com.bumptech.glide.ktor/RequestCoalescer.RequestKey // com.bumptech.glide.ktor/RequestCoalescer.RequestKey.Companion.from|from(kotlin.String;kotlin.collections.Map<kotlin.String,kotlin.String>){}[0]
+        }
+    }
+}
+
+final fun (com.bumptech.glide.core/GlideCore.Builder).com.bumptech.glide.ktor/installKtor(io.ktor.client/HttpClient, com.bumptech.glide.ktor/KtorFetcherConfig): com.bumptech.glide.core/GlideCore.Builder // com.bumptech.glide.ktor/installKtor|installKtor@com.bumptech.glide.core.GlideCore.Builder(io.ktor.client.HttpClient;com.bumptech.glide.ktor.KtorFetcherConfig){}[0]
+final fun (com.bumptech.glide.core/GlideCore.Builder).com.bumptech.glide.ktor/installKtor(io.ktor.client/HttpClient, kotlin/Boolean = ..., kotlin/Boolean = ..., kotlin/Boolean = ...): com.bumptech.glide.core/GlideCore.Builder // com.bumptech.glide.ktor/installKtor|installKtor@com.bumptech.glide.core.GlideCore.Builder(io.ktor.client.HttpClient;kotlin.Boolean;kotlin.Boolean;kotlin.Boolean){}[0]

@@ -1,0 +1,88 @@
+public final class com/bumptech/glide/ktor/GlideKtorExtensionsKt {
+	public static final fun installKtor (Lcom/bumptech/glide/core/GlideCore$Builder;Lio/ktor/client/HttpClient;Lcom/bumptech/glide/ktor/KtorFetcherConfig;)Lcom/bumptech/glide/core/GlideCore$Builder;
+	public static final fun installKtor (Lcom/bumptech/glide/core/GlideCore$Builder;Lio/ktor/client/HttpClient;ZZZ)Lcom/bumptech/glide/core/GlideCore$Builder;
+	public static synthetic fun installKtor$default (Lcom/bumptech/glide/core/GlideCore$Builder;Lio/ktor/client/HttpClient;ZZZILjava/lang/Object;)Lcom/bumptech/glide/core/GlideCore$Builder;
+}
+
+public final class com/bumptech/glide/ktor/KtorFetcher : com/bumptech/glide/core/load/data/CoreDataFetcher {
+	public fun <init> (Lio/ktor/client/HttpClient;Lcom/bumptech/glide/core/load/model/CoreGlideUrl;Lcom/bumptech/glide/ktor/KtorFetcherConfig;Lcom/bumptech/glide/ktor/RequestCoalescer;)V
+	public synthetic fun <init> (Lio/ktor/client/HttpClient;Lcom/bumptech/glide/core/load/model/CoreGlideUrl;Lcom/bumptech/glide/ktor/KtorFetcherConfig;Lcom/bumptech/glide/ktor/RequestCoalescer;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun cancel ()V
+	public fun cleanup ()V
+	public final fun fetchBytes (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun fetchSource (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun getDataClass ()Lkotlin/reflect/KClass;
+	public fun getDataSource ()Lcom/bumptech/glide/core/load/CoreDataSource;
+	public fun loadData (Lcom/bumptech/glide/core/CorePriority;Lcom/bumptech/glide/core/load/data/CoreDataFetcher$DataCallback;)V
+}
+
+public final class com/bumptech/glide/ktor/KtorFetcherConfig {
+	public fun <init> ()V
+	public fun <init> (IZZZLjava/util/Map;Ljava/lang/Long;)V
+	public synthetic fun <init> (IZZZLjava/util/Map;Ljava/lang/Long;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()I
+	public final fun component2 ()Z
+	public final fun component3 ()Z
+	public final fun component4 ()Z
+	public final fun component5 ()Ljava/util/Map;
+	public final fun component6 ()Ljava/lang/Long;
+	public final fun copy (IZZZLjava/util/Map;Ljava/lang/Long;)Lcom/bumptech/glide/ktor/KtorFetcherConfig;
+	public static synthetic fun copy$default (Lcom/bumptech/glide/ktor/KtorFetcherConfig;IZZZLjava/util/Map;Ljava/lang/Long;ILjava/lang/Object;)Lcom/bumptech/glide/ktor/KtorFetcherConfig;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCloseClientOnShutdown ()Z
+	public final fun getCoalesceRequests ()Z
+	public final fun getDefaultHeaders ()Ljava/util/Map;
+	public final fun getMaxRedirects ()I
+	public final fun getRequestTimeoutMillis ()Ljava/lang/Long;
+	public final fun getStripSensitiveHeadersOnCrossOriginRedirects ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/ktor/KtorUrlLoader : com/bumptech/glide/core/load/model/CoreModelLoader, java/lang/AutoCloseable {
+	public fun <init> (Lio/ktor/client/HttpClient;Lcom/bumptech/glide/ktor/KtorFetcherConfig;Lcom/bumptech/glide/ktor/RequestCoalescer;)V
+	public synthetic fun <init> (Lio/ktor/client/HttpClient;Lcom/bumptech/glide/ktor/KtorFetcherConfig;Lcom/bumptech/glide/ktor/RequestCoalescer;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun buildLoadData (Lcom/bumptech/glide/core/load/model/CoreGlideUrl;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/model/CoreModelLoader$LoadData;
+	public synthetic fun buildLoadData (Ljava/lang/Object;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/model/CoreModelLoader$LoadData;
+	public fun close ()V
+	public fun handles (Lcom/bumptech/glide/core/load/model/CoreGlideUrl;)Z
+	public synthetic fun handles (Ljava/lang/Object;)Z
+}
+
+public final class com/bumptech/glide/ktor/KtorUrlLoader$Factory : com/bumptech/glide/core/load/model/CoreModelLoaderFactory, java/lang/AutoCloseable {
+	public fun <init> (Lio/ktor/client/HttpClient;Lcom/bumptech/glide/ktor/KtorFetcherConfig;)V
+	public synthetic fun <init> (Lio/ktor/client/HttpClient;Lcom/bumptech/glide/ktor/KtorFetcherConfig;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun build (Lcom/bumptech/glide/core/load/model/CoreMultiModelLoaderFactory;)Lcom/bumptech/glide/core/load/model/CoreModelLoader;
+	public fun close ()V
+	public fun teardown ()V
+}
+
+public final class com/bumptech/glide/ktor/RequestCoalescer {
+	public fun <init> ()V
+	public fun <init> (Lkotlin/coroutines/CoroutineContext;)V
+	public synthetic fun <init> (Lkotlin/coroutines/CoroutineContext;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun close ()V
+	public final fun coalesce (Lcom/bumptech/glide/ktor/RequestCoalescer$RequestKey;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun coalesceSource (Lcom/bumptech/glide/ktor/RequestCoalescer$RequestKey;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun getInFlightCount ()I
+}
+
+public final class com/bumptech/glide/ktor/RequestCoalescer$RequestKey {
+	public static final field Companion Lcom/bumptech/glide/ktor/RequestCoalescer$RequestKey$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/util/List;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/util/List;
+	public final fun copy (Ljava/lang/String;Ljava/util/List;)Lcom/bumptech/glide/ktor/RequestCoalescer$RequestKey;
+	public static synthetic fun copy$default (Lcom/bumptech/glide/ktor/RequestCoalescer$RequestKey;Ljava/lang/String;Ljava/util/List;ILjava/lang/Object;)Lcom/bumptech/glide/ktor/RequestCoalescer$RequestKey;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCanonicalHeaders ()Ljava/util/List;
+	public final fun getNormalizedUrl ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/ktor/RequestCoalescer$RequestKey$Companion {
+	public final fun from (Ljava/lang/String;Ljava/util/Map;)Lcom/bumptech/glide/ktor/RequestCoalescer$RequestKey;
+	public static synthetic fun from$default (Lcom/bumptech/glide/ktor/RequestCoalescer$RequestKey$Companion;Ljava/lang/String;Ljava/util/Map;ILjava/lang/Object;)Lcom/bumptech/glide/ktor/RequestCoalescer$RequestKey;
+}
+

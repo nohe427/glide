@@ -2083,6 +2083,7 @@ final class com.bumptech.glide.core/GlideCore { // com.bumptech.glide.core/Glide
     final fun <#A1: kotlin/Any> loadFlow(com.bumptech.glide.core/ImageRequest<#A1>): kotlinx.coroutines.flow/Flow<com.bumptech.glide.core/LoadState<#A1>> // com.bumptech.glide.core/GlideCore.loadFlow|loadFlow(com.bumptech.glide.core.ImageRequest<0:0>){0§<kotlin.Any>}[0]
     final fun clearMemory() // com.bumptech.glide.core/GlideCore.clearMemory|clearMemory(){}[0]
     final fun enqueuePreload(com.bumptech.glide.core/ImageRequest<*>): com.bumptech.glide.core.request/CoreRequest // com.bumptech.glide.core/GlideCore.enqueuePreload|enqueuePreload(com.bumptech.glide.core.ImageRequest<*>){}[0]
+    final fun registerShutdownHook(kotlin/Function0<kotlin/Unit>) // com.bumptech.glide.core/GlideCore.registerShutdownHook|registerShutdownHook(kotlin.Function0<kotlin.Unit>){}[0]
     final fun setMemoryCategory(com.bumptech.glide.core/CoreMemoryCategory): com.bumptech.glide.core/CoreMemoryCategory // com.bumptech.glide.core/GlideCore.setMemoryCategory|setMemoryCategory(com.bumptech.glide.core.CoreMemoryCategory){}[0]
     final fun shutdown() // com.bumptech.glide.core/GlideCore.shutdown|shutdown(){}[0]
     final fun trimMemory(com.bumptech.glide.core/MemoryPressure) // com.bumptech.glide.core/GlideCore.trimMemory|trimMemory(com.bumptech.glide.core.MemoryPressure){}[0]

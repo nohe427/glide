@@ -492,7 +492,13 @@ internal constructor(
         engine.shutdown()
     }
 
-    internal fun registerShutdownHook(hook: () -> Unit) {
+    /**
+     * Registers a cleanup [hook] to be invoked once when [shutdown] is called.
+     *
+     * Integration modules (such as `:glide-ktor`) can use this to release internal coroutine
+     * scopes, request coalescers, or caller-opted-in HTTP clients cleanly on teardown.
+     */
+    public fun registerShutdownHook(hook: () -> Unit) {
         shutdownHooksLock.withLock { shutdownHooks.add(hook) }
     }
 
