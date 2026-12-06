@@ -879,6 +879,7 @@ tasks.register("verifyBuildHygiene") {
               ":samples:imgur:build",
               ":samples:svg:build",
               ":instrumentation:assembleAndroidTest",
+              ":integration:compose:assembleAndroidTest",
               ":benchmark:assembleAndroidTest",
               "verifyBuildHygiene",
               "verifyR8ConsumerRules",
@@ -2110,6 +2111,106 @@ tasks.register("verifyBuildHygiene") {
           )
         }
       }
+
+    // 19. Android device tests, GMD, BitmapRegressionTester, and instrumentation script (M-4)
+    val deviceWorkflowFile = File(hygieneRootDir, ".github/workflows/android-device-tests.yml")
+    failIf(
+      !deviceWorkflowFile.isFile || deviceWorkflowFile.length() == 0L,
+      "Missing or empty .github/workflows/android-device-tests.yml",
+    )
+    if (deviceWorkflowFile.isFile) {
+      val deviceWfCode = stripYamlComments(deviceWorkflowFile.readText(StandardCharsets.UTF_8))
+      verifyJava21Only(".github/workflows/android-device-tests.yml", deviceWfCode)
+      failIf(
+        !Pattern.compile("(?m)\\bdistribution\\s*:\\s*[\"']?zulu[\"']?\\s*$")
+          .matcher(deviceWfCode)
+          .find(),
+        ".github/workflows/android-device-tests.yml must set distribution: \"zulu\"",
+      )
+      failIf(
+        !deviceWfCode.contains("schedule:") || !deviceWfCode.contains("workflow_dispatch:"),
+        ".github/workflows/android-device-tests.yml must trigger on schedule and workflow_dispatch",
+      )
+      failIf(
+        !deviceWfCode.contains("-Xmx2560M") || !deviceWfCode.contains("-XX:MaxMetaspaceSize=768M"),
+        ".github/workflows/android-device-tests.yml must configure ORG_GRADLE_JVMARGS with -Xmx2560M -XX:MaxMetaspaceSize=768M",
+      )
+      listOf(
+          ":instrumentation:ciNightlyGroupCheck",
+          ":integration:compose:ciNightlyGroupCheck",
+          "android.testoptions.manageddevices.emulator.gpu=swiftshader_indirect",
+          "glide_fail_on_missing_golden=true",
+        )
+        .forEach { reqToken ->
+          failIf(
+            !deviceWfCode.contains(reqToken),
+            ".github/workflows/android-device-tests.yml must include $reqToken",
+          )
+        }
+    }
+
+    val regressionTesterFile =
+      File(
+        hygieneRootDir,
+        "instrumentation/src/androidTest/java/com/bumptech/glide/test/BitmapRegressionTester.java",
+      )
+    failIf(
+      !regressionTesterFile.isFile || regressionTesterFile.length() == 0L,
+      "Missing or empty BitmapRegressionTester.java",
+    )
+    if (regressionTesterFile.isFile) {
+      val testerText = regressionTesterFile.readText(StandardCharsets.UTF_8)
+      val deprecatedCpuAbi = "Build." + "CPU_ABI"
+      failIf(
+        testerText.contains(deprecatedCpuAbi),
+        "BitmapRegressionTester.java must not use deprecated $deprecatedCpuAbi (use Build.SUPPORTED_ABIS)",
+      )
+      failIf(
+        !testerText.contains("Build.SUPPORTED_ABIS"),
+        "BitmapRegressionTester.java must read Build.SUPPORTED_ABIS",
+      )
+    }
+
+    val runInstrumentationScript = File(hygieneRootDir, "scripts/run_instrumentation_tests.sh")
+    failIf(
+      !runInstrumentationScript.isFile || runInstrumentationScript.length() == 0L,
+      "Missing or empty scripts/run_instrumentation_tests.sh",
+    )
+    if (runInstrumentationScript.isFile) {
+      failIf(
+        !Files.isExecutable(runInstrumentationScript.toPath()),
+        "scripts/run_instrumentation_tests.sh must be executable",
+      )
+      val scriptText = runInstrumentationScript.readText(StandardCharsets.UTF_8)
+      listOf("Nexus5", "Nexus6", "version=19", "version=22").forEach { obsolete ->
+        failIf(
+          scriptText.contains(obsolete),
+          "scripts/run_instrumentation_tests.sh must not reference obsolete pre-minSdk=23 device token: $obsolete",
+        )
+      }
+      listOf(":integration:compose:assembleDebugAndroidTest", "glide_fail_on_missing_golden=true")
+        .forEach { reqToken ->
+          failIf(
+            !scriptText.contains(reqToken),
+            "scripts/run_instrumentation_tests.sh must include $reqToken",
+          )
+        }
+    }
+
+    listOf("instrumentation/build.gradle.kts", "integration/compose/build.gradle.kts").forEach {
+      gmdBuildPath ->
+      val gmdFile = File(hygieneRootDir, gmdBuildPath)
+      failIf(!gmdFile.isFile, "Missing $gmdBuildPath")
+      if (gmdFile.isFile) {
+        val gmdCode = stripComments(gmdFile.readText(StandardCharsets.UTF_8))
+        listOf("localDevices", "pixel2Api26", "pixel6Api34", "ciNightly").forEach { reqToken ->
+          failIf(
+            !gmdCode.contains(reqToken),
+            "$gmdBuildPath must configure GMD $reqToken",
+          )
+        }
+      }
+    }
 
     if (errors.isNotEmpty()) {
       throw GradleException("Build hygiene check failed:\n - " + errors.joinToString("\n - "))

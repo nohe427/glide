@@ -38,7 +38,29 @@ android {
     targetCompatibility = JavaVersion.VERSION_11
   }
 
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests { isIncludeAndroidResources = true }
+    managedDevices {
+      localDevices {
+        create("pixel2Api26") {
+          device = "Pixel 2"
+          apiLevel = 26
+          systemImageSource = "aosp-atd"
+        }
+        create("pixel6Api34") {
+          device = "Pixel 6"
+          apiLevel = 34
+          systemImageSource = "aosp-atd"
+        }
+      }
+      groups {
+        create("ciNightly") {
+          targetDevices.add(localDevices.getByName("pixel2Api26"))
+          targetDevices.add(localDevices.getByName("pixel6Api34"))
+        }
+      }
+    }
+  }
 }
 
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_11) } }
@@ -71,6 +93,7 @@ dependencies {
   androidTestImplementation(libs.androidx.espresso)
   androidTestImplementation(libs.androidx.espresso.idling)
   androidTestImplementation(libs.androidx.junit)
+  androidTestImplementation(libs.androidx.lifecycle.runtime.testing)
   androidTestImplementation(libs.compose.material)
   androidTestImplementation(libs.truth)
   androidTestImplementation(project(":testutil"))

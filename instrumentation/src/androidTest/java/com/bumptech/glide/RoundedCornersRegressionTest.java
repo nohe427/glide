@@ -30,7 +30,7 @@ import org.junit.runner.RunWith;
  */
 @RunWith(AndroidJUnit4.class)
 @SplitByCpu
-@SplitBySdk({26, 24, 23, 21, 19, 18, 16})
+@SplitBySdk({34, 26, 24, 23, 21, 19, 18, 16})
 @RegressionTest
 public class RoundedCornersRegressionTest {
   @Rule public final TestRule tearDownGlide = new TearDownGlide();

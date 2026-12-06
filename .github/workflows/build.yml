@@ -34,6 +34,7 @@ jobs:
             :samples:imgur:build \
             :samples:svg:build \
             :instrumentation:assembleAndroidTest \
+            :integration:compose:assembleAndroidTest \
             :benchmark:assembleAndroidTest \
             verifyBuildHygiene \
             verifyR8ConsumerRules \
@@ -81,6 +82,7 @@ jobs:
           ./gradlew \
             :library:testDebugUnitTest \
             :library:test:testDebugUnitTest \
+            :instrumentation:testDebugUnitTest \
             :compat-java-test:testDebugUnitTest \
             :third_party:disklrucache:testDebugUnitTest \
             :third_party:gif_decoder:testDebugUnitTest \

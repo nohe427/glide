@@ -13,8 +13,9 @@ import org.junit.runners.model.Statement
  * Merges [TearDownGlide], [ComposeContentTestRule] and [GlideIdlingResourceInit] into a single
  * helper rule that's common across (most of) Glide's compose integration tests.
  */
-class GlideComposeRule(private val composeRule: ComposeContentTestRule = createComposeRule()) :
-    TestRule, ComposeContentTestRule by composeRule {
+class GlideComposeRule(
+    @Suppress("DEPRECATION") private val composeRule: ComposeContentTestRule = createComposeRule()
+) : TestRule, ComposeContentTestRule by composeRule {
     private val rules = RuleChain.outerRule(TearDownGlide()).around(composeRule)
 
     override fun apply(base: Statement?, description: Description?): Statement {

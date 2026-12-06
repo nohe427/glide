@@ -22,7 +22,7 @@ import org.junit.runner.RunWith;
 
 @RunWith(AndroidJUnit4.class)
 @SplitByCpu
-@SplitBySdk({26, 24, 23, 21, 18, 16})
+@SplitBySdk({34, 26, 24, 23, 21, 18, 16})
 @RegressionTest
 public class CircleCropRegressionTest {
   @Rule public final TestName testName = new TestName();

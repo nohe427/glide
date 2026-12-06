@@ -22,7 +22,7 @@ import org.junit.runner.RunWith;
 
 @RunWith(AndroidJUnit4.class)
 @SplitByCpu
-@SplitBySdk({24, 21, 16})
+@SplitBySdk({34, 24, 21, 16})
 @RegressionTest
 public class CenterInsideRegressionTest {
   @Rule public final TestName testName = new TestName();

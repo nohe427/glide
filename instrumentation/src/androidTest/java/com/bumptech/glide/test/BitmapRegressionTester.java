@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Environment;
 import androidx.annotation.Nullable;
 import androidx.test.core.app.ApplicationProvider;
+import androidx.test.platform.app.InstrumentationRegistry;
 import com.bumptech.glide.RequestBuilder;
 import java.io.BufferedOutputStream;
 import java.io.File;
@@ -18,7 +19,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
-import java.util.Arrays;
 import java.util.concurrent.ExecutionException;
 import org.junit.rules.TestName;
 
@@ -27,21 +27,19 @@ import org.junit.rules.TestName;
  * saved Bitmap.
  *
  * <p>Can be used to generate or re-generate expected {@link Bitmap}s by placing a file named
- * "regenerate" in /sdcard/DCIM/test_files. The apks containing this tester will need to have {@link
- * android.Manifest.permission#WRITE_EXTERNAL_STORAGE}. Resources can be split by apk by adding
- * {@link SplitBySdk} to test methods or classes. If {@link SplitBySdk} is added to both a test
- * class and a particular method, the values from the method will be used.
+ * "regenerate" in {@code /sdcard/DCIM/test_files} (or the app-specific external Pictures {@code
+ * test_files} directory on API 30+ scoped storage). Resources can be split by SDK by adding {@link
+ * SplitBySdk} to test methods or classes. If {@link SplitBySdk} is added to both a test class and a
+ * particular method, the values from the method will be used.
+ *
+ * <p>Pass {@code -Pandroid.testInstrumentationRunnerArguments.glide_fail_on_missing_golden=true} to
+ * fail with an {@link AssertionError} instead of silently skipping via JUnit assumptions when a
+ * golden resource is missing.
  *
  * <p>This class only handles exactly one Bitmap comparison per test method because the resource
  * names it expects and generates are based on the method name.
  */
 public final class BitmapRegressionTester {
-  private static final String RESOURCE_TYPE = "raw";
-  private static final String EXTENSION = ".png";
-  private static final String REGENERATE_SIGNAL_FILE_NAME = "regenerate";
-  private static final String GENERATED_FILES_DIR = "test_files";
-  private static final String SEPARATOR = "_";
-
   private static final int RESOURCE_ID_NOT_FOUND = 0;
 
   private final Class<?> testClass;
@@ -71,7 +69,11 @@ public final class BitmapRegressionTester {
     }
 
     public BitmapRegressionTester assumeShouldRun() {
-      boolean shouldRun = regressionTester.shouldRun();
+      boolean shouldRun =
+          BitmapRegressionSupport.checkShouldRunOrThrow(
+              regressionTester.shouldRun(),
+              regressionTester.isFailOnMissingGolden(),
+              regressionTester.getResourceName());
       assumeTrue(shouldRun);
       return regressionTester;
     }
@@ -89,21 +91,14 @@ public final class BitmapRegressionTester {
   }
 
   private String getResourceName() {
-    return getClassNameString()
-        + SEPARATOR
-        + testName.getMethodName().toLowerCase()
-        + getSdkIntString()
-        + getCpuString();
-  }
-
-  private String getClassNameString() {
-    StringBuilder result = new StringBuilder();
-    for (char c : testClass.getSimpleName().toCharArray()) {
-      if (Character.isUpperCase(c)) {
-        result.append(Character.toLowerCase(c));
-      }
-    }
-    return result.toString();
+    SplitBySdk splitBySdk = getSplitBySdkValues();
+    return BitmapRegressionSupport.buildResourceName(
+        testClass.getSimpleName(),
+        testName.getMethodName(),
+        splitBySdk != null ? splitBySdk.value() : null,
+        Build.VERSION.SDK_INT,
+        splitByCpu(),
+        Build.SUPPORTED_ABIS);
   }
 
   @Nullable
@@ -123,49 +118,33 @@ public final class BitmapRegressionTester {
     return result;
   }
 
-  private String getCpuString() {
-    return splitByCpu() ? SEPARATOR + Build.CPU_ABI.replace("-", "_") : "";
-  }
-
   private boolean splitByCpu() {
     return testClass.getAnnotation(SplitByCpu.class) != null;
   }
 
-  private String getSdkIntString() {
-    SplitBySdk splitBySdk = getSplitBySdkValues();
-    if (splitBySdk == null) {
-      return "";
+  private boolean isFailOnMissingGolden() {
+    try {
+      return BitmapRegressionSupport.isFailOnMissingGolden(InstrumentationRegistry.getArguments());
+    } catch (IllegalStateException e) {
+      return false;
     }
-    int targetSdk = -1;
-    int[] values = splitBySdk.value();
-    Arrays.sort(values);
-    for (int value : values) {
-      if (value > Build.VERSION.SDK_INT) {
-        break;
-      }
-      targetSdk = value;
-    }
-
-    if (targetSdk == -1) {
-      return "";
-    }
-
-    return SEPARATOR + targetSdk;
   }
 
+  @SuppressWarnings("deprecation")
   private File getTestFilesDir() {
-    File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM);
-    return new File(dir, GENERATED_FILES_DIR);
+    File publicDcimDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM);
+    File appExternalPicturesDir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+    return BitmapRegressionSupport.resolveTestFilesDir(publicDcimDir, appExternalPicturesDir);
   }
 
   private void writeBitmap(Bitmap bitmap) {
     File testFilesDir = getTestFilesDir();
-    File subdirectory = new File(testFilesDir, RESOURCE_TYPE);
+    File subdirectory = new File(testFilesDir, BitmapRegressionSupport.RESOURCE_TYPE);
     if (!subdirectory.exists() && !subdirectory.mkdirs()) {
       throw new IllegalArgumentException("Failed to make directory: " + subdirectory);
     }
 
-    File file = new File(subdirectory, getResourceName() + EXTENSION);
+    File file = new File(subdirectory, getResourceName() + BitmapRegressionSupport.EXTENSION);
     if (file.exists() && !file.delete()) {
       throw new IllegalStateException("Failed to remove existing file: " + file);
     }
@@ -194,13 +173,14 @@ public final class BitmapRegressionTester {
 
   private boolean writeNewExpected() {
     File testFiles = getTestFilesDir();
-    return new File(testFiles, REGENERATE_SIGNAL_FILE_NAME).exists();
+    return new File(testFiles, BitmapRegressionSupport.REGENERATE_SIGNAL_FILE_NAME).exists();
   }
 
   private int getResourceId() {
     return context
         .getResources()
-        .getIdentifier(getResourceName(), RESOURCE_TYPE, context.getPackageName());
+        .getIdentifier(
+            getResourceName(), BitmapRegressionSupport.RESOURCE_TYPE, context.getPackageName());
   }
 
   private Bitmap decodeExpected() {
@@ -210,7 +190,7 @@ public final class BitmapRegressionTester {
           "Failed to find resource for: "
               + getResourceName()
               + " with type: "
-              + RESOURCE_TYPE
+              + BitmapRegressionSupport.RESOURCE_TYPE
               + " and package: "
               + context.getPackageName());
     }

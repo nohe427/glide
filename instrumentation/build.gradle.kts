@@ -30,6 +30,32 @@ android {
             isDefault = true
         }
     }
+
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+        managedDevices {
+            localDevices {
+                create("pixel2Api26") {
+                    device = "Pixel 2"
+                    apiLevel = 26
+                    systemImageSource = "aosp-atd"
+                }
+                create("pixel6Api34") {
+                    device = "Pixel 6"
+                    apiLevel = 34
+                    systemImageSource = "aosp-atd"
+                }
+            }
+            groups {
+                create("ciNightly") {
+                    targetDevices.add(localDevices.getByName("pixel2Api26"))
+                    targetDevices.add(localDevices.getByName("pixel6Api34"))
+                }
+            }
+        }
+    }
 }
 
 dependencies {
@@ -51,4 +77,12 @@ dependencies {
     androidTestImplementation(libs.junit)
     androidTestImplementation(libs.androidx.exifinterface)
     androidTestImplementation(libs.findbugs.jsr305)
+
+    testImplementation(project(":testutil"))
+    testImplementation(libs.junit)
+    testImplementation(libs.truth)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.junit)
+    testImplementation(libs.androidx.test.runner)
 }

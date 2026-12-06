@@ -23,7 +23,7 @@ import org.junit.Test
  */
 class GlideImagePlaceholderTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
-    @get:Rule(order = 1) val composeRule = createComposeRule()
+    @Suppress("DEPRECATION") @get:Rule(order = 1) val composeRule = createComposeRule()
     @get:Rule(order = 2) val waitModelLoaderRule = WaitModelLoaderRule()
     @get:Rule(order = 3) val tearDownGlide = TearDownGlide()
 

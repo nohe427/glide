@@ -1,0 +1,111 @@
+name: Android Device Tests
+
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+env:
+  ORG_GRADLE_JVMARGS: "-Xmx2560M -XX:MaxMetaspaceSize=768M"
+
+jobs:
+  gmd-nightly:
+    name: Gradle Managed Devices (Pixel 2 API 26 + Pixel 6 API 34)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Free disk space for Android emulator images
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc /usr/local/.ghcup
+          df -h
+
+      - name: Configure KVM acceleration
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo "KVM device detected at /dev/kvm; configuring permissions."
+            sudo chmod 666 /dev/kvm
+            ls -la /dev/kvm
+          else
+            echo "::error::/dev/kvm is not available on this runner; hardware acceleration is required for Gradle Managed Devices."
+            exit 1
+          fi
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "zulu"
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run GMD Nightly Suite (instrumentation + compose)
+        run: |
+          ./gradlew \
+            :instrumentation:ciNightlyGroupCheck \
+            :integration:compose:ciNightlyGroupCheck \
+            -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
+            -Pandroid.testInstrumentationRunnerArguments.glide_fail_on_missing_golden=true \
+            --stacktrace
+
+      - name: Upload Android Device Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-device-test-reports
+          if-no-files-found: warn
+          path: |
+            instrumentation/build/outputs/androidTest-results/managedDevice/**
+            instrumentation/build/reports/androidTests/managedDevice/**
+            integration/compose/build/outputs/androidTest-results/managedDevice/**
+            integration/compose/build/reports/androidTests/managedDevice/**
+
+  firebase-test-lab:
+    name: Firebase Test Lab (Optional ARM64 + API 26 Matrix)
+    if: ${{ vars.ENABLE_FTL_TESTS == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "zulu"
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Check Firebase Test Lab credentials
+        id: ftl-creds
+        env:
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+        run: |
+          if [ -n "${GCP_SA_KEY}" ]; then
+            echo "configured=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "GCP_SA_KEY secret is not configured; skipping Firebase Test Lab execution."
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Authenticate to Google Cloud
+        if: steps.ftl-creds.outputs.configured == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Setup Google Cloud SDK
+        if: steps.ftl-creds.outputs.configured == 'true'
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Run Firebase Test Lab Matrix
+        if: steps.ftl-creds.outputs.configured == 'true'
+        env:
+          FTL_GCP_PROJECT: ${{ vars.FTL_GCP_PROJECT || 'android-glide' }}
+        run: ./scripts/run_instrumentation_tests.sh

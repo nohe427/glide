@@ -24,20 +24,19 @@ import org.junit.runner.RunWith;
 
 @RunWith(AndroidJUnit4.class)
 @SplitByCpu
-@SplitBySdk({24, 23, 21, 19, 18, 16})
+@SplitBySdk({34, 24, 23, 21, 19, 18, 16})
 @RegressionTest
 public class FitCenterRegressionTest {
   @Rule public final TestName testName = new TestName();
   @Rule public final TearDownGlide tearDownGlide = new TearDownGlide();
-  private BitmapRegressionTester bitmapRegressionTester;
+  private BitmapRegressionTester.AssumeCanRun regressionTester;
   private Context context;
   private CanonicalBitmap canonical;
 
   @Before
   public void setUp() {
     context = ApplicationProvider.getApplicationContext();
-    bitmapRegressionTester =
-        BitmapRegressionTester.newInstance(getClass(), testName).assumeShouldRun();
+    regressionTester = BitmapRegressionTester.newInstance(getClass(), testName);
     canonical = new CanonicalBitmap();
   }
 
@@ -46,8 +45,14 @@ public class FitCenterRegressionTest {
       throws ExecutionException, InterruptedException {
 
     Bitmap result =
-        bitmapRegressionTester.test(
-            GlideApp.with(context).asBitmap().load(canonical.getBitmap()).fitCenter().override(50));
+        regressionTester
+            .assumeShouldRun()
+            .test(
+                GlideApp.with(context)
+                    .asBitmap()
+                    .load(canonical.getBitmap())
+                    .fitCenter()
+                    .override(50));
 
     assertThat(result.getWidth()).isEqualTo(50);
     assertThat(result.getHeight()).isEqualTo(37);
@@ -60,12 +65,14 @@ public class FitCenterRegressionTest {
     int multipliedWidth = (int) (canonical.getWidth() * multiplier);
     int multipliedHeight = (int) (canonical.getHeight() * multiplier);
     Bitmap result =
-        bitmapRegressionTester.test(
-            GlideApp.with(context)
-                .asBitmap()
-                .load(canonical.getBitmap())
-                .fitCenter()
-                .override(multipliedWidth));
+        regressionTester
+            .assumeShouldRun()
+            .test(
+                GlideApp.with(context)
+                    .asBitmap()
+                    .load(canonical.getBitmap())
+                    .fitCenter()
+                    .override(multipliedWidth));
 
     assertThat(result.getWidth()).isEqualTo(multipliedWidth);
     assertThat(result.getHeight()).isEqualTo(multipliedHeight);
@@ -75,12 +82,14 @@ public class FitCenterRegressionTest {
   public void fitCenter_withNarrowRectangle_fitsWithinMaintainingAspectRatio()
       throws ExecutionException, InterruptedException {
     Bitmap result =
-        bitmapRegressionTester.test(
-            GlideApp.with(context)
-                .asBitmap()
-                .load(canonical.getBitmap())
-                .fitCenter()
-                .override(canonical.getWidth() / 10, canonical.getHeight()));
+        regressionTester
+            .assumeShouldRun()
+            .test(
+                GlideApp.with(context)
+                    .asBitmap()
+                    .load(canonical.getBitmap())
+                    .fitCenter()
+                    .override(canonical.getWidth() / 10, canonical.getHeight()));
 
     assertThat(result.getWidth()).isEqualTo(canonical.getWidth() / 10);
     assertThat(result.getHeight()).isEqualTo(canonical.getHeight() / 10);
@@ -90,12 +99,14 @@ public class FitCenterRegressionTest {
   public void fitCenter_withShortRectangle_fitsWithinMaintainingAspectRatio()
       throws ExecutionException, InterruptedException {
     Bitmap result =
-        bitmapRegressionTester.test(
-            GlideApp.with(context)
-                .asBitmap()
-                .load(canonical.getBitmap())
-                .fitCenter()
-                .override(canonical.getWidth(), canonical.getHeight() / 2));
+        regressionTester
+            .assumeShouldRun()
+            .test(
+                GlideApp.with(context)
+                    .asBitmap()
+                    .load(canonical.getBitmap())
+                    .fitCenter()
+                    .override(canonical.getWidth(), canonical.getHeight() / 2));
 
     assertThat(result.getWidth()).isEqualTo(canonical.getWidth() / 2);
     assertThat(result.getHeight()).isEqualTo(canonical.getHeight() / 2);

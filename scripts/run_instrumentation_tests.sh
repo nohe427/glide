@@ -1,21 +1,42 @@
 #!/usr/bin/env bash
-# Runs instrumentation tests on firebase. Must be run locally, not on travis.
+# Runs instrumentation tests on Firebase Test Lab (minSdk=23+ matrix).
 #
-# Usage: 
-# ./scripts/run_instrumentation_test.sh
+# Usage:
+#   ./scripts/run_instrumentation_tests.sh
+#
+# Optional environment variables:
+#   FTL_GCP_PROJECT   GCP project ID (default: android-glide)
+#   ORG_GRADLE_JVMARGS Bounded JVM args for Gradle (default: -Xmx2560M -XX:MaxMetaspaceSize=768M)
 
-./gradlew :instrumentation:assembleDebug :instrumentation:assembleDebugAndroidTest --parallel
+set -euo pipefail
 
-apk_dir=instrumentation/build/outputs/apk
+export ORG_GRADLE_JVMARGS="${ORG_GRADLE_JVMARGS:--Xmx2560M -XX:MaxMetaspaceSize=768M}"
+FTL_GCP_PROJECT="${FTL_GCP_PROJECT:-android-glide}"
+
+./gradlew \
+  :instrumentation:assembleDebug \
+  :instrumentation:assembleDebugAndroidTest \
+  :integration:compose:assembleDebugAndroidTest \
+  --parallel
+
+instrumentation_apk_dir="instrumentation/build/outputs/apk"
+compose_apk_dir="integration/compose/build/outputs/apk"
+
 gcloud firebase test android run \
   --type instrumentation \
-  --app $apk_dir/instrumentation-debug.apk \
-  --test $apk_dir/instrumentation-debug-androidTest.apk \
-  --device model=Nexus6P,version=26,locale=en,orientation=portrait  \
-  --device model=Nexus6P,version=25,locale=en,orientation=portrait \
-  --device model=Nexus6P,version=23,locale=en,orientation=portrait \
-  --device model=Nexus6,version=22,locale=en,orientation=portrait \
-  --device model=Nexus5,version=19,locale=en,orientation=portrait \
+  --app "${instrumentation_apk_dir}/debug/instrumentation-debug.apk" \
+  --test "${instrumentation_apk_dir}/androidTest/debug/instrumentation-debug-androidTest.apk" \
+  --device model=Pixel2.arm,version=26,locale=en,orientation=portrait \
   --device model=MediumPhone.arm,version=34,locale=en,orientation=portrait \
-  --project android-glide \
-  --no-auto-google-login \
+  --environment-variables glide_fail_on_missing_golden=true \
+  --project "${FTL_GCP_PROJECT}" \
+  --no-auto-google-login
+
+gcloud firebase test android run \
+  --type instrumentation \
+  --app "${instrumentation_apk_dir}/debug/instrumentation-debug.apk" \
+  --test "${compose_apk_dir}/androidTest/debug/compose-debug-androidTest.apk" \
+  --device model=Pixel2.arm,version=26,locale=en,orientation=portrait \
+  --device model=MediumPhone.arm,version=34,locale=en,orientation=portrait \
+  --project "${FTL_GCP_PROJECT}" \
+  --no-auto-google-login
