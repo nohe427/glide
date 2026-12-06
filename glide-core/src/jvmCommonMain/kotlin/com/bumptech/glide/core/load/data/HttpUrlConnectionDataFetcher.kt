@@ -319,7 +319,7 @@ internal constructor(
         public const val DEFAULT_TIMEOUT_MS: Int = 2500
 
         /** Maximum number of HTTP redirects followed before aborting. */
-        public const val MAX_REDIRECTS: Int = 5
+        public const val MAX_REDIRECTS: Int = HttpRedirectPolicy.MAX_REDIRECTS
 
         /** Status code used when no HTTP status code could be obtained. */
         public const val INVALID_STATUS_CODE: Int = CoreHttpException.UNKNOWN
@@ -343,40 +343,24 @@ internal constructor(
             currentUrl: URL,
             redirectUrl: URL,
             headers: Map<String, String>,
-        ): Map<String, String> {
-            if (headers.isEmpty() || isSameOrigin(currentUrl, redirectUrl)) {
-                return headers
-            }
-            val sanitized = HashMap<String, String>(headers.size)
-            for ((key, value) in headers) {
-                if (!isSensitiveHeader(key)) {
-                    sanitized[key] = value
-                }
-            }
-            return sanitized
-        }
+        ): Map<String, String> =
+            HttpRedirectPolicy.filterRedirectHeaders(
+                currentUrl = currentUrl.toExternalForm(),
+                redirectUrl = redirectUrl.toExternalForm(),
+                headers = headers,
+            )
 
         /**
          * Returns `true` if [headerName] is a credential or cookie header stripped cross-origin.
          */
         public fun isSensitiveHeader(headerName: String): Boolean =
-            headerName.equals("Authorization", ignoreCase = true) ||
-                headerName.equals("Proxy-Authorization", ignoreCase = true) ||
-                headerName.equals("Cookie", ignoreCase = true) ||
-                headerName.equals("Cookie2", ignoreCase = true)
+            HttpRedirectPolicy.isSensitiveHeader(headerName)
 
         /**
          * Returns `true` if [a] and [b] share the same protocol (case-insensitive), host
          * (case-insensitive), and effective port (`80` for `http`, `443` for `https`).
          */
-        public fun isSameOrigin(a: URL, b: URL): Boolean {
-            val hostA = a.host.orEmpty()
-            val hostB = b.host.orEmpty()
-            val portA = if (a.port == -1) a.defaultPort else a.port
-            val portB = if (b.port == -1) b.defaultPort else b.port
-            return a.protocol.equals(b.protocol, ignoreCase = true) &&
-                hostA.equals(hostB, ignoreCase = true) &&
-                portA == portB
-        }
+        public fun isSameOrigin(a: URL, b: URL): Boolean =
+            HttpRedirectPolicy.isSameOrigin(a.toExternalForm(), b.toExternalForm())
     }
 }

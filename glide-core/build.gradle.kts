@@ -29,9 +29,12 @@ kotlin {
     }
 
     jvm()
-    iosArm64()
-    iosSimulatorArm64()
-    macosArm64()
+    listOf(iosArm64(), iosSimulatorArm64(), macosArm64()).forEach { target ->
+        target.binaries.framework {
+            baseName = "GlideCore"
+            isStatic = true
+        }
+    }
 
     @OptIn(ExperimentalWasmDsl::class)
     wasmJs {

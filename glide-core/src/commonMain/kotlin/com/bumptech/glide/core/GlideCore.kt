@@ -28,6 +28,7 @@ import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.core.request.target.CoreSizeReadyCallback
 import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.core.request.transition.CoreTransition
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -116,6 +117,7 @@ internal constructor(
      * Callers receiving [GlideResult.Success] should call [GlideResult.Success.release] (or
      * [GlideResult.Success.close] via `use { ... }`) once done using [GlideResult.Success.value].
      */
+    @Throws(CoreGlideException::class, CancellationException::class)
     @Suppress("LongMethod")
     public suspend fun <R : Any> execute(request: ImageRequest<R>): GlideResult<R> {
         currentCoroutineContext().ensureActive()
@@ -410,6 +412,7 @@ internal constructor(
      * If cancelled via `CancellationException`, cancels the in-flight load and releases any
      * acquired resource cleanly.
      */
+    @Throws(CoreGlideException::class, CancellationException::class)
     public suspend fun preload(request: ImageRequest<*>) {
         preloadTyped(request)
     }
@@ -469,6 +472,7 @@ internal constructor(
     }
 
     /** Clears all entries from [diskCache]. */
+    @Throws(CoreGlideException::class, CancellationException::class)
     public suspend fun clearDiskCache() {
         engine.clearDiskCache()
     }

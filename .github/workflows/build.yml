@@ -180,11 +180,20 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Glide Core Apple Tests and iOS arm64 Compilation
+      - name: Run Glide Core Apple Tests, Release Framework Link, and ABI Check
         run: |
           ./gradlew \
             :glide-core:iosSimulatorArm64Test \
             :glide-core:macosArm64Test \
             :glide-core:compileKotlinIosArm64 \
+            :glide-core:linkReleaseFrameworkIosArm64 \
             :glide-core:checkKotlinAbi \
             --configuration-cache
+
+      - name: Verify iOS arm64 Release Framework Size Gate (<= 2.0 MB)
+        run: |
+          ./scripts/measure_footprint.sh \
+            --current-json footprint-baseline.json \
+            --baseline footprint-baseline.json \
+            --ios-xcframework glide-core/build/bin/iosArm64/releaseFramework \
+            --check

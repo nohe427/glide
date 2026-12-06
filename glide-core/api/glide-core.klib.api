@@ -1,5 +1,7 @@
 // Klib ABI Dump
 // Targets: [iosArm64, iosSimulatorArm64, macosArm64, wasmJs]
+// Alias: apple => [iosArm64, iosSimulatorArm64, macosArm64]
+// Alias: ios => [iosArm64, iosSimulatorArm64]
 // Rendering settings:
 // - Signature version: 2
 // - Show manifest properties: true
@@ -1647,6 +1649,20 @@ final class com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory { // 
     final fun getDataClasses(kotlin.reflect/KClass<*>): kotlin.collections/List<kotlin.reflect/KClass<*>> // com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory.getDataClasses|getDataClasses(kotlin.reflect.KClass<*>){}[0]
 }
 
+final class com.bumptech.glide.core.load.model/HttpUrlStringModelLoader : com.bumptech.glide.core.load.model/CoreModelLoader<kotlin/String, okio/BufferedSource> { // com.bumptech.glide.core.load.model/HttpUrlStringModelLoader|null[0]
+    constructor <init>(com.bumptech.glide.core.load.model/CoreModelLoader<com.bumptech.glide.core.load.model/CoreGlideUrl, okio/BufferedSource>) // com.bumptech.glide.core.load.model/HttpUrlStringModelLoader.<init>|<init>(com.bumptech.glide.core.load.model.CoreModelLoader<com.bumptech.glide.core.load.model.CoreGlideUrl,okio.BufferedSource>){}[0]
+
+    final fun buildLoadData(kotlin/String, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.model/CoreModelLoader.LoadData<okio/BufferedSource>? // com.bumptech.glide.core.load.model/HttpUrlStringModelLoader.buildLoadData|buildLoadData(kotlin.String;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun handles(kotlin/String): kotlin/Boolean // com.bumptech.glide.core.load.model/HttpUrlStringModelLoader.handles|handles(kotlin.String){}[0]
+
+    final class Factory : com.bumptech.glide.core.load.model/CoreModelLoaderFactory<kotlin/String, okio/BufferedSource> { // com.bumptech.glide.core.load.model/HttpUrlStringModelLoader.Factory|null[0]
+        constructor <init>() // com.bumptech.glide.core.load.model/HttpUrlStringModelLoader.Factory.<init>|<init>(){}[0]
+
+        final fun build(com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory): com.bumptech.glide.core.load.model/CoreModelLoader<kotlin/String, okio/BufferedSource> // com.bumptech.glide.core.load.model/HttpUrlStringModelLoader.Factory.build|build(com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory){}[0]
+        final fun teardown() // com.bumptech.glide.core.load.model/HttpUrlStringModelLoader.Factory.teardown|teardown(){}[0]
+    }
+}
+
 final class com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser : com.bumptech.glide.core.load/CoreImageHeaderParser { // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser|null[0]
     constructor <init>() // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser.<init>|<init>(){}[0]
 
@@ -2175,6 +2191,64 @@ open class com.bumptech.glide.core.request/CoreThumbnailRequestCoordinator : com
     open fun pause() // com.bumptech.glide.core.request/CoreThumbnailRequestCoordinator.pause|pause(){}[0]
 }
 
+final object com.bumptech.glide.core.load.data/HttpRedirectPolicy { // com.bumptech.glide.core.load.data/HttpRedirectPolicy|null[0]
+    final const val MAX_REDIRECTS // com.bumptech.glide.core.load.data/HttpRedirectPolicy.MAX_REDIRECTS|{}MAX_REDIRECTS[0]
+        final fun <get-MAX_REDIRECTS>(): kotlin/Int // com.bumptech.glide.core.load.data/HttpRedirectPolicy.MAX_REDIRECTS.<get-MAX_REDIRECTS>|<get-MAX_REDIRECTS>(){}[0]
+
+    final fun evaluateRedirect(kotlin/String, kotlin/String, kotlin/Int, kotlin.collections/Set<kotlin/String> = ..., kotlin.collections/Map<kotlin/String, kotlin/String> = ..., kotlin/Boolean = ...): com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision // com.bumptech.glide.core.load.data/HttpRedirectPolicy.evaluateRedirect|evaluateRedirect(kotlin.String;kotlin.String;kotlin.Int;kotlin.collections.Set<kotlin.String>;kotlin.collections.Map<kotlin.String,kotlin.String>;kotlin.Boolean){}[0]
+    final fun filterRedirectHeaders(kotlin/String, kotlin/String, kotlin.collections/Map<kotlin/String, kotlin/String>): kotlin.collections/Map<kotlin/String, kotlin/String> // com.bumptech.glide.core.load.data/HttpRedirectPolicy.filterRedirectHeaders|filterRedirectHeaders(kotlin.String;kotlin.String;kotlin.collections.Map<kotlin.String,kotlin.String>){}[0]
+    final fun isSameOrigin(kotlin/String, kotlin/String): kotlin/Boolean // com.bumptech.glide.core.load.data/HttpRedirectPolicy.isSameOrigin|isSameOrigin(kotlin.String;kotlin.String){}[0]
+    final fun isSensitiveHeader(kotlin/String): kotlin/Boolean // com.bumptech.glide.core.load.data/HttpRedirectPolicy.isSensitiveHeader|isSensitiveHeader(kotlin.String){}[0]
+    final fun parseOrigin(kotlin/String): com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin? // com.bumptech.glide.core.load.data/HttpRedirectPolicy.parseOrigin|parseOrigin(kotlin.String){}[0]
+
+    sealed interface RedirectDecision { // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision|null[0]
+        final class Abort : com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision { // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Abort|null[0]
+            constructor <init>(kotlin/String) // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Abort.<init>|<init>(kotlin.String){}[0]
+
+            final val reason // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Abort.reason|{}reason[0]
+                final fun <get-reason>(): kotlin/String // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Abort.reason.<get-reason>|<get-reason>(){}[0]
+
+            final fun component1(): kotlin/String // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Abort.component1|component1(){}[0]
+            final fun copy(kotlin/String = ...): com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Abort // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Abort.copy|copy(kotlin.String){}[0]
+            final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Abort.equals|equals(kotlin.Any?){}[0]
+            final fun hashCode(): kotlin/Int // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Abort.hashCode|hashCode(){}[0]
+            final fun toString(): kotlin/String // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Abort.toString|toString(){}[0]
+        }
+
+        final class Follow : com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision { // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Follow|null[0]
+            constructor <init>(kotlin.collections/Map<kotlin/String, kotlin/String>) // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Follow.<init>|<init>(kotlin.collections.Map<kotlin.String,kotlin.String>){}[0]
+
+            final val headers // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Follow.headers|{}headers[0]
+                final fun <get-headers>(): kotlin.collections/Map<kotlin/String, kotlin/String> // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Follow.headers.<get-headers>|<get-headers>(){}[0]
+
+            final fun component1(): kotlin.collections/Map<kotlin/String, kotlin/String> // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Follow.component1|component1(){}[0]
+            final fun copy(kotlin.collections/Map<kotlin/String, kotlin/String> = ...): com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Follow // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Follow.copy|copy(kotlin.collections.Map<kotlin.String,kotlin.String>){}[0]
+            final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Follow.equals|equals(kotlin.Any?){}[0]
+            final fun hashCode(): kotlin/Int // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Follow.hashCode|hashCode(){}[0]
+            final fun toString(): kotlin/String // com.bumptech.glide.core.load.data/HttpRedirectPolicy.RedirectDecision.Follow.toString|toString(){}[0]
+        }
+    }
+
+    final class ParsedOrigin { // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin|null[0]
+        constructor <init>(kotlin/String, kotlin/String, kotlin/Int) // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin.<init>|<init>(kotlin.String;kotlin.String;kotlin.Int){}[0]
+
+        final val host // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin.host|{}host[0]
+            final fun <get-host>(): kotlin/String // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin.host.<get-host>|<get-host>(){}[0]
+        final val port // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin.port|{}port[0]
+            final fun <get-port>(): kotlin/Int // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin.port.<get-port>|<get-port>(){}[0]
+        final val scheme // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin.scheme|{}scheme[0]
+            final fun <get-scheme>(): kotlin/String // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin.scheme.<get-scheme>|<get-scheme>(){}[0]
+
+        final fun component1(): kotlin/String // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin.component1|component1(){}[0]
+        final fun component2(): kotlin/String // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin.component2|component2(){}[0]
+        final fun component3(): kotlin/Int // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin.component3|component3(){}[0]
+        final fun copy(kotlin/String = ..., kotlin/String = ..., kotlin/Int = ...): com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin.copy|copy(kotlin.String;kotlin.String;kotlin.Int){}[0]
+        final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin.equals|equals(kotlin.Any?){}[0]
+        final fun hashCode(): kotlin/Int // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin.hashCode|hashCode(){}[0]
+        final fun toString(): kotlin/String // com.bumptech.glide.core.load.data/HttpRedirectPolicy.ParsedOrigin.toString|toString(){}[0]
+    }
+}
+
 final object com.bumptech.glide.core.load.engine/NoOpDecodePolicyHook : com.bumptech.glide.core.load.engine/DecodePolicyHook // com.bumptech.glide.core.load.engine/NoOpDecodePolicyHook|null[0]
 
 final object com.bumptech.glide.core.load.model/CoreDataUrlLoader { // com.bumptech.glide.core.load.model/CoreDataUrlLoader|null[0]
@@ -2185,6 +2259,12 @@ final object com.bumptech.glide.core.load.model/CoreDataUrlLoader { // com.bumpt
 
     final fun decode(kotlin/String): kotlin/ByteArray // com.bumptech.glide.core.load.model/CoreDataUrlLoader.decode|decode(kotlin.String){}[0]
     final fun handles(kotlin/String): kotlin/Boolean // com.bumptech.glide.core.load.model/CoreDataUrlLoader.handles|handles(kotlin.String){}[0]
+}
+
+final object com.bumptech.glide.core.load.resource.bitmap/AppleThumbnailSizing { // com.bumptech.glide.core.load.resource.bitmap/AppleThumbnailSizing|null[0]
+    final fun calculateMaxPixelSize(kotlin/Int, kotlin/Int, kotlin/Int, kotlin/Int, kotlin/Int = ..., com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy = ...): kotlin/Int? // com.bumptech.glide.core.load.resource.bitmap/AppleThumbnailSizing.calculateMaxPixelSize|calculateMaxPixelSize(kotlin.Int;kotlin.Int;kotlin.Int;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy){}[0]
+    final fun calculateMaxPixelSize(kotlin/Int, kotlin/Int, kotlin/Int, kotlin/Int, kotlin/Int = ..., com.bumptech.glide.core.load/CoreOptions): kotlin/Int? // com.bumptech.glide.core.load.resource.bitmap/AppleThumbnailSizing.calculateMaxPixelSize|calculateMaxPixelSize(kotlin.Int;kotlin.Int;kotlin.Int;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun isRotated90Or270(kotlin/Int): kotlin/Boolean // com.bumptech.glide.core.load.resource.bitmap/AppleThumbnailSizing.isRotated90Or270|isRotated90Or270(kotlin.Int){}[0]
 }
 
 final object com.bumptech.glide.core.load/CoreImageHeaderParserUtils { // com.bumptech.glide.core.load/CoreImageHeaderParserUtils|null[0]
@@ -2253,3 +2333,222 @@ final fun com.bumptech.glide.core.util/sha256BytesToHex(kotlin/ByteArray): kotli
 final fun com.bumptech.glide.core/glideCore(kotlin/Function1<com.bumptech.glide.core/GlideCore.Builder, kotlin/Unit>): com.bumptech.glide.core/GlideCore // com.bumptech.glide.core/glideCore|glideCore(kotlin.Function1<com.bumptech.glide.core.GlideCore.Builder,kotlin.Unit>){}[0]
 final inline fun <#A: kotlin/Any?> (com.bumptech.glide.core.concurrent/ReentrantLock).com.bumptech.glide.core.concurrent/withLock(kotlin/Function0<#A>): #A // com.bumptech.glide.core.concurrent/withLock|withLock@com.bumptech.glide.core.concurrent.ReentrantLock(kotlin.Function0<0:0>){0§<kotlin.Any?>}[0]
 final inline fun <#A: reified kotlin/Any> com.bumptech.glide.core/imageRequest(kotlin/Any?, kotlin/Function1<com.bumptech.glide.core/ImageRequest.Builder<#A>, kotlin/Unit> = ...): com.bumptech.glide.core/ImageRequest<#A> // com.bumptech.glide.core/imageRequest|imageRequest(kotlin.Any?;kotlin.Function1<com.bumptech.glide.core.ImageRequest.Builder<0:0>,kotlin.Unit>){0§<kotlin.Any>}[0]
+
+// Targets: [apple]
+final class com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher : com.bumptech.glide.core.load.data/CoreDataFetcher<okio/BufferedSource> { // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher|null[0]
+    constructor <init>(com.bumptech.glide.core.load.model/CoreGlideUrl, kotlin/Int = ..., kotlin/Boolean = ...) // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.<init>|<init>(com.bumptech.glide.core.load.model.CoreGlideUrl;kotlin.Int;kotlin.Boolean){}[0]
+
+    final val dataClass // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.dataClass|{}dataClass[0]
+        final fun <get-dataClass>(): kotlin.reflect/KClass<okio/BufferedSource> // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.dataClass.<get-dataClass>|<get-dataClass>(){}[0]
+    final val dataSource // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.dataSource|{}dataSource[0]
+        final fun <get-dataSource>(): com.bumptech.glide.core.load/CoreDataSource // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.dataSource.<get-dataSource>|<get-dataSource>(){}[0]
+
+    final fun cancel() // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.cancel|cancel(){}[0]
+    final fun cleanup() // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.cleanup|cleanup(){}[0]
+    final fun loadData(com.bumptech.glide.core/CorePriority, com.bumptech.glide.core.load.data/CoreDataFetcher.DataCallback<in okio/BufferedSource>) // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.loadData|loadData(com.bumptech.glide.core.CorePriority;com.bumptech.glide.core.load.data.CoreDataFetcher.DataCallback<in|okio.BufferedSource>){}[0]
+    final suspend fun fetchBytes(com.bumptech.glide.core/CorePriority = ...): kotlin/ByteArray // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.fetchBytes|fetchBytes(com.bumptech.glide.core.CorePriority){}[0]
+
+    final object Companion { // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.Companion|null[0]
+        final const val DEFAULT_TIMEOUT_MS // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.Companion.DEFAULT_TIMEOUT_MS|{}DEFAULT_TIMEOUT_MS[0]
+            final fun <get-DEFAULT_TIMEOUT_MS>(): kotlin/Int // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.Companion.DEFAULT_TIMEOUT_MS.<get-DEFAULT_TIMEOUT_MS>|<get-DEFAULT_TIMEOUT_MS>(){}[0]
+        final const val INVALID_STATUS_CODE // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.Companion.INVALID_STATUS_CODE|{}INVALID_STATUS_CODE[0]
+            final fun <get-INVALID_STATUS_CODE>(): kotlin/Int // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.Companion.INVALID_STATUS_CODE.<get-INVALID_STATUS_CODE>|<get-INVALID_STATUS_CODE>(){}[0]
+        final const val MAX_REDIRECTS // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.Companion.MAX_REDIRECTS|{}MAX_REDIRECTS[0]
+            final fun <get-MAX_REDIRECTS>(): kotlin/Int // com.bumptech.glide.core.load.data/AppleUrlSessionDataFetcher.Companion.MAX_REDIRECTS.<get-MAX_REDIRECTS>|<get-MAX_REDIRECTS>(){}[0]
+    }
+}
+
+// Targets: [apple]
+final class com.bumptech.glide.core.load.model/AppleExistingFilePathModelLoader : com.bumptech.glide.core.load.model/CoreModelLoader<okio/Path, okio/Path> { // com.bumptech.glide.core.load.model/AppleExistingFilePathModelLoader|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.model/AppleExistingFilePathModelLoader.<init>|<init>(){}[0]
+
+    final fun buildLoadData(okio/Path, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.model/CoreModelLoader.LoadData<okio/Path>? // com.bumptech.glide.core.load.model/AppleExistingFilePathModelLoader.buildLoadData|buildLoadData(okio.Path;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun handles(okio/Path): kotlin/Boolean // com.bumptech.glide.core.load.model/AppleExistingFilePathModelLoader.handles|handles(okio.Path){}[0]
+
+    final class Factory : com.bumptech.glide.core.load.model/CoreModelLoaderFactory<okio/Path, okio/Path> { // com.bumptech.glide.core.load.model/AppleExistingFilePathModelLoader.Factory|null[0]
+        constructor <init>() // com.bumptech.glide.core.load.model/AppleExistingFilePathModelLoader.Factory.<init>|<init>(){}[0]
+
+        final fun build(com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory): com.bumptech.glide.core.load.model/CoreModelLoader<okio/Path, okio/Path> // com.bumptech.glide.core.load.model/AppleExistingFilePathModelLoader.Factory.build|build(com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory){}[0]
+        final fun teardown() // com.bumptech.glide.core.load.model/AppleExistingFilePathModelLoader.Factory.teardown|teardown(){}[0]
+    }
+}
+
+// Targets: [apple]
+final class com.bumptech.glide.core.load.model/AppleUrlSessionModelLoader : com.bumptech.glide.core.load.model/CoreModelLoader<com.bumptech.glide.core.load.model/CoreGlideUrl, okio/BufferedSource> { // com.bumptech.glide.core.load.model/AppleUrlSessionModelLoader|null[0]
+    constructor <init>(kotlin/Int = ..., kotlin/Boolean = ...) // com.bumptech.glide.core.load.model/AppleUrlSessionModelLoader.<init>|<init>(kotlin.Int;kotlin.Boolean){}[0]
+
+    final fun buildLoadData(com.bumptech.glide.core.load.model/CoreGlideUrl, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.model/CoreModelLoader.LoadData<okio/BufferedSource> // com.bumptech.glide.core.load.model/AppleUrlSessionModelLoader.buildLoadData|buildLoadData(com.bumptech.glide.core.load.model.CoreGlideUrl;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun handles(com.bumptech.glide.core.load.model/CoreGlideUrl): kotlin/Boolean // com.bumptech.glide.core.load.model/AppleUrlSessionModelLoader.handles|handles(com.bumptech.glide.core.load.model.CoreGlideUrl){}[0]
+
+    final class Factory : com.bumptech.glide.core.load.model/CoreModelLoaderFactory<com.bumptech.glide.core.load.model/CoreGlideUrl, okio/BufferedSource> { // com.bumptech.glide.core.load.model/AppleUrlSessionModelLoader.Factory|null[0]
+        constructor <init>(kotlin/Int = ..., kotlin/Boolean = ...) // com.bumptech.glide.core.load.model/AppleUrlSessionModelLoader.Factory.<init>|<init>(kotlin.Int;kotlin.Boolean){}[0]
+
+        final fun build(com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory): com.bumptech.glide.core.load.model/CoreModelLoader<com.bumptech.glide.core.load.model/CoreGlideUrl, okio/BufferedSource> // com.bumptech.glide.core.load.model/AppleUrlSessionModelLoader.Factory.build|build(com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory){}[0]
+        final fun teardown() // com.bumptech.glide.core.load.model/AppleUrlSessionModelLoader.Factory.teardown|teardown(){}[0]
+    }
+
+    final object Companion { // com.bumptech.glide.core.load.model/AppleUrlSessionModelLoader.Companion|null[0]
+        final val TIMEOUT // com.bumptech.glide.core.load.model/AppleUrlSessionModelLoader.Companion.TIMEOUT|{}TIMEOUT[0]
+            final fun <get-TIMEOUT>(): com.bumptech.glide.core.load/CoreOption<kotlin/Int> // com.bumptech.glide.core.load.model/AppleUrlSessionModelLoader.Companion.TIMEOUT.<get-TIMEOUT>|<get-TIMEOUT>(){}[0]
+    }
+}
+
+// Targets: [apple]
+final class com.bumptech.glide.core.load.resource.bitmap/AppleImageIoByteArrayDecoder : com.bumptech.glide.core.load/CoreResourceDecoder<kotlin/ByteArray, com.bumptech.glide.core/ApplePlatformImage> { // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoByteArrayDecoder|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoByteArrayDecoder.<init>|<init>(){}[0]
+
+    final fun decode(kotlin/ByteArray, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.engine/CoreResource<com.bumptech.glide.core/ApplePlatformImage>? // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoByteArrayDecoder.decode|decode(kotlin.ByteArray;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun handles(kotlin/ByteArray, com.bumptech.glide.core.load/CoreOptions): kotlin/Boolean // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoByteArrayDecoder.handles|handles(kotlin.ByteArray;com.bumptech.glide.core.load.CoreOptions){}[0]
+}
+
+// Targets: [apple]
+final class com.bumptech.glide.core.load.resource.bitmap/AppleImageIoDecoder : com.bumptech.glide.core.load/CoreResourceDecoder<okio/BufferedSource, com.bumptech.glide.core/ApplePlatformImage> { // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoDecoder|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoDecoder.<init>|<init>(){}[0]
+
+    final fun decode(okio/BufferedSource, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.engine/CoreResource<com.bumptech.glide.core/ApplePlatformImage>? // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoDecoder.decode|decode(okio.BufferedSource;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun handles(okio/BufferedSource, com.bumptech.glide.core.load/CoreOptions): kotlin/Boolean // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoDecoder.handles|handles(okio.BufferedSource;com.bumptech.glide.core.load.CoreOptions){}[0]
+
+    final object Companion { // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoDecoder.Companion|null[0]
+        final fun decodeBytes(kotlin/ByteArray, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions = ...): com.bumptech.glide.core.load.engine/CoreResource<com.bumptech.glide.core/ApplePlatformImage>? // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoDecoder.Companion.decodeBytes|decodeBytes(kotlin.ByteArray;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+        final fun decodePath(okio/Path, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions = ...): com.bumptech.glide.core.load.engine/CoreResource<com.bumptech.glide.core/ApplePlatformImage>? // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoDecoder.Companion.decodePath|decodePath(okio.Path;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    }
+}
+
+// Targets: [apple]
+final class com.bumptech.glide.core.load.resource.bitmap/AppleImageIoPathDecoder : com.bumptech.glide.core.load/CoreResourceDecoder<okio/Path, com.bumptech.glide.core/ApplePlatformImage> { // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoPathDecoder|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoPathDecoder.<init>|<init>(){}[0]
+
+    final fun decode(okio/Path, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.engine/CoreResource<com.bumptech.glide.core/ApplePlatformImage>? // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoPathDecoder.decode|decode(okio.Path;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun handles(okio/Path, com.bumptech.glide.core.load/CoreOptions): kotlin/Boolean // com.bumptech.glide.core.load.resource.bitmap/AppleImageIoPathDecoder.handles|handles(okio.Path;com.bumptech.glide.core.load.CoreOptions){}[0]
+}
+
+// Targets: [apple]
+final class com.bumptech.glide.core/AppleMemoryWarningObserver { // com.bumptech.glide.core/AppleMemoryWarningObserver|null[0]
+    constructor <init>(com.bumptech.glide.core/GlideCore, platform.Foundation/NSNotificationCenter = ..., kotlin/String? = ..., kotlin/String? = ...) // com.bumptech.glide.core/AppleMemoryWarningObserver.<init>|<init>(com.bumptech.glide.core.GlideCore;platform.Foundation.NSNotificationCenter;kotlin.String?;kotlin.String?){}[0]
+    constructor <init>(platform.Foundation/NSNotificationCenter = ..., kotlin/String? = ..., kotlin/String? = ..., kotlin/Function0<kotlin/Unit>, kotlin/Function0<kotlin/Unit>) // com.bumptech.glide.core/AppleMemoryWarningObserver.<init>|<init>(platform.Foundation.NSNotificationCenter;kotlin.String?;kotlin.String?;kotlin.Function0<kotlin.Unit>;kotlin.Function0<kotlin.Unit>){}[0]
+
+    final val isRegistered // com.bumptech.glide.core/AppleMemoryWarningObserver.isRegistered|{}isRegistered[0]
+        final fun <get-isRegistered>(): kotlin/Boolean // com.bumptech.glide.core/AppleMemoryWarningObserver.isRegistered.<get-isRegistered>|<get-isRegistered>(){}[0]
+
+    final fun register() // com.bumptech.glide.core/AppleMemoryWarningObserver.register|register(){}[0]
+    final fun unregister() // com.bumptech.glide.core/AppleMemoryWarningObserver.unregister|unregister(){}[0]
+
+    final object Companion { // com.bumptech.glide.core/AppleMemoryWarningObserver.Companion|null[0]
+        final fun attach(com.bumptech.glide.core/GlideCore, platform.Foundation/NSNotificationCenter = ...): com.bumptech.glide.core/AppleMemoryWarningObserver // com.bumptech.glide.core/AppleMemoryWarningObserver.Companion.attach|attach(com.bumptech.glide.core.GlideCore;platform.Foundation.NSNotificationCenter){}[0]
+    }
+}
+
+// Targets: [apple]
+final class com.bumptech.glide.core/ApplePlatformImage : com.bumptech.glide.core/PlatformImage { // com.bumptech.glide.core/ApplePlatformImage|null[0]
+    constructor <init>(kotlinx.cinterop/CPointer<cnames.structs/CGImage>) // com.bumptech.glide.core/ApplePlatformImage.<init>|<init>(kotlinx.cinterop.CPointer<cnames.structs.CGImage>){}[0]
+
+    final val byteSize // com.bumptech.glide.core/ApplePlatformImage.byteSize|{}byteSize[0]
+        final fun <get-byteSize>(): kotlin/Int // com.bumptech.glide.core/ApplePlatformImage.byteSize.<get-byteSize>|<get-byteSize>(){}[0]
+    final val cgImage // com.bumptech.glide.core/ApplePlatformImage.cgImage|{}cgImage[0]
+        final fun <get-cgImage>(): kotlinx.cinterop/CPointer<cnames.structs/CGImage> // com.bumptech.glide.core/ApplePlatformImage.cgImage.<get-cgImage>|<get-cgImage>(){}[0]
+    final val height // com.bumptech.glide.core/ApplePlatformImage.height|{}height[0]
+        final fun <get-height>(): kotlin/Int // com.bumptech.glide.core/ApplePlatformImage.height.<get-height>|<get-height>(){}[0]
+    final val isRecycled // com.bumptech.glide.core/ApplePlatformImage.isRecycled|{}isRecycled[0]
+        final fun <get-isRecycled>(): kotlin/Boolean // com.bumptech.glide.core/ApplePlatformImage.isRecycled.<get-isRecycled>|<get-isRecycled>(){}[0]
+    final val width // com.bumptech.glide.core/ApplePlatformImage.width|{}width[0]
+        final fun <get-width>(): kotlin/Int // com.bumptech.glide.core/ApplePlatformImage.width.<get-width>|<get-width>(){}[0]
+
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core/ApplePlatformImage.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.core/ApplePlatformImage.hashCode|hashCode(){}[0]
+    final fun recycle() // com.bumptech.glide.core/ApplePlatformImage.recycle|recycle(){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.core/ApplePlatformImage.toString|toString(){}[0]
+
+    final object Companion { // com.bumptech.glide.core/ApplePlatformImage.Companion|null[0]
+        final fun retaining(kotlinx.cinterop/CPointer<cnames.structs/CGImage>): com.bumptech.glide.core/ApplePlatformImage // com.bumptech.glide.core/ApplePlatformImage.Companion.retaining|retaining(kotlinx.cinterop.CPointer<cnames.structs.CGImage>){}[0]
+    }
+}
+
+// Targets: [apple]
+final class com.bumptech.glide.core/ApplePlatformImageResource : com.bumptech.glide.core.load.engine/CoreResource<com.bumptech.glide.core/ApplePlatformImage> { // com.bumptech.glide.core/ApplePlatformImageResource|null[0]
+    constructor <init>(com.bumptech.glide.core/ApplePlatformImage, kotlin/Function1<com.bumptech.glide.core/ApplePlatformImage, kotlin/Unit>? = ...) // com.bumptech.glide.core/ApplePlatformImageResource.<init>|<init>(com.bumptech.glide.core.ApplePlatformImage;kotlin.Function1<com.bumptech.glide.core.ApplePlatformImage,kotlin.Unit>?){}[0]
+
+    final val resourceClass // com.bumptech.glide.core/ApplePlatformImageResource.resourceClass|{}resourceClass[0]
+        final fun <get-resourceClass>(): kotlin.reflect/KClass<com.bumptech.glide.core/ApplePlatformImage> // com.bumptech.glide.core/ApplePlatformImageResource.resourceClass.<get-resourceClass>|<get-resourceClass>(){}[0]
+    final val size // com.bumptech.glide.core/ApplePlatformImageResource.size|{}size[0]
+        final fun <get-size>(): kotlin/Int // com.bumptech.glide.core/ApplePlatformImageResource.size.<get-size>|<get-size>(){}[0]
+
+    final fun get(): com.bumptech.glide.core/ApplePlatformImage // com.bumptech.glide.core/ApplePlatformImageResource.get|get(){}[0]
+    final fun recycle() // com.bumptech.glide.core/ApplePlatformImageResource.recycle|recycle(){}[0]
+}
+
+// Targets: [apple]
+final object com.bumptech.glide.core.gifdecoder/AppleGifImageAdapter { // com.bumptech.glide.core.gifdecoder/AppleGifImageAdapter|null[0]
+    final fun decodeNextFrame(com.bumptech.glide.core.gifdecoder/CoreGifDecoder): com.bumptech.glide.core/ApplePlatformImage? // com.bumptech.glide.core.gifdecoder/AppleGifImageAdapter.decodeNextFrame|decodeNextFrame(com.bumptech.glide.core.gifdecoder.CoreGifDecoder){}[0]
+    final fun toCGImage(com.bumptech.glide.core.gifdecoder/GifFrameBuffer): kotlinx.cinterop/CPointer<cnames.structs/CGImage> // com.bumptech.glide.core.gifdecoder/AppleGifImageAdapter.toCGImage|toCGImage(com.bumptech.glide.core.gifdecoder.GifFrameBuffer){}[0]
+    final fun toPlatformImage(com.bumptech.glide.core.gifdecoder/GifFrameBuffer): com.bumptech.glide.core/ApplePlatformImage // com.bumptech.glide.core.gifdecoder/AppleGifImageAdapter.toPlatformImage|toPlatformImage(com.bumptech.glide.core.gifdecoder.GifFrameBuffer){}[0]
+    final fun toResource(com.bumptech.glide.core.gifdecoder/GifFrameBuffer, kotlin/Function1<com.bumptech.glide.core/ApplePlatformImage, kotlin/Unit>? = ...): com.bumptech.glide.core/ApplePlatformImageResource // com.bumptech.glide.core.gifdecoder/AppleGifImageAdapter.toResource|toResource(com.bumptech.glide.core.gifdecoder.GifFrameBuffer;kotlin.Function1<com.bumptech.glide.core.ApplePlatformImage,kotlin.Unit>?){}[0]
+}
+
+// Targets: [apple]
+final const val com.bumptech.glide.core.load.engine.cache/DEFAULT_APPLE_DISK_CACHE_DIR // com.bumptech.glide.core.load.engine.cache/DEFAULT_APPLE_DISK_CACHE_DIR|{}DEFAULT_APPLE_DISK_CACHE_DIR[0]
+    final fun <get-DEFAULT_APPLE_DISK_CACHE_DIR>(): kotlin/String // com.bumptech.glide.core.load.engine.cache/DEFAULT_APPLE_DISK_CACHE_DIR.<get-DEFAULT_APPLE_DISK_CACHE_DIR>|<get-DEFAULT_APPLE_DISK_CACHE_DIR>(){}[0]
+
+// Targets: [apple]
+final const val com.bumptech.glide.core.load.engine.cache/DEFAULT_APPLE_DISK_CACHE_SIZE // com.bumptech.glide.core.load.engine.cache/DEFAULT_APPLE_DISK_CACHE_SIZE|{}DEFAULT_APPLE_DISK_CACHE_SIZE[0]
+    final fun <get-DEFAULT_APPLE_DISK_CACHE_SIZE>(): kotlin/Long // com.bumptech.glide.core.load.engine.cache/DEFAULT_APPLE_DISK_CACHE_SIZE.<get-DEFAULT_APPLE_DISK_CACHE_SIZE>|<get-DEFAULT_APPLE_DISK_CACHE_SIZE>(){}[0]
+
+// Targets: [apple]
+final fun (com.bumptech.glide.core.gifdecoder/GifFrameBuffer).com.bumptech.glide.core.gifdecoder/toApplePlatformImage(): com.bumptech.glide.core/ApplePlatformImage // com.bumptech.glide.core.gifdecoder/toApplePlatformImage|toApplePlatformImage@com.bumptech.glide.core.gifdecoder.GifFrameBuffer(){}[0]
+
+// Targets: [apple]
+final fun (com.bumptech.glide.core/GlideCore.Builder).com.bumptech.glide.core/withAppleDefaults(okio/Path? = ..., kotlin/Long = ..., kotlin/Boolean = ...): com.bumptech.glide.core/GlideCore.Builder // com.bumptech.glide.core/withAppleDefaults|withAppleDefaults@com.bumptech.glide.core.GlideCore.Builder(okio.Path?;kotlin.Long;kotlin.Boolean){}[0]
+
+// Targets: [apple]
+final fun com.bumptech.glide.core.load.engine.cache/createAppleDiskCache(okio/Path = ..., kotlin/Long = ..., kotlinx.coroutines/CoroutineDispatcher = ...): com.bumptech.glide.core.load.engine.cache/CoreDiskCache // com.bumptech.glide.core.load.engine.cache/createAppleDiskCache|createAppleDiskCache(okio.Path;kotlin.Long;kotlinx.coroutines.CoroutineDispatcher){}[0]
+
+// Targets: [apple]
+final fun com.bumptech.glide.core.load.engine.cache/defaultAppleCacheDir(kotlin/String = ...): okio/Path // com.bumptech.glide.core.load.engine.cache/defaultAppleCacheDir|defaultAppleCacheDir(kotlin.String){}[0]
+
+// Targets: [apple]
+final fun com.bumptech.glide.core/getCgImageByteSize(kotlinx.cinterop/CPointer<cnames.structs/CGImage>): kotlin/Int // com.bumptech.glide.core/getCgImageByteSize|getCgImageByteSize(kotlinx.cinterop.CPointer<cnames.structs.CGImage>){}[0]
+
+// Targets: [ios]
+final class com.bumptech.glide.core/ApplePlatformImageToUIImageTranscoder : com.bumptech.glide.core.load.resource.transcode/CoreResourceTranscoder<com.bumptech.glide.core/ApplePlatformImage, platform.UIKit/UIImage> { // com.bumptech.glide.core/ApplePlatformImageToUIImageTranscoder|null[0]
+    constructor <init>() // com.bumptech.glide.core/ApplePlatformImageToUIImageTranscoder.<init>|<init>(){}[0]
+
+    final fun transcode(com.bumptech.glide.core.load.engine/CoreResource<com.bumptech.glide.core/ApplePlatformImage>, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.engine/CoreResource<platform.UIKit/UIImage> // com.bumptech.glide.core/ApplePlatformImageToUIImageTranscoder.transcode|transcode(com.bumptech.glide.core.load.engine.CoreResource<com.bumptech.glide.core.ApplePlatformImage>;com.bumptech.glide.core.load.CoreOptions){}[0]
+}
+
+// Targets: [ios]
+final class com.bumptech.glide.core/UIImageResource : com.bumptech.glide.core.load.engine/CoreResource<platform.UIKit/UIImage> { // com.bumptech.glide.core/UIImageResource|null[0]
+    constructor <init>(platform.UIKit/UIImage, kotlin/Int, kotlin/Function0<kotlin/Unit>? = ...) // com.bumptech.glide.core/UIImageResource.<init>|<init>(platform.UIKit.UIImage;kotlin.Int;kotlin.Function0<kotlin.Unit>?){}[0]
+
+    final val resourceClass // com.bumptech.glide.core/UIImageResource.resourceClass|{}resourceClass[0]
+        final fun <get-resourceClass>(): kotlin.reflect/KClass<platform.UIKit/UIImage> // com.bumptech.glide.core/UIImageResource.resourceClass.<get-resourceClass>|<get-resourceClass>(){}[0]
+    final val size // com.bumptech.glide.core/UIImageResource.size|{}size[0]
+        final fun <get-size>(): kotlin/Int // com.bumptech.glide.core/UIImageResource.size.<get-size>|<get-size>(){}[0]
+
+    final fun get(): platform.UIKit/UIImage // com.bumptech.glide.core/UIImageResource.get|get(){}[0]
+    final fun recycle() // com.bumptech.glide.core/UIImageResource.recycle|recycle(){}[0]
+}
+
+// Targets: [ios]
+final fun (com.bumptech.glide.core/ApplePlatformImage).com.bumptech.glide.core/toUIImage(): platform.UIKit/UIImage // com.bumptech.glide.core/toUIImage|toUIImage@com.bumptech.glide.core.ApplePlatformImage(){}[0]
+
+// Targets: [macosArm64]
+final class com.bumptech.glide.core/ApplePlatformImageToNSImageTranscoder : com.bumptech.glide.core.load.resource.transcode/CoreResourceTranscoder<com.bumptech.glide.core/ApplePlatformImage, platform.AppKit/NSImage> { // com.bumptech.glide.core/ApplePlatformImageToNSImageTranscoder|null[0]
+    constructor <init>() // com.bumptech.glide.core/ApplePlatformImageToNSImageTranscoder.<init>|<init>(){}[0]
+
+    final fun transcode(com.bumptech.glide.core.load.engine/CoreResource<com.bumptech.glide.core/ApplePlatformImage>, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.engine/CoreResource<platform.AppKit/NSImage> // com.bumptech.glide.core/ApplePlatformImageToNSImageTranscoder.transcode|transcode(com.bumptech.glide.core.load.engine.CoreResource<com.bumptech.glide.core.ApplePlatformImage>;com.bumptech.glide.core.load.CoreOptions){}[0]
+}
+
+// Targets: [macosArm64]
+final class com.bumptech.glide.core/NSImageResource : com.bumptech.glide.core.load.engine/CoreResource<platform.AppKit/NSImage> { // com.bumptech.glide.core/NSImageResource|null[0]
+    constructor <init>(platform.AppKit/NSImage, kotlin/Int, kotlin/Function0<kotlin/Unit>? = ...) // com.bumptech.glide.core/NSImageResource.<init>|<init>(platform.AppKit.NSImage;kotlin.Int;kotlin.Function0<kotlin.Unit>?){}[0]
+
+    final val resourceClass // com.bumptech.glide.core/NSImageResource.resourceClass|{}resourceClass[0]
+        final fun <get-resourceClass>(): kotlin.reflect/KClass<platform.AppKit/NSImage> // com.bumptech.glide.core/NSImageResource.resourceClass.<get-resourceClass>|<get-resourceClass>(){}[0]
+    final val size // com.bumptech.glide.core/NSImageResource.size|{}size[0]
+        final fun <get-size>(): kotlin/Int // com.bumptech.glide.core/NSImageResource.size.<get-size>|<get-size>(){}[0]
+
+    final fun get(): platform.AppKit/NSImage // com.bumptech.glide.core/NSImageResource.get|get(){}[0]
+    final fun recycle() // com.bumptech.glide.core/NSImageResource.recycle|recycle(){}[0]
+}
+
+// Targets: [macosArm64]
+final fun (com.bumptech.glide.core/ApplePlatformImage).com.bumptech.glide.core/toNSImage(): platform.AppKit/NSImage // com.bumptech.glide.core/toNSImage|toNSImage@com.bumptech.glide.core.ApplePlatformImage(){}[0]

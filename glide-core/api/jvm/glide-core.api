@@ -794,6 +794,57 @@ public final class com/bumptech/glide/core/load/data/CoreDataRewinderRegistry {
 	public final fun register (Lcom/bumptech/glide/core/load/data/CoreDataRewinder$Factory;)V
 }
 
+public final class com/bumptech/glide/core/load/data/HttpRedirectPolicy {
+	public static final field INSTANCE Lcom/bumptech/glide/core/load/data/HttpRedirectPolicy;
+	public static final field MAX_REDIRECTS I
+	public final fun evaluateRedirect (Ljava/lang/String;Ljava/lang/String;ILjava/util/Set;Ljava/util/Map;Z)Lcom/bumptech/glide/core/load/data/HttpRedirectPolicy$RedirectDecision;
+	public static synthetic fun evaluateRedirect$default (Lcom/bumptech/glide/core/load/data/HttpRedirectPolicy;Ljava/lang/String;Ljava/lang/String;ILjava/util/Set;Ljava/util/Map;ZILjava/lang/Object;)Lcom/bumptech/glide/core/load/data/HttpRedirectPolicy$RedirectDecision;
+	public final fun filterRedirectHeaders (Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)Ljava/util/Map;
+	public final fun isSameOrigin (Ljava/lang/String;Ljava/lang/String;)Z
+	public final fun isSensitiveHeader (Ljava/lang/String;)Z
+	public final fun parseOrigin (Ljava/lang/String;)Lcom/bumptech/glide/core/load/data/HttpRedirectPolicy$ParsedOrigin;
+}
+
+public final class com/bumptech/glide/core/load/data/HttpRedirectPolicy$ParsedOrigin {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;I)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()I
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;I)Lcom/bumptech/glide/core/load/data/HttpRedirectPolicy$ParsedOrigin;
+	public static synthetic fun copy$default (Lcom/bumptech/glide/core/load/data/HttpRedirectPolicy$ParsedOrigin;Ljava/lang/String;Ljava/lang/String;IILjava/lang/Object;)Lcom/bumptech/glide/core/load/data/HttpRedirectPolicy$ParsedOrigin;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHost ()Ljava/lang/String;
+	public final fun getPort ()I
+	public final fun getScheme ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class com/bumptech/glide/core/load/data/HttpRedirectPolicy$RedirectDecision {
+}
+
+public final class com/bumptech/glide/core/load/data/HttpRedirectPolicy$RedirectDecision$Abort : com/bumptech/glide/core/load/data/HttpRedirectPolicy$RedirectDecision {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lcom/bumptech/glide/core/load/data/HttpRedirectPolicy$RedirectDecision$Abort;
+	public static synthetic fun copy$default (Lcom/bumptech/glide/core/load/data/HttpRedirectPolicy$RedirectDecision$Abort;Ljava/lang/String;ILjava/lang/Object;)Lcom/bumptech/glide/core/load/data/HttpRedirectPolicy$RedirectDecision$Abort;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getReason ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/core/load/data/HttpRedirectPolicy$RedirectDecision$Follow : com/bumptech/glide/core/load/data/HttpRedirectPolicy$RedirectDecision {
+	public fun <init> (Ljava/util/Map;)V
+	public final fun component1 ()Ljava/util/Map;
+	public final fun copy (Ljava/util/Map;)Lcom/bumptech/glide/core/load/data/HttpRedirectPolicy$RedirectDecision$Follow;
+	public static synthetic fun copy$default (Lcom/bumptech/glide/core/load/data/HttpRedirectPolicy$RedirectDecision$Follow;Ljava/util/Map;ILjava/lang/Object;)Lcom/bumptech/glide/core/load/data/HttpRedirectPolicy$RedirectDecision$Follow;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHeaders ()Ljava/util/Map;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class com/bumptech/glide/core/load/data/HttpUrlConnectionDataFetcher : com/bumptech/glide/core/load/data/CoreDataFetcher {
 	public static final field Companion Lcom/bumptech/glide/core/load/data/HttpUrlConnectionDataFetcher$Companion;
 	public static final field DEFAULT_TIMEOUT_MS I
@@ -1619,6 +1670,15 @@ public final class com/bumptech/glide/core/load/resource/CoreUnitTransformation 
 
 public final class com/bumptech/glide/core/load/resource/CoreUnitTransformation$Companion {
 	public final fun get ()Lcom/bumptech/glide/core/load/resource/CoreUnitTransformation;
+}
+
+public final class com/bumptech/glide/core/load/resource/bitmap/AppleThumbnailSizing {
+	public static final field INSTANCE Lcom/bumptech/glide/core/load/resource/bitmap/AppleThumbnailSizing;
+	public final fun calculateMaxPixelSize (IIIIILcom/bumptech/glide/core/load/CoreOptions;)Ljava/lang/Integer;
+	public final fun calculateMaxPixelSize (IIIIILcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;)Ljava/lang/Integer;
+	public static synthetic fun calculateMaxPixelSize$default (Lcom/bumptech/glide/core/load/resource/bitmap/AppleThumbnailSizing;IIIIILcom/bumptech/glide/core/load/CoreOptions;ILjava/lang/Object;)Ljava/lang/Integer;
+	public static synthetic fun calculateMaxPixelSize$default (Lcom/bumptech/glide/core/load/resource/bitmap/AppleThumbnailSizing;IIIIILcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;ILjava/lang/Object;)Ljava/lang/Integer;
+	public final fun isRotated90Or270 (I)Z
 }
 
 public final class com/bumptech/glide/core/load/resource/bitmap/CoreDefaultImageHeaderParser : com/bumptech/glide/core/load/CoreImageHeaderParser {

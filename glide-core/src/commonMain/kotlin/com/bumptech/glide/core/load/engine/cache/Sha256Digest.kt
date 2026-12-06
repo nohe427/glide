@@ -5,8 +5,9 @@ import com.bumptech.glide.core.load.KeyDigest
 /**
  * Synchronous SHA-256 digest implementing [KeyDigest] across all Kotlin Multiplatform targets.
  *
- * On JVM and Android this wraps `java.security.MessageDigest("SHA-256")`; on Apple and WasmJs it
- * uses a synchronous pure-Kotlin FIPS 180-4 implementation.
+ * On JVM and Android this wraps `java.security.MessageDigest("SHA-256")`; on Apple it uses
+ * CommonCrypto (`CC_SHA256`); on WasmJs it uses a synchronous pure-Kotlin FIPS 180-4
+ * implementation.
  */
 @Suppress("EXPECT_ACTUAL_CLASSIFIERS_ARE_IN_BETA_WARNING")
 public expect class Sha256Digest() : KeyDigest {

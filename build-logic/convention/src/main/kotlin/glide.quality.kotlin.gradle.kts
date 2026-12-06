@@ -85,6 +85,10 @@ run {
         "src/jvmTest/kotlin",
         "src/appleMain/kotlin",
         "src/appleTest/kotlin",
+        "src/iosMain/kotlin",
+        "src/iosTest/kotlin",
+        "src/macosMain/kotlin",
+        "src/macosTest/kotlin",
         "src/wasmJsMain/kotlin",
         "src/wasmJsTest/kotlin",
       )
