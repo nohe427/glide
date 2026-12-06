@@ -15,11 +15,9 @@ import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
 import androidx.fragment.app.FragmentManager;
-import androidx.lifecycle.Lifecycle.Event;
+import androidx.lifecycle.DefaultLifecycleObserver;
 import androidx.lifecycle.Lifecycle.State;
-import androidx.lifecycle.LifecycleObserver;
 import androidx.lifecycle.LifecycleOwner;
-import androidx.lifecycle.OnLifecycleEvent;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ActivityScenario.ActivityAction;
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
@@ -67,7 +65,6 @@ public class RequestManagerLifecycleTest {
   }
 
   // See b/262668610
-  @SuppressWarnings("OnLifecycleEvent")
   @Test
   public void get_withActivityOnDestroy_QPlus_doesNotCrash() {
     // Activity#isDestroyed's behavior seems to have changed in Q. On Q+, isDestroyed returns false
@@ -75,14 +72,14 @@ public class RequestManagerLifecycleTest {
     assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
     scenario.moveToState(State.CREATED);
 
-    class GetOnDestroy implements LifecycleObserver {
+    class GetOnDestroy implements DefaultLifecycleObserver {
       private final FragmentActivity activity;
 
       GetOnDestroy(FragmentActivity activity) {
         this.activity = activity;
       }
 
-      @OnLifecycleEvent(Event.ON_DESTROY)
+      @Override
       public void onDestroy(@NonNull LifecycleOwner owner) {
         Glide.with(activity);
       }
@@ -92,7 +89,6 @@ public class RequestManagerLifecycleTest {
     scenario.moveToState(State.DESTROYED);
   }
 
-  @SuppressWarnings("OnLifecycleEvent")
   @Test
   public void get_withActivityOnDestroy_afterJellyBeanAndbeforeQ_doesNotCrash() {
     // Activity#isDestroyed's behavior seems to have changed in Q. On <Q, isDestroyed returns true
@@ -101,14 +97,14 @@ public class RequestManagerLifecycleTest {
     AtomicReference<Exception> thrownException = new AtomicReference<>();
     scenario.moveToState(State.CREATED);
 
-    class GetOnDestroy implements LifecycleObserver {
+    class GetOnDestroy implements DefaultLifecycleObserver {
       private final FragmentActivity activity;
 
       GetOnDestroy(FragmentActivity activity) {
         this.activity = activity;
       }
 
-      @OnLifecycleEvent(Event.ON_DESTROY)
+      @Override
       public void onDestroy(@NonNull LifecycleOwner owner) {
         try {
           Glide.with(activity);

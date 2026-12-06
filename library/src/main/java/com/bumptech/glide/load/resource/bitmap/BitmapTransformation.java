@@ -3,7 +3,10 @@ package com.bumptech.glide.load.resource.bitmap;
 import android.content.Context;
 import android.graphics.Bitmap;
 import androidx.annotation.NonNull;
+import androidx.annotation.RestrictTo;
+import androidx.annotation.RestrictTo.Scope;
 import com.bumptech.glide.Glide;
+import com.bumptech.glide.load.TransformServices;
 import com.bumptech.glide.load.Transformation;
 import com.bumptech.glide.load.engine.Resource;
 import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
@@ -68,6 +71,33 @@ public abstract class BitmapTransformation implements Transformation<Bitmap> {
   @Override
   public final Resource<Bitmap> transform(
       @NonNull Context context, @NonNull Resource<Bitmap> resource, int outWidth, int outHeight) {
+    validateDimensions(outWidth, outHeight);
+    return transformWithPool(Glide.get(context).getBitmapPool(), resource, outWidth, outHeight);
+  }
+
+  @NonNull
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  public final Resource<Bitmap> transform(
+      @NonNull TransformServices services,
+      @NonNull Resource<Bitmap> resource,
+      int outWidth,
+      int outHeight) {
+    validateDimensions(outWidth, outHeight);
+    BitmapPool bitmapPool = services.getBitmapPool();
+    if (bitmapPool == null) {
+      Object platformContext = services.getPlatformContext();
+      if (platformContext instanceof Context) {
+        bitmapPool = Glide.get((Context) platformContext).getBitmapPool();
+      }
+    }
+    if (bitmapPool == null) {
+      throw new IllegalStateException(
+          "BitmapTransformation requires a BitmapPool in TransformServices.");
+    }
+    return transformWithPool(bitmapPool, resource, outWidth, outHeight);
+  }
+
+  private static void validateDimensions(int outWidth, int outHeight) {
     if (!Util.isValidDimensions(outWidth, outHeight)) {
       throw new IllegalArgumentException(
           "Cannot apply transformation on width: "
@@ -76,7 +106,14 @@ public abstract class BitmapTransformation implements Transformation<Bitmap> {
               + outHeight
               + " less than or equal to zero and not Target.SIZE_ORIGINAL");
     }
-    BitmapPool bitmapPool = Glide.get(context).getBitmapPool();
+  }
+
+  @NonNull
+  private Resource<Bitmap> transformWithPool(
+      @NonNull BitmapPool bitmapPool,
+      @NonNull Resource<Bitmap> resource,
+      int outWidth,
+      int outHeight) {
     Bitmap toTransform = resource.get();
     int targetWidth = outWidth == Target.SIZE_ORIGINAL ? toTransform.getWidth() : outWidth;
     int targetHeight = outHeight == Target.SIZE_ORIGINAL ? toTransform.getHeight() : outHeight;

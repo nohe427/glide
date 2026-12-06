@@ -6,10 +6,14 @@ import android.widget.ImageView;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RestrictTo;
+import androidx.annotation.RestrictTo.Scope;
 import androidx.annotation.VisibleForTesting;
 import com.bumptech.glide.Glide.RequestOptionsFactory;
+import com.bumptech.glide.load.TransformServices;
 import com.bumptech.glide.load.engine.Engine;
 import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
+import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
 import com.bumptech.glide.request.RequestListener;
 import com.bumptech.glide.request.RequestOptions;
 import com.bumptech.glide.request.target.ImageViewTargetFactory;
@@ -31,6 +35,7 @@ public class GlideContext extends ContextWrapper {
       new GenericTransitionOptions<>();
 
   private final ArrayPool arrayPool;
+  @Nullable private final BitmapPool bitmapPool;
   private final GlideSupplier<Registry> registry;
   private final ImageViewTargetFactory imageViewTargetFactory;
   private final RequestOptionsFactory defaultRequestOptionsFactory;
@@ -44,6 +49,8 @@ public class GlideContext extends ContextWrapper {
   @GuardedBy("this")
   private RequestOptions defaultRequestOptions;
 
+  @Nullable private volatile TransformServices transformServices;
+
   public GlideContext(
       @NonNull Context context,
       @NonNull ArrayPool arrayPool,
@@ -55,8 +62,35 @@ public class GlideContext extends ContextWrapper {
       @NonNull Engine engine,
       @NonNull GlideExperiments experiments,
       int logLevel) {
+    this(
+        context,
+        arrayPool,
+        /* bitmapPool= */ null,
+        registry,
+        imageViewTargetFactory,
+        defaultRequestOptionsFactory,
+        defaultTransitionOptions,
+        defaultRequestListeners,
+        engine,
+        experiments,
+        logLevel);
+  }
+
+  GlideContext(
+      @NonNull Context context,
+      @NonNull ArrayPool arrayPool,
+      @Nullable BitmapPool bitmapPool,
+      @NonNull GlideSupplier<Registry> registry,
+      @NonNull ImageViewTargetFactory imageViewTargetFactory,
+      @NonNull RequestOptionsFactory defaultRequestOptionsFactory,
+      @NonNull Map<Class<?>, TransitionOptions<?, ?>> defaultTransitionOptions,
+      @NonNull List<RequestListener<Object>> defaultRequestListeners,
+      @NonNull Engine engine,
+      @NonNull GlideExperiments experiments,
+      int logLevel) {
     super(context.getApplicationContext());
     this.arrayPool = arrayPool;
+    this.bitmapPool = bitmapPool;
     this.imageViewTargetFactory = imageViewTargetFactory;
     this.defaultRequestOptionsFactory = defaultRequestOptionsFactory;
     this.defaultRequestListeners = defaultRequestListeners;
@@ -124,5 +158,29 @@ public class GlideContext extends ContextWrapper {
 
   public GlideExperiments getExperiments() {
     return experiments;
+  }
+
+  @NonNull
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  public TransformServices getTransformServices() {
+    TransformServices result = transformServices;
+    if (result == null) {
+      TransformServices.Builder builder =
+          TransformServices.builder().setArrayPool(arrayPool).setPlatformContext(this);
+      if (bitmapPool != null) {
+        builder.setBitmapPool(bitmapPool);
+      } else {
+        builder.setBitmapPoolSupplier(
+            new GlideSupplier<BitmapPool>() {
+              @Override
+              public BitmapPool get() {
+                return Glide.get(GlideContext.this).getBitmapPool();
+              }
+            });
+      }
+      result = builder.build();
+      transformServices = result;
+    }
+    return result;
   }
 }

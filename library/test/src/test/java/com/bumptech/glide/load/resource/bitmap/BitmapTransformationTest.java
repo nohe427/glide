@@ -13,6 +13,7 @@ import androidx.annotation.NonNull;
 import androidx.test.core.app.ApplicationProvider;
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.GlideBuilder;
+import com.bumptech.glide.load.TransformServices;
 import com.bumptech.glide.load.engine.Resource;
 import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
 import com.bumptech.glide.request.target.Target;
@@ -191,6 +192,84 @@ public class BitmapTransformationTest {
     transform.transform(context, resource, 444, expectedHeight);
 
     assertEquals(expectedHeight, transform.givenHeight);
+  }
+
+  @Test
+  public void contextFreeTransform_usesProvidedBitmapPoolWithoutGlideSingleton() {
+    Glide.tearDown();
+    final Bitmap transformed = Bitmap.createBitmap(50, 60, Bitmap.Config.ARGB_8888);
+    BitmapTransformation transformation =
+        new BitmapTransformation() {
+          @Override
+          public void updateDiskCacheKey(@NonNull MessageDigest messageDigest) {}
+
+          @Override
+          protected Bitmap transform(
+              @NonNull BitmapPool pool, @NonNull Bitmap toTransform, int outWidth, int outHeight) {
+            assertEquals(bitmapPool, pool);
+            assertEquals(50, outWidth);
+            assertEquals(60, outHeight);
+            return transformed;
+          }
+        };
+
+    TransformServices services = TransformServices.builder().setBitmapPool(bitmapPool).build();
+    Resource<Bitmap> resource = mockResource(20, 30);
+    Resource<Bitmap> result = transformation.transform(services, resource, 50, 60);
+
+    assertNotSame(resource, result);
+    assertEquals(transformed, result.get());
+  }
+
+  @Test
+  public void contextFreeTransform_resolvesSizeOriginalAndValidatesDimensions() {
+    Glide.tearDown();
+    SizeTrackingTransform transform = new SizeTrackingTransform();
+    TransformServices services = TransformServices.builder().setBitmapPool(bitmapPool).build();
+    Resource<Bitmap> resource = mockResource(240, 360);
+
+    transform.transform(services, resource, Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL);
+
+    assertEquals(240, transform.givenWidth);
+    assertEquals(360, transform.givenHeight);
+    assertThrows(
+        IllegalArgumentException.class, () -> transform.transform(services, resource, 0, 100));
+    assertThrows(
+        IllegalArgumentException.class, () -> transform.transform(services, resource, 100, -5));
+  }
+
+  @Test
+  public void contextFreeTransform_withoutBitmapPoolOrContext_throwsIllegalStateException() {
+    Glide.tearDown();
+    SizeTrackingTransform transform = new SizeTrackingTransform();
+    Resource<Bitmap> resource = mockResource(10, 10);
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> transform.transform(TransformServices.empty(), resource, 10, 10));
+  }
+
+  @Test
+  public void contextFreeTransform_fallsBackToPlatformContextBitmapPoolWhenPoolMissing() {
+    final Bitmap transformed = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888);
+    BitmapTransformation transformation =
+        new BitmapTransformation() {
+          @Override
+          public void updateDiskCacheKey(@NonNull MessageDigest messageDigest) {}
+
+          @Override
+          protected Bitmap transform(
+              @NonNull BitmapPool pool, @NonNull Bitmap toTransform, int outWidth, int outHeight) {
+            assertEquals(bitmapPool, pool);
+            return transformed;
+          }
+        };
+
+    TransformServices services = TransformServices.builder().setPlatformContext(context).build();
+    Resource<Bitmap> resource = mockResource(10, 10);
+    Resource<Bitmap> result = transformation.transform(services, resource, 40, 40);
+
+    assertEquals(transformed, result.get());
   }
 
   private Resource<Bitmap> mockResource(int width, int height) {

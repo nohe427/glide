@@ -1,17 +1,14 @@
 package com.bumptech.glide.manager;
 
 import androidx.annotation.NonNull;
-import androidx.lifecycle.Lifecycle.Event;
+import androidx.lifecycle.DefaultLifecycleObserver;
 import androidx.lifecycle.Lifecycle.State;
-import androidx.lifecycle.LifecycleObserver;
 import androidx.lifecycle.LifecycleOwner;
-import androidx.lifecycle.OnLifecycleEvent;
 import com.bumptech.glide.util.Util;
 import java.util.HashSet;
 import java.util.Set;
 
-@SuppressWarnings("OnLifecycleEvent") // Glide doesn't support Java 8
-final class LifecycleLifecycle implements Lifecycle, LifecycleObserver {
+final class LifecycleLifecycle implements Lifecycle, DefaultLifecycleObserver {
   @NonNull
   private final Set<LifecycleListener> lifecycleListeners = new HashSet<LifecycleListener>();
 
@@ -22,21 +19,21 @@ final class LifecycleLifecycle implements Lifecycle, LifecycleObserver {
     lifecycle.addObserver(this);
   }
 
-  @OnLifecycleEvent(Event.ON_START)
+  @Override
   public void onStart(@NonNull LifecycleOwner owner) {
     for (LifecycleListener lifecycleListener : Util.getSnapshot(lifecycleListeners)) {
       lifecycleListener.onStart();
     }
   }
 
-  @OnLifecycleEvent(Event.ON_STOP)
+  @Override
   public void onStop(@NonNull LifecycleOwner owner) {
     for (LifecycleListener lifecycleListener : Util.getSnapshot(lifecycleListeners)) {
       lifecycleListener.onStop();
     }
   }
 
-  @OnLifecycleEvent(Event.ON_DESTROY)
+  @Override
   public void onDestroy(@NonNull LifecycleOwner owner) {
     for (LifecycleListener lifecycleListener : Util.getSnapshot(lifecycleListeners)) {
       lifecycleListener.onDestroy();

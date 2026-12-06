@@ -7,12 +7,14 @@ import com.bumptech.glide.GlideContext;
 import com.bumptech.glide.GlideExperiments;
 import com.bumptech.glide.Priority;
 import com.bumptech.glide.Registry;
+import com.bumptech.glide.load.ContextFreeTransformations;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.EncodeStrategy;
 import com.bumptech.glide.load.Key;
 import com.bumptech.glide.load.Option;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.ResourceEncoder;
+import com.bumptech.glide.load.TransformServices;
 import com.bumptech.glide.load.Transformation;
 import com.bumptech.glide.load.data.DataFetcher;
 import com.bumptech.glide.load.data.DataRewinder;
@@ -638,6 +640,10 @@ class DecodeJob<R>
                   + " with transformation: "
                   + appliedTransformation);
         }
+      } else if (ContextFreeTransformations.isContextFree(appliedTransformation)) {
+        transformed =
+            ContextFreeTransformations.transform(
+                appliedTransformation, getTransformServices(), decoded, width, height);
       } else {
         transformed = appliedTransformation.transform(glideContext, decoded, width, height);
       }
@@ -701,6 +707,18 @@ class DecodeJob<R>
    */
   private <Z> boolean shouldBypassSoftwareTransformation(Resource<Z> decoded) {
     return DecodePlatformPolicy.shouldBypassSoftwareTransformation(decoded, options);
+  }
+
+  @NonNull
+  private TransformServices getTransformServices() {
+    TransformServices services = glideContext != null ? glideContext.getTransformServices() : null;
+    if (services != null) {
+      return services;
+    }
+    return TransformServices.builder()
+        .setArrayPool(glideContext != null ? decodeHelper.getArrayPool() : null)
+        .setPlatformContext(glideContext)
+        .build();
   }
 
   private final class DecodeCallback<Z> implements DecodePath.DecodeCallback<Z> {

@@ -12,12 +12,18 @@ import com.bumptech.glide.GlideExperiments;
 import com.bumptech.glide.GlideExperimentsTestUtil;
 import com.bumptech.glide.Priority;
 import com.bumptech.glide.Registry;
+import com.bumptech.glide.load.ContextFreeTransformation;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.Key;
+import com.bumptech.glide.load.MultiTransformation;
 import com.bumptech.glide.load.Options;
+import com.bumptech.glide.load.TransformServices;
 import com.bumptech.glide.load.Transformation;
 import com.bumptech.glide.load.data.DataFetcher;
 import com.bumptech.glide.load.data.DataRewinder;
+import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
+import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
+import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPoolAdapter;
 import com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool;
 import com.bumptech.glide.load.engine.cache.DiskCache;
 import com.bumptech.glide.load.engine.cache.DiskCacheAdapter;
@@ -577,6 +583,162 @@ public final class EnginePlatformSpiPureJvmTest {
     assertThat(sawBypassLog).isTrue();
   }
 
+  @Test
+  public void decodeJob_routesContextFreeTransformationThroughSpiWithProvidedTransformServices() {
+    final BitmapPool customBitmapPool = new BitmapPoolAdapter();
+    final ArrayPool customArrayPool = new LruArrayPool();
+    TransformServices customServices =
+        TransformServices.builder()
+            .setBitmapPool(customBitmapPool)
+            .setArrayPool(customArrayPool)
+            .build();
+
+    final AtomicBoolean spiCalled = new AtomicBoolean(false);
+    final AtomicBoolean contextCalled = new AtomicBoolean(false);
+
+    class SpiOnlyTransformation implements Transformation<String>, ContextFreeTransformation<String> {
+      @NonNull
+      @Override
+      public Resource<String> transform(
+          @NonNull android.content.Context context,
+          @NonNull Resource<String> resource,
+          int outWidth,
+          int outHeight) {
+        contextCalled.set(true);
+        throw new AssertionError("Legacy Context transform should not be called");
+      }
+
+      @NonNull
+      @Override
+      public Resource<String> transform(
+          @NonNull TransformServices services,
+          @NonNull Resource<String> resource,
+          int outWidth,
+          int outHeight) {
+        spiCalled.set(true);
+        assertThat(services.getBitmapPool()).isSameInstanceAs(customBitmapPool);
+        assertThat(services.getArrayPool()).isSameInstanceAs(customArrayPool);
+        assertThat(services.getPlatformContext()).isNull();
+        return new SimpleResource<>(resource.get() + ":spi");
+      }
+
+      @Override
+      public void updateDiskCacheKey(@NonNull MessageDigest messageDigest) {}
+    }
+
+    DecodeJobRunResult result =
+        runDecodeJobOnPureJvm(
+            GlideExperimentsTestUtil.empty(),
+            new Options(),
+            new SpiOnlyTransformation(),
+            customServices);
+
+    assertThat(result.failedException).isNull();
+    assertThat(result.readyResource).isNotNull();
+    assertThat(result.readyResource.get()).isEqualTo("decoded:pure-jvm:spi");
+    assertThat(spiCalled.get()).isTrue();
+    assertThat(contextCalled.get()).isFalse();
+  }
+
+  @Test
+  public void decodeJob_routesMultiTransformationThroughSpiOnPureJvm_includingLegacyChildFallback() {
+    final AtomicBoolean contextFreeStepRan = new AtomicBoolean(false);
+    final AtomicBoolean legacyStepRan = new AtomicBoolean(false);
+
+    class PrefixSpiTransformation
+        implements Transformation<String>, ContextFreeTransformation<String> {
+      @NonNull
+      @Override
+      public Resource<String> transform(
+          @NonNull android.content.Context context,
+          @NonNull Resource<String> resource,
+          int outWidth,
+          int outHeight) {
+        throw new AssertionError("Legacy Context transform should not be called for SPI child");
+      }
+
+      @NonNull
+      @Override
+      public Resource<String> transform(
+          @NonNull TransformServices services,
+          @NonNull Resource<String> resource,
+          int outWidth,
+          int outHeight) {
+        contextFreeStepRan.set(true);
+        assertThat(services.getArrayPool()).isNotNull();
+        return new SimpleResource<>(resource.get() + ":cf");
+      }
+
+      @Override
+      public void updateDiskCacheKey(@NonNull MessageDigest messageDigest) {}
+    }
+
+    Transformation<String> legacyChild =
+        new Transformation<String>() {
+          @NonNull
+          @Override
+          public Resource<String> transform(
+              @NonNull android.content.Context context,
+              @NonNull Resource<String> resource,
+              int outWidth,
+              int outHeight) {
+            legacyStepRan.set(true);
+            assertThat(context).isNotNull();
+            return new SimpleResource<>(resource.get() + ":legacy");
+          }
+
+          @Override
+          public void updateDiskCacheKey(@NonNull MessageDigest messageDigest) {}
+        };
+
+    MultiTransformation<String> multi =
+        new MultiTransformation<>(
+            UnitTransformation.<String>get(), new PrefixSpiTransformation(), legacyChild);
+
+    DecodeJobRunResult result =
+        runDecodeJobOnPureJvm(
+            GlideExperimentsTestUtil.empty(),
+            new Options(),
+            multi,
+            /* customTransformServices= */ null);
+
+    assertThat(result.failedException).isNull();
+    assertThat(result.readyResource).isNotNull();
+    assertThat(result.readyResource.get()).isEqualTo("decoded:pure-jvm:cf:legacy");
+    assertThat(contextFreeStepRan.get()).isTrue();
+    assertThat(legacyStepRan.get()).isTrue();
+  }
+
+  @Test
+  public void decodeJob_fallsBackToLegacyContextTransformForExternalTransformations() {
+    final AtomicBoolean legacyCalled = new AtomicBoolean(false);
+    Transformation<String> externalLegacy =
+        new Transformation<String>() {
+          @NonNull
+          @Override
+          public Resource<String> transform(
+              @NonNull android.content.Context context,
+              @NonNull Resource<String> resource,
+              int outWidth,
+              int outHeight) {
+            legacyCalled.set(true);
+            assertThat(context).isNotNull();
+            return new SimpleResource<>(resource.get() + ":external");
+          }
+
+          @Override
+          public void updateDiskCacheKey(@NonNull MessageDigest messageDigest) {}
+        };
+
+    DecodeJobRunResult result =
+        runDecodeJobOnPureJvm(GlideExperimentsTestUtil.empty(), new Options(), externalLegacy);
+
+    assertThat(result.failedException).isNull();
+    assertThat(result.readyResource).isNotNull();
+    assertThat(result.readyResource.get()).isEqualTo("decoded:pure-jvm:external");
+    assertThat(legacyCalled.get()).isTrue();
+  }
+
   private void verifyDecodeJobPriorityFailureFallback(final RuntimeException failureToThrow) {
     RecordingLogger logger = new RecordingLogger(/* loggable= */ true);
     GlideLogger.setBackend(logger);
@@ -634,6 +796,15 @@ public final class EnginePlatformSpiPureJvmTest {
 
   private static DecodeJobRunResult runDecodeJobOnPureJvm(
       GlideExperiments experiments, Options options, Transformation<String> transformation) {
+    return runDecodeJobOnPureJvm(
+        experiments, options, transformation, /* customTransformServices= */ null);
+  }
+
+  private static DecodeJobRunResult runDecodeJobOnPureJvm(
+      GlideExperiments experiments,
+      Options options,
+      Transformation<String> transformation,
+      @Nullable TransformServices customTransformServices) {
     Registry registry = new Registry();
     registry.append(
         String.class,
@@ -731,6 +902,9 @@ public final class EnginePlatformSpiPureJvmTest {
     when(glideContext.getRegistry()).thenReturn(registry);
     when(glideContext.getArrayPool()).thenReturn(new LruArrayPool());
     when(glideContext.getExperiments()).thenReturn(experiments);
+    if (customTransformServices != null) {
+      when(glideContext.getTransformServices()).thenReturn(customTransformServices);
+    }
 
     DecodeJob.DiskCacheProvider diskCacheProvider =
         new DecodeJob.DiskCacheProvider() {

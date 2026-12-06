@@ -2,6 +2,8 @@ package com.bumptech.glide.load;
 
 import android.content.Context;
 import androidx.annotation.NonNull;
+import androidx.annotation.RestrictTo;
+import androidx.annotation.RestrictTo.Scope;
 import com.bumptech.glide.load.engine.Resource;
 import java.security.MessageDigest;
 import java.util.Arrays;
@@ -47,6 +49,49 @@ public class MultiTransformation<T> implements Transformation<T> {
       previous = transformed;
     }
     return previous;
+  }
+
+  @NonNull
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  public Resource<T> transform(
+      @NonNull TransformServices services,
+      @NonNull Resource<T> resource,
+      int outWidth,
+      int outHeight) {
+    Resource<T> previous = resource;
+
+    for (Transformation<T> transformation : transformations) {
+      final Resource<T> transformed;
+      if (ContextFreeTransformations.isContextFree(transformation)) {
+        transformed =
+            ContextFreeTransformations.transform(
+                transformation, services, previous, outWidth, outHeight);
+      } else {
+        transformed = transformLegacy(services, transformation, previous, outWidth, outHeight);
+      }
+      if (previous != null && !previous.equals(resource) && !previous.equals(transformed)) {
+        previous.recycle();
+      }
+      previous = transformed;
+    }
+    return previous;
+  }
+
+  @NonNull
+  private static <T> Resource<T> transformLegacy(
+      @NonNull TransformServices services,
+      @NonNull Transformation<T> transformation,
+      @NonNull Resource<T> resource,
+      int outWidth,
+      int outHeight) {
+    Object platformContext = services.getPlatformContext();
+    if (!(platformContext instanceof Context)) {
+      throw new IllegalStateException(
+          "Legacy Transformation "
+              + transformation
+              + " requires an Android Context, but TransformServices did not provide one.");
+    }
+    return transformation.transform((Context) platformContext, resource, outWidth, outHeight);
   }
 
   @Override

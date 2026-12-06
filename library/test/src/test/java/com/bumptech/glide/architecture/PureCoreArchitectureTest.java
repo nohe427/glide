@@ -104,6 +104,7 @@ public final class PureCoreArchitectureTest {
 
   private static final String[] PLATFORM_DECOUPLED_PACKAGES = {
     "com.bumptech.glide",
+    "com.bumptech.glide.load",
     "com.bumptech.glide.load.data",
     "com.bumptech.glide.load.engine",
     "com.bumptech.glide.load.engine.bitmap_recycle",
@@ -187,6 +188,17 @@ public final class PureCoreArchitectureTest {
                   "com.bumptech.glide.util.pool.SimpleGlidePool",
                   "com.bumptech.glide.util.pool.SynchronizedGlidePool")));
 
+  private static final Set<String> TRANSFORMATION_SPI_CLASSES =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList(
+                  "com.bumptech.glide.load.ContextFreeTransformation",
+                  "com.bumptech.glide.load.ContextFreeTransformations",
+                  "com.bumptech.glide.load.TransformServices")));
+
+  private static final String DEPRECATED_LIFECYCLE_EVENT_ANNOTATION =
+      "androidx.lifecycle.On" + "LifecycleEvent";
+
   private static JavaClasses pureCoreClasses;
   private static JavaClasses platformDecoupledClasses;
 
@@ -217,6 +229,10 @@ public final class PureCoreArchitectureTest {
     assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_TEXT_UTILS_CLASSES);
     assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_HANDLER_LOOPER_CLASSES);
     assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_ANDROIDX_POOLS_CLASSES);
+    assertAllTopLevelClassesPresent(platformDecoupledClasses, TRANSFORMATION_SPI_CLASSES);
+    assertAllTopLevelClassesPresent(
+        platformDecoupledClasses,
+        Collections.singleton("com.bumptech.glide.manager.LifecycleLifecycle"));
   }
 
   @Test
@@ -381,6 +397,44 @@ public final class PureCoreArchitectureTest {
             "Engine, DecodeJob, ActiveResources, GlideExecutor, and their SPI facades must not"
                 + " depend directly on android.* APIs (Log, Process, StrictMode, Build, Bitmap,"
                 + " BitmapDrawable).")
+        .check(platformDecoupledClasses);
+  }
+
+  @Test
+  public void transformationSpiClasses_mustNotDependOnAndroidRuntimeApis() {
+    noClasses()
+        .that(inTopLevelSet(TRANSFORMATION_SPI_CLASSES))
+        .should()
+        .dependOnClassesThat()
+        .resideInAPackage("android..")
+        .allowEmptyShould(false)
+        .because(
+            "Transformation SPI classes (TransformServices, ContextFreeTransformation,"
+                + " ContextFreeTransformations) must remain pure-JVM safe without android.*"
+                + " dependencies.")
+        .check(platformDecoupledClasses);
+
+    noClasses()
+        .that(inTopLevelSet(TRANSFORMATION_SPI_CLASSES))
+        .should()
+        .dependOnClassesThat(nonAnnotationAndroidxPackage())
+        .allowEmptyShould(false)
+        .because(
+            "Transformation SPI classes must not depend on androidx.* APIs outside"
+                + " androidx.annotation.*.")
+        .check(platformDecoupledClasses);
+  }
+
+  @Test
+  public void libraryClasses_mustNotDependOnDeprecatedLifecycleEventAnnotation() {
+    noClasses()
+        .should()
+        .dependOnClassesThat()
+        .haveFullyQualifiedName(DEPRECATED_LIFECYCLE_EVENT_ANNOTATION)
+        .allowEmptyShould(false)
+        .because(
+            "Glide lifecycle observers must implement androidx.lifecycle.DefaultLifecycleObserver"
+                + " instead of using deprecated reflection-based lifecycle annotations.")
         .check(platformDecoupledClasses);
   }
 

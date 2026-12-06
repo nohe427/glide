@@ -372,6 +372,7 @@ public class Glide implements ComponentCallbacks2 {
         new GlideContext(
             context,
             arrayPool,
+            bitmapPool,
             registry,
             imageViewTargetFactory,
             defaultRequestOptionsFactory,

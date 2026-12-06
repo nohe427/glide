@@ -2,6 +2,9 @@ package com.bumptech.glide.load.resource;
 
 import android.content.Context;
 import androidx.annotation.NonNull;
+import androidx.annotation.RestrictTo;
+import androidx.annotation.RestrictTo.Scope;
+import com.bumptech.glide.load.TransformServices;
 import com.bumptech.glide.load.Transformation;
 import com.bumptech.glide.load.engine.Resource;
 import java.security.MessageDigest;
@@ -33,6 +36,16 @@ public final class UnitTransformation<T> implements Transformation<T> {
   @Override
   public Resource<T> transform(
       @NonNull Context context, @NonNull Resource<T> resource, int outWidth, int outHeight) {
+    return resource;
+  }
+
+  @NonNull
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  public Resource<T> transform(
+      @NonNull TransformServices services,
+      @NonNull Resource<T> resource,
+      int outWidth,
+      int outHeight) {
     return resource;
   }
 
