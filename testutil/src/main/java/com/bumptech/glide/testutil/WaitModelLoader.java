@@ -18,6 +18,9 @@ import java.util.concurrent.CountDownLatch;
 /**
  * Allows callers to load an object but force the load to pause until {@link WaitModel#countDown()}
  * is called.
+ *
+ * <p>Android / Robolectric-only: depends on {@code ApplicationProvider}, {@link Glide}, and {@link
+ * ConcurrencyHelper}.
  */
 public final class WaitModelLoader<ModelT, DataT> implements ModelLoader<WaitModel<ModelT>, DataT> {
 

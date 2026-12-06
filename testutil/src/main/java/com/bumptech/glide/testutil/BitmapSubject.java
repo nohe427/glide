@@ -14,7 +14,11 @@ import com.google.common.truth.FailureMetadata;
 import com.google.common.truth.Subject;
 import com.google.common.truth.Truth;
 
-/** Truth assertions for comparing {@link Bitmap}s. */
+/**
+ * Truth assertions for comparing {@link Bitmap}s.
+ *
+ * <p>Android / Robolectric-only: depends on Android graphics and {@code ApplicationProvider}.
+ */
 @SuppressWarnings({"WeakerAccess", "unused"})
 public final class BitmapSubject extends Subject {
 

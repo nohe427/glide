@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "glideVersion": "5.0.10",
-  "baselineCommit": "4b1d237",
+  "baselineCommit": "bc86174",
   "modules": {
     ":library": {
       "mainFiles": 339,
@@ -40,10 +40,10 @@
       "javaSecurityFiles": 0,
       "javaUtilConcurrentFiles": 0,
       "javaNetFiles": 0,
-      "testSourceFiles": 154,
-      "unitTestFiles": 146,
-      "testMethodCount": 1645,
-      "robolectricTestFiles": 115,
+      "testSourceFiles": 155,
+      "unitTestFiles": 147,
+      "testMethodCount": 1653,
+      "robolectricTestFiles": 88,
       "commonMainFiles": 0,
       "commonMainLoc": 0,
       "commonMainPlatformImports": 0,

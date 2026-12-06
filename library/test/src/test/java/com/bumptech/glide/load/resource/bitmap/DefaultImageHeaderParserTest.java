@@ -9,6 +9,7 @@ import com.bumptech.glide.load.ImageHeaderParser;
 import com.bumptech.glide.load.ImageHeaderParser.ImageType;
 import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
 import com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool;
+import com.bumptech.glide.testutil.GlideLoggerRule;
 import com.bumptech.glide.testutil.TestResourceUtil;
 import com.google.common.io.ByteStreams;
 import java.io.ByteArrayInputStream;
@@ -17,12 +18,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.RobolectricTestRunner;
+import org.junit.runners.JUnit4;
 
-@RunWith(RobolectricTestRunner.class)
+@RunWith(JUnit4.class)
 public class DefaultImageHeaderParserTest {
+  @Rule public final GlideLoggerRule glideLoggerRule = new GlideLoggerRule();
 
   private static final byte[] PNG_HEADER_WITH_IHDR_CHUNK =
       new byte[] {

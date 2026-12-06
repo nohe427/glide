@@ -5,7 +5,11 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.rules.ExternalResource;
 
-/** Makes sure that all {@link WaitModel}s created by it are unblocked before the test ends. */
+/**
+ * Makes sure that all {@link WaitModel}s created by it are unblocked before the test ends.
+ *
+ * <p>Android / Robolectric-only: delegates to {@link WaitModelLoader}.
+ */
 public final class WaitModelLoaderRule extends ExternalResource {
   private final List<WaitModel<?>> waitModels = new ArrayList<>();
 

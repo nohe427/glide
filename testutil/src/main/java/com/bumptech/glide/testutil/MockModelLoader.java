@@ -18,6 +18,12 @@ import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
 
+/**
+ * Test {@link ModelLoader} backed by a pre-populated {@link ListenableFuture}.
+ *
+ * <p>Android / Robolectric-only: depends on Android {@code Context}, {@code ApplicationProvider},
+ * and the {@link Glide} singleton.
+ */
 public final class MockModelLoader<ModelT, DataT> implements ModelLoader<ModelT, DataT> {
   private final ModelT model;
   private final Class<DataT> dataClass;

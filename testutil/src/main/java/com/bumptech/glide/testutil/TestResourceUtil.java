@@ -2,7 +2,11 @@ package com.bumptech.glide.testutil;
 
 import java.io.InputStream;
 
-/** Test only utility for opening resources in androidTest/resources. */
+/**
+ * Test only utility for opening resources in androidTest/resources or unit-test resources.
+ *
+ * <p>Pure-JVM safe: has zero Android runtime dependencies.
+ */
 public final class TestResourceUtil {
   private TestResourceUtil() {
     // Utility class

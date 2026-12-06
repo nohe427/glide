@@ -7,9 +7,9 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.RobolectricTestRunner;
+import org.junit.runners.JUnit4;
 
-@RunWith(RobolectricTestRunner.class)
+@RunWith(JUnit4.class)
 public class MarkEnforcingInputStreamTest {
   // An arbitrary number > 0.
   private static final int MARK_LIMIT = 5;

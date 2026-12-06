@@ -1,6 +1,5 @@
 package com.bumptech.glide.request;
 
-import static com.bumptech.glide.RobolectricConstants.ROBOLECTRIC_SDK;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
@@ -14,22 +13,23 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import androidx.annotation.NonNull;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.request.target.SizeReadyCallback;
+import com.bumptech.glide.util.MainThreadDispatcher;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.junit.runners.JUnit4;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
-import org.robolectric.RobolectricTestRunner;
-import org.robolectric.annotation.Config;
 
-@RunWith(RobolectricTestRunner.class)
-@Config(sdk = ROBOLECTRIC_SDK)
+@RunWith(JUnit4.class)
 public class RequestFutureTargetTest {
   private int width;
   private int height;
@@ -39,12 +39,38 @@ public class RequestFutureTargetTest {
 
   @Before
   public void setUp() {
+    final Thread mainThread = Thread.currentThread();
+    MainThreadDispatcher.setBackend(
+        new MainThreadDispatcher.Backend() {
+          @Override
+          public void post(@NonNull Runnable runnable) {
+            runnable.run();
+          }
+
+          @Override
+          public void postAtFrontOfQueue(@NonNull Runnable runnable) {
+            runnable.run();
+          }
+
+          @Override
+          public void removeCallbacks(@NonNull Runnable runnable) {}
+
+          @Override
+          public boolean isOnMainThread() {
+            return Thread.currentThread() == mainThread;
+          }
+        });
     width = 100;
     height = 100;
     waiter = mock(RequestFutureTarget.Waiter.class);
     future = new RequestFutureTarget<>(width, height, false, waiter);
     request = mock(Request.class);
     future.setRequest(request);
+  }
+
+  @After
+  public void tearDown() {
+    MainThreadDispatcher.resetBackend();
   }
 
   @Test

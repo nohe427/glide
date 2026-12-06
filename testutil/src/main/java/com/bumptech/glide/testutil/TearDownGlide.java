@@ -9,7 +9,12 @@ import org.junit.rules.TestRule;
 import org.junit.runner.Description;
 import org.junit.runners.model.Statement;
 
-/** Clears out Glide's disk cache and the Glide singleton after every test method. */
+/**
+ * Clears out Glide's disk cache and the Glide singleton after every test method.
+ *
+ * <p>Android / Robolectric-only: depends on {@code ApplicationProvider} and {@link
+ * ConcurrencyHelper}.
+ */
 public final class TearDownGlide implements TestRule {
 
   @Override

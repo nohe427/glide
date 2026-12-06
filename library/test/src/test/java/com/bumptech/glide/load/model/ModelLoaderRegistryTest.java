@@ -12,9 +12,9 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.function.ThrowingRunnable;
 import org.junit.runner.RunWith;
-import org.robolectric.RobolectricTestRunner;
+import org.junit.runners.JUnit4;
 
-@RunWith(RobolectricTestRunner.class)
+@RunWith(JUnit4.class)
 public class ModelLoaderRegistryTest {
   private static final String MOCK_MODEL_LOADER_NAME = "MockModelLoader";
 

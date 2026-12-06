@@ -8,16 +8,19 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.bumptech.glide.request.Request;
+import com.bumptech.glide.testutil.GlideLoggerRule;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.junit.runners.JUnit4;
 import org.mockito.MockitoAnnotations;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
-import org.robolectric.RobolectricTestRunner;
 
-@RunWith(RobolectricTestRunner.class)
+@RunWith(JUnit4.class)
 public class RequestTrackerTest {
+  @Rule public final GlideLoggerRule glideLoggerRule = new GlideLoggerRule();
   private RequestTracker tracker;
 
   @Before

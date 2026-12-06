@@ -22,15 +22,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.junit.runners.JUnit4;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.mockito.verification.VerificationMode;
-import org.robolectric.RobolectricTestRunner;
-import org.robolectric.annotation.Config;
 
-@RunWith(RobolectricTestRunner.class)
-@Config(sdk = com.bumptech.glide.RobolectricConstants.ROBOLECTRIC_SDK)
+@RunWith(JUnit4.class)
 public class ListPreloaderTest {
 
   @Mock private RequestBuilder<Object> request;

@@ -1,8 +1,10 @@
 package com.bumptech.glide.load.engine.executor;
 
 import android.annotation.SuppressLint;
+import android.os.Build;
 import android.os.StrictMode;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import com.google.common.util.concurrent.ForwardingExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
@@ -38,13 +40,10 @@ public final class MockGlideExecutor {
   }
 
   /**
-   * DirectExecutorService that enforces StrictMode and converts ExecutionExceptions into
-   * RuntimeExceptions.
+   * DirectExecutorService that enforces StrictMode when available and converts ExecutionExceptions
+   * into RuntimeExceptions.
    */
   private static final class DirectExecutorService extends ForwardingExecutorService {
-    private static final StrictMode.ThreadPolicy THREAD_POLICY =
-        new StrictMode.ThreadPolicy.Builder().detectNetwork().penaltyDeath().build();
-
     private final ExecutorService delegate;
 
     DirectExecutorService() {
@@ -80,8 +79,13 @@ public final class MockGlideExecutor {
           new Runnable() {
             @Override
             public void run() {
+              StrictMode.ThreadPolicy threadPolicy = StrictModeHelper.THREAD_POLICY;
+              if (threadPolicy == null) {
+                command.run();
+                return;
+              }
               StrictMode.ThreadPolicy oldPolicy = StrictMode.getThreadPolicy();
-              StrictMode.setThreadPolicy(THREAD_POLICY);
+              StrictMode.setThreadPolicy(threadPolicy);
               try {
                 command.run();
               } finally {
@@ -89,6 +93,27 @@ public final class MockGlideExecutor {
               }
             }
           });
+    }
+
+    private static final class StrictModeHelper {
+      @Nullable static final StrictMode.ThreadPolicy THREAD_POLICY = tryCreateThreadPolicy();
+
+      private StrictModeHelper() {}
+
+      @Nullable
+      private static StrictMode.ThreadPolicy tryCreateThreadPolicy() {
+        try {
+          if (Build.VERSION.SDK_INT <= 0) {
+            return null;
+          }
+          // Probe StrictMode to guard against unmocked unit-test android.jar stubs.
+          StrictMode.getThreadPolicy();
+          return new StrictMode.ThreadPolicy.Builder().detectNetwork().penaltyDeath().build();
+        } catch (RuntimeException | LinkageError ignored) {
+          // Android StrictMode is unavailable or unmocked on this JVM.
+          return null;
+        }
+      }
     }
 
     private <T> Future<T> getUninterruptibly(Future<T> future) {

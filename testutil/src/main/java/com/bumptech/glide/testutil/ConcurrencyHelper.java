@@ -28,7 +28,12 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Helper for running sections of code on the main thread in emulator tests. */
+/**
+ * Helper for running sections of code on the main thread in emulator tests.
+ *
+ * <p>Android / Robolectric-only: depends on Android {@code Handler}, {@code Looper}, and {@code
+ * ApplicationProvider}.
+ */
 public class ConcurrencyHelper {
   private final Handler handler = new Handler(Looper.getMainLooper());
   private static final long TIMEOUT_SECONDS = 10;

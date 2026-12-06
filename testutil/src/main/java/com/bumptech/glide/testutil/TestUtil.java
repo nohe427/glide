@@ -6,7 +6,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
-/** Shared utility classes for tests. */
+/**
+ * Shared utility classes for tests.
+ *
+ * <p>Pure-JVM safe: has zero Android runtime dependencies.
+ */
 // Public API.
 @SuppressWarnings("WeakerAccess")
 public final class TestUtil {

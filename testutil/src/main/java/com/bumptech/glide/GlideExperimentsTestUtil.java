@@ -2,7 +2,11 @@ package com.bumptech.glide;
 
 import com.bumptech.glide.GlideExperiments.Experiment;
 
-/** Builds real {@link GlideExperiments} for tests outside this package. */
+/**
+ * Builds real {@link GlideExperiments} for tests outside this package.
+ *
+ * <p>Pure-JVM safe: has zero Android runtime dependencies.
+ */
 public final class GlideExperimentsTestUtil {
   private GlideExperimentsTestUtil() {}
 
