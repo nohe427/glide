@@ -213,6 +213,11 @@ abstract interface <#A: kotlin/Any, #B: kotlin/Any> com.bumptech.glide.core.load
     abstract fun handles(#A, com.bumptech.glide.core.load/CoreOptions): kotlin/Boolean // com.bumptech.glide.core.load/CoreResourceDecoder.handles|handles(1:0;com.bumptech.glide.core.load.CoreOptions){}[0]
 }
 
+abstract interface <#A: kotlin/Any, #B: kotlin/Any> com.bumptech.glide.core.load/CoreSuspendResourceDecoder : com.bumptech.glide.core.load/CoreResourceDecoder<#A, #B> { // com.bumptech.glide.core.load/CoreSuspendResourceDecoder|null[0]
+    abstract suspend fun decodeSuspending(#A, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.engine/CoreResource<#B>? // com.bumptech.glide.core.load/CoreSuspendResourceDecoder.decodeSuspending|decodeSuspending(1:0;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    open fun decode(#A, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.engine/CoreResource<#B>? // com.bumptech.glide.core.load/CoreSuspendResourceDecoder.decode|decode(1:0;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+}
+
 abstract interface <#A: kotlin/Any> com.bumptech.glide.core.load.data/CoreDataFetcher { // com.bumptech.glide.core.load.data/CoreDataFetcher|null[0]
     abstract val dataClass // com.bumptech.glide.core.load.data/CoreDataFetcher.dataClass|{}dataClass[0]
         abstract fun <get-dataClass>(): kotlin.reflect/KClass<#A> // com.bumptech.glide.core.load.data/CoreDataFetcher.dataClass.<get-dataClass>|<get-dataClass>(){}[0]
@@ -660,6 +665,7 @@ final class <#A: kotlin/Any, #B: kotlin/Any, #C: kotlin/Any> com.bumptech.glide.
 
     final fun decode(com.bumptech.glide.core.load.data/CoreDataRewinder<#A>, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions, com.bumptech.glide.core.load.engine/CoreDecodePath.DecodeCallback<#B>): com.bumptech.glide.core.load.engine/CoreResource<#C>? // com.bumptech.glide.core.load.engine/CoreDecodePath.decode|decode(com.bumptech.glide.core.load.data.CoreDataRewinder<1:0>;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions;com.bumptech.glide.core.load.engine.CoreDecodePath.DecodeCallback<1:1>){}[0]
     final fun toString(): kotlin/String // com.bumptech.glide.core.load.engine/CoreDecodePath.toString|toString(){}[0]
+    final suspend fun decodeSuspending(com.bumptech.glide.core.load.data/CoreDataRewinder<#A>, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions, com.bumptech.glide.core.load.engine/CoreDecodePath.DecodeCallback<#B>): com.bumptech.glide.core.load.engine/CoreResource<#C>? // com.bumptech.glide.core.load.engine/CoreDecodePath.decodeSuspending|decodeSuspending(com.bumptech.glide.core.load.data.CoreDataRewinder<1:0>;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions;com.bumptech.glide.core.load.engine.CoreDecodePath.DecodeCallback<1:1>){}[0]
 
     abstract interface <#A1: kotlin/Any> DecodeCallback { // com.bumptech.glide.core.load.engine/CoreDecodePath.DecodeCallback|null[0]
         abstract fun onResourceDecoded(com.bumptech.glide.core.load.engine/CoreResource<#A1>): com.bumptech.glide.core.load.engine/CoreResource<#A1> // com.bumptech.glide.core.load.engine/CoreDecodePath.DecodeCallback.onResourceDecoded|onResourceDecoded(com.bumptech.glide.core.load.engine.CoreResource<1:0>){}[0]
@@ -680,6 +686,7 @@ final class <#A: kotlin/Any, #B: kotlin/Any, #C: kotlin/Any> com.bumptech.glide.
 
     final fun load(com.bumptech.glide.core.load.data/CoreDataRewinder<#A>, com.bumptech.glide.core.load/CoreOptions, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load.engine/CoreDecodePath.DecodeCallback<#B>): com.bumptech.glide.core.load.engine/CoreResource<#C> // com.bumptech.glide.core.load.engine/CoreLoadPath.load|load(com.bumptech.glide.core.load.data.CoreDataRewinder<1:0>;com.bumptech.glide.core.load.CoreOptions;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.engine.CoreDecodePath.DecodeCallback<1:1>){}[0]
     final fun toString(): kotlin/String // com.bumptech.glide.core.load.engine/CoreLoadPath.toString|toString(){}[0]
+    final suspend fun loadSuspending(com.bumptech.glide.core.load.data/CoreDataRewinder<#A>, com.bumptech.glide.core.load/CoreOptions, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load.engine/CoreDecodePath.DecodeCallback<#B>): com.bumptech.glide.core.load.engine/CoreResource<#C> // com.bumptech.glide.core.load.engine/CoreLoadPath.loadSuspending|loadSuspending(com.bumptech.glide.core.load.data.CoreDataRewinder<1:0>;com.bumptech.glide.core.load.CoreOptions;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.engine.CoreDecodePath.DecodeCallback<1:1>){}[0]
 }
 
 final class <#A: kotlin/Any, #B: kotlin/Any?> com.bumptech.glide.core.request/CoreSingleRequest : com.bumptech.glide.core.load.engine/CoreResourceCallback, com.bumptech.glide.core.request.target/CoreSizeReadyCallback, com.bumptech.glide.core.request/CoreRequest { // com.bumptech.glide.core.request/CoreSingleRequest|null[0]
@@ -2191,6 +2198,11 @@ open class com.bumptech.glide.core.request/CoreThumbnailRequestCoordinator : com
     open fun pause() // com.bumptech.glide.core.request/CoreThumbnailRequestCoordinator.pause|pause(){}[0]
 }
 
+final object com.bumptech.glide.core.load.data/BrowserFetchHeaderFilter { // com.bumptech.glide.core.load.data/BrowserFetchHeaderFilter|null[0]
+    final fun filterHeaders(kotlin.collections/Map<kotlin/String, kotlin/String>): kotlin.collections/Map<kotlin/String, kotlin/String> // com.bumptech.glide.core.load.data/BrowserFetchHeaderFilter.filterHeaders|filterHeaders(kotlin.collections.Map<kotlin.String,kotlin.String>){}[0]
+    final fun isForbiddenHeaderName(kotlin/String): kotlin/Boolean // com.bumptech.glide.core.load.data/BrowserFetchHeaderFilter.isForbiddenHeaderName|isForbiddenHeaderName(kotlin.String){}[0]
+}
+
 final object com.bumptech.glide.core.load.data/HttpRedirectPolicy { // com.bumptech.glide.core.load.data/HttpRedirectPolicy|null[0]
     final const val MAX_REDIRECTS // com.bumptech.glide.core.load.data/HttpRedirectPolicy.MAX_REDIRECTS|{}MAX_REDIRECTS[0]
         final fun <get-MAX_REDIRECTS>(): kotlin/Int // com.bumptech.glide.core.load.data/HttpRedirectPolicy.MAX_REDIRECTS.<get-MAX_REDIRECTS>|<get-MAX_REDIRECTS>(){}[0]
@@ -2552,3 +2564,135 @@ final class com.bumptech.glide.core/NSImageResource : com.bumptech.glide.core.lo
 
 // Targets: [macosArm64]
 final fun (com.bumptech.glide.core/ApplePlatformImage).com.bumptech.glide.core/toNSImage(): platform.AppKit/NSImage // com.bumptech.glide.core/toNSImage|toNSImage@com.bumptech.glide.core.ApplePlatformImage(){}[0]
+
+// Targets: [wasmJs]
+final class com.bumptech.glide.core.load.data/WasmFetchDataFetcher : com.bumptech.glide.core.load.data/CoreDataFetcher<okio/BufferedSource> { // com.bumptech.glide.core.load.data/WasmFetchDataFetcher|null[0]
+    constructor <init>(com.bumptech.glide.core.load.model/CoreGlideUrl) // com.bumptech.glide.core.load.data/WasmFetchDataFetcher.<init>|<init>(com.bumptech.glide.core.load.model.CoreGlideUrl){}[0]
+
+    final val dataClass // com.bumptech.glide.core.load.data/WasmFetchDataFetcher.dataClass|{}dataClass[0]
+        final fun <get-dataClass>(): kotlin.reflect/KClass<okio/BufferedSource> // com.bumptech.glide.core.load.data/WasmFetchDataFetcher.dataClass.<get-dataClass>|<get-dataClass>(){}[0]
+    final val dataSource // com.bumptech.glide.core.load.data/WasmFetchDataFetcher.dataSource|{}dataSource[0]
+        final fun <get-dataSource>(): com.bumptech.glide.core.load/CoreDataSource // com.bumptech.glide.core.load.data/WasmFetchDataFetcher.dataSource.<get-dataSource>|<get-dataSource>(){}[0]
+
+    final fun cancel() // com.bumptech.glide.core.load.data/WasmFetchDataFetcher.cancel|cancel(){}[0]
+    final fun cleanup() // com.bumptech.glide.core.load.data/WasmFetchDataFetcher.cleanup|cleanup(){}[0]
+    final fun loadData(com.bumptech.glide.core/CorePriority, com.bumptech.glide.core.load.data/CoreDataFetcher.DataCallback<in okio/BufferedSource>) // com.bumptech.glide.core.load.data/WasmFetchDataFetcher.loadData|loadData(com.bumptech.glide.core.CorePriority;com.bumptech.glide.core.load.data.CoreDataFetcher.DataCallback<in|okio.BufferedSource>){}[0]
+    final suspend fun fetchBytes(com.bumptech.glide.core/CorePriority = ...): kotlin/ByteArray // com.bumptech.glide.core.load.data/WasmFetchDataFetcher.fetchBytes|fetchBytes(com.bumptech.glide.core.CorePriority){}[0]
+}
+
+// Targets: [wasmJs]
+final class com.bumptech.glide.core.load.engine.cache/CacheStorageDiskCache : com.bumptech.glide.core.load.engine.cache/CoreDiskCache { // com.bumptech.glide.core.load.engine.cache/CacheStorageDiskCache|null[0]
+    constructor <init>(kotlin/String = ...) // com.bumptech.glide.core.load.engine.cache/CacheStorageDiskCache.<init>|<init>(kotlin.String){}[0]
+
+    final val cacheName // com.bumptech.glide.core.load.engine.cache/CacheStorageDiskCache.cacheName|{}cacheName[0]
+        final fun <get-cacheName>(): kotlin/String // com.bumptech.glide.core.load.engine.cache/CacheStorageDiskCache.cacheName.<get-cacheName>|<get-cacheName>(){}[0]
+
+    final suspend fun clear() // com.bumptech.glide.core.load.engine.cache/CacheStorageDiskCache.clear|clear(){}[0]
+    final suspend fun delete(com.bumptech.glide.core.load/CoreKey) // com.bumptech.glide.core.load.engine.cache/CacheStorageDiskCache.delete|delete(com.bumptech.glide.core.load.CoreKey){}[0]
+    final suspend fun get(com.bumptech.glide.core.load/CoreKey): com.bumptech.glide.core.load.engine.cache/CoreDiskCache.Snapshot? // com.bumptech.glide.core.load.engine.cache/CacheStorageDiskCache.get|get(com.bumptech.glide.core.load.CoreKey){}[0]
+    final suspend fun put(com.bumptech.glide.core.load/CoreKey, kotlin.coroutines/SuspendFunction1<okio/BufferedSink, kotlin/Boolean>) // com.bumptech.glide.core.load.engine.cache/CacheStorageDiskCache.put|put(com.bumptech.glide.core.load.CoreKey;kotlin.coroutines.SuspendFunction1<okio.BufferedSink,kotlin.Boolean>){}[0]
+}
+
+// Targets: [wasmJs]
+final class com.bumptech.glide.core.load.model/WasmFetchModelLoader : com.bumptech.glide.core.load.model/CoreModelLoader<com.bumptech.glide.core.load.model/CoreGlideUrl, okio/BufferedSource> { // com.bumptech.glide.core.load.model/WasmFetchModelLoader|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.model/WasmFetchModelLoader.<init>|<init>(){}[0]
+
+    final fun buildLoadData(com.bumptech.glide.core.load.model/CoreGlideUrl, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.model/CoreModelLoader.LoadData<okio/BufferedSource> // com.bumptech.glide.core.load.model/WasmFetchModelLoader.buildLoadData|buildLoadData(com.bumptech.glide.core.load.model.CoreGlideUrl;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun handles(com.bumptech.glide.core.load.model/CoreGlideUrl): kotlin/Boolean // com.bumptech.glide.core.load.model/WasmFetchModelLoader.handles|handles(com.bumptech.glide.core.load.model.CoreGlideUrl){}[0]
+
+    final class Factory : com.bumptech.glide.core.load.model/CoreModelLoaderFactory<com.bumptech.glide.core.load.model/CoreGlideUrl, okio/BufferedSource> { // com.bumptech.glide.core.load.model/WasmFetchModelLoader.Factory|null[0]
+        constructor <init>() // com.bumptech.glide.core.load.model/WasmFetchModelLoader.Factory.<init>|<init>(){}[0]
+
+        final fun build(com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory): com.bumptech.glide.core.load.model/CoreModelLoader<com.bumptech.glide.core.load.model/CoreGlideUrl, okio/BufferedSource> // com.bumptech.glide.core.load.model/WasmFetchModelLoader.Factory.build|build(com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory){}[0]
+        final fun teardown() // com.bumptech.glide.core.load.model/WasmFetchModelLoader.Factory.teardown|teardown(){}[0]
+    }
+}
+
+// Targets: [wasmJs]
+final class com.bumptech.glide.core.load.resource.bitmap/WasmByteArrayImageDecoder : com.bumptech.glide.core.load/CoreSuspendResourceDecoder<kotlin/ByteArray, com.bumptech.glide.core/WasmPlatformImage> { // com.bumptech.glide.core.load.resource.bitmap/WasmByteArrayImageDecoder|null[0]
+    constructor <init>(kotlin.collections/List<com.bumptech.glide.core.load/CoreImageHeaderParser>, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool = ...) // com.bumptech.glide.core.load.resource.bitmap/WasmByteArrayImageDecoder.<init>|<init>(kotlin.collections.List<com.bumptech.glide.core.load.CoreImageHeaderParser>;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    constructor <init>(kotlin/Function0<kotlin.collections/List<com.bumptech.glide.core.load/CoreImageHeaderParser>> = ..., com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool = ...) // com.bumptech.glide.core.load.resource.bitmap/WasmByteArrayImageDecoder.<init>|<init>(kotlin.Function0<kotlin.collections.List<com.bumptech.glide.core.load.CoreImageHeaderParser>>;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+
+    final fun handles(kotlin/ByteArray, com.bumptech.glide.core.load/CoreOptions): kotlin/Boolean // com.bumptech.glide.core.load.resource.bitmap/WasmByteArrayImageDecoder.handles|handles(kotlin.ByteArray;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final suspend fun decodeSuspending(kotlin/ByteArray, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.engine/CoreResource<com.bumptech.glide.core/WasmPlatformImage>? // com.bumptech.glide.core.load.resource.bitmap/WasmByteArrayImageDecoder.decodeSuspending|decodeSuspending(kotlin.ByteArray;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+}
+
+// Targets: [wasmJs]
+final class com.bumptech.glide.core.load.resource.bitmap/WasmImageDecoder : com.bumptech.glide.core.load/CoreSuspendResourceDecoder<okio/BufferedSource, com.bumptech.glide.core/WasmPlatformImage> { // com.bumptech.glide.core.load.resource.bitmap/WasmImageDecoder|null[0]
+    constructor <init>(kotlin.collections/List<com.bumptech.glide.core.load/CoreImageHeaderParser>, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool = ...) // com.bumptech.glide.core.load.resource.bitmap/WasmImageDecoder.<init>|<init>(kotlin.collections.List<com.bumptech.glide.core.load.CoreImageHeaderParser>;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    constructor <init>(kotlin/Function0<kotlin.collections/List<com.bumptech.glide.core.load/CoreImageHeaderParser>> = ..., com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool = ...) // com.bumptech.glide.core.load.resource.bitmap/WasmImageDecoder.<init>|<init>(kotlin.Function0<kotlin.collections.List<com.bumptech.glide.core.load.CoreImageHeaderParser>>;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+
+    final fun handles(okio/BufferedSource, com.bumptech.glide.core.load/CoreOptions): kotlin/Boolean // com.bumptech.glide.core.load.resource.bitmap/WasmImageDecoder.handles|handles(okio.BufferedSource;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final suspend fun decodeSuspending(okio/BufferedSource, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.engine/CoreResource<com.bumptech.glide.core/WasmPlatformImage>? // com.bumptech.glide.core.load.resource.bitmap/WasmImageDecoder.decodeSuspending|decodeSuspending(okio.BufferedSource;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+
+    final object Companion { // com.bumptech.glide.core.load.resource.bitmap/WasmImageDecoder.Companion|null[0]
+        final suspend fun decodeBytes(kotlin/ByteArray, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions = ..., kotlin.collections/List<com.bumptech.glide.core.load/CoreImageHeaderParser> = ..., com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool = ...): com.bumptech.glide.core.load.engine/CoreResource<com.bumptech.glide.core/WasmPlatformImage>? // com.bumptech.glide.core.load.resource.bitmap/WasmImageDecoder.Companion.decodeBytes|decodeBytes(kotlin.ByteArray;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions;kotlin.collections.List<com.bumptech.glide.core.load.CoreImageHeaderParser>;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    }
+}
+
+// Targets: [wasmJs]
+final class com.bumptech.glide.core/WasmPlatformImage : com.bumptech.glide.core/PlatformImage { // com.bumptech.glide.core/WasmPlatformImage|null[0]
+    final val byteSize // com.bumptech.glide.core/WasmPlatformImage.byteSize|{}byteSize[0]
+        final fun <get-byteSize>(): kotlin/Int // com.bumptech.glide.core/WasmPlatformImage.byteSize.<get-byteSize>|<get-byteSize>(){}[0]
+    final val hasAlpha // com.bumptech.glide.core/WasmPlatformImage.hasAlpha|{}hasAlpha[0]
+        final fun <get-hasAlpha>(): kotlin/Boolean // com.bumptech.glide.core/WasmPlatformImage.hasAlpha.<get-hasAlpha>|<get-hasAlpha>(){}[0]
+    final val height // com.bumptech.glide.core/WasmPlatformImage.height|{}height[0]
+        final fun <get-height>(): kotlin/Int // com.bumptech.glide.core/WasmPlatformImage.height.<get-height>|<get-height>(){}[0]
+    final val imageBitmap // com.bumptech.glide.core/WasmPlatformImage.imageBitmap|{}imageBitmap[0]
+        final fun <get-imageBitmap>(): kotlin.js/JsAny? // com.bumptech.glide.core/WasmPlatformImage.imageBitmap.<get-imageBitmap>|<get-imageBitmap>(){}[0]
+    final val isImageBitmapBacked // com.bumptech.glide.core/WasmPlatformImage.isImageBitmapBacked|{}isImageBitmapBacked[0]
+        final fun <get-isImageBitmapBacked>(): kotlin/Boolean // com.bumptech.glide.core/WasmPlatformImage.isImageBitmapBacked.<get-isImageBitmapBacked>|<get-isImageBitmapBacked>(){}[0]
+    final val isRecycled // com.bumptech.glide.core/WasmPlatformImage.isRecycled|{}isRecycled[0]
+        final fun <get-isRecycled>(): kotlin/Boolean // com.bumptech.glide.core/WasmPlatformImage.isRecycled.<get-isRecycled>|<get-isRecycled>(){}[0]
+    final val pixels // com.bumptech.glide.core/WasmPlatformImage.pixels|{}pixels[0]
+        final fun <get-pixels>(): kotlin/IntArray? // com.bumptech.glide.core/WasmPlatformImage.pixels.<get-pixels>|<get-pixels>(){}[0]
+    final val width // com.bumptech.glide.core/WasmPlatformImage.width|{}width[0]
+        final fun <get-width>(): kotlin/Int // com.bumptech.glide.core/WasmPlatformImage.width.<get-width>|<get-width>(){}[0]
+
+    final fun recycle() // com.bumptech.glide.core/WasmPlatformImage.recycle|recycle(){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.core/WasmPlatformImage.toString|toString(){}[0]
+
+    final object Companion { // com.bumptech.glide.core/WasmPlatformImage.Companion|null[0]
+        final fun calculateRgbaByteSize(kotlin/Int, kotlin/Int): kotlin/Int // com.bumptech.glide.core/WasmPlatformImage.Companion.calculateRgbaByteSize|calculateRgbaByteSize(kotlin.Int;kotlin.Int){}[0]
+        final fun fromImageBitmap(kotlin.js/JsAny, kotlin/Boolean = ...): com.bumptech.glide.core/WasmPlatformImage // com.bumptech.glide.core/WasmPlatformImage.Companion.fromImageBitmap|fromImageBitmap(kotlin.js.JsAny;kotlin.Boolean){}[0]
+        final fun fromPixels(kotlin/Int, kotlin/Int, kotlin/IntArray, kotlin/Boolean = ...): com.bumptech.glide.core/WasmPlatformImage // com.bumptech.glide.core/WasmPlatformImage.Companion.fromPixels|fromPixels(kotlin.Int;kotlin.Int;kotlin.IntArray;kotlin.Boolean){}[0]
+    }
+}
+
+// Targets: [wasmJs]
+final class com.bumptech.glide.core/WasmPlatformImageResource : com.bumptech.glide.core.load.engine/CoreResource<com.bumptech.glide.core/WasmPlatformImage> { // com.bumptech.glide.core/WasmPlatformImageResource|null[0]
+    constructor <init>(com.bumptech.glide.core/WasmPlatformImage, kotlin/Function1<com.bumptech.glide.core/WasmPlatformImage, kotlin/Unit>? = ...) // com.bumptech.glide.core/WasmPlatformImageResource.<init>|<init>(com.bumptech.glide.core.WasmPlatformImage;kotlin.Function1<com.bumptech.glide.core.WasmPlatformImage,kotlin.Unit>?){}[0]
+
+    final val resourceClass // com.bumptech.glide.core/WasmPlatformImageResource.resourceClass|{}resourceClass[0]
+        final fun <get-resourceClass>(): kotlin.reflect/KClass<com.bumptech.glide.core/WasmPlatformImage> // com.bumptech.glide.core/WasmPlatformImageResource.resourceClass.<get-resourceClass>|<get-resourceClass>(){}[0]
+    final val size // com.bumptech.glide.core/WasmPlatformImageResource.size|{}size[0]
+        final fun <get-size>(): kotlin/Int // com.bumptech.glide.core/WasmPlatformImageResource.size.<get-size>|<get-size>(){}[0]
+
+    final fun get(): com.bumptech.glide.core/WasmPlatformImage // com.bumptech.glide.core/WasmPlatformImageResource.get|get(){}[0]
+    final fun recycle() // com.bumptech.glide.core/WasmPlatformImageResource.recycle|recycle(){}[0]
+}
+
+// Targets: [wasmJs]
+final object com.bumptech.glide.core.gifdecoder/WasmGifImageAdapter { // com.bumptech.glide.core.gifdecoder/WasmGifImageAdapter|null[0]
+    final fun decodeFirstFrame(kotlin/ByteArray, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool = ...): com.bumptech.glide.core/WasmPlatformImage? // com.bumptech.glide.core.gifdecoder/WasmGifImageAdapter.decodeFirstFrame|decodeFirstFrame(kotlin.ByteArray;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    final fun decodeNextFrame(com.bumptech.glide.core.gifdecoder/CoreGifDecoder): com.bumptech.glide.core/WasmPlatformImage? // com.bumptech.glide.core.gifdecoder/WasmGifImageAdapter.decodeNextFrame|decodeNextFrame(com.bumptech.glide.core.gifdecoder.CoreGifDecoder){}[0]
+    final fun toPlatformImage(com.bumptech.glide.core.gifdecoder/GifFrameBuffer): com.bumptech.glide.core/WasmPlatformImage // com.bumptech.glide.core.gifdecoder/WasmGifImageAdapter.toPlatformImage|toPlatformImage(com.bumptech.glide.core.gifdecoder.GifFrameBuffer){}[0]
+    final fun toResource(com.bumptech.glide.core.gifdecoder/GifFrameBuffer, kotlin/Function1<com.bumptech.glide.core/WasmPlatformImage, kotlin/Unit>? = ...): com.bumptech.glide.core/WasmPlatformImageResource // com.bumptech.glide.core.gifdecoder/WasmGifImageAdapter.toResource|toResource(com.bumptech.glide.core.gifdecoder.GifFrameBuffer;kotlin.Function1<com.bumptech.glide.core.WasmPlatformImage,kotlin.Unit>?){}[0]
+    final suspend fun toImageBitmapPlatformImage(com.bumptech.glide.core.gifdecoder/GifFrameBuffer): com.bumptech.glide.core/WasmPlatformImage // com.bumptech.glide.core.gifdecoder/WasmGifImageAdapter.toImageBitmapPlatformImage|toImageBitmapPlatformImage(com.bumptech.glide.core.gifdecoder.GifFrameBuffer){}[0]
+}
+
+// Targets: [wasmJs]
+final const val com.bumptech.glide.core.load.engine.cache/DEFAULT_WASM_DISK_CACHE_NAME // com.bumptech.glide.core.load.engine.cache/DEFAULT_WASM_DISK_CACHE_NAME|{}DEFAULT_WASM_DISK_CACHE_NAME[0]
+    final fun <get-DEFAULT_WASM_DISK_CACHE_NAME>(): kotlin/String // com.bumptech.glide.core.load.engine.cache/DEFAULT_WASM_DISK_CACHE_NAME.<get-DEFAULT_WASM_DISK_CACHE_NAME>|<get-DEFAULT_WASM_DISK_CACHE_NAME>(){}[0]
+
+// Targets: [wasmJs]
+final fun (com.bumptech.glide.core.gifdecoder/GifFrameBuffer).com.bumptech.glide.core.gifdecoder/toWasmPlatformImage(): com.bumptech.glide.core/WasmPlatformImage // com.bumptech.glide.core.gifdecoder/toWasmPlatformImage|toWasmPlatformImage@com.bumptech.glide.core.gifdecoder.GifFrameBuffer(){}[0]
+
+// Targets: [wasmJs]
+final fun (com.bumptech.glide.core/GlideCore.Builder).com.bumptech.glide.core/withWasmDefaults(kotlin/String = ...): com.bumptech.glide.core/GlideCore.Builder // com.bumptech.glide.core/withWasmDefaults|withWasmDefaults@com.bumptech.glide.core.GlideCore.Builder(kotlin.String){}[0]
+
+// Targets: [wasmJs]
+final fun com.bumptech.glide.core.load.engine.cache/createWasmDiskCache(kotlin/String = ...): com.bumptech.glide.core.load.engine.cache/CoreDiskCache // com.bumptech.glide.core.load.engine.cache/createWasmDiskCache|createWasmDiskCache(kotlin.String){}[0]
+
+// Targets: [wasmJs]
+final fun com.bumptech.glide.core.load.engine.cache/isCacheStorageAvailable(): kotlin/Boolean // com.bumptech.glide.core.load.engine.cache/isCacheStorageAvailable|isCacheStorageAvailable(){}[0]

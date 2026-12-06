@@ -174,7 +174,7 @@ public class CoreDecodeJob<R : Any>(
         return result
     }
 
-    private fun handleFetchOutcome(
+    private suspend fun handleFetchOutcome(
         outcome: CoreDataFetcherGenerator.FetchOutcome
     ): DecodedResult<R>? =
         when (outcome) {
@@ -223,7 +223,7 @@ public class CoreDecodeJob<R : Any>(
             else -> dispatchers.withSource(decodeHelper.priority, block)
         }
 
-    private fun decodeFromData(
+    private suspend fun decodeFromData(
         outcome: CoreDataFetcherGenerator.FetchOutcome.DataReady
     ): CoreResource<R>? {
         try {
@@ -243,7 +243,7 @@ public class CoreDecodeJob<R : Any>(
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun <Data : Any> decodeFromFetcher(
+    private suspend fun <Data : Any> decodeFromFetcher(
         data: Data,
         dataSource: CoreDataSource,
         sourceKey: CoreKey,
@@ -253,7 +253,7 @@ public class CoreDecodeJob<R : Any>(
         return runLoadPath(data, dataSource, sourceKey, path)
     }
 
-    private fun <Data : Any, ResourceType : Any> runLoadPath(
+    private suspend fun <Data : Any, ResourceType : Any> runLoadPath(
         data: Data,
         dataSource: CoreDataSource,
         sourceKey: CoreKey,
@@ -267,7 +267,7 @@ public class CoreDecodeJob<R : Any>(
             )
         val rewinder = decodeHelper.getRewinder(data)
         return try {
-            path.load(
+            path.loadSuspending(
                 rewinder = rewinder,
                 options = effectiveOptions,
                 width = decodeHelper.width,

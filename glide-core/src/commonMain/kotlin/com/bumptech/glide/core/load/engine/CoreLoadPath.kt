@@ -59,5 +59,35 @@ public class CoreLoadPath<Data : Any, ResourceType : Any, Transcode : Any>(
         return result ?: throw CoreGlideException(failureMessage, exceptions ?: emptyList())
     }
 
+    /**
+     * Suspends while attempting each [CoreDecodePath] in order until one succeeds, or throws
+     * [CoreGlideException] aggregating all path failures.
+     */
+    public suspend fun loadSuspending(
+        rewinder: CoreDataRewinder<Data>,
+        options: CoreOptions,
+        width: Int,
+        height: Int,
+        decodeCallback: CoreDecodePath.DecodeCallback<ResourceType>,
+    ): CoreResource<Transcode> {
+        var result: CoreResource<Transcode>? = null
+        var exceptions: MutableList<Throwable>? = null
+        for (i in decodePaths.indices) {
+            val path = decodePaths[i]
+            try {
+                result = path.decodeSuspending(rewinder, width, height, options, decodeCallback)
+            } catch (e: CoreGlideException) {
+                if (exceptions == null) {
+                    exceptions = ArrayList()
+                }
+                exceptions.add(e)
+            }
+            if (result != null) {
+                break
+            }
+        }
+        return result ?: throw CoreGlideException(failureMessage, exceptions ?: emptyList())
+    }
+
     override fun toString(): String = "CoreLoadPath{decodePaths=$decodePaths}"
 }

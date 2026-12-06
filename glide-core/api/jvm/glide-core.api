@@ -747,6 +747,15 @@ public abstract interface class com/bumptech/glide/core/load/CoreResourceEncoder
 	public abstract fun getEncodeStrategy (Lcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/CoreEncodeStrategy;
 }
 
+public abstract interface class com/bumptech/glide/core/load/CoreSuspendResourceDecoder : com/bumptech/glide/core/load/CoreResourceDecoder {
+	public fun decode (Ljava/lang/Object;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public abstract fun decodeSuspending (Ljava/lang/Object;IILcom/bumptech/glide/core/load/CoreOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/bumptech/glide/core/load/CoreSuspendResourceDecoder$DefaultImpls {
+	public static fun decode (Lcom/bumptech/glide/core/load/CoreSuspendResourceDecoder;Ljava/lang/Object;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+}
+
 public abstract interface class com/bumptech/glide/core/load/CoreTransformation : com/bumptech/glide/core/load/CoreKey {
 	public abstract fun transform (Lcom/bumptech/glide/core/load/engine/CoreResource;II)Lcom/bumptech/glide/core/load/engine/CoreResource;
 }
@@ -763,6 +772,12 @@ public final class com/bumptech/glide/core/load/KeyDigest$DefaultImpls {
 	public static synthetic fun update$default (Lcom/bumptech/glide/core/load/KeyDigest;[BIIILjava/lang/Object;)V
 	public static fun updateInt (Lcom/bumptech/glide/core/load/KeyDigest;I)V
 	public static fun updateUtf8 (Lcom/bumptech/glide/core/load/KeyDigest;Ljava/lang/String;)V
+}
+
+public final class com/bumptech/glide/core/load/data/BrowserFetchHeaderFilter {
+	public static final field INSTANCE Lcom/bumptech/glide/core/load/data/BrowserFetchHeaderFilter;
+	public final fun filterHeaders (Ljava/util/Map;)Ljava/util/Map;
+	public final fun isForbiddenHeaderName (Ljava/lang/String;)Z
 }
 
 public abstract interface class com/bumptech/glide/core/load/data/CoreDataFetcher {
@@ -982,6 +997,7 @@ public abstract interface class com/bumptech/glide/core/load/engine/CoreDecodeJo
 public final class com/bumptech/glide/core/load/engine/CoreDecodePath {
 	public fun <init> (Lkotlin/reflect/KClass;Lkotlin/reflect/KClass;Lkotlin/reflect/KClass;Ljava/util/List;Lcom/bumptech/glide/core/load/resource/transcode/CoreResourceTranscoder;)V
 	public final fun decode (Lcom/bumptech/glide/core/load/data/CoreDataRewinder;IILcom/bumptech/glide/core/load/CoreOptions;Lcom/bumptech/glide/core/load/engine/CoreDecodePath$DecodeCallback;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public final fun decodeSuspending (Lcom/bumptech/glide/core/load/data/CoreDataRewinder;IILcom/bumptech/glide/core/load/CoreOptions;Lcom/bumptech/glide/core/load/engine/CoreDecodePath$DecodeCallback;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun getDataClass ()Lkotlin/reflect/KClass;
 	public final fun getDecoders ()Ljava/util/List;
 	public final fun getResourceClass ()Lkotlin/reflect/KClass;
@@ -1112,6 +1128,7 @@ public final class com/bumptech/glide/core/load/engine/CoreLoadPath {
 	public final fun getResourceClass ()Lkotlin/reflect/KClass;
 	public final fun getTranscodeClass ()Lkotlin/reflect/KClass;
 	public final fun load (Lcom/bumptech/glide/core/load/data/CoreDataRewinder;Lcom/bumptech/glide/core/load/CoreOptions;IILcom/bumptech/glide/core/load/engine/CoreDecodePath$DecodeCallback;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public final fun loadSuspending (Lcom/bumptech/glide/core/load/data/CoreDataRewinder;Lcom/bumptech/glide/core/load/CoreOptions;IILcom/bumptech/glide/core/load/engine/CoreDecodePath$DecodeCallback;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun toString ()Ljava/lang/String;
 }
 

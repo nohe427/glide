@@ -2,10 +2,12 @@ package com.bumptech.glide.core.load.engine
 
 import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.CoreResourceDecoder
+import com.bumptech.glide.core.load.CoreSuspendResourceDecoder
 import com.bumptech.glide.core.load.data.CoreDataRewinder
 import com.bumptech.glide.core.load.resource.transcode.CoreResourceTranscoder
 import com.bumptech.glide.core.util.CoreLogger
 import kotlin.reflect.KClass
+import kotlinx.coroutines.CancellationException
 
 /**
  * Attempts to decode a [ResourceType] from [DataType] using an ordered list of
@@ -45,6 +47,24 @@ public class CoreDecodePath<DataType : Any, ResourceType : Any, Transcode : Any>
         return transcoder.transcode(transformed, options)
     }
 
+    /**
+     * Suspends while decoding from [rewinder] for target [width] and [height] with [options],
+     * invoking [CoreSuspendResourceDecoder.decodeSuspending] for asynchronous decoders and
+     * [CoreResourceDecoder.decode] for synchronous decoders, then transforms and transcodes the
+     * result.
+     */
+    public suspend fun decodeSuspending(
+        rewinder: CoreDataRewinder<DataType>,
+        width: Int,
+        height: Int,
+        options: CoreOptions,
+        callback: DecodeCallback<ResourceType>,
+    ): CoreResource<Transcode>? {
+        val decoded = decodeResourceSuspending(rewinder, width, height, options)
+        val transformed = callback.onResourceDecoded(decoded)
+        return transcoder.transcode(transformed, options)
+    }
+
     @Suppress("TooGenericExceptionCaught")
     private fun decodeResource(
         rewinder: CoreDataRewinder<DataType>,
@@ -62,6 +82,48 @@ public class CoreDecodePath<DataType : Any, ResourceType : Any, Transcode : Any>
                     val rewound = rewinder.rewindAndGet()
                     result = decoder.decode(rewound, width, height, options)
                 }
+            } catch (e: Exception) {
+                // Mirror Glide #2406: unexpected decoder failures should not abort remaining
+                // fallback decoders in the decode path.
+                if (CoreLogger.isLoggable(TAG, CoreLogger.VERBOSE)) {
+                    CoreLogger.v(TAG, "Failed to decode data for $decoder", e)
+                }
+                if (exceptions == null) {
+                    exceptions = ArrayList()
+                }
+                exceptions.add(e)
+            }
+            if (result != null) {
+                break
+            }
+        }
+        return result ?: throw CoreGlideException(failureMessage, exceptions ?: emptyList())
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun decodeResourceSuspending(
+        rewinder: CoreDataRewinder<DataType>,
+        width: Int,
+        height: Int,
+        options: CoreOptions,
+    ): CoreResource<ResourceType> {
+        var result: CoreResource<ResourceType>? = null
+        var exceptions: MutableList<Throwable>? = null
+        for (i in decoders.indices) {
+            val decoder = decoders[i]
+            try {
+                val data = rewinder.rewindAndGet()
+                if (decoder.handles(data, options)) {
+                    val rewound = rewinder.rewindAndGet()
+                    result =
+                        if (decoder is CoreSuspendResourceDecoder) {
+                            decoder.decodeSuspending(rewound, width, height, options)
+                        } else {
+                            decoder.decode(rewound, width, height, options)
+                        }
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 // Mirror Glide #2406: unexpected decoder failures should not abort remaining
                 // fallback decoders in the decode path.
