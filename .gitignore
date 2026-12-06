@@ -14,6 +14,7 @@ doc/**
 _site/*
 _pages/*
 docs/**/*
+!docs/integrations-kmp.md
 
 # Vim
 *.swp

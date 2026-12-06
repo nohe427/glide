@@ -17,7 +17,9 @@ import java.io.InputStream;
  * will be merged in by manifest merger. For other build systems or for more more information, see
  * {@link com.bumptech.glide.module.GlideModule}.
  *
- * @deprecated Replaced with {@link VolleyLibraryGlideModule}.
+ * @deprecated The Volley integration is deprecated. Use {@code :glide-ktor} ({@code
+ *     com.github.bumptech.glide:glide-ktor}) for Kotlin Multiplatform, or {@code
+ *     :integration:okhttp3} ({@code com.github.bumptech.glide:okhttp3-integration}) on Android.
  */
 @Deprecated
 @SuppressWarnings("deprecation")

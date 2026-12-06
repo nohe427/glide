@@ -15,10 +15,13 @@ import java.io.InputStream;
  * <p>For Applications that depend on this library and include an {@link AppGlideModule} and Glide's
  * annotation processor, this class will be automatically included.
  *
- * @deprecated Prefer the okhttp3 version instead.
+ * @deprecated OkHttp 2.7.5 is end-of-life. Use {@code :integration:okhttp3} ({@code
+ *     com.github.bumptech.glide:okhttp3-integration}) on Android, or {@code :glide-ktor} ({@code
+ *     com.github.bumptech.glide:glide-ktor}) for Kotlin Multiplatform.
  */
 @GlideModule
 @Deprecated
+@SuppressWarnings("deprecation")
 public class OkHttpLibraryGlideModule extends LibraryGlideModule {
   @Override
   public void registerComponents(Context context, Glide glide, Registry registry) {

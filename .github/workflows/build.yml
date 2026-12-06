@@ -119,6 +119,7 @@ jobs:
             :integration:cronet:testDebugUnitTest \
             :integration:gifencoder:testDebugUnitTest \
             :integration:concurrent:testDebugUnitTest \
+            :integration:okhttp3:testDebugUnitTest \
             :integration:volley:testDebugUnitTest \
             :integration:sqljournaldiskcache:testDebugUnitTest
 

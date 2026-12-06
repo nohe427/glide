@@ -69,10 +69,6 @@ dependencies {
     implementation(project(":integration:compose"))
     implementation(project(":integration:ktx"))
 
-    implementation(project(":integration:recyclerview")) {
-        isTransitive = false
-    }
-
     implementation(libs.androidx.recyclerview)
     implementation(libs.androidx.fragment.ktx)
     implementation(libs.androidx.core.ktx)

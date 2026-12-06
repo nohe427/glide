@@ -14,7 +14,12 @@ import org.chromium.net.CronetEngine;
 /**
  * A {@link GlideModule} that registers components allowing remote image fetching to be done using
  * Cronet.
+ *
+ * @deprecated Replaced by {@link CronetLibraryGlideModule} for applications that use Glide's
+ *     {@code @GlideModule} annotation processor.
  */
+@Deprecated
+@SuppressWarnings("deprecation")
 public final class CronetGlideModule implements GlideModule {
 
   @Override

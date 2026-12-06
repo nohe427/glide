@@ -20,7 +20,10 @@ import java.util.Map;
 /**
  * Fetches an {@link InputStream} using the okhttp library.
  *
- * @deprecated replaced with com.bumptech.glide.integration.okhttp3.OkHttpStreamFetcher.
+ * @deprecated OkHttp 2.7.5 is end-of-life. Use {@code :integration:okhttp3} ({@code
+ *     com.github.bumptech.glide:okhttp3-integration}, {@code
+ *     com.bumptech.glide.integration.okhttp3.OkHttpStreamFetcher}) on Android, or {@code
+ *     :glide-ktor} ({@code com.github.bumptech.glide:glide-ktor}) for Kotlin Multiplatform.
  */
 @Deprecated
 public class OkHttpStreamFetcher implements DataFetcher<InputStream> {

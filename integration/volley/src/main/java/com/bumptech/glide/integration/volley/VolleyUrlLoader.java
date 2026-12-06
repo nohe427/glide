@@ -11,7 +11,15 @@ import com.bumptech.glide.load.model.ModelLoaderFactory;
 import com.bumptech.glide.load.model.MultiModelLoaderFactory;
 import java.io.InputStream;
 
-/** A simple model loader for fetching media over http/https using Volley. */
+/**
+ * A simple model loader for fetching media over http/https using Volley.
+ *
+ * @deprecated The Volley integration is deprecated. Use {@code :glide-ktor} ({@code
+ *     com.github.bumptech.glide:glide-ktor}) for Kotlin Multiplatform, or {@code
+ *     :integration:okhttp3} ({@code com.github.bumptech.glide:okhttp3-integration}) on Android.
+ */
+@Deprecated
+@SuppressWarnings("deprecation")
 public class VolleyUrlLoader implements ModelLoader<GlideUrl, InputStream> {
 
   private final RequestQueue requestQueue;
@@ -43,7 +51,7 @@ public class VolleyUrlLoader implements ModelLoader<GlideUrl, InputStream> {
 
   /** The default factory for {@link VolleyUrlLoader}s. */
   // Public API.
-  @SuppressWarnings("WeakerAccess")
+  @SuppressWarnings({"WeakerAccess", "deprecation"})
   public static class Factory implements ModelLoaderFactory<GlideUrl, InputStream> {
     private static volatile RequestQueue internalQueue;
 

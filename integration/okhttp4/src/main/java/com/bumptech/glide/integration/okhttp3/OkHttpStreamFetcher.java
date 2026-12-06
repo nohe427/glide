@@ -17,7 +17,15 @@ import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 
-/** Fetches an {@link InputStream} using the okhttp library. */
+/**
+ * Fetches an {@link InputStream} using the okhttp library.
+ *
+ * @deprecated Use {@code :integration:okhttp3} ({@code
+ *     com.github.bumptech.glide:okhttp3-integration}, which now depends on OkHttp 4.12.x) on
+ *     Android, or {@code :glide-ktor} ({@code com.github.bumptech.glide:glide-ktor}) for Kotlin
+ *     Multiplatform.
+ */
+@Deprecated
 public class OkHttpStreamFetcher implements DataFetcher<InputStream>, okhttp3.Callback {
   private static final String TAG = "OkHttpFetcher";
   private final Call.Factory client;

@@ -17,9 +17,13 @@ import java.io.InputStream;
  * will be merged in by manifest merger. For other build systems or for more more information, see
  * {@link com.bumptech.glide.module.GlideModule}.
  *
- * @deprecated replaced with com.bumptech.glide.integration.okhttp3.OkHttpGlideModule.
+ * @deprecated OkHttp 2.7.5 is end-of-life. Use {@code :integration:okhttp3} ({@code
+ *     com.github.bumptech.glide:okhttp3-integration}, with {@code
+ *     com.bumptech.glide.integration.okhttp3.OkHttpLibraryGlideModule}) on Android, or {@code
+ *     :glide-ktor} ({@code com.github.bumptech.glide:glide-ktor}) for Kotlin Multiplatform.
  */
 @Deprecated
+@SuppressWarnings("deprecation")
 public class OkHttpGlideModule implements com.bumptech.glide.module.GlideModule {
   @Override
   public void applyOptions(@NonNull Context context, @NonNull GlideBuilder builder) {

@@ -12,7 +12,10 @@ import java.io.InputStream;
 /**
  * A simple model loader for fetching media over http/https using OkHttp.
  *
- * @deprecated replaced with com.bumptech.glide.integration.okhttp3.OkHttpUrlLoader.
+ * @deprecated OkHttp 2.7.5 is end-of-life. Use {@code :integration:okhttp3} ({@code
+ *     com.github.bumptech.glide:okhttp3-integration}, {@code
+ *     com.bumptech.glide.integration.okhttp3.OkHttpUrlLoader}) on Android, or {@code :glide-ktor}
+ *     ({@code com.github.bumptech.glide:glide-ktor}) for Kotlin Multiplatform.
  */
 @Deprecated
 public class OkHttpUrlLoader implements ModelLoader<GlideUrl, InputStream> {

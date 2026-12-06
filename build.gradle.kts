@@ -860,6 +860,7 @@ tasks.register("verifyBuildHygiene") {
             ":integration:cronet:testDebugUnitTest",
             ":integration:gifencoder:testDebugUnitTest",
             ":integration:concurrent:testDebugUnitTest",
+            ":integration:okhttp3:testDebugUnitTest",
             ":integration:volley:testDebugUnitTest",
             ":integration:sqljournaldiskcache:testDebugUnitTest",
           )
@@ -2669,6 +2670,95 @@ tasks.register("verifyBuildHygiene") {
         // Parse errors are already reported in section 15.
       }
     }
+
+    // 23. Integration rationalization, OkHttp 4.12 upgrade, deprecations & KMP matrix (P3-2)
+    if (tomlFile.isFile) {
+      val tomlText = tomlFile.readText(StandardCharsets.UTF_8)
+      val okhttp3Matcher =
+        Pattern.compile("(?m)^\\s*okhttp3\\s*=\\s*\"([0-9]+)\\.([0-9]+)\\.([0-9]+)[^\"]*\"\\s*$")
+          .matcher(tomlText)
+      if (!okhttp3Matcher.find()) {
+        failIf(true, "gradle/libs.versions.toml must define semantic okhttp3 version >= 4.12.0")
+      } else {
+        val major = okhttp3Matcher.group(1).toInt()
+        val minor = okhttp3Matcher.group(2).toInt()
+        val patch = okhttp3Matcher.group(3).toInt()
+        val okHttpAtLeast412 =
+          major > 4 || (major == 4 && (minor > 12 || (minor == 12 && patch >= 0)))
+        failIf(
+          !okHttpAtLeast412,
+          "gradle/libs.versions.toml okhttp3 version must be >= 4.12.0, found $major.$minor.$patch",
+        )
+      }
+    }
+
+    val okhttp3FetcherTestFile =
+      File(
+        hygieneRootDir,
+        "integration/okhttp3/src/test/java/com/bumptech/glide/integration/okhttp3/OkHttpStreamFetcherTest.java",
+      )
+    failIf(
+      !okhttp3FetcherTestFile.isFile || okhttp3FetcherTestFile.length() == 0L,
+      "Missing or empty integration/okhttp3/src/test/java/com/bumptech/glide/integration/okhttp3/OkHttpStreamFetcherTest.java",
+    )
+
+    val gallerySampleBuildFile = File(hygieneRootDir, "samples/gallery/build.gradle.kts")
+    if (gallerySampleBuildFile.isFile) {
+      val gallerySampleCode = stripComments(gallerySampleBuildFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        gallerySampleCode.contains(":integration:recyclerview"),
+        "samples/gallery/build.gradle.kts must not depend on unused :integration:recyclerview",
+      )
+    }
+
+    val integrationsKmpDoc = File(hygieneRootDir, "docs/integrations-kmp.md")
+    failIf(
+      !integrationsKmpDoc.isFile || integrationsKmpDoc.length() == 0L,
+      "Missing or empty docs/integrations-kmp.md",
+    )
+
+    val integrationReadme = File(hygieneRootDir, "integration/README.md")
+    failIf(
+      !integrationReadme.isFile || integrationReadme.length() == 0L,
+      "Missing or empty integration/README.md",
+    )
+    if (integrationReadme.isFile) {
+      val readmeText = integrationReadme.readText(StandardCharsets.UTF_8)
+      failIf(
+        !readmeText.contains("docs/integrations-kmp.md"),
+        "integration/README.md must link to docs/integrations-kmp.md",
+      )
+    }
+
+    listOf(
+        "integration/okhttp4/src/main/java/com/bumptech/glide/integration/okhttp3/OkHttpStreamFetcher.java",
+        "integration/okhttp4/src/main/java/com/bumptech/glide/integration/okhttp3/OkHttpUrlLoader.java",
+        "integration/okhttp4/src/main/java/com/bumptech/glide/integration/okhttp3/OkHttpLibraryGlideModule.java",
+        "integration/okhttp/src/main/java/com/bumptech/glide/integration/okhttp/OkHttpGlideModule.java",
+        "integration/okhttp/src/main/java/com/bumptech/glide/integration/okhttp/OkHttpLibraryGlideModule.java",
+        "integration/okhttp/src/main/java/com/bumptech/glide/integration/okhttp/OkHttpUrlLoader.java",
+        "integration/okhttp/src/main/java/com/bumptech/glide/integration/okhttp/OkHttpStreamFetcher.java",
+        "integration/volley/src/main/java/com/bumptech/glide/integration/volley/VolleyGlideModule.java",
+        "integration/volley/src/main/java/com/bumptech/glide/integration/volley/VolleyLibraryGlideModule.java",
+        "integration/volley/src/main/java/com/bumptech/glide/integration/volley/VolleyUrlLoader.java",
+        "integration/volley/src/main/java/com/bumptech/glide/integration/volley/VolleyStreamFetcher.java",
+        "integration/gifencoder/src/main/java/com/bumptech/glide/integration/gifencoder/ReEncodingGifResourceEncoder.java",
+        "integration/cronet/src/main/java/com/bumptech/glide/integration/cronet/CronetGlideModule.java",
+      )
+      .forEach { deprecatedRelPath ->
+        val deprecatedFile = File(hygieneRootDir, deprecatedRelPath)
+        failIf(
+          !deprecatedFile.isFile,
+          "Missing expected deprecated integration source file: $deprecatedRelPath",
+        )
+        if (deprecatedFile.isFile) {
+          val sourceText = deprecatedFile.readText(StandardCharsets.UTF_8)
+          failIf(
+            !Pattern.compile("(?m)^\\s*@Deprecated\\b").matcher(sourceText).find(),
+            "$deprecatedRelPath must be annotated with @Deprecated",
+          )
+        }
+      }
 
     if (errors.isNotEmpty()) {
       throw GradleException("Build hygiene check failed:\n - " + errors.joinToString("\n - "))

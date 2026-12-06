@@ -10,7 +10,15 @@ import java.io.InputStream;
 import okhttp3.Call;
 import okhttp3.OkHttpClient;
 
-/** A simple model loader for fetching media over http/https using OkHttp. */
+/**
+ * A simple model loader for fetching media over http/https using OkHttp.
+ *
+ * @deprecated Use {@code :integration:okhttp3} ({@code
+ *     com.github.bumptech.glide:okhttp3-integration}, which now depends on OkHttp 4.12.x) on
+ *     Android, or {@code :glide-ktor} ({@code com.github.bumptech.glide:glide-ktor}) for Kotlin
+ *     Multiplatform.
+ */
+@Deprecated
 public class OkHttpUrlLoader implements ModelLoader<GlideUrl, InputStream> {
 
   private final Call.Factory client;
@@ -26,6 +34,7 @@ public class OkHttpUrlLoader implements ModelLoader<GlideUrl, InputStream> {
     return true;
   }
 
+  @SuppressWarnings("deprecation")
   @Override
   public LoadData<InputStream> buildLoadData(
       @NonNull GlideUrl model, int width, int height, @NonNull Options options) {
@@ -34,7 +43,7 @@ public class OkHttpUrlLoader implements ModelLoader<GlideUrl, InputStream> {
 
   /** The default factory for {@link OkHttpUrlLoader}s. */
   // Public API.
-  @SuppressWarnings("WeakerAccess")
+  @SuppressWarnings({"WeakerAccess", "deprecation"})
   public static class Factory implements ModelLoaderFactory<GlideUrl, InputStream> {
     private static volatile Call.Factory internalClient;
     private final Call.Factory client;
@@ -65,6 +74,7 @@ public class OkHttpUrlLoader implements ModelLoader<GlideUrl, InputStream> {
     }
 
     @NonNull
+    @SuppressWarnings("deprecation")
     @Override
     public ModelLoader<GlideUrl, InputStream> build(MultiModelLoaderFactory multiFactory) {
       return new OkHttpUrlLoader(client);

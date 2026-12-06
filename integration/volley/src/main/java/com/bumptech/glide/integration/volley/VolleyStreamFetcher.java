@@ -17,9 +17,16 @@ import java.io.InputStream;
 import java.util.Collections;
 import java.util.Map;
 
-/** A DataFetcher backed by volley for fetching images via http. */
+/**
+ * A DataFetcher backed by volley for fetching images via http.
+ *
+ * @deprecated The Volley integration is deprecated. Use {@code :glide-ktor} ({@code
+ *     com.github.bumptech.glide:glide-ktor}) for Kotlin Multiplatform, or {@code
+ *     :integration:okhttp3} ({@code com.github.bumptech.glide:okhttp3-integration}) on Android.
+ */
 // Public API.
-@SuppressWarnings("WeakerAccess")
+@Deprecated
+@SuppressWarnings({"WeakerAccess", "deprecation"})
 public class VolleyStreamFetcher implements DataFetcher<InputStream> {
   private static final String TAG = "VolleyStreamFetcher";
   public static final VolleyRequestFactory DEFAULT_REQUEST_FACTORY =

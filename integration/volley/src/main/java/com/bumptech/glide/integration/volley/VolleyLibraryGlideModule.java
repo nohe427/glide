@@ -17,8 +17,14 @@ import java.io.InputStream;
  *
  * <p>For Applications that depend on this library and include an {@link AppGlideModule} and Glide's
  * annotation processor, this class will be automatically included.
+ *
+ * @deprecated The Volley integration is deprecated. Use {@code :glide-ktor} ({@code
+ *     com.github.bumptech.glide:glide-ktor}) for Kotlin Multiplatform, or {@code
+ *     :integration:okhttp3} ({@code com.github.bumptech.glide:okhttp3-integration}) on Android.
  */
 @GlideModule
+@Deprecated
+@SuppressWarnings("deprecation")
 public class VolleyLibraryGlideModule extends LibraryGlideModule {
   @Override
   public void registerComponents(

@@ -34,7 +34,12 @@ import java.security.MessageDigest;
 /**
  * An {@link com.bumptech.glide.load.ResourceEncoder} that can write {@link
  * com.bumptech.glide.load.resource.gif.GifDrawable} to cache.
+ *
+ * @deprecated This legacy Android-only GIF re-encoder is deprecated and scheduled for archival or
+ *     removal after Glide 5.x. Prefer caching original source GIF data or using platform-native
+ *     image pipelines.
  */
+@Deprecated
 public class ReEncodingGifResourceEncoder implements ResourceEncoder<GifDrawable> {
 
   private static final String KEY_ENCODE_TRANSFORMATION =
