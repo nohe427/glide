@@ -1,0 +1,402 @@
+package com.bumptech.glide.core
+
+import com.bumptech.glide.core.load.CoreEncoder
+import com.bumptech.glide.core.load.CoreImageHeaderParser
+import com.bumptech.glide.core.load.CoreResourceDecoder
+import com.bumptech.glide.core.load.CoreResourceEncoder
+import com.bumptech.glide.core.load.data.CoreDataRewinder
+import com.bumptech.glide.core.load.data.CoreDataRewinderRegistry
+import com.bumptech.glide.core.load.engine.CoreDecodePath
+import com.bumptech.glide.core.load.engine.CoreLoadPath
+import com.bumptech.glide.core.load.engine.CoreResource
+import com.bumptech.glide.core.load.model.CoreModelLoader
+import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
+import com.bumptech.glide.core.load.model.CoreModelLoaderRegistry
+import com.bumptech.glide.core.load.resource.transcode.CoreResourceTranscoder
+import com.bumptech.glide.core.load.resource.transcode.CoreTranscoderRegistry
+import com.bumptech.glide.core.provider.CoreEncoderRegistry
+import com.bumptech.glide.core.provider.CoreImageHeaderParserRegistry
+import com.bumptech.glide.core.provider.CoreLoadPathCache
+import com.bumptech.glide.core.provider.CoreModelToResourceClassCache
+import com.bumptech.glide.core.provider.CoreResourceDecoderRegistry
+import com.bumptech.glide.core.provider.CoreResourceEncoderRegistry
+import com.bumptech.glide.core.registry.TypeHierarchy
+import com.bumptech.glide.core.registry.createDefaultTypeHierarchy
+import kotlin.reflect.KClass
+
+/**
+ * Multiplatform component registry managing model loaders, encoders, decoders, transcoders, data
+ * rewinders, and image header parsers across JVM, Android, Apple, and WasmJs.
+ *
+ * All class-to-class subtype queries route through [typeHierarchy] and all runtime instance checks
+ * use [KClass.isInstance].
+ */
+@Suppress("TooManyFunctions")
+public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaultTypeHierarchy()) {
+    private val modelLoaderRegistry = CoreModelLoaderRegistry(typeHierarchy)
+    private val encoderRegistry = CoreEncoderRegistry(typeHierarchy)
+    private val decoderRegistry = CoreResourceDecoderRegistry(typeHierarchy)
+    private val resourceEncoderRegistry = CoreResourceEncoderRegistry(typeHierarchy)
+    private val dataRewinderRegistry = CoreDataRewinderRegistry()
+    private val transcoderRegistry = CoreTranscoderRegistry(typeHierarchy)
+    private val imageHeaderParserRegistry = CoreImageHeaderParserRegistry()
+
+    private val modelToResourceClassCache = CoreModelToResourceClassCache()
+    private val loadPathCache = CoreLoadPathCache()
+
+    init {
+        setResourceDecoderBucketPriorityList(
+            listOf(BUCKET_ANIMATION, BUCKET_BITMAP, BUCKET_BITMAP_DRAWABLE)
+        )
+    }
+
+    /** Appends [encoder] for [dataClass] after previously registered source encoders. */
+    public fun <Data : Any> append(
+        dataClass: KClass<Data>,
+        encoder: CoreEncoder<Data>,
+    ): CoreRegistry {
+        encoderRegistry.append(dataClass, encoder)
+        return this
+    }
+
+    /** Prepends [encoder] for [dataClass] ahead of previously registered source encoders. */
+    public fun <Data : Any> prepend(
+        dataClass: KClass<Data>,
+        encoder: CoreEncoder<Data>,
+    ): CoreRegistry {
+        encoderRegistry.prepend(dataClass, encoder)
+        return this
+    }
+
+    /**
+     * Appends [decoder] for [dataClass] -> [resourceClass] to the lowest-priority append bucket.
+     */
+    public fun <Data : Any, TResource : Any> append(
+        dataClass: KClass<Data>,
+        resourceClass: KClass<TResource>,
+        decoder: CoreResourceDecoder<Data, TResource>,
+    ): CoreRegistry = append(BUCKET_APPEND_ALL, dataClass, resourceClass, decoder)
+
+    /** Appends [decoder] for [dataClass] -> [resourceClass] within [bucket]. */
+    public fun <Data : Any, TResource : Any> append(
+        bucket: String,
+        dataClass: KClass<Data>,
+        resourceClass: KClass<TResource>,
+        decoder: CoreResourceDecoder<Data, TResource>,
+    ): CoreRegistry {
+        decoderRegistry.append(bucket, decoder, dataClass, resourceClass)
+        return this
+    }
+
+    /**
+     * Prepends [decoder] for [dataClass] -> [resourceClass] to the highest-priority prepend bucket.
+     */
+    public fun <Data : Any, TResource : Any> prepend(
+        dataClass: KClass<Data>,
+        resourceClass: KClass<TResource>,
+        decoder: CoreResourceDecoder<Data, TResource>,
+    ): CoreRegistry = prepend(BUCKET_PREPEND_ALL, dataClass, resourceClass, decoder)
+
+    /** Prepends [decoder] for [dataClass] -> [resourceClass] within [bucket]. */
+    public fun <Data : Any, TResource : Any> prepend(
+        bucket: String,
+        dataClass: KClass<Data>,
+        resourceClass: KClass<TResource>,
+        decoder: CoreResourceDecoder<Data, TResource>,
+    ): CoreRegistry {
+        decoderRegistry.prepend(bucket, decoder, dataClass, resourceClass)
+        return this
+    }
+
+    /**
+     * Overrides the evaluation priority of resource decoder buckets, always keeping the internal
+     * prepend-all bucket first and append-all bucket last.
+     */
+    public fun setResourceDecoderBucketPriorityList(buckets: List<String>): CoreRegistry {
+        val modifiedBuckets = ArrayList<String>(buckets.size + 2)
+        modifiedBuckets.add(BUCKET_PREPEND_ALL)
+        for (bucket in buckets) {
+            modifiedBuckets.add(bucket)
+        }
+        modifiedBuckets.add(BUCKET_APPEND_ALL)
+        decoderRegistry.setBucketPriorityList(modifiedBuckets)
+        return this
+    }
+
+    /** Appends [encoder] for [resourceClass] after previously registered resource encoders. */
+    public fun <TResource : Any> append(
+        resourceClass: KClass<TResource>,
+        encoder: CoreResourceEncoder<TResource>,
+    ): CoreRegistry {
+        resourceEncoderRegistry.append(resourceClass, encoder)
+        return this
+    }
+
+    /** Prepends [encoder] for [resourceClass] ahead of previously registered resource encoders. */
+    public fun <TResource : Any> prepend(
+        resourceClass: KClass<TResource>,
+        encoder: CoreResourceEncoder<TResource>,
+    ): CoreRegistry {
+        resourceEncoderRegistry.prepend(resourceClass, encoder)
+        return this
+    }
+
+    /** Registers [factory] for rewinding data instances matching its data class. */
+    public fun register(factory: CoreDataRewinder.Factory<*>): CoreRegistry {
+        dataRewinderRegistry.register(factory)
+        return this
+    }
+
+    /** Registers [transcoder] to convert [resourceClass] resources into [transcodeClass]. */
+    public fun <TResource : Any, Transcode : Any> register(
+        resourceClass: KClass<TResource>,
+        transcodeClass: KClass<Transcode>,
+        transcoder: CoreResourceTranscoder<TResource, Transcode>,
+    ): CoreRegistry {
+        transcoderRegistry.register(resourceClass, transcodeClass, transcoder)
+        return this
+    }
+
+    /** Registers an [CoreImageHeaderParser] for image format and orientation sniffing. */
+    public fun register(parser: CoreImageHeaderParser): CoreRegistry {
+        imageHeaderParserRegistry.add(parser)
+        return this
+    }
+
+    /** Appends [factory] for ([modelClass], [dataClass]) after previously registered loaders. */
+    public fun <Model : Any, Data : Any> append(
+        modelClass: KClass<Model>,
+        dataClass: KClass<Data>,
+        factory: CoreModelLoaderFactory<Model, Data>,
+    ): CoreRegistry {
+        modelLoaderRegistry.append(modelClass, dataClass, factory)
+        return this
+    }
+
+    /**
+     * Prepends [factory] for ([modelClass], [dataClass]) ahead of previously registered loaders.
+     */
+    public fun <Model : Any, Data : Any> prepend(
+        modelClass: KClass<Model>,
+        dataClass: KClass<Data>,
+        factory: CoreModelLoaderFactory<Model, Data>,
+    ): CoreRegistry {
+        modelLoaderRegistry.prepend(modelClass, dataClass, factory)
+        return this
+    }
+
+    /** Replaces all factories matching ([modelClass], [dataClass]) with [factory]. */
+    public fun <Model : Any, Data : Any> replace(
+        modelClass: KClass<Model>,
+        dataClass: KClass<Data>,
+        factory: CoreModelLoaderFactory<out Model, out Data>,
+    ): CoreRegistry {
+        modelLoaderRegistry.replace(modelClass, dataClass, factory)
+        return this
+    }
+
+    /**
+     * Resolves and caches a [CoreLoadPath] from [dataClass] through [resourceClass] to
+     * [transcodeClass], or returns `null` if no decode/transcode path exists.
+     */
+    public fun <Data : Any, TResource : Any, Transcode : Any> getLoadPath(
+        dataClass: KClass<Data>,
+        resourceClass: KClass<TResource>,
+        transcodeClass: KClass<Transcode>,
+    ): CoreLoadPath<Data, TResource, Transcode>? {
+        var result = loadPathCache.get(dataClass, resourceClass, transcodeClass)
+        if (loadPathCache.isEmptyLoadPath(result)) {
+            return null
+        } else if (result == null) {
+            val decodePaths = getDecodePaths(dataClass, resourceClass, transcodeClass)
+            result =
+                if (decodePaths.isEmpty()) {
+                    null
+                } else {
+                    CoreLoadPath(dataClass, resourceClass, transcodeClass, decodePaths)
+                }
+            loadPathCache.put(dataClass, resourceClass, transcodeClass, result)
+        }
+        return result
+    }
+
+    private fun <Data : Any, TResource : Any, Transcode : Any> getDecodePaths(
+        dataClass: KClass<Data>,
+        resourceClass: KClass<TResource>,
+        transcodeClass: KClass<Transcode>,
+    ): List<CoreDecodePath<Data, TResource, Transcode>> {
+        val decodePaths = ArrayList<CoreDecodePath<Data, TResource, Transcode>>()
+        val registeredResourceClasses = decoderRegistry.getResourceClasses(dataClass, resourceClass)
+        for (registeredResourceClass in registeredResourceClasses) {
+            val registeredTranscodeClasses =
+                transcoderRegistry.getTranscodeClasses(registeredResourceClass, transcodeClass)
+            for (registeredTranscodeClass in registeredTranscodeClasses) {
+                val decoders = decoderRegistry.getDecoders(dataClass, registeredResourceClass)
+                val transcoder =
+                    transcoderRegistry.get(registeredResourceClass, registeredTranscodeClass)
+                decodePaths.add(
+                    CoreDecodePath(
+                        dataClass = dataClass,
+                        resourceClass = registeredResourceClass,
+                        transcodeClass = registeredTranscodeClass,
+                        decoders = decoders,
+                        transcoder = transcoder,
+                    )
+                )
+            }
+        }
+        return decodePaths
+    }
+
+    /**
+     * Resolves and caches all registered intermediate resource classes reachable from [modelClass]
+     * that are assignable to [resourceClass] and transcodable to [transcodeClass].
+     */
+    public fun <Model : Any, TResource : Any, Transcode : Any> getRegisteredResourceClasses(
+        modelClass: KClass<Model>,
+        resourceClass: KClass<TResource>,
+        transcodeClass: KClass<Transcode>,
+    ): List<KClass<*>> {
+        var result = modelToResourceClassCache.get(modelClass, resourceClass, transcodeClass)
+        if (result == null) {
+            val resolved = ArrayList<KClass<*>>()
+            val dataClasses = modelLoaderRegistry.getDataClasses(modelClass)
+            for (dataClass in dataClasses) {
+                val registeredResourceClasses =
+                    decoderRegistry.getResourceClasses(dataClass, resourceClass)
+                for (registeredResourceClass in registeredResourceClasses) {
+                    val registeredTranscodeClasses =
+                        transcoderRegistry.getTranscodeClasses(
+                            registeredResourceClass,
+                            transcodeClass,
+                        )
+                    if (
+                        registeredTranscodeClasses.isNotEmpty() &&
+                            registeredResourceClass !in resolved
+                    ) {
+                        resolved.add(registeredResourceClass)
+                    }
+                }
+            }
+            val immutableResult = resolved.toList()
+            modelToResourceClassCache.put(
+                modelClass,
+                resourceClass,
+                transcodeClass,
+                immutableResult,
+            )
+            result = immutableResult
+        }
+        return result
+    }
+
+    /** Returns `true` if a [CoreResourceEncoder] is registered for [resource]'s class. */
+    public fun isResourceEncoderAvailable(resource: CoreResource<*>): Boolean =
+        resourceEncoderRegistry.get(resource.resourceClass) != null
+
+    /**
+     * Returns the [CoreResourceEncoder] registered for [resource]'s class.
+     *
+     * @throws NoResultEncoderAvailableException if no matching encoder is registered.
+     */
+    public fun <X : Any> getResultEncoder(resource: CoreResource<X>): CoreResourceEncoder<X> =
+        resourceEncoderRegistry.get(resource.resourceClass)
+            ?: throw NoResultEncoderAvailableException(resource.resourceClass)
+
+    /**
+     * Returns the [CoreEncoder] registered for [data]'s runtime class.
+     *
+     * @throws NoSourceEncoderAvailableException if no matching encoder is registered.
+     */
+    @Suppress("UNCHECKED_CAST")
+    public fun <X : Any> getSourceEncoder(data: X): CoreEncoder<X> {
+        val dataClass = data::class as KClass<X>
+        return encoderRegistry.getEncoder(dataClass)
+            ?: throw NoSourceEncoderAvailableException(dataClass)
+    }
+
+    /** Builds a [CoreDataRewinder] for [data]. */
+    public fun <X : Any> getRewinder(data: X): CoreDataRewinder<X> =
+        dataRewinderRegistry.build(data)
+
+    /**
+     * Returns all registered [CoreModelLoader]s capable of handling [model].
+     *
+     * @throws NoModelLoaderAvailableException if none are registered or none handle [model].
+     */
+    public fun <Model : Any> getModelLoaders(model: Model): List<CoreModelLoader<Model, *>> =
+        modelLoaderRegistry.getModelLoaders(model)
+
+    /**
+     * Returns all registered [CoreImageHeaderParser]s.
+     *
+     * @throws NoImageHeaderParserException if no parsers have been registered.
+     */
+    public fun getImageHeaderParsers(): List<CoreImageHeaderParser> {
+        val result = imageHeaderParserRegistry.getParsers()
+        if (result.isEmpty()) {
+            throw NoImageHeaderParserException()
+        }
+        return result
+    }
+
+    /** Base runtime exception thrown when a required component is missing from [CoreRegistry]. */
+    public open class MissingComponentException(message: String) : RuntimeException(message)
+
+    /** Thrown when no [CoreModelLoader] is registered or able to handle a requested model. */
+    public open class NoModelLoaderAvailableException : MissingComponentException {
+        /** Creates an exception for [model] when no loader matches its runtime class. */
+        public constructor(
+            model: Any
+        ) : super("Failed to find any ModelLoaders registered for model class: ${model::class}")
+
+        /**
+         * Creates an exception when loaders matched [model]'s class but none reported
+         * `handles(model) == true`.
+         */
+        public constructor(
+            model: Any,
+            matchingButNotHandlingModelLoaders: List<CoreModelLoader<*, *>>,
+        ) : super(
+            "Found ModelLoaders for model class: $matchingButNotHandlingModelLoaders, " +
+                "but none that handle this specific model instance: $model"
+        )
+
+        /** Creates an exception when no loader is registered for ([modelClass], [dataClass]). */
+        public constructor(
+            modelClass: KClass<*>,
+            dataClass: KClass<*>,
+        ) : super("Failed to find any ModelLoaders for model: $modelClass and data: $dataClass")
+    }
+
+    /** Thrown when no [CoreResourceEncoder] is registered for [resourceClass]. */
+    public open class NoResultEncoderAvailableException(resourceClass: KClass<*>) :
+        MissingComponentException(
+            "Failed to find result encoder for resource class: $resourceClass, you may need to " +
+                "consider registering a new Encoder for the requested type or " +
+                "DiskCacheStrategy.DATA/DiskCacheStrategy.NONE if caching your transformed " +
+                "resource is unnecessary."
+        )
+
+    /** Thrown when no [CoreEncoder] is registered for [dataClass]. */
+    public open class NoSourceEncoderAvailableException(dataClass: KClass<*>) :
+        MissingComponentException("Failed to find source encoder for data class: $dataClass")
+
+    /** Thrown when no [CoreImageHeaderParser] has been registered. */
+    public class NoImageHeaderParserException :
+        MissingComponentException("Failed to find image header parser.")
+
+    public companion object {
+        /** Highest-priority default decoder bucket for animated formats (GIF, WebP, etc.). */
+        public const val BUCKET_ANIMATION: String = "Animation"
+
+        /** Default decoder bucket for static raster image decoders. */
+        public const val BUCKET_BITMAP: String = "Bitmap"
+
+        /** Default decoder bucket for drawable-wrapped raster decoders. */
+        public const val BUCKET_BITMAP_DRAWABLE: String = "BitmapDrawable"
+
+        private const val BUCKET_PREPEND_ALL = "legacy_prepend_all"
+        private const val BUCKET_APPEND_ALL = "legacy_append"
+    }
+}

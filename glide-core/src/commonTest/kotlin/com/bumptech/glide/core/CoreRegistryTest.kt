@@ -1,0 +1,382 @@
+package com.bumptech.glide.core
+
+import com.bumptech.glide.core.load.CoreDataSource
+import com.bumptech.glide.core.load.CoreEncodeStrategy
+import com.bumptech.glide.core.load.CoreEncoder
+import com.bumptech.glide.core.load.CoreImageHeaderParser
+import com.bumptech.glide.core.load.CoreImageType
+import com.bumptech.glide.core.load.CoreOptions
+import com.bumptech.glide.core.load.CoreResourceDecoder
+import com.bumptech.glide.core.load.CoreResourceEncoder
+import com.bumptech.glide.core.load.data.CoreDataFetcher
+import com.bumptech.glide.core.load.data.CoreDataRewinder
+import com.bumptech.glide.core.load.engine.CoreDecodePath
+import com.bumptech.glide.core.load.engine.CoreResource
+import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
+import com.bumptech.glide.core.load.model.CoreModelLoader
+import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
+import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
+import com.bumptech.glide.core.load.resource.transcode.CoreResourceTranscoder
+import com.bumptech.glide.core.registry.DagTypeHierarchy
+import com.bumptech.glide.core.signature.CoreObjectKey
+import kotlin.reflect.KClass
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import okio.BufferedSink
+import okio.BufferedSource
+
+public class CoreRegistryTest {
+    private open class ImageModel(val uri: String)
+
+    private class NetworkModel(uri: String) : ImageModel(uri)
+
+    private open class RawBytes(val payload: String)
+
+    private class DecodedImage(val label: String)
+
+    private class DisplayResult(val text: String)
+
+    private class Unregistered
+
+    private fun registryWithHierarchy(): CoreRegistry {
+        val hierarchy =
+            DagTypeHierarchy(seedBuiltins = true).apply {
+                registerSubtype(NetworkModel::class, ImageModel::class)
+            }
+        return CoreRegistry(hierarchy)
+    }
+
+    @Test
+    public fun endToEndLoadPathAndModelLoaderResolution() {
+        val registry = registryWithHierarchy()
+        val invocationOrder = ArrayList<String>()
+
+        registry
+            .append(
+                CoreRegistry.BUCKET_ANIMATION,
+                RawBytes::class,
+                DecodedImage::class,
+                throwingDecoder(invocationOrder),
+            )
+            .append(
+                CoreRegistry.BUCKET_BITMAP,
+                RawBytes::class,
+                DecodedImage::class,
+                workingDecoder(invocationOrder),
+            )
+            .register(DecodedImage::class, DisplayResult::class, displayTranscoder())
+            .append(ImageModel::class, RawBytes::class, httpsModelLoaderFactory())
+
+        assertEquals(1, registry.getModelLoaders(NetworkModel("https://example.com/a.png")).size)
+        assertEquals(
+            listOf(DecodedImage::class),
+            registry.getRegisteredResourceClasses(
+                NetworkModel::class,
+                Any::class,
+                DisplayResult::class,
+            ),
+        )
+
+        val loadPath = registry.getLoadPath(RawBytes::class, Any::class, DisplayResult::class)
+        assertNotNull(loadPath)
+        assertSame(
+            loadPath,
+            registry.getLoadPath(RawBytes::class, Any::class, DisplayResult::class),
+        )
+
+        val raw = RawBytes("img-42")
+        val result =
+            loadPath.load(
+                rewinder = registry.getRewinder(raw),
+                options = CoreOptions(),
+                width = 100,
+                height = 100,
+                decodeCallback = identityDecodeCallback(),
+            )
+        assertEquals(listOf("throwing", "working"), invocationOrder)
+        assertEquals("transcoded:decoded:img-42", result.get().text)
+
+        assertNull(registry.getLoadPath(Unregistered::class, Any::class, DisplayResult::class))
+        assertNull(registry.getLoadPath(Unregistered::class, Any::class, DisplayResult::class))
+    }
+
+    @Test
+    public fun encodersAndImageHeaderParsersRegistrationAndLookup() {
+        val registry = registryWithHierarchy()
+        val sourceEncoder = stubRawEncoder()
+        val resultEncoder = stubDecodedEncoder()
+        val parser = stubPngParser()
+
+        registry
+            .append(RawBytes::class, sourceEncoder)
+            .append(DecodedImage::class, resultEncoder)
+            .register(parser)
+
+        assertSame(sourceEncoder, registry.getSourceEncoder(RawBytes("img-42")))
+        val decodedRes = SimpleResource(DecodedImage::class, DecodedImage("x"))
+        assertTrue(registry.isResourceEncoderAvailable(decodedRes))
+        assertSame(resultEncoder, registry.getResultEncoder(decodedRes))
+        assertFalse(
+            registry.isResourceEncoderAvailable(SimpleResource(Unregistered::class, Unregistered()))
+        )
+        assertEquals(listOf(parser), registry.getImageHeaderParsers())
+    }
+
+    private fun stubRawEncoder(): CoreEncoder<RawBytes> =
+        object : CoreEncoder<RawBytes> {
+            override fun encode(data: RawBytes, sink: BufferedSink, options: CoreOptions): Boolean =
+                true
+        }
+
+    private fun stubDecodedEncoder(): CoreResourceEncoder<DecodedImage> =
+        object : CoreResourceEncoder<DecodedImage> {
+            override fun getEncodeStrategy(options: CoreOptions): CoreEncodeStrategy =
+                CoreEncodeStrategy.TRANSFORMED
+
+            override fun encode(
+                data: CoreResource<DecodedImage>,
+                sink: BufferedSink,
+                options: CoreOptions,
+            ): Boolean = true
+        }
+
+    private fun throwingDecoder(
+        invocationOrder: MutableList<String>
+    ): CoreResourceDecoder<RawBytes, DecodedImage> =
+        object : CoreResourceDecoder<RawBytes, DecodedImage> {
+            override fun handles(source: RawBytes, options: CoreOptions): Boolean = true
+
+            override fun decode(
+                source: RawBytes,
+                width: Int,
+                height: Int,
+                options: CoreOptions,
+            ): CoreResource<DecodedImage> {
+                invocationOrder.add("throwing")
+                throw IllegalStateException("corrupt header")
+            }
+        }
+
+    private fun workingDecoder(
+        invocationOrder: MutableList<String>
+    ): CoreResourceDecoder<RawBytes, DecodedImage> =
+        object : CoreResourceDecoder<RawBytes, DecodedImage> {
+            override fun handles(source: RawBytes, options: CoreOptions): Boolean = true
+
+            override fun decode(
+                source: RawBytes,
+                width: Int,
+                height: Int,
+                options: CoreOptions,
+            ): CoreResource<DecodedImage> {
+                invocationOrder.add("working")
+                return SimpleResource(
+                    DecodedImage::class,
+                    DecodedImage("decoded:${source.payload}"),
+                )
+            }
+        }
+
+    private fun displayTranscoder(): CoreResourceTranscoder<DecodedImage, DisplayResult> =
+        object : CoreResourceTranscoder<DecodedImage, DisplayResult> {
+            override fun transcode(
+                toTranscode: CoreResource<DecodedImage>,
+                options: CoreOptions,
+            ): CoreResource<DisplayResult> =
+                SimpleResource(
+                    DisplayResult::class,
+                    DisplayResult("transcoded:${toTranscode.get().label}"),
+                )
+        }
+
+    private fun stubPngParser(): CoreImageHeaderParser =
+        object : CoreImageHeaderParser {
+            override fun getType(data: ByteArray): CoreImageType = CoreImageType.PNG
+
+            override fun getType(source: BufferedSource): CoreImageType = CoreImageType.PNG
+
+            override fun getOrientation(data: ByteArray, arrayPool: CoreLruArrayPool): Int = 0
+
+            override fun getOrientation(source: BufferedSource, arrayPool: CoreLruArrayPool): Int =
+                0
+
+            override fun hasJpegMpf(data: ByteArray, arrayPool: CoreLruArrayPool): Boolean = false
+
+            override fun hasJpegMpf(source: BufferedSource, arrayPool: CoreLruArrayPool): Boolean =
+                false
+        }
+
+    private fun httpsModelLoaderFactory(): CoreModelLoaderFactory<ImageModel, RawBytes> =
+        object : CoreModelLoaderFactory<ImageModel, RawBytes> {
+            override fun build(
+                multiFactory: CoreMultiModelLoaderFactory
+            ): CoreModelLoader<ImageModel, RawBytes> =
+                object : CoreModelLoader<ImageModel, RawBytes> {
+                    override fun buildLoadData(
+                        model: ImageModel,
+                        width: Int,
+                        height: Int,
+                        options: CoreOptions,
+                    ): CoreModelLoader.LoadData<RawBytes> =
+                        CoreModelLoader.LoadData(
+                            CoreObjectKey(model.uri),
+                            object : CoreDataFetcher<RawBytes> {
+                                override fun loadData(
+                                    priority: CorePriority,
+                                    callback: CoreDataFetcher.DataCallback<in RawBytes>,
+                                ) {
+                                    callback.onDataReady(RawBytes(model.uri))
+                                }
+
+                                override fun cleanup() = Unit
+
+                                override fun cancel() = Unit
+
+                                override val dataClass: KClass<RawBytes> = RawBytes::class
+
+                                override val dataSource: CoreDataSource = CoreDataSource.REMOTE
+                            },
+                        )
+
+                    override fun handles(model: ImageModel): Boolean =
+                        model.uri.startsWith("https://")
+                }
+
+            override fun teardown() = Unit
+        }
+
+    private fun <T : Any> identityDecodeCallback(): CoreDecodePath.DecodeCallback<T> =
+        object : CoreDecodePath.DecodeCallback<T> {
+            override fun onResourceDecoded(resource: CoreResource<T>): CoreResource<T> = resource
+        }
+
+    @Test
+    public fun bucketPriorityReorderingKeepsPrependFirstAndAppendLast() {
+        val registry = registryWithHierarchy()
+        val order = ArrayList<String>()
+
+        fun recordingDecoder(label: String): CoreResourceDecoder<RawBytes, DecodedImage> =
+            object : CoreResourceDecoder<RawBytes, DecodedImage> {
+                override fun handles(source: RawBytes, options: CoreOptions): Boolean {
+                    order.add(label)
+                    return false
+                }
+
+                override fun decode(
+                    source: RawBytes,
+                    width: Int,
+                    height: Int,
+                    options: CoreOptions,
+                ): CoreResource<DecodedImage>? = null
+            }
+
+        registry
+            .append(RawBytes::class, DecodedImage::class, recordingDecoder("append_all"))
+            .prepend(RawBytes::class, DecodedImage::class, recordingDecoder("prepend_all"))
+            .append(
+                CoreRegistry.BUCKET_ANIMATION,
+                RawBytes::class,
+                DecodedImage::class,
+                recordingDecoder("anim"),
+            )
+            .append(
+                CoreRegistry.BUCKET_BITMAP,
+                RawBytes::class,
+                DecodedImage::class,
+                recordingDecoder("bitmap"),
+            )
+            .setResourceDecoderBucketPriorityList(
+                listOf(CoreRegistry.BUCKET_BITMAP, CoreRegistry.BUCKET_ANIMATION)
+            )
+
+        val loadPath =
+            registry.getLoadPath(RawBytes::class, DecodedImage::class, DecodedImage::class)
+        assertNotNull(loadPath)
+        assertFailsWith<Exception> {
+            loadPath.load(
+                rewinder = registry.getRewinder(RawBytes("data")),
+                options = CoreOptions(),
+                width = 10,
+                height = 10,
+                decodeCallback =
+                    object : CoreDecodePath.DecodeCallback<DecodedImage> {
+                        override fun onResourceDecoded(
+                            resource: CoreResource<DecodedImage>
+                        ): CoreResource<DecodedImage> = resource
+                    },
+            )
+        }
+        assertEquals(listOf("prepend_all", "bitmap", "anim", "append_all"), order)
+    }
+
+    @Test
+    public fun missingComponentsThrowTypedExceptions() {
+        val registry = registryWithHierarchy()
+
+        val noLoader: CoreRegistry.MissingComponentException =
+            assertFailsWith<CoreRegistry.NoModelLoaderAvailableException> {
+                registry.getModelLoaders(Unregistered())
+            }
+        assertTrue(noLoader.message.orEmpty().contains("ModelLoaders"))
+
+        val noSourceEncoder: CoreRegistry.MissingComponentException =
+            assertFailsWith<CoreRegistry.NoSourceEncoderAvailableException> {
+                registry.getSourceEncoder(Unregistered())
+            }
+        assertTrue(noSourceEncoder.message.orEmpty().contains("source encoder"))
+
+        val noResultEncoder: CoreRegistry.MissingComponentException =
+            assertFailsWith<CoreRegistry.NoResultEncoderAvailableException> {
+                registry.getResultEncoder(SimpleResource(Unregistered::class, Unregistered()))
+            }
+        assertTrue(noResultEncoder.message.orEmpty().contains("result encoder"))
+
+        val noParser: CoreRegistry.MissingComponentException =
+            assertFailsWith<CoreRegistry.NoImageHeaderParserException> {
+                registry.getImageHeaderParsers()
+            }
+        assertTrue(noParser.message.orEmpty().contains("image header parser"))
+    }
+
+    @Test
+    public fun customDataRewinderFactoryUsedByRegistry() {
+        val registry = registryWithHierarchy()
+        var rewindCalls = 0
+        registry.register(
+            object : CoreDataRewinder.Factory<RawBytes> {
+                override val dataClass: KClass<RawBytes> = RawBytes::class
+
+                override fun build(data: RawBytes): CoreDataRewinder<RawBytes> =
+                    object : CoreDataRewinder<RawBytes> {
+                        override fun rewindAndGet(): RawBytes {
+                            rewindCalls++
+                            return data
+                        }
+
+                        override fun cleanup() = Unit
+                    }
+            }
+        )
+        val raw = RawBytes("abc")
+        val rewinder = registry.getRewinder(raw)
+        assertSame(raw, rewinder.rewindAndGet())
+        assertEquals(1, rewindCalls)
+    }
+
+    private class SimpleResource<Z : Any>(
+        override val resourceClass: KClass<Z>,
+        private val value: Z,
+    ) : CoreResource<Z> {
+        override fun get(): Z = value
+
+        override val size: Int = 1
+
+        override fun recycle() = Unit
+    }
+}

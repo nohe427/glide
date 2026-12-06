@@ -153,6 +153,87 @@ abstract fun interface com.bumptech.glide.core.load.model/CoreLazyHeaderFactory 
     abstract fun buildHeader(): kotlin/String? // com.bumptech.glide.core.load.model/CoreLazyHeaderFactory.buildHeader|buildHeader(){}[0]
 }
 
+abstract interface <#A: kotlin/Any, #B: kotlin/Any> com.bumptech.glide.core.load.model/CoreModelLoader { // com.bumptech.glide.core.load.model/CoreModelLoader|null[0]
+    abstract fun buildLoadData(#A, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.model/CoreModelLoader.LoadData<#B>? // com.bumptech.glide.core.load.model/CoreModelLoader.buildLoadData|buildLoadData(1:0;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    abstract fun handles(#A): kotlin/Boolean // com.bumptech.glide.core.load.model/CoreModelLoader.handles|handles(1:0){}[0]
+
+    final class <#A1: kotlin/Any> LoadData { // com.bumptech.glide.core.load.model/CoreModelLoader.LoadData|null[0]
+        constructor <init>(com.bumptech.glide.core.load/CoreKey, com.bumptech.glide.core.load.data/CoreDataFetcher<#A1>) // com.bumptech.glide.core.load.model/CoreModelLoader.LoadData.<init>|<init>(com.bumptech.glide.core.load.CoreKey;com.bumptech.glide.core.load.data.CoreDataFetcher<1:0>){}[0]
+        constructor <init>(com.bumptech.glide.core.load/CoreKey, kotlin.collections/List<com.bumptech.glide.core.load/CoreKey>, com.bumptech.glide.core.load.data/CoreDataFetcher<#A1>) // com.bumptech.glide.core.load.model/CoreModelLoader.LoadData.<init>|<init>(com.bumptech.glide.core.load.CoreKey;kotlin.collections.List<com.bumptech.glide.core.load.CoreKey>;com.bumptech.glide.core.load.data.CoreDataFetcher<1:0>){}[0]
+
+        final val alternateKeys // com.bumptech.glide.core.load.model/CoreModelLoader.LoadData.alternateKeys|{}alternateKeys[0]
+            final fun <get-alternateKeys>(): kotlin.collections/List<com.bumptech.glide.core.load/CoreKey> // com.bumptech.glide.core.load.model/CoreModelLoader.LoadData.alternateKeys.<get-alternateKeys>|<get-alternateKeys>(){}[0]
+        final val fetcher // com.bumptech.glide.core.load.model/CoreModelLoader.LoadData.fetcher|{}fetcher[0]
+            final fun <get-fetcher>(): com.bumptech.glide.core.load.data/CoreDataFetcher<#A1> // com.bumptech.glide.core.load.model/CoreModelLoader.LoadData.fetcher.<get-fetcher>|<get-fetcher>(){}[0]
+        final val sourceKey // com.bumptech.glide.core.load.model/CoreModelLoader.LoadData.sourceKey|{}sourceKey[0]
+            final fun <get-sourceKey>(): com.bumptech.glide.core.load/CoreKey // com.bumptech.glide.core.load.model/CoreModelLoader.LoadData.sourceKey.<get-sourceKey>|<get-sourceKey>(){}[0]
+    }
+}
+
+abstract interface <#A: kotlin/Any, #B: kotlin/Any> com.bumptech.glide.core.load.model/CoreModelLoaderFactory { // com.bumptech.glide.core.load.model/CoreModelLoaderFactory|null[0]
+    abstract fun build(com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory): com.bumptech.glide.core.load.model/CoreModelLoader<#A, #B> // com.bumptech.glide.core.load.model/CoreModelLoaderFactory.build|build(com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory){}[0]
+    abstract fun teardown() // com.bumptech.glide.core.load.model/CoreModelLoaderFactory.teardown|teardown(){}[0]
+}
+
+abstract interface <#A: kotlin/Any, #B: kotlin/Any> com.bumptech.glide.core.load.resource.transcode/CoreResourceTranscoder { // com.bumptech.glide.core.load.resource.transcode/CoreResourceTranscoder|null[0]
+    abstract fun transcode(com.bumptech.glide.core.load.engine/CoreResource<#A>, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.engine/CoreResource<#B>? // com.bumptech.glide.core.load.resource.transcode/CoreResourceTranscoder.transcode|transcode(com.bumptech.glide.core.load.engine.CoreResource<1:0>;com.bumptech.glide.core.load.CoreOptions){}[0]
+}
+
+abstract interface <#A: kotlin/Any, #B: kotlin/Any> com.bumptech.glide.core.load/CoreResourceDecoder { // com.bumptech.glide.core.load/CoreResourceDecoder|null[0]
+    abstract fun decode(#A, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.engine/CoreResource<#B>? // com.bumptech.glide.core.load/CoreResourceDecoder.decode|decode(1:0;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    abstract fun handles(#A, com.bumptech.glide.core.load/CoreOptions): kotlin/Boolean // com.bumptech.glide.core.load/CoreResourceDecoder.handles|handles(1:0;com.bumptech.glide.core.load.CoreOptions){}[0]
+}
+
+abstract interface <#A: kotlin/Any> com.bumptech.glide.core.load.data/CoreDataFetcher { // com.bumptech.glide.core.load.data/CoreDataFetcher|null[0]
+    abstract val dataClass // com.bumptech.glide.core.load.data/CoreDataFetcher.dataClass|{}dataClass[0]
+        abstract fun <get-dataClass>(): kotlin.reflect/KClass<#A> // com.bumptech.glide.core.load.data/CoreDataFetcher.dataClass.<get-dataClass>|<get-dataClass>(){}[0]
+    abstract val dataSource // com.bumptech.glide.core.load.data/CoreDataFetcher.dataSource|{}dataSource[0]
+        abstract fun <get-dataSource>(): com.bumptech.glide.core.load/CoreDataSource // com.bumptech.glide.core.load.data/CoreDataFetcher.dataSource.<get-dataSource>|<get-dataSource>(){}[0]
+
+    abstract fun cancel() // com.bumptech.glide.core.load.data/CoreDataFetcher.cancel|cancel(){}[0]
+    abstract fun cleanup() // com.bumptech.glide.core.load.data/CoreDataFetcher.cleanup|cleanup(){}[0]
+    abstract fun loadData(com.bumptech.glide.core/CorePriority, com.bumptech.glide.core.load.data/CoreDataFetcher.DataCallback<in #A>) // com.bumptech.glide.core.load.data/CoreDataFetcher.loadData|loadData(com.bumptech.glide.core.CorePriority;com.bumptech.glide.core.load.data.CoreDataFetcher.DataCallback<in|1:0>){}[0]
+
+    abstract interface <#A1: kotlin/Any> DataCallback { // com.bumptech.glide.core.load.data/CoreDataFetcher.DataCallback|null[0]
+        abstract fun onDataReady(#A1?) // com.bumptech.glide.core.load.data/CoreDataFetcher.DataCallback.onDataReady|onDataReady(1:0?){}[0]
+        abstract fun onLoadFailed(kotlin/Exception) // com.bumptech.glide.core.load.data/CoreDataFetcher.DataCallback.onLoadFailed|onLoadFailed(kotlin.Exception){}[0]
+    }
+}
+
+abstract interface <#A: kotlin/Any> com.bumptech.glide.core.load.data/CoreDataRewinder { // com.bumptech.glide.core.load.data/CoreDataRewinder|null[0]
+    abstract fun cleanup() // com.bumptech.glide.core.load.data/CoreDataRewinder.cleanup|cleanup(){}[0]
+    abstract fun rewindAndGet(): #A // com.bumptech.glide.core.load.data/CoreDataRewinder.rewindAndGet|rewindAndGet(){}[0]
+
+    abstract interface <#A1: kotlin/Any> Factory { // com.bumptech.glide.core.load.data/CoreDataRewinder.Factory|null[0]
+        abstract val dataClass // com.bumptech.glide.core.load.data/CoreDataRewinder.Factory.dataClass|{}dataClass[0]
+            abstract fun <get-dataClass>(): kotlin.reflect/KClass<#A1> // com.bumptech.glide.core.load.data/CoreDataRewinder.Factory.dataClass.<get-dataClass>|<get-dataClass>(){}[0]
+
+        abstract fun build(#A1): com.bumptech.glide.core.load.data/CoreDataRewinder<#A1> // com.bumptech.glide.core.load.data/CoreDataRewinder.Factory.build|build(1:0){}[0]
+    }
+}
+
+abstract interface <#A: kotlin/Any> com.bumptech.glide.core.load.engine/CoreResource { // com.bumptech.glide.core.load.engine/CoreResource|null[0]
+    abstract val resourceClass // com.bumptech.glide.core.load.engine/CoreResource.resourceClass|{}resourceClass[0]
+        abstract fun <get-resourceClass>(): kotlin.reflect/KClass<#A> // com.bumptech.glide.core.load.engine/CoreResource.resourceClass.<get-resourceClass>|<get-resourceClass>(){}[0]
+    abstract val size // com.bumptech.glide.core.load.engine/CoreResource.size|{}size[0]
+        abstract fun <get-size>(): kotlin/Int // com.bumptech.glide.core.load.engine/CoreResource.size.<get-size>|<get-size>(){}[0]
+
+    abstract fun get(): #A // com.bumptech.glide.core.load.engine/CoreResource.get|get(){}[0]
+    abstract fun recycle() // com.bumptech.glide.core.load.engine/CoreResource.recycle|recycle(){}[0]
+}
+
+abstract interface <#A: kotlin/Any> com.bumptech.glide.core.load/CoreEncoder { // com.bumptech.glide.core.load/CoreEncoder|null[0]
+    abstract fun encode(#A, okio/BufferedSink, com.bumptech.glide.core.load/CoreOptions): kotlin/Boolean // com.bumptech.glide.core.load/CoreEncoder.encode|encode(1:0;okio.BufferedSink;com.bumptech.glide.core.load.CoreOptions){}[0]
+}
+
+abstract interface <#A: kotlin/Any> com.bumptech.glide.core.load/CoreResourceEncoder : com.bumptech.glide.core.load/CoreEncoder<com.bumptech.glide.core.load.engine/CoreResource<#A>> { // com.bumptech.glide.core.load/CoreResourceEncoder|null[0]
+    abstract fun getEncodeStrategy(com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load/CoreEncodeStrategy // com.bumptech.glide.core.load/CoreResourceEncoder.getEncodeStrategy|getEncodeStrategy(com.bumptech.glide.core.load.CoreOptions){}[0]
+}
+
+abstract interface <#A: kotlin/Any> com.bumptech.glide.core.load/CoreTransformation : com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.core.load/CoreTransformation|null[0]
+    abstract fun transform(com.bumptech.glide.core.load.engine/CoreResource<#A>, kotlin/Int, kotlin/Int): com.bumptech.glide.core.load.engine/CoreResource<#A> // com.bumptech.glide.core.load/CoreTransformation.transform|transform(com.bumptech.glide.core.load.engine.CoreResource<1:0>;kotlin.Int;kotlin.Int){}[0]
+}
+
 abstract interface com.bumptech.glide.core.load.model/CoreHeaders { // com.bumptech.glide.core.load.model/CoreHeaders|null[0]
     abstract fun getHeaders(): kotlin.collections/Map<kotlin/String, kotlin/String> // com.bumptech.glide.core.load.model/CoreHeaders.getHeaders|getHeaders(){}[0]
 
@@ -194,6 +275,14 @@ abstract interface com.bumptech.glide.core.load/KeyDigest { // com.bumptech.glid
     abstract fun updateByte(kotlin/Byte) // com.bumptech.glide.core.load/KeyDigest.updateByte|updateByte(kotlin.Byte){}[0]
     open fun updateInt(kotlin/Int) // com.bumptech.glide.core.load/KeyDigest.updateInt|updateInt(kotlin.Int){}[0]
     open fun updateUtf8(kotlin/String) // com.bumptech.glide.core.load/KeyDigest.updateUtf8|updateUtf8(kotlin.String){}[0]
+}
+
+abstract interface com.bumptech.glide.core.registry/MutableTypeHierarchy : com.bumptech.glide.core.registry/TypeHierarchy { // com.bumptech.glide.core.registry/MutableTypeHierarchy|null[0]
+    abstract fun registerSubtype(kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>) // com.bumptech.glide.core.registry/MutableTypeHierarchy.registerSubtype|registerSubtype(kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>){}[0]
+}
+
+abstract interface com.bumptech.glide.core.registry/TypeHierarchy { // com.bumptech.glide.core.registry/TypeHierarchy|null[0]
+    abstract fun isAssignableFrom(kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>): kotlin/Boolean // com.bumptech.glide.core.registry/TypeHierarchy.isAssignableFrom|isAssignableFrom(kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>){}[0]
 }
 
 abstract class com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy { // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy|null[0]
@@ -244,6 +333,65 @@ abstract class com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrate
             final fun <get-NONE>(): com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.NONE.<get-NONE>|<get-NONE>(){}[0]
         final val OPTION // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.OPTION|{}OPTION[0]
             final fun <get-OPTION>(): com.bumptech.glide.core.load/CoreOption<com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy> // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.OPTION.<get-OPTION>|<get-OPTION>(){}[0]
+    }
+}
+
+final class <#A: kotlin/Any, #B: kotlin/Any, #C: kotlin/Any> com.bumptech.glide.core.load.engine/CoreDecodePath { // com.bumptech.glide.core.load.engine/CoreDecodePath|null[0]
+    constructor <init>(kotlin.reflect/KClass<#A>, kotlin.reflect/KClass<#B>, kotlin.reflect/KClass<#C>, kotlin.collections/List<com.bumptech.glide.core.load/CoreResourceDecoder<#A, #B>>, com.bumptech.glide.core.load.resource.transcode/CoreResourceTranscoder<#B, #C>) // com.bumptech.glide.core.load.engine/CoreDecodePath.<init>|<init>(kotlin.reflect.KClass<1:0>;kotlin.reflect.KClass<1:1>;kotlin.reflect.KClass<1:2>;kotlin.collections.List<com.bumptech.glide.core.load.CoreResourceDecoder<1:0,1:1>>;com.bumptech.glide.core.load.resource.transcode.CoreResourceTranscoder<1:1,1:2>){}[0]
+
+    final val dataClass // com.bumptech.glide.core.load.engine/CoreDecodePath.dataClass|{}dataClass[0]
+        final fun <get-dataClass>(): kotlin.reflect/KClass<#A> // com.bumptech.glide.core.load.engine/CoreDecodePath.dataClass.<get-dataClass>|<get-dataClass>(){}[0]
+    final val decoders // com.bumptech.glide.core.load.engine/CoreDecodePath.decoders|{}decoders[0]
+        final fun <get-decoders>(): kotlin.collections/List<com.bumptech.glide.core.load/CoreResourceDecoder<#A, #B>> // com.bumptech.glide.core.load.engine/CoreDecodePath.decoders.<get-decoders>|<get-decoders>(){}[0]
+    final val resourceClass // com.bumptech.glide.core.load.engine/CoreDecodePath.resourceClass|{}resourceClass[0]
+        final fun <get-resourceClass>(): kotlin.reflect/KClass<#B> // com.bumptech.glide.core.load.engine/CoreDecodePath.resourceClass.<get-resourceClass>|<get-resourceClass>(){}[0]
+    final val transcodeClass // com.bumptech.glide.core.load.engine/CoreDecodePath.transcodeClass|{}transcodeClass[0]
+        final fun <get-transcodeClass>(): kotlin.reflect/KClass<#C> // com.bumptech.glide.core.load.engine/CoreDecodePath.transcodeClass.<get-transcodeClass>|<get-transcodeClass>(){}[0]
+    final val transcoder // com.bumptech.glide.core.load.engine/CoreDecodePath.transcoder|{}transcoder[0]
+        final fun <get-transcoder>(): com.bumptech.glide.core.load.resource.transcode/CoreResourceTranscoder<#B, #C> // com.bumptech.glide.core.load.engine/CoreDecodePath.transcoder.<get-transcoder>|<get-transcoder>(){}[0]
+
+    final fun decode(com.bumptech.glide.core.load.data/CoreDataRewinder<#A>, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions, com.bumptech.glide.core.load.engine/CoreDecodePath.DecodeCallback<#B>): com.bumptech.glide.core.load.engine/CoreResource<#C>? // com.bumptech.glide.core.load.engine/CoreDecodePath.decode|decode(com.bumptech.glide.core.load.data.CoreDataRewinder<1:0>;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions;com.bumptech.glide.core.load.engine.CoreDecodePath.DecodeCallback<1:1>){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.core.load.engine/CoreDecodePath.toString|toString(){}[0]
+
+    abstract interface <#A1: kotlin/Any> DecodeCallback { // com.bumptech.glide.core.load.engine/CoreDecodePath.DecodeCallback|null[0]
+        abstract fun onResourceDecoded(com.bumptech.glide.core.load.engine/CoreResource<#A1>): com.bumptech.glide.core.load.engine/CoreResource<#A1> // com.bumptech.glide.core.load.engine/CoreDecodePath.DecodeCallback.onResourceDecoded|onResourceDecoded(com.bumptech.glide.core.load.engine.CoreResource<1:0>){}[0]
+    }
+}
+
+final class <#A: kotlin/Any, #B: kotlin/Any, #C: kotlin/Any> com.bumptech.glide.core.load.engine/CoreLoadPath { // com.bumptech.glide.core.load.engine/CoreLoadPath|null[0]
+    constructor <init>(kotlin.reflect/KClass<#A>, kotlin.reflect/KClass<#B>, kotlin.reflect/KClass<#C>, kotlin.collections/List<com.bumptech.glide.core.load.engine/CoreDecodePath<#A, #B, #C>>) // com.bumptech.glide.core.load.engine/CoreLoadPath.<init>|<init>(kotlin.reflect.KClass<1:0>;kotlin.reflect.KClass<1:1>;kotlin.reflect.KClass<1:2>;kotlin.collections.List<com.bumptech.glide.core.load.engine.CoreDecodePath<1:0,1:1,1:2>>){}[0]
+
+    final val dataClass // com.bumptech.glide.core.load.engine/CoreLoadPath.dataClass|{}dataClass[0]
+        final fun <get-dataClass>(): kotlin.reflect/KClass<#A> // com.bumptech.glide.core.load.engine/CoreLoadPath.dataClass.<get-dataClass>|<get-dataClass>(){}[0]
+    final val decodePaths // com.bumptech.glide.core.load.engine/CoreLoadPath.decodePaths|{}decodePaths[0]
+        final fun <get-decodePaths>(): kotlin.collections/List<com.bumptech.glide.core.load.engine/CoreDecodePath<#A, #B, #C>> // com.bumptech.glide.core.load.engine/CoreLoadPath.decodePaths.<get-decodePaths>|<get-decodePaths>(){}[0]
+    final val resourceClass // com.bumptech.glide.core.load.engine/CoreLoadPath.resourceClass|{}resourceClass[0]
+        final fun <get-resourceClass>(): kotlin.reflect/KClass<#B> // com.bumptech.glide.core.load.engine/CoreLoadPath.resourceClass.<get-resourceClass>|<get-resourceClass>(){}[0]
+    final val transcodeClass // com.bumptech.glide.core.load.engine/CoreLoadPath.transcodeClass|{}transcodeClass[0]
+        final fun <get-transcodeClass>(): kotlin.reflect/KClass<#C> // com.bumptech.glide.core.load.engine/CoreLoadPath.transcodeClass.<get-transcodeClass>|<get-transcodeClass>(){}[0]
+
+    final fun load(com.bumptech.glide.core.load.data/CoreDataRewinder<#A>, com.bumptech.glide.core.load/CoreOptions, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load.engine/CoreDecodePath.DecodeCallback<#B>): com.bumptech.glide.core.load.engine/CoreResource<#C> // com.bumptech.glide.core.load.engine/CoreLoadPath.load|load(com.bumptech.glide.core.load.data.CoreDataRewinder<1:0>;com.bumptech.glide.core.load.CoreOptions;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.engine.CoreDecodePath.DecodeCallback<1:1>){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.core.load.engine/CoreLoadPath.toString|toString(){}[0]
+}
+
+final class <#A: kotlin/Any> com.bumptech.glide.core.load.resource.transcode/CoreUnitTranscoder : com.bumptech.glide.core.load.resource.transcode/CoreResourceTranscoder<#A, #A> { // com.bumptech.glide.core.load.resource.transcode/CoreUnitTranscoder|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.resource.transcode/CoreUnitTranscoder.<init>|<init>(){}[0]
+
+    final fun transcode(com.bumptech.glide.core.load.engine/CoreResource<#A>, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.engine/CoreResource<#A> // com.bumptech.glide.core.load.resource.transcode/CoreUnitTranscoder.transcode|transcode(com.bumptech.glide.core.load.engine.CoreResource<1:0>;com.bumptech.glide.core.load.CoreOptions){}[0]
+
+    final object Companion { // com.bumptech.glide.core.load.resource.transcode/CoreUnitTranscoder.Companion|null[0]
+        final fun <#A2: kotlin/Any> get(): com.bumptech.glide.core.load.resource.transcode/CoreResourceTranscoder<#A2, #A2> // com.bumptech.glide.core.load.resource.transcode/CoreUnitTranscoder.Companion.get|get(){0§<kotlin.Any>}[0]
+    }
+}
+
+final class <#A: kotlin/Any> com.bumptech.glide.core.load.resource/CoreUnitTransformation : com.bumptech.glide.core.load/CoreTransformation<#A> { // com.bumptech.glide.core.load.resource/CoreUnitTransformation|null[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.load.resource/CoreUnitTransformation.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.core.load.resource/CoreUnitTransformation.hashCode|hashCode(){}[0]
+    final fun transform(com.bumptech.glide.core.load.engine/CoreResource<#A>, kotlin/Int, kotlin/Int): com.bumptech.glide.core.load.engine/CoreResource<#A> // com.bumptech.glide.core.load.resource/CoreUnitTransformation.transform|transform(com.bumptech.glide.core.load.engine.CoreResource<1:0>;kotlin.Int;kotlin.Int){}[0]
+    final fun updateDiskCacheKey(com.bumptech.glide.core.load/KeyDigest) // com.bumptech.glide.core.load.resource/CoreUnitTransformation.updateDiskCacheKey|updateDiskCacheKey(com.bumptech.glide.core.load.KeyDigest){}[0]
+
+    final object Companion { // com.bumptech.glide.core.load.resource/CoreUnitTransformation.Companion|null[0]
+        final fun <#A2: kotlin/Any> get(): com.bumptech.glide.core.load.resource/CoreUnitTransformation<#A2> // com.bumptech.glide.core.load.resource/CoreUnitTransformation.Companion.get|get(){0§<kotlin.Any>}[0]
     }
 }
 
@@ -535,6 +683,13 @@ final class com.bumptech.glide.core.gifdecoder/GifFrameBuffer { // com.bumptech.
     final fun toString(): kotlin/String // com.bumptech.glide.core.gifdecoder/GifFrameBuffer.toString|toString(){}[0]
 }
 
+final class com.bumptech.glide.core.load.data/CoreDataRewinderRegistry { // com.bumptech.glide.core.load.data/CoreDataRewinderRegistry|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.data/CoreDataRewinderRegistry.<init>|<init>(){}[0]
+
+    final fun <#A1: kotlin/Any> build(#A1): com.bumptech.glide.core.load.data/CoreDataRewinder<#A1> // com.bumptech.glide.core.load.data/CoreDataRewinderRegistry.build|build(0:0){0§<kotlin.Any>}[0]
+    final fun register(com.bumptech.glide.core.load.data/CoreDataRewinder.Factory<*>) // com.bumptech.glide.core.load.data/CoreDataRewinderRegistry.register|register(com.bumptech.glide.core.load.data.CoreDataRewinder.Factory<*>){}[0]
+}
+
 final class com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool { // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool|null[0]
     constructor <init>(kotlin/Int = ...) // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.<init>|<init>(kotlin.Int){}[0]
 
@@ -594,6 +749,44 @@ final class com.bumptech.glide.core.load.engine.cache/Sha256Digest : com.bumptec
     final fun updateInt(kotlin/Int) // com.bumptech.glide.core.load.engine.cache/Sha256Digest.updateInt|updateInt(kotlin.Int){}[0]
 }
 
+final class com.bumptech.glide.core.load.engine/CoreGlideException : kotlin/Exception { // com.bumptech.glide.core.load.engine/CoreGlideException|null[0]
+    constructor <init>(kotlin/String, kotlin.collections/List<kotlin/Throwable> = ...) // com.bumptech.glide.core.load.engine/CoreGlideException.<init>|<init>(kotlin.String;kotlin.collections.List<kotlin.Throwable>){}[0]
+    constructor <init>(kotlin/String, kotlin/Throwable) // com.bumptech.glide.core.load.engine/CoreGlideException.<init>|<init>(kotlin.String;kotlin.Throwable){}[0]
+
+    final val causes // com.bumptech.glide.core.load.engine/CoreGlideException.causes|{}causes[0]
+        final fun <get-causes>(): kotlin.collections/List<kotlin/Throwable> // com.bumptech.glide.core.load.engine/CoreGlideException.causes.<get-causes>|<get-causes>(){}[0]
+    final val detailMessage // com.bumptech.glide.core.load.engine/CoreGlideException.detailMessage|{}detailMessage[0]
+        final fun <get-detailMessage>(): kotlin/String // com.bumptech.glide.core.load.engine/CoreGlideException.detailMessage.<get-detailMessage>|<get-detailMessage>(){}[0]
+    final val message // com.bumptech.glide.core.load.engine/CoreGlideException.message|{}message[0]
+        final fun <get-message>(): kotlin/String // com.bumptech.glide.core.load.engine/CoreGlideException.message.<get-message>|<get-message>(){}[0]
+
+    final fun getRootCauses(): kotlin.collections/List<kotlin/Throwable> // com.bumptech.glide.core.load.engine/CoreGlideException.getRootCauses|getRootCauses(){}[0]
+}
+
+final class com.bumptech.glide.core.load.engine/CoreResourceCacheKey : com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.core.load.engine/CoreResourceCacheKey|null[0]
+    constructor <init>(com.bumptech.glide.core.load/CoreKey, com.bumptech.glide.core.load/CoreKey, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreTransformation<*>?, kotlin.reflect/KClass<*>, com.bumptech.glide.core.load/CoreOptions) // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.<init>|<init>(com.bumptech.glide.core.load.CoreKey;com.bumptech.glide.core.load.CoreKey;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreTransformation<*>?;kotlin.reflect.KClass<*>;com.bumptech.glide.core.load.CoreOptions){}[0]
+
+    final val decodedResourceClass // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.decodedResourceClass|{}decodedResourceClass[0]
+        final fun <get-decodedResourceClass>(): kotlin.reflect/KClass<*> // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.decodedResourceClass.<get-decodedResourceClass>|<get-decodedResourceClass>(){}[0]
+    final val height // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.height|{}height[0]
+        final fun <get-height>(): kotlin/Int // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.height.<get-height>|<get-height>(){}[0]
+    final val options // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.options|{}options[0]
+        final fun <get-options>(): com.bumptech.glide.core.load/CoreOptions // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.options.<get-options>|<get-options>(){}[0]
+    final val signature // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.signature|{}signature[0]
+        final fun <get-signature>(): com.bumptech.glide.core.load/CoreKey // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.signature.<get-signature>|<get-signature>(){}[0]
+    final val sourceKey // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.sourceKey|{}sourceKey[0]
+        final fun <get-sourceKey>(): com.bumptech.glide.core.load/CoreKey // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.sourceKey.<get-sourceKey>|<get-sourceKey>(){}[0]
+    final val transformation // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.transformation|{}transformation[0]
+        final fun <get-transformation>(): com.bumptech.glide.core.load/CoreTransformation<*>? // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.transformation.<get-transformation>|<get-transformation>(){}[0]
+    final val width // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.width|{}width[0]
+        final fun <get-width>(): kotlin/Int // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.width.<get-width>|<get-width>(){}[0]
+
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.toString|toString(){}[0]
+    final fun updateDiskCacheKey(com.bumptech.glide.core.load/KeyDigest) // com.bumptech.glide.core.load.engine/CoreResourceCacheKey.updateDiskCacheKey|updateDiskCacheKey(com.bumptech.glide.core.load.KeyDigest){}[0]
+}
+
 final class com.bumptech.glide.core.load.model/CoreLazyHeaders : com.bumptech.glide.core.load.model/CoreHeaders { // com.bumptech.glide.core.load.model/CoreLazyHeaders|null[0]
     final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.load.model/CoreLazyHeaders.equals|equals(kotlin.Any?){}[0]
     final fun getHeaders(): kotlin.collections/Map<kotlin/String, kotlin/String> // com.bumptech.glide.core.load.model/CoreLazyHeaders.getHeaders|getHeaders(){}[0]
@@ -615,6 +808,31 @@ final class com.bumptech.glide.core.load.model/CoreLazyHeaders : com.bumptech.gl
     }
 }
 
+final class com.bumptech.glide.core.load.model/CoreModelLoaderRegistry { // com.bumptech.glide.core.load.model/CoreModelLoaderRegistry|null[0]
+    constructor <init>(com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory) // com.bumptech.glide.core.load.model/CoreModelLoaderRegistry.<init>|<init>(com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory){}[0]
+    constructor <init>(com.bumptech.glide.core.registry/TypeHierarchy = ...) // com.bumptech.glide.core.load.model/CoreModelLoaderRegistry.<init>|<init>(com.bumptech.glide.core.registry.TypeHierarchy){}[0]
+
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> append(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load.model/CoreModelLoaderFactory<out #A1, out #B1>) // com.bumptech.glide.core.load.model/CoreModelLoaderRegistry.append|append(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.model.CoreModelLoaderFactory<out|0:0,out|0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> build(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>): com.bumptech.glide.core.load.model/CoreModelLoader<#A1, #B1> // com.bumptech.glide.core.load.model/CoreModelLoaderRegistry.build|build(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> prepend(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load.model/CoreModelLoaderFactory<out #A1, out #B1>) // com.bumptech.glide.core.load.model/CoreModelLoaderRegistry.prepend|prepend(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.model.CoreModelLoaderFactory<out|0:0,out|0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> remove(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>) // com.bumptech.glide.core.load.model/CoreModelLoaderRegistry.remove|remove(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> replace(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load.model/CoreModelLoaderFactory<out #A1, out #B1>) // com.bumptech.glide.core.load.model/CoreModelLoaderRegistry.replace|replace(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.model.CoreModelLoaderFactory<out|0:0,out|0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> getModelLoaders(#A1): kotlin.collections/List<com.bumptech.glide.core.load.model/CoreModelLoader<#A1, *>> // com.bumptech.glide.core.load.model/CoreModelLoaderRegistry.getModelLoaders|getModelLoaders(0:0){0§<kotlin.Any>}[0]
+    final fun getDataClasses(kotlin.reflect/KClass<*>): kotlin.collections/List<kotlin.reflect/KClass<*>> // com.bumptech.glide.core.load.model/CoreModelLoaderRegistry.getDataClasses|getDataClasses(kotlin.reflect.KClass<*>){}[0]
+}
+
+final class com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory { // com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory|null[0]
+    constructor <init>(com.bumptech.glide.core.registry/TypeHierarchy = ...) // com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory.<init>|<init>(com.bumptech.glide.core.registry.TypeHierarchy){}[0]
+
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> append(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load.model/CoreModelLoaderFactory<out #A1, out #B1>) // com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory.append|append(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.model.CoreModelLoaderFactory<out|0:0,out|0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> build(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>): com.bumptech.glide.core.load.model/CoreModelLoader<#A1, #B1> // com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory.build|build(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> prepend(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load.model/CoreModelLoaderFactory<out #A1, out #B1>) // com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory.prepend|prepend(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.model.CoreModelLoaderFactory<out|0:0,out|0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> remove(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>): kotlin.collections/List<com.bumptech.glide.core.load.model/CoreModelLoaderFactory<out #A1, out #B1>> // com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory.remove|remove(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> replace(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load.model/CoreModelLoaderFactory<out #A1, out #B1>): kotlin.collections/List<com.bumptech.glide.core.load.model/CoreModelLoaderFactory<out #A1, out #B1>> // com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory.replace|replace(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.model.CoreModelLoaderFactory<out|0:0,out|0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> build(kotlin.reflect/KClass<#A1>): kotlin.collections/List<com.bumptech.glide.core.load.model/CoreModelLoader<#A1, *>> // com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory.build|build(kotlin.reflect.KClass<0:0>){0§<kotlin.Any>}[0]
+    final fun getDataClasses(kotlin.reflect/KClass<*>): kotlin.collections/List<kotlin.reflect/KClass<*>> // com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory.getDataClasses|getDataClasses(kotlin.reflect.KClass<*>){}[0]
+}
+
 final class com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser : com.bumptech.glide.core.load/CoreImageHeaderParser { // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser|null[0]
     constructor <init>() // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser.<init>|<init>(){}[0]
 
@@ -626,6 +844,14 @@ final class com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderP
     final fun hasJpegMpf(okio/BufferedSource, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool): kotlin/Boolean // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser.hasJpegMpf|hasJpegMpf(okio.BufferedSource;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
 
     final object Companion // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser.Companion|null[0]
+}
+
+final class com.bumptech.glide.core.load.resource.transcode/CoreTranscoderRegistry { // com.bumptech.glide.core.load.resource.transcode/CoreTranscoderRegistry|null[0]
+    constructor <init>(com.bumptech.glide.core.registry/TypeHierarchy = ...) // com.bumptech.glide.core.load.resource.transcode/CoreTranscoderRegistry.<init>|<init>(com.bumptech.glide.core.registry.TypeHierarchy){}[0]
+
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> get(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>): com.bumptech.glide.core.load.resource.transcode/CoreResourceTranscoder<#A1, #B1> // com.bumptech.glide.core.load.resource.transcode/CoreTranscoderRegistry.get|get(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> register(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load.resource.transcode/CoreResourceTranscoder<#A1, #B1>) // com.bumptech.glide.core.load.resource.transcode/CoreTranscoderRegistry.register|register(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.resource.transcode.CoreResourceTranscoder<0:0,0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> getTranscodeClasses(kotlin.reflect/KClass<*>, kotlin.reflect/KClass<#A1>): kotlin.collections/List<kotlin.reflect/KClass<#A1>> // com.bumptech.glide.core.load.resource.transcode/CoreTranscoderRegistry.getTranscodeClasses|getTranscodeClasses(kotlin.reflect.KClass<*>;kotlin.reflect.KClass<0:0>){0§<kotlin.Any>}[0]
 }
 
 final class com.bumptech.glide.core.load/CoreOptions : com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.core.load/CoreOptions|null[0]
@@ -641,6 +867,62 @@ final class com.bumptech.glide.core.load/CoreOptions : com.bumptech.glide.core.l
     final fun updateDiskCacheKey(com.bumptech.glide.core.load/KeyDigest) // com.bumptech.glide.core.load/CoreOptions.updateDiskCacheKey|updateDiskCacheKey(com.bumptech.glide.core.load.KeyDigest){}[0]
 }
 
+final class com.bumptech.glide.core.provider/CoreEncoderRegistry { // com.bumptech.glide.core.provider/CoreEncoderRegistry|null[0]
+    constructor <init>(com.bumptech.glide.core.registry/TypeHierarchy = ...) // com.bumptech.glide.core.provider/CoreEncoderRegistry.<init>|<init>(com.bumptech.glide.core.registry.TypeHierarchy){}[0]
+
+    final fun <#A1: kotlin/Any> append(kotlin.reflect/KClass<#A1>, com.bumptech.glide.core.load/CoreEncoder<#A1>) // com.bumptech.glide.core.provider/CoreEncoderRegistry.append|append(kotlin.reflect.KClass<0:0>;com.bumptech.glide.core.load.CoreEncoder<0:0>){0§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> getEncoder(kotlin.reflect/KClass<#A1>): com.bumptech.glide.core.load/CoreEncoder<#A1>? // com.bumptech.glide.core.provider/CoreEncoderRegistry.getEncoder|getEncoder(kotlin.reflect.KClass<0:0>){0§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> prepend(kotlin.reflect/KClass<#A1>, com.bumptech.glide.core.load/CoreEncoder<#A1>) // com.bumptech.glide.core.provider/CoreEncoderRegistry.prepend|prepend(kotlin.reflect.KClass<0:0>;com.bumptech.glide.core.load.CoreEncoder<0:0>){0§<kotlin.Any>}[0]
+}
+
+final class com.bumptech.glide.core.provider/CoreImageHeaderParserRegistry { // com.bumptech.glide.core.provider/CoreImageHeaderParserRegistry|null[0]
+    constructor <init>() // com.bumptech.glide.core.provider/CoreImageHeaderParserRegistry.<init>|<init>(){}[0]
+
+    final fun add(com.bumptech.glide.core.load/CoreImageHeaderParser) // com.bumptech.glide.core.provider/CoreImageHeaderParserRegistry.add|add(com.bumptech.glide.core.load.CoreImageHeaderParser){}[0]
+    final fun getParsers(): kotlin.collections/List<com.bumptech.glide.core.load/CoreImageHeaderParser> // com.bumptech.glide.core.provider/CoreImageHeaderParserRegistry.getParsers|getParsers(){}[0]
+}
+
+final class com.bumptech.glide.core.provider/CoreLoadPathCache { // com.bumptech.glide.core.provider/CoreLoadPathCache|null[0]
+    constructor <init>() // com.bumptech.glide.core.provider/CoreLoadPathCache.<init>|<init>(){}[0]
+
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any, #C1: kotlin/Any> get(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, kotlin.reflect/KClass<#C1>): com.bumptech.glide.core.load.engine/CoreLoadPath<#A1, #B1, #C1>? // com.bumptech.glide.core.provider/CoreLoadPathCache.get|get(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;kotlin.reflect.KClass<0:2>){0§<kotlin.Any>;1§<kotlin.Any>;2§<kotlin.Any>}[0]
+    final fun isEmptyLoadPath(com.bumptech.glide.core.load.engine/CoreLoadPath<*, *, *>?): kotlin/Boolean // com.bumptech.glide.core.provider/CoreLoadPathCache.isEmptyLoadPath|isEmptyLoadPath(com.bumptech.glide.core.load.engine.CoreLoadPath<*,*,*>?){}[0]
+    final fun put(kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>, com.bumptech.glide.core.load.engine/CoreLoadPath<*, *, *>?) // com.bumptech.glide.core.provider/CoreLoadPathCache.put|put(kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>;com.bumptech.glide.core.load.engine.CoreLoadPath<*,*,*>?){}[0]
+}
+
+final class com.bumptech.glide.core.provider/CoreModelToResourceClassCache { // com.bumptech.glide.core.provider/CoreModelToResourceClassCache|null[0]
+    constructor <init>() // com.bumptech.glide.core.provider/CoreModelToResourceClassCache.<init>|<init>(){}[0]
+
+    final fun clear() // com.bumptech.glide.core.provider/CoreModelToResourceClassCache.clear|clear(){}[0]
+    final fun get(kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>): kotlin.collections/List<kotlin.reflect/KClass<*>>? // com.bumptech.glide.core.provider/CoreModelToResourceClassCache.get|get(kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>){}[0]
+    final fun put(kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>, kotlin.collections/List<kotlin.reflect/KClass<*>>) // com.bumptech.glide.core.provider/CoreModelToResourceClassCache.put|put(kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>;kotlin.collections.List<kotlin.reflect.KClass<*>>){}[0]
+}
+
+final class com.bumptech.glide.core.provider/CoreResourceDecoderRegistry { // com.bumptech.glide.core.provider/CoreResourceDecoderRegistry|null[0]
+    constructor <init>(com.bumptech.glide.core.registry/TypeHierarchy = ...) // com.bumptech.glide.core.provider/CoreResourceDecoderRegistry.<init>|<init>(com.bumptech.glide.core.registry.TypeHierarchy){}[0]
+
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> append(kotlin/String, com.bumptech.glide.core.load/CoreResourceDecoder<#A1, #B1>, kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>) // com.bumptech.glide.core.provider/CoreResourceDecoderRegistry.append|append(kotlin.String;com.bumptech.glide.core.load.CoreResourceDecoder<0:0,0:1>;kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> getDecoders(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>): kotlin.collections/List<com.bumptech.glide.core.load/CoreResourceDecoder<#A1, #B1>> // com.bumptech.glide.core.provider/CoreResourceDecoderRegistry.getDecoders|getDecoders(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> prepend(kotlin/String, com.bumptech.glide.core.load/CoreResourceDecoder<#A1, #B1>, kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>) // com.bumptech.glide.core.provider/CoreResourceDecoderRegistry.prepend|prepend(kotlin.String;com.bumptech.glide.core.load.CoreResourceDecoder<0:0,0:1>;kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> getResourceClasses(kotlin.reflect/KClass<*>, kotlin.reflect/KClass<#A1>): kotlin.collections/List<kotlin.reflect/KClass<#A1>> // com.bumptech.glide.core.provider/CoreResourceDecoderRegistry.getResourceClasses|getResourceClasses(kotlin.reflect.KClass<*>;kotlin.reflect.KClass<0:0>){0§<kotlin.Any>}[0]
+    final fun setBucketPriorityList(kotlin.collections/List<kotlin/String>) // com.bumptech.glide.core.provider/CoreResourceDecoderRegistry.setBucketPriorityList|setBucketPriorityList(kotlin.collections.List<kotlin.String>){}[0]
+}
+
+final class com.bumptech.glide.core.provider/CoreResourceEncoderRegistry { // com.bumptech.glide.core.provider/CoreResourceEncoderRegistry|null[0]
+    constructor <init>(com.bumptech.glide.core.registry/TypeHierarchy = ...) // com.bumptech.glide.core.provider/CoreResourceEncoderRegistry.<init>|<init>(com.bumptech.glide.core.registry.TypeHierarchy){}[0]
+
+    final fun <#A1: kotlin/Any> append(kotlin.reflect/KClass<#A1>, com.bumptech.glide.core.load/CoreResourceEncoder<#A1>) // com.bumptech.glide.core.provider/CoreResourceEncoderRegistry.append|append(kotlin.reflect.KClass<0:0>;com.bumptech.glide.core.load.CoreResourceEncoder<0:0>){0§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> get(kotlin.reflect/KClass<#A1>): com.bumptech.glide.core.load/CoreResourceEncoder<#A1>? // com.bumptech.glide.core.provider/CoreResourceEncoderRegistry.get|get(kotlin.reflect.KClass<0:0>){0§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> prepend(kotlin.reflect/KClass<#A1>, com.bumptech.glide.core.load/CoreResourceEncoder<#A1>) // com.bumptech.glide.core.provider/CoreResourceEncoderRegistry.prepend|prepend(kotlin.reflect.KClass<0:0>;com.bumptech.glide.core.load.CoreResourceEncoder<0:0>){0§<kotlin.Any>}[0]
+}
+
+final class com.bumptech.glide.core.registry/DagTypeHierarchy : com.bumptech.glide.core.registry/MutableTypeHierarchy { // com.bumptech.glide.core.registry/DagTypeHierarchy|null[0]
+    constructor <init>(kotlin/Boolean = ...) // com.bumptech.glide.core.registry/DagTypeHierarchy.<init>|<init>(kotlin.Boolean){}[0]
+
+    final fun isAssignableFrom(kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>): kotlin/Boolean // com.bumptech.glide.core.registry/DagTypeHierarchy.isAssignableFrom|isAssignableFrom(kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>){}[0]
+    final fun registerSubtype(kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>) // com.bumptech.glide.core.registry/DagTypeHierarchy.registerSubtype|registerSubtype(kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>){}[0]
+}
+
 final class com.bumptech.glide.core.signature/CoreObjectKey : com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.core.signature/CoreObjectKey|null[0]
     constructor <init>(kotlin/Any) // com.bumptech.glide.core.signature/CoreObjectKey.<init>|<init>(kotlin.Any){}[0]
 
@@ -648,6 +930,79 @@ final class com.bumptech.glide.core.signature/CoreObjectKey : com.bumptech.glide
     final fun hashCode(): kotlin/Int // com.bumptech.glide.core.signature/CoreObjectKey.hashCode|hashCode(){}[0]
     final fun toString(): kotlin/String // com.bumptech.glide.core.signature/CoreObjectKey.toString|toString(){}[0]
     final fun updateDiskCacheKey(com.bumptech.glide.core.load/KeyDigest) // com.bumptech.glide.core.signature/CoreObjectKey.updateDiskCacheKey|updateDiskCacheKey(com.bumptech.glide.core.load.KeyDigest){}[0]
+}
+
+final class com.bumptech.glide.core.util/CoreMultiClassKey { // com.bumptech.glide.core.util/CoreMultiClassKey|null[0]
+    constructor <init>() // com.bumptech.glide.core.util/CoreMultiClassKey.<init>|<init>(){}[0]
+    constructor <init>(kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>) // com.bumptech.glide.core.util/CoreMultiClassKey.<init>|<init>(kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>){}[0]
+    constructor <init>(kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>?) // com.bumptech.glide.core.util/CoreMultiClassKey.<init>|<init>(kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>?){}[0]
+
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.util/CoreMultiClassKey.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.core.util/CoreMultiClassKey.hashCode|hashCode(){}[0]
+    final fun set(kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>? = ...) // com.bumptech.glide.core.util/CoreMultiClassKey.set|set(kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>?){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.core.util/CoreMultiClassKey.toString|toString(){}[0]
+}
+
+final class com.bumptech.glide.core/CoreRegistry { // com.bumptech.glide.core/CoreRegistry|null[0]
+    constructor <init>(com.bumptech.glide.core.registry/TypeHierarchy = ...) // com.bumptech.glide.core/CoreRegistry.<init>|<init>(com.bumptech.glide.core.registry.TypeHierarchy){}[0]
+
+    final val typeHierarchy // com.bumptech.glide.core/CoreRegistry.typeHierarchy|{}typeHierarchy[0]
+        final fun <get-typeHierarchy>(): com.bumptech.glide.core.registry/TypeHierarchy // com.bumptech.glide.core/CoreRegistry.typeHierarchy.<get-typeHierarchy>|<get-typeHierarchy>(){}[0]
+
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any, #C1: kotlin/Any> getLoadPath(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, kotlin.reflect/KClass<#C1>): com.bumptech.glide.core.load.engine/CoreLoadPath<#A1, #B1, #C1>? // com.bumptech.glide.core/CoreRegistry.getLoadPath|getLoadPath(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;kotlin.reflect.KClass<0:2>){0§<kotlin.Any>;1§<kotlin.Any>;2§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any, #C1: kotlin/Any> getRegisteredResourceClasses(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, kotlin.reflect/KClass<#C1>): kotlin.collections/List<kotlin.reflect/KClass<*>> // com.bumptech.glide.core/CoreRegistry.getRegisteredResourceClasses|getRegisteredResourceClasses(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;kotlin.reflect.KClass<0:2>){0§<kotlin.Any>;1§<kotlin.Any>;2§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> append(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load.model/CoreModelLoaderFactory<#A1, #B1>): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.append|append(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.model.CoreModelLoaderFactory<0:0,0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> append(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load/CoreResourceDecoder<#A1, #B1>): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.append|append(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.CoreResourceDecoder<0:0,0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> append(kotlin/String, kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load/CoreResourceDecoder<#A1, #B1>): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.append|append(kotlin.String;kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.CoreResourceDecoder<0:0,0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> prepend(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load.model/CoreModelLoaderFactory<#A1, #B1>): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.prepend|prepend(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.model.CoreModelLoaderFactory<0:0,0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> prepend(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load/CoreResourceDecoder<#A1, #B1>): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.prepend|prepend(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.CoreResourceDecoder<0:0,0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> prepend(kotlin/String, kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load/CoreResourceDecoder<#A1, #B1>): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.prepend|prepend(kotlin.String;kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.CoreResourceDecoder<0:0,0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> register(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load.resource.transcode/CoreResourceTranscoder<#A1, #B1>): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.register|register(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.resource.transcode.CoreResourceTranscoder<0:0,0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any, #B1: kotlin/Any> replace(kotlin.reflect/KClass<#A1>, kotlin.reflect/KClass<#B1>, com.bumptech.glide.core.load.model/CoreModelLoaderFactory<out #A1, out #B1>): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.replace|replace(kotlin.reflect.KClass<0:0>;kotlin.reflect.KClass<0:1>;com.bumptech.glide.core.load.model.CoreModelLoaderFactory<out|0:0,out|0:1>){0§<kotlin.Any>;1§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> append(kotlin.reflect/KClass<#A1>, com.bumptech.glide.core.load/CoreEncoder<#A1>): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.append|append(kotlin.reflect.KClass<0:0>;com.bumptech.glide.core.load.CoreEncoder<0:0>){0§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> append(kotlin.reflect/KClass<#A1>, com.bumptech.glide.core.load/CoreResourceEncoder<#A1>): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.append|append(kotlin.reflect.KClass<0:0>;com.bumptech.glide.core.load.CoreResourceEncoder<0:0>){0§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> getModelLoaders(#A1): kotlin.collections/List<com.bumptech.glide.core.load.model/CoreModelLoader<#A1, *>> // com.bumptech.glide.core/CoreRegistry.getModelLoaders|getModelLoaders(0:0){0§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> getResultEncoder(com.bumptech.glide.core.load.engine/CoreResource<#A1>): com.bumptech.glide.core.load/CoreResourceEncoder<#A1> // com.bumptech.glide.core/CoreRegistry.getResultEncoder|getResultEncoder(com.bumptech.glide.core.load.engine.CoreResource<0:0>){0§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> getRewinder(#A1): com.bumptech.glide.core.load.data/CoreDataRewinder<#A1> // com.bumptech.glide.core/CoreRegistry.getRewinder|getRewinder(0:0){0§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> getSourceEncoder(#A1): com.bumptech.glide.core.load/CoreEncoder<#A1> // com.bumptech.glide.core/CoreRegistry.getSourceEncoder|getSourceEncoder(0:0){0§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> prepend(kotlin.reflect/KClass<#A1>, com.bumptech.glide.core.load/CoreEncoder<#A1>): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.prepend|prepend(kotlin.reflect.KClass<0:0>;com.bumptech.glide.core.load.CoreEncoder<0:0>){0§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> prepend(kotlin.reflect/KClass<#A1>, com.bumptech.glide.core.load/CoreResourceEncoder<#A1>): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.prepend|prepend(kotlin.reflect.KClass<0:0>;com.bumptech.glide.core.load.CoreResourceEncoder<0:0>){0§<kotlin.Any>}[0]
+    final fun getImageHeaderParsers(): kotlin.collections/List<com.bumptech.glide.core.load/CoreImageHeaderParser> // com.bumptech.glide.core/CoreRegistry.getImageHeaderParsers|getImageHeaderParsers(){}[0]
+    final fun isResourceEncoderAvailable(com.bumptech.glide.core.load.engine/CoreResource<*>): kotlin/Boolean // com.bumptech.glide.core/CoreRegistry.isResourceEncoderAvailable|isResourceEncoderAvailable(com.bumptech.glide.core.load.engine.CoreResource<*>){}[0]
+    final fun register(com.bumptech.glide.core.load.data/CoreDataRewinder.Factory<*>): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.register|register(com.bumptech.glide.core.load.data.CoreDataRewinder.Factory<*>){}[0]
+    final fun register(com.bumptech.glide.core.load/CoreImageHeaderParser): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.register|register(com.bumptech.glide.core.load.CoreImageHeaderParser){}[0]
+    final fun setResourceDecoderBucketPriorityList(kotlin.collections/List<kotlin/String>): com.bumptech.glide.core/CoreRegistry // com.bumptech.glide.core/CoreRegistry.setResourceDecoderBucketPriorityList|setResourceDecoderBucketPriorityList(kotlin.collections.List<kotlin.String>){}[0]
+
+    final class NoImageHeaderParserException : com.bumptech.glide.core/CoreRegistry.MissingComponentException { // com.bumptech.glide.core/CoreRegistry.NoImageHeaderParserException|null[0]
+        constructor <init>() // com.bumptech.glide.core/CoreRegistry.NoImageHeaderParserException.<init>|<init>(){}[0]
+    }
+
+    open class MissingComponentException : kotlin/RuntimeException { // com.bumptech.glide.core/CoreRegistry.MissingComponentException|null[0]
+        constructor <init>(kotlin/String) // com.bumptech.glide.core/CoreRegistry.MissingComponentException.<init>|<init>(kotlin.String){}[0]
+    }
+
+    open class NoModelLoaderAvailableException : com.bumptech.glide.core/CoreRegistry.MissingComponentException { // com.bumptech.glide.core/CoreRegistry.NoModelLoaderAvailableException|null[0]
+        constructor <init>(kotlin.reflect/KClass<*>, kotlin.reflect/KClass<*>) // com.bumptech.glide.core/CoreRegistry.NoModelLoaderAvailableException.<init>|<init>(kotlin.reflect.KClass<*>;kotlin.reflect.KClass<*>){}[0]
+        constructor <init>(kotlin/Any) // com.bumptech.glide.core/CoreRegistry.NoModelLoaderAvailableException.<init>|<init>(kotlin.Any){}[0]
+        constructor <init>(kotlin/Any, kotlin.collections/List<com.bumptech.glide.core.load.model/CoreModelLoader<*, *>>) // com.bumptech.glide.core/CoreRegistry.NoModelLoaderAvailableException.<init>|<init>(kotlin.Any;kotlin.collections.List<com.bumptech.glide.core.load.model.CoreModelLoader<*,*>>){}[0]
+    }
+
+    open class NoResultEncoderAvailableException : com.bumptech.glide.core/CoreRegistry.MissingComponentException { // com.bumptech.glide.core/CoreRegistry.NoResultEncoderAvailableException|null[0]
+        constructor <init>(kotlin.reflect/KClass<*>) // com.bumptech.glide.core/CoreRegistry.NoResultEncoderAvailableException.<init>|<init>(kotlin.reflect.KClass<*>){}[0]
+    }
+
+    open class NoSourceEncoderAvailableException : com.bumptech.glide.core/CoreRegistry.MissingComponentException { // com.bumptech.glide.core/CoreRegistry.NoSourceEncoderAvailableException|null[0]
+        constructor <init>(kotlin.reflect/KClass<*>) // com.bumptech.glide.core/CoreRegistry.NoSourceEncoderAvailableException.<init>|<init>(kotlin.reflect.KClass<*>){}[0]
+    }
+
+    final object Companion { // com.bumptech.glide.core/CoreRegistry.Companion|null[0]
+        final const val BUCKET_ANIMATION // com.bumptech.glide.core/CoreRegistry.Companion.BUCKET_ANIMATION|{}BUCKET_ANIMATION[0]
+            final fun <get-BUCKET_ANIMATION>(): kotlin/String // com.bumptech.glide.core/CoreRegistry.Companion.BUCKET_ANIMATION.<get-BUCKET_ANIMATION>|<get-BUCKET_ANIMATION>(){}[0]
+        final const val BUCKET_BITMAP // com.bumptech.glide.core/CoreRegistry.Companion.BUCKET_BITMAP|{}BUCKET_BITMAP[0]
+            final fun <get-BUCKET_BITMAP>(): kotlin/String // com.bumptech.glide.core/CoreRegistry.Companion.BUCKET_BITMAP.<get-BUCKET_BITMAP>|<get-BUCKET_BITMAP>(){}[0]
+        final const val BUCKET_BITMAP_DRAWABLE // com.bumptech.glide.core/CoreRegistry.Companion.BUCKET_BITMAP_DRAWABLE|{}BUCKET_BITMAP_DRAWABLE[0]
+            final fun <get-BUCKET_BITMAP_DRAWABLE>(): kotlin/String // com.bumptech.glide.core/CoreRegistry.Companion.BUCKET_BITMAP_DRAWABLE.<get-BUCKET_BITMAP_DRAWABLE>|<get-BUCKET_BITMAP_DRAWABLE>(){}[0]
+    }
 }
 
 open class <#A: kotlin/Any, #B: kotlin/Any> com.bumptech.glide.core.util/CoreLruCache { // com.bumptech.glide.core.util/CoreLruCache|null[0]
@@ -709,6 +1064,12 @@ final object com.bumptech.glide.core.load/CoreImageHeaderParserUtils { // com.bu
     final fun hasJpegMpf(kotlin.collections/List<com.bumptech.glide.core.load/CoreImageHeaderParser>, okio/BufferedSource?, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool): kotlin/Boolean // com.bumptech.glide.core.load/CoreImageHeaderParserUtils.hasJpegMpf|hasJpegMpf(kotlin.collections.List<com.bumptech.glide.core.load.CoreImageHeaderParser>;okio.BufferedSource?;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
 }
 
+final object com.bumptech.glide.core.registry/CoreTypeMapLookup { // com.bumptech.glide.core.registry/CoreTypeMapLookup|null[0]
+    final fun <#A1: kotlin/Any> findFirstAssignable(kotlin.collections/Map<kotlin.reflect/KClass<*>, #A1>, kotlin.reflect/KClass<*>, com.bumptech.glide.core.registry/TypeHierarchy): #A1? // com.bumptech.glide.core.registry/CoreTypeMapLookup.findFirstAssignable|findFirstAssignable(kotlin.collections.Map<kotlin.reflect.KClass<*>,0:0>;kotlin.reflect.KClass<*>;com.bumptech.glide.core.registry.TypeHierarchy){0§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> findLastAssignable(kotlin.collections/Map<kotlin.reflect/KClass<*>, #A1>, kotlin.reflect/KClass<*>, com.bumptech.glide.core.registry/TypeHierarchy): #A1? // com.bumptech.glide.core.registry/CoreTypeMapLookup.findLastAssignable|findLastAssignable(kotlin.collections.Map<kotlin.reflect.KClass<*>,0:0>;kotlin.reflect.KClass<*>;com.bumptech.glide.core.registry.TypeHierarchy){0§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> getTransformation(kotlin.collections/Map<kotlin.reflect/KClass<*>, com.bumptech.glide.core.load/CoreTransformation<*>>, kotlin.reflect/KClass<#A1>, kotlin/Boolean, com.bumptech.glide.core.registry/TypeHierarchy): com.bumptech.glide.core.load/CoreTransformation<#A1> // com.bumptech.glide.core.registry/CoreTypeMapLookup.getTransformation|getTransformation(kotlin.collections.Map<kotlin.reflect.KClass<*>,com.bumptech.glide.core.load.CoreTransformation<*>>;kotlin.reflect.KClass<0:0>;kotlin.Boolean;com.bumptech.glide.core.registry.TypeHierarchy){0§<kotlin.Any>}[0]
+}
+
 final object com.bumptech.glide.core.signature/CoreEmptySignature : com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.core.signature/CoreEmptySignature|null[0]
     final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.signature/CoreEmptySignature.equals|equals(kotlin.Any?){}[0]
     final fun hashCode(): kotlin/Int // com.bumptech.glide.core.signature/CoreEmptySignature.hashCode|hashCode(){}[0]
@@ -748,5 +1109,8 @@ final object com.bumptech.glide.core/GlideCoreMarker { // com.bumptech.glide.cor
     final fun platformName(): kotlin/String // com.bumptech.glide.core/GlideCoreMarker.platformName|platformName(){}[0]
 }
 
+final fun (kotlin.reflect/KClass<*>).com.bumptech.glide.core.util/stableTypeCacheKey(): kotlin/String // com.bumptech.glide.core.util/stableTypeCacheKey|stableTypeCacheKey@kotlin.reflect.KClass<*>(){}[0]
+final fun com.bumptech.glide.core.registry/createDefaultTypeHierarchy(): com.bumptech.glide.core.registry/TypeHierarchy // com.bumptech.glide.core.registry/createDefaultTypeHierarchy|createDefaultTypeHierarchy(){}[0]
+final fun com.bumptech.glide.core.util/registerStableTypeKey(kotlin.reflect/KClass<*>, kotlin/String) // com.bumptech.glide.core.util/registerStableTypeKey|registerStableTypeKey(kotlin.reflect.KClass<*>;kotlin.String){}[0]
 final fun com.bumptech.glide.core.util/sha256BytesToHex(kotlin/ByteArray): kotlin/String // com.bumptech.glide.core.util/sha256BytesToHex|sha256BytesToHex(kotlin.ByteArray){}[0]
 final inline fun <#A: kotlin/Any?> (com.bumptech.glide.core.concurrent/ReentrantLock).com.bumptech.glide.core.concurrent/withLock(kotlin/Function0<#A>): #A // com.bumptech.glide.core.concurrent/withLock|withLock@com.bumptech.glide.core.concurrent.ReentrantLock(kotlin.Function0<0:0>){0§<kotlin.Any?>}[0]
