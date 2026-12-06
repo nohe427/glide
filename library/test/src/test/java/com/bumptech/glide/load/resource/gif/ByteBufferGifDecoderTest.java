@@ -32,6 +32,12 @@ import org.mockito.MockitoAnnotations;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
+/**
+ * Tests for {@link ByteBufferGifDecoder}.
+ *
+ * <p>Deferred to Phase 2 (P2-12): remains on Robolectric because it depends on {@code
+ * ApplicationProvider} and Android {@code Bitmap} / {@link BitmapPool}.
+ */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = ROBOLECTRIC_SDK)
 public class ByteBufferGifDecoderTest {

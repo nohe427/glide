@@ -42,6 +42,12 @@ import org.robolectric.android.util.concurrent.PausedExecutorService;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.LooperMode;
 
+/**
+ * Concurrency tests for {@link EngineJob} resource release races.
+ *
+ * <p>Deferred to Phase 2 (P2-6): remains on Robolectric because it instantiates Android {@link
+ * GlideContext} via {@code ApplicationProvider} and relies on {@code @LooperMode(PAUSED)}.
+ */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = ROBOLECTRIC_SDK)
 @LooperMode(LooperMode.Mode.PAUSED)

@@ -1,24 +1,24 @@
 package com.bumptech.glide.load.engine;
 
-import static com.bumptech.glide.RobolectricConstants.ROBOLECTRIC_SDK;
 import static com.bumptech.glide.tests.Util.mockResource;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
-import android.os.Looper;
+import com.bumptech.glide.testutil.FakeMainThreadDispatcherRule;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.junit.runners.JUnit4;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
-import org.robolectric.RobolectricTestRunner;
-import org.robolectric.Shadows;
-import org.robolectric.annotation.Config;
 
-@RunWith(RobolectricTestRunner.class)
-@Config(sdk = ROBOLECTRIC_SDK)
+@RunWith(JUnit4.class)
 public class ResourceRecyclerTest {
+  @Rule
+  public final FakeMainThreadDispatcherRule mainThreadDispatcherRule =
+      new FakeMainThreadDispatcherRule();
 
   private ResourceRecycler recycler;
 
@@ -30,7 +30,7 @@ public class ResourceRecyclerTest {
   @Test
   public void recycle_withoutForceNextFrame_recyclesResourceSynchronously() {
     Resource<?> resource = mockResource();
-    Shadows.shadowOf(Looper.getMainLooper()).pause();
+    mainThreadDispatcherRule.pause();
     recycler.recycle(resource, /* forceNextFrame= */ false);
     verify(resource).recycle();
   }
@@ -38,10 +38,10 @@ public class ResourceRecyclerTest {
   @Test
   public void recycle_withForceNextFrame_postsRecycle() {
     Resource<?> resource = mockResource();
-    Shadows.shadowOf(Looper.getMainLooper()).pause();
+    mainThreadDispatcherRule.pause();
     recycler.recycle(resource, /* forceNextFrame= */ true);
     verify(resource, never()).recycle();
-    Shadows.shadowOf(Looper.getMainLooper()).runToEndOfTasks();
+    mainThreadDispatcherRule.runAll();
     verify(resource).recycle();
   }
 
@@ -60,14 +60,14 @@ public class ResourceRecyclerTest {
         .when(parent)
         .recycle();
 
-    Shadows.shadowOf(Looper.getMainLooper()).pause();
+    mainThreadDispatcherRule.pause();
 
     recycler.recycle(parent, /* forceNextFrame= */ false);
 
     verify(parent).recycle();
     verify(child, never()).recycle();
 
-    Shadows.shadowOf(Looper.getMainLooper()).runOneTask();
+    mainThreadDispatcherRule.runOne();
 
     verify(child).recycle();
   }

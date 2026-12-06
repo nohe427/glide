@@ -1,6 +1,5 @@
 package com.bumptech.glide.load.model;
 
-import static com.bumptech.glide.RobolectricConstants.ROBOLECTRIC_SDK;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
@@ -11,11 +10,9 @@ import java.net.MalformedURLException;
 import java.net.URL;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.RobolectricTestRunner;
-import org.robolectric.annotation.Config;
+import org.junit.runners.JUnit4;
 
-@RunWith(RobolectricTestRunner.class)
-@Config(sdk = ROBOLECTRIC_SDK)
+@RunWith(JUnit4.class)
 public class GlideUrlTest {
 
   @Test
@@ -126,5 +123,41 @@ public class GlideUrlTest {
     GlideUrl glideUrl = new GlideUrl(original);
     assertThat(glideUrl.toURL().toString()).isEqualTo(original);
     assertThat(glideUrl.toStringUrl()).isEqualTo(original);
+  }
+
+  @Test
+  public void toStringUrl_alreadySafeAscii_returnsSameReferenceWithZeroAllocation() {
+    String original = "https://example.com/images/photo_1-2.jpg?w=100&h=200&q=80#top";
+    GlideUrl glideUrl = new GlideUrl(original);
+    assertThat(glideUrl.toStringUrl()).isSameInstanceAs(original);
+  }
+
+  @Test
+  public void toStringUrl_alreadyEncodedPercentSequences_notDoubleEncoded()
+      throws MalformedURLException {
+    String alreadyEncoded = "https://example.com/my%20photo%20%C3%A0.jpg?tag=a%2Fb";
+    GlideUrl glideUrl = new GlideUrl(alreadyEncoded);
+    assertThat(glideUrl.toStringUrl()).isSameInstanceAs(alreadyEncoded);
+    assertThat(glideUrl.toURL().toString()).isEqualTo(alreadyEncoded);
+  }
+
+  @Test
+  public void toStringUrl_encodesSpacesCjkEmojiAndUnpairedSurrogatesWithUppercaseHex()
+      throws MalformedURLException {
+    String withSpacesAndCjk = "https://example.com/hello world/\u4E2D\u6587.png?k=v";
+    GlideUrl cjkUrl = new GlideUrl(withSpacesAndCjk);
+    String expectedCjk = "https://example.com/hello%20world/%E4%B8%AD%E6%96%87.png?k=v";
+    assertThat(cjkUrl.toStringUrl()).isEqualTo(expectedCjk);
+    assertThat(cjkUrl.toURL().toString()).isEqualTo(expectedCjk);
+
+    String withEmoji = "https://example.com/\uD83D\uDE00.png";
+    GlideUrl emojiUrl = new GlideUrl(withEmoji);
+    String expectedEmoji = "https://example.com/%F0%9F%98%80.png";
+    assertThat(emojiUrl.toStringUrl()).isEqualTo(expectedEmoji);
+    assertThat(emojiUrl.toURL().toString()).isEqualTo(expectedEmoji);
+
+    String withUnpairedSurrogate = "https://example.com/\uD800.png";
+    GlideUrl surrogateUrl = new GlideUrl(withUnpairedSurrogate);
+    assertThat(surrogateUrl.toStringUrl()).isEqualTo("https://example.com/%EF%BF%BD.png");
   }
 }

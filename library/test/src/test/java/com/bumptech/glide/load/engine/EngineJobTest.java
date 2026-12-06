@@ -1,6 +1,5 @@
 package com.bumptech.glide.load.engine;
 
-import static com.bumptech.glide.RobolectricConstants.ROBOLECTRIC_SDK;
 import static com.bumptech.glide.tests.Util.anyResource;
 import static com.bumptech.glide.tests.Util.isADataSource;
 import static com.bumptech.glide.tests.Util.mockResource;
@@ -17,13 +16,12 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import android.os.Handler;
-import android.os.Looper;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.engine.EngineResource.ResourceListener;
 import com.bumptech.glide.load.engine.executor.GlideExecutor;
 import com.bumptech.glide.load.engine.executor.MockGlideExecutor;
 import com.bumptech.glide.request.ResourceCallback;
+import com.bumptech.glide.testutil.FakeMainThreadDispatcherRule;
 import com.bumptech.glide.util.Executors;
 import com.bumptech.glide.util.pool.GlidePool;
 import com.bumptech.glide.util.pool.SimpleGlidePool;
@@ -31,20 +29,21 @@ import com.bumptech.glide.util.pool.SynchronizedGlidePool;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.junit.runners.JUnit4;
 import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
-import org.robolectric.RobolectricTestRunner;
-import org.robolectric.Shadows;
-import org.robolectric.annotation.Config;
-import org.robolectric.shadows.ShadowLooper;
 
-@RunWith(RobolectricTestRunner.class)
-@Config(sdk = ROBOLECTRIC_SDK)
+@RunWith(JUnit4.class)
 public class EngineJobTest {
+  @Rule
+  public final FakeMainThreadDispatcherRule mainThreadDispatcherRule =
+      new FakeMainThreadDispatcherRule();
+
   private EngineJobHarness harness;
 
   @Before
@@ -59,7 +58,7 @@ public class EngineJobTest {
     job.onResourceReady(
         harness.resource, harness.dataSource, harness.isLoadedFromAlternateCacheKey);
 
-    ShadowLooper.runUiThreadTasks();
+    mainThreadDispatcherRule.runAll();
     verify(harness.cb)
         .onResourceReady(
             harness.engineResource, harness.dataSource, harness.isLoadedFromAlternateCacheKey);
@@ -72,7 +71,7 @@ public class EngineJobTest {
     job.onResourceReady(
         harness.resource, harness.dataSource, harness.isLoadedFromAlternateCacheKey);
 
-    ShadowLooper.runUiThreadTasks();
+    mainThreadDispatcherRule.runAll();
 
     verify(harness.engineJobListener)
         .onEngineJobComplete(eq(job), eq(harness.key), eq(harness.engineResource));
@@ -121,7 +120,7 @@ public class EngineJobTest {
     EngineJob<Object> job = harness.getJob();
     job.start(harness.decodeJob);
     job.onLoadFailed(new GlideException("test"));
-    ShadowLooper.runUiThreadTasks();
+    mainThreadDispatcherRule.runAll();
     verify(harness.engineJobListener)
         .onEngineJobComplete(
             eq(job), eq(harness.key), ArgumentMatchers.<EngineResource<?>>isNull());
@@ -135,7 +134,7 @@ public class EngineJobTest {
     job.onResourceReady(
         harness.resource, harness.dataSource, harness.isLoadedFromAlternateCacheKey);
 
-    ShadowLooper.runUiThreadTasks();
+    mainThreadDispatcherRule.runAll();
     verify(harness.factory)
         .build(
             anyResource(), eq(harness.isCacheable), eq(harness.key), eq(harness.resourceListener));
@@ -149,7 +148,7 @@ public class EngineJobTest {
     job.onResourceReady(
         harness.resource, harness.dataSource, harness.isLoadedFromAlternateCacheKey);
 
-    ShadowLooper.runUiThreadTasks();
+    mainThreadDispatcherRule.runAll();
     verify(harness.factory)
         .build(
             anyResource(), eq(harness.isCacheable), eq(harness.key), eq(harness.resourceListener));
@@ -173,7 +172,7 @@ public class EngineJobTest {
     job.onResourceReady(
         harness.resource, harness.dataSource, harness.isLoadedFromAlternateCacheKey);
 
-    ShadowLooper.runUiThreadTasks();
+    mainThreadDispatcherRule.runAll();
     verify(harness.cb, never()).onResourceReady(anyResource(), isADataSource(), anyBoolean());
   }
 
@@ -186,7 +185,7 @@ public class EngineJobTest {
 
     job.onLoadFailed(new GlideException("test"));
 
-    ShadowLooper.runUiThreadTasks();
+    mainThreadDispatcherRule.runAll();
     verify(harness.cb, never()).onLoadFailed(any(GlideException.class));
   }
 
@@ -254,8 +253,7 @@ public class EngineJobTest {
 
   @Test
   public void releasesResourceIfCancelledOnReady() {
-    Looper looper = harness.mainHandler.getLooper();
-    Shadows.shadowOf(looper).pause();
+    mainThreadDispatcherRule.pause();
 
     final EngineJob<Object> job = harness.getJob();
     job.start(harness.decodeJob);
@@ -566,7 +564,6 @@ public class EngineJobTest {
   private static class EngineJobHarness {
     final EngineJob.EngineResourceFactory factory = mock(EngineJob.EngineResourceFactory.class);
     final EngineKey key = mock(EngineKey.class);
-    final Handler mainHandler = new Handler();
     final ResourceCallback cb = mockResourceCallback();
     final Resource<Object> resource = mockResource();
     final EngineResource<Object> engineResource = mock(EngineResource.class);

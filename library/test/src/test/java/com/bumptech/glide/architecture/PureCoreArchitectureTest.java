@@ -196,6 +196,13 @@ public final class PureCoreArchitectureTest {
                   "com.bumptech.glide.load.ContextFreeTransformations",
                   "com.bumptech.glide.load.TransformServices")));
 
+  private static final Set<String> URI_ENCODING_PURE_CLASSES =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList(
+                  "com.bumptech.glide.load.model.GlideUrl",
+                  "com.bumptech.glide.util.UriEncoder")));
+
   private static final String DEPRECATED_LIFECYCLE_EVENT_ANNOTATION =
       "androidx.lifecycle.On" + "LifecycleEvent";
 
@@ -230,6 +237,7 @@ public final class PureCoreArchitectureTest {
     assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_HANDLER_LOOPER_CLASSES);
     assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_ANDROIDX_POOLS_CLASSES);
     assertAllTopLevelClassesPresent(platformDecoupledClasses, TRANSFORMATION_SPI_CLASSES);
+    assertAllTopLevelClassesPresent(platformDecoupledClasses, URI_ENCODING_PURE_CLASSES);
     assertAllTopLevelClassesPresent(
         platformDecoupledClasses,
         Collections.singleton("com.bumptech.glide.manager.LifecycleLifecycle"));
@@ -421,6 +429,30 @@ public final class PureCoreArchitectureTest {
         .allowEmptyShould(false)
         .because(
             "Transformation SPI classes must not depend on androidx.* APIs outside"
+                + " androidx.annotation.*.")
+        .check(platformDecoupledClasses);
+  }
+
+  @Test
+  public void glideUrlAndUriEncoder_mustNotDependOnAndroidOrNonAnnotationAndroidxApis() {
+    noClasses()
+        .that(inTopLevelSet(URI_ENCODING_PURE_CLASSES))
+        .should()
+        .dependOnClassesThat()
+        .resideInAPackage("android..")
+        .allowEmptyShould(false)
+        .because(
+            "GlideUrl and UriEncoder must remain pure-JVM safe without android.* dependencies"
+                + " (such as android.net.Uri or android.text.TextUtils).")
+        .check(platformDecoupledClasses);
+
+    noClasses()
+        .that(inTopLevelSet(URI_ENCODING_PURE_CLASSES))
+        .should()
+        .dependOnClassesThat(nonAnnotationAndroidxPackage())
+        .allowEmptyShould(false)
+        .because(
+            "GlideUrl and UriEncoder must not depend on androidx.* APIs outside"
                 + " androidx.annotation.*.")
         .check(platformDecoupledClasses);
   }

@@ -9,6 +9,7 @@
  * plain {@code @RunWith(JUnit4.class)} unit tests:
  *
  * <ul>
+ *   <li>{@link com.bumptech.glide.testutil.FakeMainThreadDispatcherRule}
  *   <li>{@link com.bumptech.glide.testutil.GlideLoggerRule}
  *   <li>{@link com.bumptech.glide.testutil.TestResourceUtil}
  *   <li>{@link com.bumptech.glide.testutil.TestUtil}

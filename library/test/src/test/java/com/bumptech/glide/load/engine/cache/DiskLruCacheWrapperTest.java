@@ -1,6 +1,5 @@
 package com.bumptech.glide.load.engine.cache;
 
-import static com.bumptech.glide.RobolectricConstants.ROBOLECTRIC_SDK;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.fail;
@@ -8,7 +7,6 @@ import static org.junit.Assume.assumeTrue;
 import static org.mockito.Mockito.mock;
 
 import androidx.annotation.NonNull;
-import androidx.test.core.app.ApplicationProvider;
 import com.bumptech.glide.load.Key;
 import com.bumptech.glide.signature.ObjectKey;
 import com.bumptech.glide.tests.Util;
@@ -16,22 +14,23 @@ import java.io.File;
 import java.io.IOException;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
-import org.robolectric.RobolectricTestRunner;
-import org.robolectric.annotation.Config;
+import org.junit.runners.JUnit4;
 
-@RunWith(RobolectricTestRunner.class)
-@Config(sdk = ROBOLECTRIC_SDK)
+@RunWith(JUnit4.class)
 public class DiskLruCacheWrapperTest {
+  @Rule public final TemporaryFolder temporaryFolder = new TemporaryFolder();
   private DiskCache cache;
   private byte[] data;
   private ObjectKey key;
   private File dir;
 
   @Before
-  public void setUp() {
-    dir = ApplicationProvider.getApplicationContext().getCacheDir();
+  public void setUp() throws IOException {
+    dir = temporaryFolder.newFolder("cache");
     cache = DiskLruCacheWrapper.create(dir, 10 * 1024 * 1024);
     key = new ObjectKey("test" + Math.random());
     data = new byte[] {1, 2, 3, 4, 5, 6};

@@ -6,11 +6,11 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
-import android.os.Looper;
 import androidx.annotation.NonNull;
 import com.bumptech.glide.load.engine.ActiveResources.DequeuedResourceCallback;
 import com.bumptech.glide.load.engine.ActiveResources.ResourceWeakReference;
 import com.bumptech.glide.load.engine.EngineResource.ResourceListener;
+import com.bumptech.glide.testutil.FakeMainThreadDispatcherRule;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -18,16 +18,19 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.junit.runners.JUnit4;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
-import org.robolectric.RobolectricTestRunner;
-import org.robolectric.Shadows;
 
-@RunWith(RobolectricTestRunner.class)
+@RunWith(JUnit4.class)
 public class ActiveResourcesTest {
+  @Rule
+  public final FakeMainThreadDispatcherRule mainThreadDispatcherRule =
+      new FakeMainThreadDispatcherRule();
 
   @Mock private ResourceListener listener;
   @Mock private EngineKey key;
@@ -374,7 +377,7 @@ public class ActiveResourcesTest {
     } catch (InterruptedException e) {
       throw new RuntimeException(e);
     }
-    Shadows.shadowOf(Looper.getMainLooper()).runToEndOfTasks();
+    mainThreadDispatcherRule.runAll();
   }
 
   private CountDownLatch getLatchForClearedRef() {

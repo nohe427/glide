@@ -25,7 +25,12 @@ import org.mockito.MockitoAnnotations;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
-/** Tests for the {@link DataUrlLoader} class. */
+/**
+ * Tests for the {@link DataUrlLoader} class.
+ *
+ * <p>Deferred to Phase 2 (P2-2): remains on Robolectric until {@link DataUrlLoader} is decoupled
+ * from {@code android.util.Base64}.
+ */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = ROBOLECTRIC_SDK)
 public class DataUrlLoaderTest {

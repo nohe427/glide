@@ -10,6 +10,7 @@ import com.bumptech.glide.GlideExperimentsTestUtil;
 import com.bumptech.glide.load.engine.executor.GlideExecutor;
 import com.bumptech.glide.load.engine.executor.MockGlideExecutor;
 import com.bumptech.glide.util.GlideLogger;
+import com.bumptech.glide.util.MainThreadDispatcher;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClass;
@@ -19,6 +20,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -36,8 +38,8 @@ import org.junit.runners.JUnit4;
 import org.junit.runners.model.Statement;
 
 /**
- * Pure-JVM tests for {@link MockGlideExecutor}, {@link GlideLoggerRule}, and the pure-JVM boundary
- * of {@code :testutil}.
+ * Pure-JVM tests for {@link MockGlideExecutor}, {@link GlideLoggerRule}, {@link
+ * FakeMainThreadDispatcherRule}, and the pure-JVM boundary of {@code :testutil}.
  */
 @RunWith(JUnit4.class)
 public final class PureJvmTestHarnessTest {
@@ -47,6 +49,7 @@ public final class PureJvmTestHarnessTest {
           new HashSet<>(
               Arrays.asList(
                   "com.bumptech.glide.GlideExperimentsTestUtil",
+                  "com.bumptech.glide.testutil.FakeMainThreadDispatcherRule",
                   "com.bumptech.glide.testutil.GlideLoggerRule",
                   "com.bumptech.glide.testutil.TestResourceUtil",
                   "com.bumptech.glide.testutil.TestUtil")));
@@ -54,6 +57,7 @@ public final class PureJvmTestHarnessTest {
   @After
   public void tearDown() {
     GlideLogger.resetBackend();
+    MainThreadDispatcher.resetBackend();
   }
 
   @Test
@@ -273,11 +277,107 @@ public final class PureJvmTestHarnessTest {
   }
 
   @Test
+  public void fakeMainThreadDispatcherRule_supportsPausedFrontRemoveAndDrain() throws Throwable {
+    final FakeMainThreadDispatcherRule rule = new FakeMainThreadDispatcherRule();
+    final List<String> executed = new ArrayList<>();
+
+    rule.apply(
+            new Statement() {
+              @Override
+              public void evaluate() {
+                assertThat(rule.isPaused()).isTrue();
+                assertThat(MainThreadDispatcher.isOnMainThread()).isTrue();
+
+                final Runnable removed = () -> executed.add("removed");
+                Runnable first =
+                    () -> {
+                      executed.add("first");
+                      MainThreadDispatcher.post(() -> executed.add("chained"));
+                    };
+                Runnable second = () -> executed.add("second");
+                Runnable front = () -> executed.add("front");
+
+                MainThreadDispatcher.post(first);
+                MainThreadDispatcher.post(removed);
+                MainThreadDispatcher.post(second);
+                MainThreadDispatcher.post(removed);
+                MainThreadDispatcher.postAtFrontOfQueue(front);
+                MainThreadDispatcher.removeCallbacks(removed);
+
+                assertThat(rule.pendingTaskCount()).isEqualTo(3);
+                assertThat(rule.getPendingTasks()).containsExactly(front, first, second).inOrder();
+                assertThat(executed).isEmpty();
+
+                assertThat(rule.runOne()).isTrue();
+                assertThat(executed).containsExactly("front");
+                assertThat(rule.pendingTaskCount()).isEqualTo(2);
+
+                assertThat(rule.runAll()).isEqualTo(3);
+                assertThat(executed).containsExactly("front", "first", "second", "chained").inOrder();
+                assertThat(rule.runOne()).isFalse();
+                assertThat(rule.pendingTaskCount()).isEqualTo(0);
+              }
+            },
+            Description.EMPTY)
+        .evaluate();
+
+    assertThat(MainThreadDispatcher.isOnMainThread()).isFalse();
+  }
+
+  @Test
+  public void fakeMainThreadDispatcherRule_supportsUnpauseMainThreadOverrideAndResetsOnFailure()
+      throws Throwable {
+    final FakeMainThreadDispatcherRule rule = new FakeMainThreadDispatcherRule();
+    final List<String> executed = new ArrayList<>();
+
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            rule.apply(
+                    new Statement() {
+                      @Override
+                      public void evaluate() throws InterruptedException {
+                        assertThat(MainThreadDispatcher.isOnMainThread()).isTrue();
+                        final AtomicBoolean backgroundSawMain = new AtomicBoolean(true);
+                        Thread bg =
+                            new Thread(() -> backgroundSawMain.set(MainThreadDispatcher.isOnMainThread()));
+                        bg.start();
+                        bg.join();
+                        assertThat(backgroundSawMain.get()).isFalse();
+
+                        rule.setOnMainThread(false);
+                        assertThat(MainThreadDispatcher.isOnMainThread()).isFalse();
+                        rule.setOnMainThread(true);
+                        assertThat(MainThreadDispatcher.isOnMainThread()).isTrue();
+                        rule.resetOnMainThread();
+                        assertThat(MainThreadDispatcher.isOnMainThread()).isTrue();
+
+                        MainThreadDispatcher.post(() -> executed.add("queued"));
+                        rule.unpause();
+                        assertThat(rule.isPaused()).isFalse();
+                        MainThreadDispatcher.post(() -> executed.add("immediate"));
+                        assertThat(executed).containsExactly("queued", "immediate").inOrder();
+
+                        rule.pause();
+                        MainThreadDispatcher.post(() -> executed.add("discarded-on-failure"));
+                        throw new IllegalStateException("boom");
+                      }
+                    },
+                    Description.EMPTY)
+                .evaluate());
+
+    assertThat(rule.pendingTaskCount()).isEqualTo(0);
+    assertThat(executed).containsExactly("queued", "immediate").inOrder();
+    assertThat(MainThreadDispatcher.isOnMainThread()).isFalse();
+  }
+
+  @Test
   public void pureJvmTestUtilClasses_haveNoAndroidOrNonAnnotationAndroidxDependencies() {
     JavaClasses imported =
         new ClassFileImporter()
             .importClasses(
                 GlideExperimentsTestUtil.class,
+                FakeMainThreadDispatcherRule.class,
                 GlideLoggerRule.class,
                 GlideLoggerRule.LogEntry.class,
                 TestResourceUtil.class,

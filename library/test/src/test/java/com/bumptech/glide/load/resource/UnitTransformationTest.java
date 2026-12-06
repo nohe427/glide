@@ -6,9 +6,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 
-import android.app.Application;
-import androidx.test.core.app.ApplicationProvider;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
+import android.content.Context;
+import com.bumptech.glide.load.ContextFreeTransformations;
+import com.bumptech.glide.load.TransformServices;
 import com.bumptech.glide.load.Transformation;
 import com.bumptech.glide.load.engine.Resource;
 import com.bumptech.glide.tests.KeyTester;
@@ -19,23 +19,36 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.junit.runners.JUnit4;
 
-@RunWith(AndroidJUnit4.class)
+@RunWith(JUnit4.class)
 public class UnitTransformationTest {
   @Rule public final KeyTester keyTester = new KeyTester();
 
-  private Application app;
+  private Context context;
 
   @Before
   public void setUp() {
-    app = ApplicationProvider.getApplicationContext();
+    context = mock(Context.class);
   }
 
   @Test
   public void returnsGivenResource() {
     Resource<Object> resource = mockResource();
     UnitTransformation<Object> transformation = UnitTransformation.get();
-    assertEquals(resource, transformation.transform(app, resource, 10, 10));
+    assertEquals(resource, transformation.transform(context, resource, 10, 10));
+  }
+
+  @Test
+  public void returnsGivenResourceWithTransformServices() {
+    Resource<Object> resource = mockResource();
+    UnitTransformation<Object> transformation = UnitTransformation.get();
+    assertEquals(
+        resource, transformation.transform(TransformServices.empty(), resource, 10, 10));
+    assertEquals(
+        resource,
+        ContextFreeTransformations.transform(
+            transformation, TransformServices.empty(), resource, 10, 10));
   }
 
   @Test

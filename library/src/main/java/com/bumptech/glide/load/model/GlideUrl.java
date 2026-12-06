@@ -1,10 +1,10 @@
 package com.bumptech.glide.load.model;
 
-import android.net.Uri;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.bumptech.glide.load.Key;
 import com.bumptech.glide.util.Preconditions;
+import com.bumptech.glide.util.UriEncoder;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.security.MessageDigest;
@@ -87,7 +87,7 @@ public class GlideUrl implements Key {
       if (unsafeStringUrl == null || unsafeStringUrl.isEmpty()) {
         unsafeStringUrl = Preconditions.checkNotNull(url).toString();
       }
-      safeStringUrl = Uri.encode(unsafeStringUrl, ALLOWED_URI_CHARS);
+      safeStringUrl = UriEncoder.encode(unsafeStringUrl, ALLOWED_URI_CHARS);
     }
     return safeStringUrl;
   }

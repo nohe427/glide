@@ -12,9 +12,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import android.app.Application;
-import androidx.test.core.app.ApplicationProvider;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
+import android.content.Context;
+import androidx.annotation.NonNull;
 import com.bumptech.glide.load.engine.Resource;
 import com.bumptech.glide.tests.KeyTester;
 import com.bumptech.glide.tests.Util;
@@ -24,10 +23,11 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.junit.runners.JUnit4;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
-@RunWith(AndroidJUnit4.class)
+@RunWith(JUnit4.class)
 public class MultiTransformationTest {
   @Rule public final KeyTester keyTester = new KeyTester();
 
@@ -36,13 +36,11 @@ public class MultiTransformationTest {
   @Mock private Resource<Object> initial;
   @Mock private Resource<Object> firstTransformed;
   @Mock private Resource<Object> secondTransformed;
-  private Application context;
+  @Mock private Context context;
 
   @Before
   public void setUp() {
     MockitoAnnotations.initMocks(this);
-
-    context = ApplicationProvider.getApplicationContext();
 
     doAnswer(new Util.WriteDigest("first"))
         .when(first)
@@ -143,5 +141,57 @@ public class MultiTransformationTest {
             new MultiTransformation<>(first, second),
             "da83f63e1a473003712c18f5afc5a79044221943d1083c7c5a7ac7236d85e8d2")
         .test();
+  }
+
+  @Test
+  public void transform_withTransformServices_chainsContextFreeAndRecyclesIntermediates() {
+    final int width = 584;
+    final int height = 768;
+    Transformation<Object> firstContextFree = new FakeContextFreeTransformation(firstTransformed);
+    Transformation<Object> secondContextFree = new FakeContextFreeTransformation(secondTransformed);
+
+    MultiTransformation<Object> transformation =
+        new MultiTransformation<>(firstContextFree, secondContextFree);
+
+    assertEquals(
+        secondTransformed,
+        transformation.transform(TransformServices.empty(), initial, width, height));
+    verify(initial, never()).recycle();
+    verify(firstTransformed).recycle();
+    verify(secondTransformed, never()).recycle();
+  }
+
+  private static final class FakeContextFreeTransformation
+      implements Transformation<Object>, ContextFreeTransformation<Object> {
+    private final Resource<Object> output;
+
+    FakeContextFreeTransformation(Resource<Object> output) {
+      this.output = output;
+    }
+
+    @NonNull
+    @Override
+    public Resource<Object> transform(
+        @NonNull Context context,
+        @NonNull Resource<Object> resource,
+        int outWidth,
+        int outHeight) {
+      throw new AssertionError("Expected context-free transform path");
+    }
+
+    @NonNull
+    @Override
+    public Resource<Object> transform(
+        @NonNull TransformServices services,
+        @NonNull Resource<Object> resource,
+        int outWidth,
+        int outHeight) {
+      return output;
+    }
+
+    @Override
+    public void updateDiskCacheKey(@NonNull MessageDigest messageDigest) {
+      // No-op for test.
+    }
   }
 }
