@@ -100,11 +100,68 @@ public class JvmParityTest {
         }
     }
 
+    @Test
+    public fun downsampleStrategyMatchesJavaIntegerHighestOneBitAcrossAllInputs() {
+        val sizes = intArrayOf(1, 2, 3, 4, 7, 8, 9, 100, 101, 150, 199, 200, 270, 300, 400, 1000)
+        for (srcW in sizes) {
+            for (reqW in sizes) {
+                val minFactor = minOf(srcW / reqW, srcW / reqW)
+                val expectedAtLeast =
+                    if (minFactor == 0) 1f else 1f / Integer.highestOneBit(minFactor)
+                assertEquals(
+                    expectedAtLeast,
+                    com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy.AT_LEAST
+                        .getScaleFactor(srcW, srcW, reqW, reqW),
+                )
+
+                val maxFactor = kotlin.math.ceil((srcW / reqW.toFloat()).toDouble()).toInt()
+                val lesser = maxOf(1, Integer.highestOneBit(maxFactor))
+                val greater = lesser shl (if (lesser < maxFactor) 1 else 0)
+                val expectedAtMost = 1f / greater
+                assertEquals(
+                    expectedAtMost,
+                    com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy.AT_MOST
+                        .getScaleFactor(srcW, srcW, reqW, reqW),
+                )
+            }
+        }
+    }
+
+    @Test
+    public fun gifHeaderSignedShortMatchesJavaByteBufferLittleEndian() {
+        val raw =
+            java.nio.ByteBuffer.allocate(GIF_HEADER_TEST_LENGTH)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .put("GIF89a".encodeToByteArray())
+                // Unsigned 0x8001 -> signed -32767 via ByteBuffer.getShort()
+                .putShort(SIGNED_SHORT_RAW_BITS.toShort())
+                .putShort(EXPECTED_GIF_HEIGHT.toShort())
+                .put(0.toByte())
+                .put(0.toByte())
+                .put(0.toByte())
+                .put(GIF_TRAILER_BYTE.toByte())
+                .array()
+        val expectedWidth =
+            java.nio.ByteBuffer.wrap(raw, GIF_WIDTH_OFFSET, Short.SIZE_BYTES)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .getShort()
+                .toInt()
+        val header =
+            com.bumptech.glide.core.gifdecoder.CoreGifHeaderParser().setData(raw).parseHeader()
+        assertEquals(expectedWidth, header.width)
+        assertEquals(EXPECTED_GIF_HEIGHT, header.height)
+    }
+
     private companion object {
         private const val RANDOM_SEED = 0x5EED1234
         private const val MAX_BOUNDARY_LENGTH = 260
         private const val LARGE_PAYLOAD_SIZE = 8192
         private const val MAX_CHUNK_STEP = 131
         private const val HTTP_AGENT_PROPERTY = "http.agent"
+        private const val GIF_HEADER_TEST_LENGTH = 14
+        private const val SIGNED_SHORT_RAW_BITS = 0x8001
+        private const val EXPECTED_GIF_HEIGHT = 320
+        private const val GIF_TRAILER_BYTE = 0x3B
+        private const val GIF_WIDTH_OFFSET = 6
     }
 }

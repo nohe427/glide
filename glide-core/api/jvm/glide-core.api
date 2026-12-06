@@ -93,6 +93,139 @@ public final class com/bumptech/glide/core/concurrent/ReentrantLockKt {
 	public static final fun withLock (Lcom/bumptech/glide/core/concurrent/ReentrantLock;Lkotlin/jvm/functions/Function0;)Ljava/lang/Object;
 }
 
+public final class com/bumptech/glide/core/gifdecoder/CoreGifDecoder {
+	public static final field Companion Lcom/bumptech/glide/core/gifdecoder/CoreGifDecoder$Companion;
+	public static final field STATUS_FORMAT_ERROR I
+	public static final field STATUS_OK I
+	public static final field STATUS_OPEN_ERROR I
+	public static final field STATUS_PARTIAL_DECODE I
+	public static final field TOTAL_ITERATION_COUNT_FOREVER I
+	public fun <init> ()V
+	public fun <init> (Lcom/bumptech/glide/core/gifdecoder/CoreGifHeader;[BILcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)V
+	public synthetic fun <init> (Lcom/bumptech/glide/core/gifdecoder/CoreGifHeader;[BILcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)V
+	public synthetic fun <init> (Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun advance ()V
+	public final fun clear ()V
+	public final fun getByteSize ()I
+	public final fun getCurrentFrameIndex ()I
+	public final fun getData ()[B
+	public final fun getDelay (I)I
+	public final fun getFrameCount ()I
+	public final fun getHeight ()I
+	public final fun getLoopCount ()I
+	public final fun getNetscapeLoopCount ()I
+	public final fun getNextDelay ()I
+	public final fun getNextFrame ()Lcom/bumptech/glide/core/gifdecoder/GifFrameBuffer;
+	public final fun getStatus ()I
+	public final fun getTotalIterationCount ()I
+	public final fun getWidth ()I
+	public final fun read (Lokio/BufferedSource;I)I
+	public final fun read ([B)I
+	public static synthetic fun read$default (Lcom/bumptech/glide/core/gifdecoder/CoreGifDecoder;Lokio/BufferedSource;IILjava/lang/Object;)I
+	public final fun resetFrameIndex ()V
+	public final fun setData (Lcom/bumptech/glide/core/gifdecoder/CoreGifHeader;[BIII)V
+	public static synthetic fun setData$default (Lcom/bumptech/glide/core/gifdecoder/CoreGifDecoder;Lcom/bumptech/glide/core/gifdecoder/CoreGifHeader;[BIIIILjava/lang/Object;)V
+}
+
+public final class com/bumptech/glide/core/gifdecoder/CoreGifDecoder$Companion {
+}
+
+public final class com/bumptech/glide/core/gifdecoder/CoreGifFrame {
+	public static final field Companion Lcom/bumptech/glide/core/gifdecoder/CoreGifFrame$Companion;
+	public static final field DISPOSAL_BACKGROUND I
+	public static final field DISPOSAL_NONE I
+	public static final field DISPOSAL_PREVIOUS I
+	public static final field DISPOSAL_UNSPECIFIED I
+	public fun <init> ()V
+	public final fun getBufferFrameStart ()I
+	public final fun getDelay ()I
+	public final fun getDispose ()I
+	public final fun getIh ()I
+	public final fun getInterlace ()Z
+	public final fun getIw ()I
+	public final fun getIx ()I
+	public final fun getIy ()I
+	public final fun getLct ()[I
+	public final fun getTransIndex ()I
+	public final fun getTransparency ()Z
+	public final fun setBufferFrameStart (I)V
+	public final fun setDelay (I)V
+	public final fun setDispose (I)V
+	public final fun setIh (I)V
+	public final fun setInterlace (Z)V
+	public final fun setIw (I)V
+	public final fun setIx (I)V
+	public final fun setIy (I)V
+	public final fun setLct ([I)V
+	public final fun setTransIndex (I)V
+	public final fun setTransparency (Z)V
+}
+
+public final class com/bumptech/glide/core/gifdecoder/CoreGifFrame$Companion {
+}
+
+public final class com/bumptech/glide/core/gifdecoder/CoreGifHeader {
+	public static final field Companion Lcom/bumptech/glide/core/gifdecoder/CoreGifHeader$Companion;
+	public static final field NETSCAPE_LOOP_COUNT_DOES_NOT_EXIST I
+	public static final field NETSCAPE_LOOP_COUNT_FOREVER I
+	public fun <init> ()V
+	public final fun getBgColor ()I
+	public final fun getBgIndex ()I
+	public final fun getCurrentFrame ()Lcom/bumptech/glide/core/gifdecoder/CoreGifFrame;
+	public final fun getFrameCount ()I
+	public final fun getFrames ()Ljava/util/List;
+	public final fun getGct ()[I
+	public final fun getGctFlag ()Z
+	public final fun getGctSize ()I
+	public final fun getHeight ()I
+	public final fun getLoopCount ()I
+	public final fun getNumFrames ()I
+	public final fun getPixelAspect ()I
+	public final fun getStatus ()I
+	public final fun getWidth ()I
+	public final fun setBgColor (I)V
+	public final fun setBgIndex (I)V
+	public final fun setCurrentFrame (Lcom/bumptech/glide/core/gifdecoder/CoreGifFrame;)V
+	public final fun setFrameCount (I)V
+	public final fun setGct ([I)V
+	public final fun setGctFlag (Z)V
+	public final fun setGctSize (I)V
+	public final fun setHeight (I)V
+	public final fun setLoopCount (I)V
+	public final fun setPixelAspect (I)V
+	public final fun setStatus (I)V
+	public final fun setWidth (I)V
+}
+
+public final class com/bumptech/glide/core/gifdecoder/CoreGifHeader$Companion {
+}
+
+public final class com/bumptech/glide/core/gifdecoder/CoreGifHeaderParser {
+	public static final field Companion Lcom/bumptech/glide/core/gifdecoder/CoreGifHeaderParser$Companion;
+	public fun <init> ()V
+	public final fun clear ()V
+	public final fun isAnimated ()Z
+	public final fun parseHeader ()Lcom/bumptech/glide/core/gifdecoder/CoreGifHeader;
+	public final fun setData ([BII)Lcom/bumptech/glide/core/gifdecoder/CoreGifHeaderParser;
+	public static synthetic fun setData$default (Lcom/bumptech/glide/core/gifdecoder/CoreGifHeaderParser;[BIIILjava/lang/Object;)Lcom/bumptech/glide/core/gifdecoder/CoreGifHeaderParser;
+}
+
+public final class com/bumptech/glide/core/gifdecoder/CoreGifHeaderParser$Companion {
+}
+
+public final class com/bumptech/glide/core/gifdecoder/GifFrameBuffer {
+	public fun <init> (II[IZ)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHasAlpha ()Z
+	public final fun getHeight ()I
+	public final fun getPixel (II)I
+	public final fun getPixels ()[I
+	public final fun getWidth ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class com/bumptech/glide/core/load/CoreDataSource : java/lang/Enum {
 	public static final field DATA_DISK_CACHE Lcom/bumptech/glide/core/load/CoreDataSource;
 	public static final field LOCAL Lcom/bumptech/glide/core/load/CoreDataSource;
@@ -124,6 +257,53 @@ public final class com/bumptech/glide/core/load/CoreEncodeStrategy : java/lang/E
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public static fun valueOf (Ljava/lang/String;)Lcom/bumptech/glide/core/load/CoreEncodeStrategy;
 	public static fun values ()[Lcom/bumptech/glide/core/load/CoreEncodeStrategy;
+}
+
+public abstract interface class com/bumptech/glide/core/load/CoreImageHeaderParser {
+	public static final field Companion Lcom/bumptech/glide/core/load/CoreImageHeaderParser$Companion;
+	public static final field UNKNOWN_ORIENTATION I
+	public abstract fun getOrientation (Lokio/BufferedSource;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)I
+	public abstract fun getOrientation ([BLcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)I
+	public abstract fun getType (Lokio/BufferedSource;)Lcom/bumptech/glide/core/load/CoreImageType;
+	public abstract fun getType ([B)Lcom/bumptech/glide/core/load/CoreImageType;
+	public abstract fun hasJpegMpf (Lokio/BufferedSource;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)Z
+	public abstract fun hasJpegMpf ([BLcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)Z
+}
+
+public final class com/bumptech/glide/core/load/CoreImageHeaderParser$Companion {
+	public static final field UNKNOWN_ORIENTATION I
+}
+
+public final class com/bumptech/glide/core/load/CoreImageHeaderParserUtils {
+	public static final field INSTANCE Lcom/bumptech/glide/core/load/CoreImageHeaderParserUtils;
+	public static final field MARK_READ_LIMIT I
+	public final fun getOrientation (Ljava/util/List;Lokio/BufferedSource;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)I
+	public final fun getOrientation (Ljava/util/List;[BLcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)I
+	public final fun getType (Ljava/util/List;Lokio/BufferedSource;)Lcom/bumptech/glide/core/load/CoreImageType;
+	public final fun getType (Ljava/util/List;[B)Lcom/bumptech/glide/core/load/CoreImageType;
+	public final fun hasJpegMpf (Ljava/util/List;Lokio/BufferedSource;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)Z
+	public final fun hasJpegMpf (Ljava/util/List;[BLcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)Z
+}
+
+public final class com/bumptech/glide/core/load/CoreImageType : java/lang/Enum {
+	public static final field ANIMATED_AVIF Lcom/bumptech/glide/core/load/CoreImageType;
+	public static final field ANIMATED_HEIF Lcom/bumptech/glide/core/load/CoreImageType;
+	public static final field ANIMATED_WEBP Lcom/bumptech/glide/core/load/CoreImageType;
+	public static final field AVIF Lcom/bumptech/glide/core/load/CoreImageType;
+	public static final field GIF Lcom/bumptech/glide/core/load/CoreImageType;
+	public static final field HEIF Lcom/bumptech/glide/core/load/CoreImageType;
+	public static final field JPEG Lcom/bumptech/glide/core/load/CoreImageType;
+	public static final field PNG Lcom/bumptech/glide/core/load/CoreImageType;
+	public static final field PNG_A Lcom/bumptech/glide/core/load/CoreImageType;
+	public static final field RAW Lcom/bumptech/glide/core/load/CoreImageType;
+	public static final field UNKNOWN Lcom/bumptech/glide/core/load/CoreImageType;
+	public static final field WEBP Lcom/bumptech/glide/core/load/CoreImageType;
+	public static final field WEBP_A Lcom/bumptech/glide/core/load/CoreImageType;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getHasAlpha ()Z
+	public final fun isWebp ()Z
+	public static fun valueOf (Ljava/lang/String;)Lcom/bumptech/glide/core/load/CoreImageType;
+	public static fun values ()[Lcom/bumptech/glide/core/load/CoreImageType;
 }
 
 public abstract interface class com/bumptech/glide/core/load/CoreKey {
@@ -331,6 +511,47 @@ public final class com/bumptech/glide/core/load/model/CoreLazyHeaders$Builder$Co
 	public final fun getSanitizedUserAgent ()Ljava/lang/String;
 }
 
+public final class com/bumptech/glide/core/load/resource/bitmap/CoreDefaultImageHeaderParser : com/bumptech/glide/core/load/CoreImageHeaderParser {
+	public static final field Companion Lcom/bumptech/glide/core/load/resource/bitmap/CoreDefaultImageHeaderParser$Companion;
+	public fun <init> ()V
+	public fun getOrientation (Lokio/BufferedSource;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)I
+	public fun getOrientation ([BLcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)I
+	public fun getType (Lokio/BufferedSource;)Lcom/bumptech/glide/core/load/CoreImageType;
+	public fun getType ([B)Lcom/bumptech/glide/core/load/CoreImageType;
+	public fun hasJpegMpf (Lokio/BufferedSource;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)Z
+	public fun hasJpegMpf ([BLcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)Z
+}
+
+public final class com/bumptech/glide/core/load/resource/bitmap/CoreDefaultImageHeaderParser$Companion {
+}
+
+public abstract class com/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy {
+	public static final field Companion Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy$Companion;
+	public static final field OPTION_KEY Ljava/lang/String;
+	public fun <init> ()V
+	public abstract fun getSampleSizeRounding (IIII)Lcom/bumptech/glide/core/load/resource/bitmap/CoreSampleSizeRounding;
+	public abstract fun getScaleFactor (IIII)F
+}
+
+public final class com/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy$Companion {
+	public final fun getAT_LEAST ()Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;
+	public final fun getAT_MOST ()Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;
+	public final fun getCENTER_INSIDE ()Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;
+	public final fun getCENTER_OUTSIDE ()Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;
+	public final fun getDEFAULT ()Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;
+	public final fun getFIT_CENTER ()Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;
+	public final fun getNONE ()Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;
+	public final fun getOPTION ()Lcom/bumptech/glide/core/load/CoreOption;
+}
+
+public final class com/bumptech/glide/core/load/resource/bitmap/CoreSampleSizeRounding : java/lang/Enum {
+	public static final field MEMORY Lcom/bumptech/glide/core/load/resource/bitmap/CoreSampleSizeRounding;
+	public static final field QUALITY Lcom/bumptech/glide/core/load/resource/bitmap/CoreSampleSizeRounding;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/bumptech/glide/core/load/resource/bitmap/CoreSampleSizeRounding;
+	public static fun values ()[Lcom/bumptech/glide/core/load/resource/bitmap/CoreSampleSizeRounding;
+}
+
 public final class com/bumptech/glide/core/signature/CoreEmptySignature : com/bumptech/glide/core/load/CoreKey {
 	public static final field INSTANCE Lcom/bumptech/glide/core/signature/CoreEmptySignature;
 	public fun equals (Ljava/lang/Object;)Z
@@ -373,6 +594,38 @@ public final class com/bumptech/glide/core/util/CachedHashCodeMap : java/util/Ma
 	public fun toString ()Ljava/lang/String;
 	public final fun valueAt (I)Ljava/lang/Object;
 	public final fun values ()Ljava/util/Collection;
+}
+
+public final class com/bumptech/glide/core/util/CoreLogger {
+	public static final field DEBUG I
+	public static final field ERROR I
+	public static final field INFO I
+	public static final field INSTANCE Lcom/bumptech/glide/core/util/CoreLogger;
+	public static final field VERBOSE I
+	public static final field WARN I
+	public final fun d (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V
+	public static synthetic fun d$default (Lcom/bumptech/glide/core/util/CoreLogger;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;ILjava/lang/Object;)V
+	public final fun e (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V
+	public static synthetic fun e$default (Lcom/bumptech/glide/core/util/CoreLogger;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;ILjava/lang/Object;)V
+	public final fun i (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V
+	public static synthetic fun i$default (Lcom/bumptech/glide/core/util/CoreLogger;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;ILjava/lang/Object;)V
+	public final fun isLoggable (Ljava/lang/String;I)Z
+	public final fun resetBackend ()V
+	public final fun setBackend (Lcom/bumptech/glide/core/util/CoreLogger$Backend;)V
+	public final fun v (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V
+	public static synthetic fun v$default (Lcom/bumptech/glide/core/util/CoreLogger;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;ILjava/lang/Object;)V
+	public final fun w (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V
+	public static synthetic fun w$default (Lcom/bumptech/glide/core/util/CoreLogger;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;ILjava/lang/Object;)V
+}
+
+public abstract interface class com/bumptech/glide/core/util/CoreLogger$Backend {
+	public abstract fun isLoggable (Ljava/lang/String;I)Z
+	public abstract fun log (ILjava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V
+	public static synthetic fun log$default (Lcom/bumptech/glide/core/util/CoreLogger$Backend;ILjava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;ILjava/lang/Object;)V
+}
+
+public final class com/bumptech/glide/core/util/CoreLogger$Backend$DefaultImpls {
+	public static synthetic fun log$default (Lcom/bumptech/glide/core/util/CoreLogger$Backend;ILjava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;ILjava/lang/Object;)V
 }
 
 public class com/bumptech/glide/core/util/CoreLruCache {

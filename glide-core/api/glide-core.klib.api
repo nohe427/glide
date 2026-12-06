@@ -19,6 +19,17 @@ final enum class com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind : 
     final fun values(): kotlin/Array<com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind> // com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind.values|values#static(){}[0]
 }
 
+final enum class com.bumptech.glide.core.load.resource.bitmap/CoreSampleSizeRounding : kotlin/Enum<com.bumptech.glide.core.load.resource.bitmap/CoreSampleSizeRounding> { // com.bumptech.glide.core.load.resource.bitmap/CoreSampleSizeRounding|null[0]
+    enum entry MEMORY // com.bumptech.glide.core.load.resource.bitmap/CoreSampleSizeRounding.MEMORY|null[0]
+    enum entry QUALITY // com.bumptech.glide.core.load.resource.bitmap/CoreSampleSizeRounding.QUALITY|null[0]
+
+    final val entries // com.bumptech.glide.core.load.resource.bitmap/CoreSampleSizeRounding.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.bumptech.glide.core.load.resource.bitmap/CoreSampleSizeRounding> // com.bumptech.glide.core.load.resource.bitmap/CoreSampleSizeRounding.entries.<get-entries>|<get-entries>#static(){}[0]
+
+    final fun valueOf(kotlin/String): com.bumptech.glide.core.load.resource.bitmap/CoreSampleSizeRounding // com.bumptech.glide.core.load.resource.bitmap/CoreSampleSizeRounding.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.bumptech.glide.core.load.resource.bitmap/CoreSampleSizeRounding> // com.bumptech.glide.core.load.resource.bitmap/CoreSampleSizeRounding.values|values#static(){}[0]
+}
+
 final enum class com.bumptech.glide.core.load/CoreDataSource : kotlin/Enum<com.bumptech.glide.core.load/CoreDataSource> { // com.bumptech.glide.core.load/CoreDataSource|null[0]
     enum entry DATA_DISK_CACHE // com.bumptech.glide.core.load/CoreDataSource.DATA_DISK_CACHE|null[0]
     enum entry LOCAL // com.bumptech.glide.core.load/CoreDataSource.LOCAL|null[0]
@@ -59,6 +70,32 @@ final enum class com.bumptech.glide.core.load/CoreEncodeStrategy : kotlin/Enum<c
 
     final fun valueOf(kotlin/String): com.bumptech.glide.core.load/CoreEncodeStrategy // com.bumptech.glide.core.load/CoreEncodeStrategy.valueOf|valueOf#static(kotlin.String){}[0]
     final fun values(): kotlin/Array<com.bumptech.glide.core.load/CoreEncodeStrategy> // com.bumptech.glide.core.load/CoreEncodeStrategy.values|values#static(){}[0]
+}
+
+final enum class com.bumptech.glide.core.load/CoreImageType : kotlin/Enum<com.bumptech.glide.core.load/CoreImageType> { // com.bumptech.glide.core.load/CoreImageType|null[0]
+    enum entry ANIMATED_AVIF // com.bumptech.glide.core.load/CoreImageType.ANIMATED_AVIF|null[0]
+    enum entry ANIMATED_HEIF // com.bumptech.glide.core.load/CoreImageType.ANIMATED_HEIF|null[0]
+    enum entry ANIMATED_WEBP // com.bumptech.glide.core.load/CoreImageType.ANIMATED_WEBP|null[0]
+    enum entry AVIF // com.bumptech.glide.core.load/CoreImageType.AVIF|null[0]
+    enum entry GIF // com.bumptech.glide.core.load/CoreImageType.GIF|null[0]
+    enum entry HEIF // com.bumptech.glide.core.load/CoreImageType.HEIF|null[0]
+    enum entry JPEG // com.bumptech.glide.core.load/CoreImageType.JPEG|null[0]
+    enum entry PNG // com.bumptech.glide.core.load/CoreImageType.PNG|null[0]
+    enum entry PNG_A // com.bumptech.glide.core.load/CoreImageType.PNG_A|null[0]
+    enum entry RAW // com.bumptech.glide.core.load/CoreImageType.RAW|null[0]
+    enum entry UNKNOWN // com.bumptech.glide.core.load/CoreImageType.UNKNOWN|null[0]
+    enum entry WEBP // com.bumptech.glide.core.load/CoreImageType.WEBP|null[0]
+    enum entry WEBP_A // com.bumptech.glide.core.load/CoreImageType.WEBP_A|null[0]
+
+    final val entries // com.bumptech.glide.core.load/CoreImageType.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.bumptech.glide.core.load/CoreImageType> // com.bumptech.glide.core.load/CoreImageType.entries.<get-entries>|<get-entries>#static(){}[0]
+    final val hasAlpha // com.bumptech.glide.core.load/CoreImageType.hasAlpha|{}hasAlpha[0]
+        final fun <get-hasAlpha>(): kotlin/Boolean // com.bumptech.glide.core.load/CoreImageType.hasAlpha.<get-hasAlpha>|<get-hasAlpha>(){}[0]
+    final val isWebp // com.bumptech.glide.core.load/CoreImageType.isWebp|{}isWebp[0]
+        final fun <get-isWebp>(): kotlin/Boolean // com.bumptech.glide.core.load/CoreImageType.isWebp.<get-isWebp>|<get-isWebp>(){}[0]
+
+    final fun valueOf(kotlin/String): com.bumptech.glide.core.load/CoreImageType // com.bumptech.glide.core.load/CoreImageType.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.bumptech.glide.core.load/CoreImageType> // com.bumptech.glide.core.load/CoreImageType.values|values#static(){}[0]
 }
 
 final enum class com.bumptech.glide.core.load/CorePreferredColorSpace : kotlin/Enum<com.bumptech.glide.core.load/CorePreferredColorSpace> { // com.bumptech.glide.core.load/CorePreferredColorSpace|null[0]
@@ -127,6 +164,20 @@ abstract interface com.bumptech.glide.core.load.model/CoreHeaders { // com.bumpt
     }
 }
 
+abstract interface com.bumptech.glide.core.load/CoreImageHeaderParser { // com.bumptech.glide.core.load/CoreImageHeaderParser|null[0]
+    abstract fun getOrientation(kotlin/ByteArray, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool): kotlin/Int // com.bumptech.glide.core.load/CoreImageHeaderParser.getOrientation|getOrientation(kotlin.ByteArray;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    abstract fun getOrientation(okio/BufferedSource, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool): kotlin/Int // com.bumptech.glide.core.load/CoreImageHeaderParser.getOrientation|getOrientation(okio.BufferedSource;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    abstract fun getType(kotlin/ByteArray): com.bumptech.glide.core.load/CoreImageType // com.bumptech.glide.core.load/CoreImageHeaderParser.getType|getType(kotlin.ByteArray){}[0]
+    abstract fun getType(okio/BufferedSource): com.bumptech.glide.core.load/CoreImageType // com.bumptech.glide.core.load/CoreImageHeaderParser.getType|getType(okio.BufferedSource){}[0]
+    abstract fun hasJpegMpf(kotlin/ByteArray, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool): kotlin/Boolean // com.bumptech.glide.core.load/CoreImageHeaderParser.hasJpegMpf|hasJpegMpf(kotlin.ByteArray;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    abstract fun hasJpegMpf(okio/BufferedSource, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool): kotlin/Boolean // com.bumptech.glide.core.load/CoreImageHeaderParser.hasJpegMpf|hasJpegMpf(okio.BufferedSource;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+
+    final object Companion { // com.bumptech.glide.core.load/CoreImageHeaderParser.Companion|null[0]
+        final const val UNKNOWN_ORIENTATION // com.bumptech.glide.core.load/CoreImageHeaderParser.Companion.UNKNOWN_ORIENTATION|{}UNKNOWN_ORIENTATION[0]
+            final fun <get-UNKNOWN_ORIENTATION>(): kotlin/Int // com.bumptech.glide.core.load/CoreImageHeaderParser.Companion.UNKNOWN_ORIENTATION.<get-UNKNOWN_ORIENTATION>|<get-UNKNOWN_ORIENTATION>(){}[0]
+    }
+}
+
 abstract interface com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.core.load/CoreKey|null[0]
     abstract fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.load/CoreKey.equals|equals(kotlin.Any?){}[0]
     abstract fun hashCode(): kotlin/Int // com.bumptech.glide.core.load/CoreKey.hashCode|hashCode(){}[0]
@@ -164,6 +215,35 @@ abstract class com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy { // co
             final fun <get-NONE>(): com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.Companion.NONE.<get-NONE>|<get-NONE>(){}[0]
         final val RESOURCE // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.Companion.RESOURCE|{}RESOURCE[0]
             final fun <get-RESOURCE>(): com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.Companion.RESOURCE.<get-RESOURCE>|<get-RESOURCE>(){}[0]
+    }
+}
+
+abstract class com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy { // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.<init>|<init>(){}[0]
+
+    abstract fun getSampleSizeRounding(kotlin/Int, kotlin/Int, kotlin/Int, kotlin/Int): com.bumptech.glide.core.load.resource.bitmap/CoreSampleSizeRounding // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.getSampleSizeRounding|getSampleSizeRounding(kotlin.Int;kotlin.Int;kotlin.Int;kotlin.Int){}[0]
+    abstract fun getScaleFactor(kotlin/Int, kotlin/Int, kotlin/Int, kotlin/Int): kotlin/Float // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.getScaleFactor|getScaleFactor(kotlin.Int;kotlin.Int;kotlin.Int;kotlin.Int){}[0]
+
+    final object Companion { // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion|null[0]
+        final const val OPTION_KEY // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.OPTION_KEY|{}OPTION_KEY[0]
+            final fun <get-OPTION_KEY>(): kotlin/String // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.OPTION_KEY.<get-OPTION_KEY>|<get-OPTION_KEY>(){}[0]
+
+        final val AT_LEAST // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.AT_LEAST|{}AT_LEAST[0]
+            final fun <get-AT_LEAST>(): com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.AT_LEAST.<get-AT_LEAST>|<get-AT_LEAST>(){}[0]
+        final val AT_MOST // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.AT_MOST|{}AT_MOST[0]
+            final fun <get-AT_MOST>(): com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.AT_MOST.<get-AT_MOST>|<get-AT_MOST>(){}[0]
+        final val CENTER_INSIDE // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.CENTER_INSIDE|{}CENTER_INSIDE[0]
+            final fun <get-CENTER_INSIDE>(): com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.CENTER_INSIDE.<get-CENTER_INSIDE>|<get-CENTER_INSIDE>(){}[0]
+        final val CENTER_OUTSIDE // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.CENTER_OUTSIDE|{}CENTER_OUTSIDE[0]
+            final fun <get-CENTER_OUTSIDE>(): com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.CENTER_OUTSIDE.<get-CENTER_OUTSIDE>|<get-CENTER_OUTSIDE>(){}[0]
+        final val DEFAULT // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.DEFAULT|{}DEFAULT[0]
+            final fun <get-DEFAULT>(): com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.DEFAULT.<get-DEFAULT>|<get-DEFAULT>(){}[0]
+        final val FIT_CENTER // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.FIT_CENTER|{}FIT_CENTER[0]
+            final fun <get-FIT_CENTER>(): com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.FIT_CENTER.<get-FIT_CENTER>|<get-FIT_CENTER>(){}[0]
+        final val NONE // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.NONE|{}NONE[0]
+            final fun <get-NONE>(): com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.NONE.<get-NONE>|<get-NONE>(){}[0]
+        final val OPTION // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.OPTION|{}OPTION[0]
+            final fun <get-OPTION>(): com.bumptech.glide.core.load/CoreOption<com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy> // com.bumptech.glide.core.load.resource.bitmap/CoreDownsampleStrategy.Companion.OPTION.<get-OPTION>|<get-OPTION>(){}[0]
     }
 }
 
@@ -280,6 +360,181 @@ final class com.bumptech.glide.core.concurrent/ReentrantLock { // com.bumptech.g
     final fun unlock() // com.bumptech.glide.core.concurrent/ReentrantLock.unlock|unlock(){}[0]
 }
 
+final class com.bumptech.glide.core.gifdecoder/CoreGifDecoder { // com.bumptech.glide.core.gifdecoder/CoreGifDecoder|null[0]
+    constructor <init>(com.bumptech.glide.core.gifdecoder/CoreGifHeader, kotlin/ByteArray, kotlin/Int = ..., com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool = ...) // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.<init>|<init>(com.bumptech.glide.core.gifdecoder.CoreGifHeader;kotlin.ByteArray;kotlin.Int;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    constructor <init>(com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool = ...) // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.<init>|<init>(com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+
+    final val currentFrameIndex // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.currentFrameIndex|{}currentFrameIndex[0]
+        final fun <get-currentFrameIndex>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.currentFrameIndex.<get-currentFrameIndex>|<get-currentFrameIndex>(){}[0]
+    final val frameCount // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.frameCount|{}frameCount[0]
+        final fun <get-frameCount>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.frameCount.<get-frameCount>|<get-frameCount>(){}[0]
+    final val height // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.height|{}height[0]
+        final fun <get-height>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.height.<get-height>|<get-height>(){}[0]
+    final val status // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.status|{}status[0]
+        final fun <get-status>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.status.<get-status>|<get-status>(){}[0]
+    final val width // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.width|{}width[0]
+        final fun <get-width>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.width.<get-width>|<get-width>(){}[0]
+
+    final fun advance() // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.advance|advance(){}[0]
+    final fun clear() // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.clear|clear(){}[0]
+    final fun getByteSize(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.getByteSize|getByteSize(){}[0]
+    final fun getData(): kotlin/ByteArray // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.getData|getData(){}[0]
+    final fun getDelay(kotlin/Int): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.getDelay|getDelay(kotlin.Int){}[0]
+    final fun getLoopCount(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.getLoopCount|getLoopCount(){}[0]
+    final fun getNetscapeLoopCount(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.getNetscapeLoopCount|getNetscapeLoopCount(){}[0]
+    final fun getNextDelay(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.getNextDelay|getNextDelay(){}[0]
+    final fun getNextFrame(): com.bumptech.glide.core.gifdecoder/GifFrameBuffer? // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.getNextFrame|getNextFrame(){}[0]
+    final fun getTotalIterationCount(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.getTotalIterationCount|getTotalIterationCount(){}[0]
+    final fun read(kotlin/ByteArray?): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.read|read(kotlin.ByteArray?){}[0]
+    final fun read(okio/BufferedSource?, kotlin/Int = ...): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.read|read(okio.BufferedSource?;kotlin.Int){}[0]
+    final fun resetFrameIndex() // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.resetFrameIndex|resetFrameIndex(){}[0]
+    final fun setData(com.bumptech.glide.core.gifdecoder/CoreGifHeader, kotlin/ByteArray, kotlin/Int = ..., kotlin/Int = ..., kotlin/Int = ...) // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.setData|setData(com.bumptech.glide.core.gifdecoder.CoreGifHeader;kotlin.ByteArray;kotlin.Int;kotlin.Int;kotlin.Int){}[0]
+
+    final object Companion { // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion|null[0]
+        final const val STATUS_FORMAT_ERROR // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.STATUS_FORMAT_ERROR|{}STATUS_FORMAT_ERROR[0]
+            final fun <get-STATUS_FORMAT_ERROR>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.STATUS_FORMAT_ERROR.<get-STATUS_FORMAT_ERROR>|<get-STATUS_FORMAT_ERROR>(){}[0]
+        final const val STATUS_OK // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.STATUS_OK|{}STATUS_OK[0]
+            final fun <get-STATUS_OK>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.STATUS_OK.<get-STATUS_OK>|<get-STATUS_OK>(){}[0]
+        final const val STATUS_OPEN_ERROR // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.STATUS_OPEN_ERROR|{}STATUS_OPEN_ERROR[0]
+            final fun <get-STATUS_OPEN_ERROR>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.STATUS_OPEN_ERROR.<get-STATUS_OPEN_ERROR>|<get-STATUS_OPEN_ERROR>(){}[0]
+        final const val STATUS_PARTIAL_DECODE // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.STATUS_PARTIAL_DECODE|{}STATUS_PARTIAL_DECODE[0]
+            final fun <get-STATUS_PARTIAL_DECODE>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.STATUS_PARTIAL_DECODE.<get-STATUS_PARTIAL_DECODE>|<get-STATUS_PARTIAL_DECODE>(){}[0]
+        final const val TOTAL_ITERATION_COUNT_FOREVER // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.TOTAL_ITERATION_COUNT_FOREVER|{}TOTAL_ITERATION_COUNT_FOREVER[0]
+            final fun <get-TOTAL_ITERATION_COUNT_FOREVER>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.TOTAL_ITERATION_COUNT_FOREVER.<get-TOTAL_ITERATION_COUNT_FOREVER>|<get-TOTAL_ITERATION_COUNT_FOREVER>(){}[0]
+    }
+}
+
+final class com.bumptech.glide.core.gifdecoder/CoreGifFrame { // com.bumptech.glide.core.gifdecoder/CoreGifFrame|null[0]
+    constructor <init>() // com.bumptech.glide.core.gifdecoder/CoreGifFrame.<init>|<init>(){}[0]
+
+    final var bufferFrameStart // com.bumptech.glide.core.gifdecoder/CoreGifFrame.bufferFrameStart|{}bufferFrameStart[0]
+        final fun <get-bufferFrameStart>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifFrame.bufferFrameStart.<get-bufferFrameStart>|<get-bufferFrameStart>(){}[0]
+        final fun <set-bufferFrameStart>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifFrame.bufferFrameStart.<set-bufferFrameStart>|<set-bufferFrameStart>(kotlin.Int){}[0]
+    final var delay // com.bumptech.glide.core.gifdecoder/CoreGifFrame.delay|{}delay[0]
+        final fun <get-delay>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifFrame.delay.<get-delay>|<get-delay>(){}[0]
+        final fun <set-delay>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifFrame.delay.<set-delay>|<set-delay>(kotlin.Int){}[0]
+    final var dispose // com.bumptech.glide.core.gifdecoder/CoreGifFrame.dispose|{}dispose[0]
+        final fun <get-dispose>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifFrame.dispose.<get-dispose>|<get-dispose>(){}[0]
+        final fun <set-dispose>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifFrame.dispose.<set-dispose>|<set-dispose>(kotlin.Int){}[0]
+    final var ih // com.bumptech.glide.core.gifdecoder/CoreGifFrame.ih|{}ih[0]
+        final fun <get-ih>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifFrame.ih.<get-ih>|<get-ih>(){}[0]
+        final fun <set-ih>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifFrame.ih.<set-ih>|<set-ih>(kotlin.Int){}[0]
+    final var interlace // com.bumptech.glide.core.gifdecoder/CoreGifFrame.interlace|{}interlace[0]
+        final fun <get-interlace>(): kotlin/Boolean // com.bumptech.glide.core.gifdecoder/CoreGifFrame.interlace.<get-interlace>|<get-interlace>(){}[0]
+        final fun <set-interlace>(kotlin/Boolean) // com.bumptech.glide.core.gifdecoder/CoreGifFrame.interlace.<set-interlace>|<set-interlace>(kotlin.Boolean){}[0]
+    final var iw // com.bumptech.glide.core.gifdecoder/CoreGifFrame.iw|{}iw[0]
+        final fun <get-iw>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifFrame.iw.<get-iw>|<get-iw>(){}[0]
+        final fun <set-iw>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifFrame.iw.<set-iw>|<set-iw>(kotlin.Int){}[0]
+    final var ix // com.bumptech.glide.core.gifdecoder/CoreGifFrame.ix|{}ix[0]
+        final fun <get-ix>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifFrame.ix.<get-ix>|<get-ix>(){}[0]
+        final fun <set-ix>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifFrame.ix.<set-ix>|<set-ix>(kotlin.Int){}[0]
+    final var iy // com.bumptech.glide.core.gifdecoder/CoreGifFrame.iy|{}iy[0]
+        final fun <get-iy>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifFrame.iy.<get-iy>|<get-iy>(){}[0]
+        final fun <set-iy>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifFrame.iy.<set-iy>|<set-iy>(kotlin.Int){}[0]
+    final var lct // com.bumptech.glide.core.gifdecoder/CoreGifFrame.lct|{}lct[0]
+        final fun <get-lct>(): kotlin/IntArray? // com.bumptech.glide.core.gifdecoder/CoreGifFrame.lct.<get-lct>|<get-lct>(){}[0]
+        final fun <set-lct>(kotlin/IntArray?) // com.bumptech.glide.core.gifdecoder/CoreGifFrame.lct.<set-lct>|<set-lct>(kotlin.IntArray?){}[0]
+    final var transIndex // com.bumptech.glide.core.gifdecoder/CoreGifFrame.transIndex|{}transIndex[0]
+        final fun <get-transIndex>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifFrame.transIndex.<get-transIndex>|<get-transIndex>(){}[0]
+        final fun <set-transIndex>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifFrame.transIndex.<set-transIndex>|<set-transIndex>(kotlin.Int){}[0]
+    final var transparency // com.bumptech.glide.core.gifdecoder/CoreGifFrame.transparency|{}transparency[0]
+        final fun <get-transparency>(): kotlin/Boolean // com.bumptech.glide.core.gifdecoder/CoreGifFrame.transparency.<get-transparency>|<get-transparency>(){}[0]
+        final fun <set-transparency>(kotlin/Boolean) // com.bumptech.glide.core.gifdecoder/CoreGifFrame.transparency.<set-transparency>|<set-transparency>(kotlin.Boolean){}[0]
+
+    final object Companion { // com.bumptech.glide.core.gifdecoder/CoreGifFrame.Companion|null[0]
+        final const val DISPOSAL_BACKGROUND // com.bumptech.glide.core.gifdecoder/CoreGifFrame.Companion.DISPOSAL_BACKGROUND|{}DISPOSAL_BACKGROUND[0]
+            final fun <get-DISPOSAL_BACKGROUND>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifFrame.Companion.DISPOSAL_BACKGROUND.<get-DISPOSAL_BACKGROUND>|<get-DISPOSAL_BACKGROUND>(){}[0]
+        final const val DISPOSAL_NONE // com.bumptech.glide.core.gifdecoder/CoreGifFrame.Companion.DISPOSAL_NONE|{}DISPOSAL_NONE[0]
+            final fun <get-DISPOSAL_NONE>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifFrame.Companion.DISPOSAL_NONE.<get-DISPOSAL_NONE>|<get-DISPOSAL_NONE>(){}[0]
+        final const val DISPOSAL_PREVIOUS // com.bumptech.glide.core.gifdecoder/CoreGifFrame.Companion.DISPOSAL_PREVIOUS|{}DISPOSAL_PREVIOUS[0]
+            final fun <get-DISPOSAL_PREVIOUS>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifFrame.Companion.DISPOSAL_PREVIOUS.<get-DISPOSAL_PREVIOUS>|<get-DISPOSAL_PREVIOUS>(){}[0]
+        final const val DISPOSAL_UNSPECIFIED // com.bumptech.glide.core.gifdecoder/CoreGifFrame.Companion.DISPOSAL_UNSPECIFIED|{}DISPOSAL_UNSPECIFIED[0]
+            final fun <get-DISPOSAL_UNSPECIFIED>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifFrame.Companion.DISPOSAL_UNSPECIFIED.<get-DISPOSAL_UNSPECIFIED>|<get-DISPOSAL_UNSPECIFIED>(){}[0]
+    }
+}
+
+final class com.bumptech.glide.core.gifdecoder/CoreGifHeader { // com.bumptech.glide.core.gifdecoder/CoreGifHeader|null[0]
+    constructor <init>() // com.bumptech.glide.core.gifdecoder/CoreGifHeader.<init>|<init>(){}[0]
+
+    final val frames // com.bumptech.glide.core.gifdecoder/CoreGifHeader.frames|{}frames[0]
+        final fun <get-frames>(): kotlin.collections/MutableList<com.bumptech.glide.core.gifdecoder/CoreGifFrame> // com.bumptech.glide.core.gifdecoder/CoreGifHeader.frames.<get-frames>|<get-frames>(){}[0]
+    final val numFrames // com.bumptech.glide.core.gifdecoder/CoreGifHeader.numFrames|{}numFrames[0]
+        final fun <get-numFrames>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifHeader.numFrames.<get-numFrames>|<get-numFrames>(){}[0]
+
+    final var bgColor // com.bumptech.glide.core.gifdecoder/CoreGifHeader.bgColor|{}bgColor[0]
+        final fun <get-bgColor>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifHeader.bgColor.<get-bgColor>|<get-bgColor>(){}[0]
+        final fun <set-bgColor>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifHeader.bgColor.<set-bgColor>|<set-bgColor>(kotlin.Int){}[0]
+    final var bgIndex // com.bumptech.glide.core.gifdecoder/CoreGifHeader.bgIndex|{}bgIndex[0]
+        final fun <get-bgIndex>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifHeader.bgIndex.<get-bgIndex>|<get-bgIndex>(){}[0]
+        final fun <set-bgIndex>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifHeader.bgIndex.<set-bgIndex>|<set-bgIndex>(kotlin.Int){}[0]
+    final var currentFrame // com.bumptech.glide.core.gifdecoder/CoreGifHeader.currentFrame|{}currentFrame[0]
+        final fun <get-currentFrame>(): com.bumptech.glide.core.gifdecoder/CoreGifFrame? // com.bumptech.glide.core.gifdecoder/CoreGifHeader.currentFrame.<get-currentFrame>|<get-currentFrame>(){}[0]
+        final fun <set-currentFrame>(com.bumptech.glide.core.gifdecoder/CoreGifFrame?) // com.bumptech.glide.core.gifdecoder/CoreGifHeader.currentFrame.<set-currentFrame>|<set-currentFrame>(com.bumptech.glide.core.gifdecoder.CoreGifFrame?){}[0]
+    final var frameCount // com.bumptech.glide.core.gifdecoder/CoreGifHeader.frameCount|{}frameCount[0]
+        final fun <get-frameCount>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifHeader.frameCount.<get-frameCount>|<get-frameCount>(){}[0]
+        final fun <set-frameCount>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifHeader.frameCount.<set-frameCount>|<set-frameCount>(kotlin.Int){}[0]
+    final var gct // com.bumptech.glide.core.gifdecoder/CoreGifHeader.gct|{}gct[0]
+        final fun <get-gct>(): kotlin/IntArray? // com.bumptech.glide.core.gifdecoder/CoreGifHeader.gct.<get-gct>|<get-gct>(){}[0]
+        final fun <set-gct>(kotlin/IntArray?) // com.bumptech.glide.core.gifdecoder/CoreGifHeader.gct.<set-gct>|<set-gct>(kotlin.IntArray?){}[0]
+    final var gctFlag // com.bumptech.glide.core.gifdecoder/CoreGifHeader.gctFlag|{}gctFlag[0]
+        final fun <get-gctFlag>(): kotlin/Boolean // com.bumptech.glide.core.gifdecoder/CoreGifHeader.gctFlag.<get-gctFlag>|<get-gctFlag>(){}[0]
+        final fun <set-gctFlag>(kotlin/Boolean) // com.bumptech.glide.core.gifdecoder/CoreGifHeader.gctFlag.<set-gctFlag>|<set-gctFlag>(kotlin.Boolean){}[0]
+    final var gctSize // com.bumptech.glide.core.gifdecoder/CoreGifHeader.gctSize|{}gctSize[0]
+        final fun <get-gctSize>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifHeader.gctSize.<get-gctSize>|<get-gctSize>(){}[0]
+        final fun <set-gctSize>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifHeader.gctSize.<set-gctSize>|<set-gctSize>(kotlin.Int){}[0]
+    final var height // com.bumptech.glide.core.gifdecoder/CoreGifHeader.height|{}height[0]
+        final fun <get-height>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifHeader.height.<get-height>|<get-height>(){}[0]
+        final fun <set-height>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifHeader.height.<set-height>|<set-height>(kotlin.Int){}[0]
+    final var loopCount // com.bumptech.glide.core.gifdecoder/CoreGifHeader.loopCount|{}loopCount[0]
+        final fun <get-loopCount>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifHeader.loopCount.<get-loopCount>|<get-loopCount>(){}[0]
+        final fun <set-loopCount>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifHeader.loopCount.<set-loopCount>|<set-loopCount>(kotlin.Int){}[0]
+    final var pixelAspect // com.bumptech.glide.core.gifdecoder/CoreGifHeader.pixelAspect|{}pixelAspect[0]
+        final fun <get-pixelAspect>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifHeader.pixelAspect.<get-pixelAspect>|<get-pixelAspect>(){}[0]
+        final fun <set-pixelAspect>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifHeader.pixelAspect.<set-pixelAspect>|<set-pixelAspect>(kotlin.Int){}[0]
+    final var status // com.bumptech.glide.core.gifdecoder/CoreGifHeader.status|{}status[0]
+        final fun <get-status>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifHeader.status.<get-status>|<get-status>(){}[0]
+        final fun <set-status>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifHeader.status.<set-status>|<set-status>(kotlin.Int){}[0]
+    final var width // com.bumptech.glide.core.gifdecoder/CoreGifHeader.width|{}width[0]
+        final fun <get-width>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifHeader.width.<get-width>|<get-width>(){}[0]
+        final fun <set-width>(kotlin/Int) // com.bumptech.glide.core.gifdecoder/CoreGifHeader.width.<set-width>|<set-width>(kotlin.Int){}[0]
+
+    final object Companion { // com.bumptech.glide.core.gifdecoder/CoreGifHeader.Companion|null[0]
+        final const val NETSCAPE_LOOP_COUNT_DOES_NOT_EXIST // com.bumptech.glide.core.gifdecoder/CoreGifHeader.Companion.NETSCAPE_LOOP_COUNT_DOES_NOT_EXIST|{}NETSCAPE_LOOP_COUNT_DOES_NOT_EXIST[0]
+            final fun <get-NETSCAPE_LOOP_COUNT_DOES_NOT_EXIST>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifHeader.Companion.NETSCAPE_LOOP_COUNT_DOES_NOT_EXIST.<get-NETSCAPE_LOOP_COUNT_DOES_NOT_EXIST>|<get-NETSCAPE_LOOP_COUNT_DOES_NOT_EXIST>(){}[0]
+        final const val NETSCAPE_LOOP_COUNT_FOREVER // com.bumptech.glide.core.gifdecoder/CoreGifHeader.Companion.NETSCAPE_LOOP_COUNT_FOREVER|{}NETSCAPE_LOOP_COUNT_FOREVER[0]
+            final fun <get-NETSCAPE_LOOP_COUNT_FOREVER>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifHeader.Companion.NETSCAPE_LOOP_COUNT_FOREVER.<get-NETSCAPE_LOOP_COUNT_FOREVER>|<get-NETSCAPE_LOOP_COUNT_FOREVER>(){}[0]
+    }
+}
+
+final class com.bumptech.glide.core.gifdecoder/CoreGifHeaderParser { // com.bumptech.glide.core.gifdecoder/CoreGifHeaderParser|null[0]
+    constructor <init>() // com.bumptech.glide.core.gifdecoder/CoreGifHeaderParser.<init>|<init>(){}[0]
+
+    final fun clear() // com.bumptech.glide.core.gifdecoder/CoreGifHeaderParser.clear|clear(){}[0]
+    final fun isAnimated(): kotlin/Boolean // com.bumptech.glide.core.gifdecoder/CoreGifHeaderParser.isAnimated|isAnimated(){}[0]
+    final fun parseHeader(): com.bumptech.glide.core.gifdecoder/CoreGifHeader // com.bumptech.glide.core.gifdecoder/CoreGifHeaderParser.parseHeader|parseHeader(){}[0]
+    final fun setData(kotlin/ByteArray?, kotlin/Int = ..., kotlin/Int = ...): com.bumptech.glide.core.gifdecoder/CoreGifHeaderParser // com.bumptech.glide.core.gifdecoder/CoreGifHeaderParser.setData|setData(kotlin.ByteArray?;kotlin.Int;kotlin.Int){}[0]
+
+    final object Companion // com.bumptech.glide.core.gifdecoder/CoreGifHeaderParser.Companion|null[0]
+}
+
+final class com.bumptech.glide.core.gifdecoder/GifFrameBuffer { // com.bumptech.glide.core.gifdecoder/GifFrameBuffer|null[0]
+    constructor <init>(kotlin/Int, kotlin/Int, kotlin/IntArray, kotlin/Boolean) // com.bumptech.glide.core.gifdecoder/GifFrameBuffer.<init>|<init>(kotlin.Int;kotlin.Int;kotlin.IntArray;kotlin.Boolean){}[0]
+
+    final val hasAlpha // com.bumptech.glide.core.gifdecoder/GifFrameBuffer.hasAlpha|{}hasAlpha[0]
+        final fun <get-hasAlpha>(): kotlin/Boolean // com.bumptech.glide.core.gifdecoder/GifFrameBuffer.hasAlpha.<get-hasAlpha>|<get-hasAlpha>(){}[0]
+    final val height // com.bumptech.glide.core.gifdecoder/GifFrameBuffer.height|{}height[0]
+        final fun <get-height>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/GifFrameBuffer.height.<get-height>|<get-height>(){}[0]
+    final val pixels // com.bumptech.glide.core.gifdecoder/GifFrameBuffer.pixels|{}pixels[0]
+        final fun <get-pixels>(): kotlin/IntArray // com.bumptech.glide.core.gifdecoder/GifFrameBuffer.pixels.<get-pixels>|<get-pixels>(){}[0]
+    final val width // com.bumptech.glide.core.gifdecoder/GifFrameBuffer.width|{}width[0]
+        final fun <get-width>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/GifFrameBuffer.width.<get-width>|<get-width>(){}[0]
+
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.gifdecoder/GifFrameBuffer.equals|equals(kotlin.Any?){}[0]
+    final fun getPixel(kotlin/Int, kotlin/Int): kotlin/Int // com.bumptech.glide.core.gifdecoder/GifFrameBuffer.getPixel|getPixel(kotlin.Int;kotlin.Int){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.core.gifdecoder/GifFrameBuffer.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.core.gifdecoder/GifFrameBuffer.toString|toString(){}[0]
+}
+
 final class com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool { // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool|null[0]
     constructor <init>(kotlin/Int = ...) // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.<init>|<init>(kotlin.Int){}[0]
 
@@ -360,6 +615,19 @@ final class com.bumptech.glide.core.load.model/CoreLazyHeaders : com.bumptech.gl
     }
 }
 
+final class com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser : com.bumptech.glide.core.load/CoreImageHeaderParser { // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser.<init>|<init>(){}[0]
+
+    final fun getOrientation(kotlin/ByteArray, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool): kotlin/Int // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser.getOrientation|getOrientation(kotlin.ByteArray;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    final fun getOrientation(okio/BufferedSource, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool): kotlin/Int // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser.getOrientation|getOrientation(okio.BufferedSource;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    final fun getType(kotlin/ByteArray): com.bumptech.glide.core.load/CoreImageType // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser.getType|getType(kotlin.ByteArray){}[0]
+    final fun getType(okio/BufferedSource): com.bumptech.glide.core.load/CoreImageType // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser.getType|getType(okio.BufferedSource){}[0]
+    final fun hasJpegMpf(kotlin/ByteArray, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool): kotlin/Boolean // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser.hasJpegMpf|hasJpegMpf(kotlin.ByteArray;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    final fun hasJpegMpf(okio/BufferedSource, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool): kotlin/Boolean // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser.hasJpegMpf|hasJpegMpf(okio.BufferedSource;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+
+    final object Companion // com.bumptech.glide.core.load.resource.bitmap/CoreDefaultImageHeaderParser.Companion|null[0]
+}
+
 final class com.bumptech.glide.core.load/CoreOptions : com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.core.load/CoreOptions|null[0]
     constructor <init>() // com.bumptech.glide.core.load/CoreOptions.<init>|<init>(){}[0]
 
@@ -429,12 +697,51 @@ final object com.bumptech.glide.core.load.model/CoreDataUrlLoader { // com.bumpt
     final fun handles(kotlin/String): kotlin/Boolean // com.bumptech.glide.core.load.model/CoreDataUrlLoader.handles|handles(kotlin.String){}[0]
 }
 
+final object com.bumptech.glide.core.load/CoreImageHeaderParserUtils { // com.bumptech.glide.core.load/CoreImageHeaderParserUtils|null[0]
+    final const val MARK_READ_LIMIT // com.bumptech.glide.core.load/CoreImageHeaderParserUtils.MARK_READ_LIMIT|{}MARK_READ_LIMIT[0]
+        final fun <get-MARK_READ_LIMIT>(): kotlin/Int // com.bumptech.glide.core.load/CoreImageHeaderParserUtils.MARK_READ_LIMIT.<get-MARK_READ_LIMIT>|<get-MARK_READ_LIMIT>(){}[0]
+
+    final fun getOrientation(kotlin.collections/List<com.bumptech.glide.core.load/CoreImageHeaderParser>, kotlin/ByteArray?, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool): kotlin/Int // com.bumptech.glide.core.load/CoreImageHeaderParserUtils.getOrientation|getOrientation(kotlin.collections.List<com.bumptech.glide.core.load.CoreImageHeaderParser>;kotlin.ByteArray?;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    final fun getOrientation(kotlin.collections/List<com.bumptech.glide.core.load/CoreImageHeaderParser>, okio/BufferedSource?, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool): kotlin/Int // com.bumptech.glide.core.load/CoreImageHeaderParserUtils.getOrientation|getOrientation(kotlin.collections.List<com.bumptech.glide.core.load.CoreImageHeaderParser>;okio.BufferedSource?;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    final fun getType(kotlin.collections/List<com.bumptech.glide.core.load/CoreImageHeaderParser>, kotlin/ByteArray?): com.bumptech.glide.core.load/CoreImageType // com.bumptech.glide.core.load/CoreImageHeaderParserUtils.getType|getType(kotlin.collections.List<com.bumptech.glide.core.load.CoreImageHeaderParser>;kotlin.ByteArray?){}[0]
+    final fun getType(kotlin.collections/List<com.bumptech.glide.core.load/CoreImageHeaderParser>, okio/BufferedSource?): com.bumptech.glide.core.load/CoreImageType // com.bumptech.glide.core.load/CoreImageHeaderParserUtils.getType|getType(kotlin.collections.List<com.bumptech.glide.core.load.CoreImageHeaderParser>;okio.BufferedSource?){}[0]
+    final fun hasJpegMpf(kotlin.collections/List<com.bumptech.glide.core.load/CoreImageHeaderParser>, kotlin/ByteArray?, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool): kotlin/Boolean // com.bumptech.glide.core.load/CoreImageHeaderParserUtils.hasJpegMpf|hasJpegMpf(kotlin.collections.List<com.bumptech.glide.core.load.CoreImageHeaderParser>;kotlin.ByteArray?;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    final fun hasJpegMpf(kotlin.collections/List<com.bumptech.glide.core.load/CoreImageHeaderParser>, okio/BufferedSource?, com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool): kotlin/Boolean // com.bumptech.glide.core.load/CoreImageHeaderParserUtils.hasJpegMpf|hasJpegMpf(kotlin.collections.List<com.bumptech.glide.core.load.CoreImageHeaderParser>;okio.BufferedSource?;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+}
+
 final object com.bumptech.glide.core.signature/CoreEmptySignature : com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.core.signature/CoreEmptySignature|null[0]
     final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.signature/CoreEmptySignature.equals|equals(kotlin.Any?){}[0]
     final fun hashCode(): kotlin/Int // com.bumptech.glide.core.signature/CoreEmptySignature.hashCode|hashCode(){}[0]
     final fun obtain(): com.bumptech.glide.core.signature/CoreEmptySignature // com.bumptech.glide.core.signature/CoreEmptySignature.obtain|obtain(){}[0]
     final fun toString(): kotlin/String // com.bumptech.glide.core.signature/CoreEmptySignature.toString|toString(){}[0]
     final fun updateDiskCacheKey(com.bumptech.glide.core.load/KeyDigest) // com.bumptech.glide.core.signature/CoreEmptySignature.updateDiskCacheKey|updateDiskCacheKey(com.bumptech.glide.core.load.KeyDigest){}[0]
+}
+
+final object com.bumptech.glide.core.util/CoreLogger { // com.bumptech.glide.core.util/CoreLogger|null[0]
+    final const val DEBUG // com.bumptech.glide.core.util/CoreLogger.DEBUG|{}DEBUG[0]
+        final fun <get-DEBUG>(): kotlin/Int // com.bumptech.glide.core.util/CoreLogger.DEBUG.<get-DEBUG>|<get-DEBUG>(){}[0]
+    final const val ERROR // com.bumptech.glide.core.util/CoreLogger.ERROR|{}ERROR[0]
+        final fun <get-ERROR>(): kotlin/Int // com.bumptech.glide.core.util/CoreLogger.ERROR.<get-ERROR>|<get-ERROR>(){}[0]
+    final const val INFO // com.bumptech.glide.core.util/CoreLogger.INFO|{}INFO[0]
+        final fun <get-INFO>(): kotlin/Int // com.bumptech.glide.core.util/CoreLogger.INFO.<get-INFO>|<get-INFO>(){}[0]
+    final const val VERBOSE // com.bumptech.glide.core.util/CoreLogger.VERBOSE|{}VERBOSE[0]
+        final fun <get-VERBOSE>(): kotlin/Int // com.bumptech.glide.core.util/CoreLogger.VERBOSE.<get-VERBOSE>|<get-VERBOSE>(){}[0]
+    final const val WARN // com.bumptech.glide.core.util/CoreLogger.WARN|{}WARN[0]
+        final fun <get-WARN>(): kotlin/Int // com.bumptech.glide.core.util/CoreLogger.WARN.<get-WARN>|<get-WARN>(){}[0]
+
+    final fun d(kotlin/String, kotlin/String, kotlin/Throwable? = ...) // com.bumptech.glide.core.util/CoreLogger.d|d(kotlin.String;kotlin.String;kotlin.Throwable?){}[0]
+    final fun e(kotlin/String, kotlin/String, kotlin/Throwable? = ...) // com.bumptech.glide.core.util/CoreLogger.e|e(kotlin.String;kotlin.String;kotlin.Throwable?){}[0]
+    final fun i(kotlin/String, kotlin/String, kotlin/Throwable? = ...) // com.bumptech.glide.core.util/CoreLogger.i|i(kotlin.String;kotlin.String;kotlin.Throwable?){}[0]
+    final fun isLoggable(kotlin/String, kotlin/Int): kotlin/Boolean // com.bumptech.glide.core.util/CoreLogger.isLoggable|isLoggable(kotlin.String;kotlin.Int){}[0]
+    final fun resetBackend() // com.bumptech.glide.core.util/CoreLogger.resetBackend|resetBackend(){}[0]
+    final fun setBackend(com.bumptech.glide.core.util/CoreLogger.Backend?) // com.bumptech.glide.core.util/CoreLogger.setBackend|setBackend(com.bumptech.glide.core.util.CoreLogger.Backend?){}[0]
+    final fun v(kotlin/String, kotlin/String, kotlin/Throwable? = ...) // com.bumptech.glide.core.util/CoreLogger.v|v(kotlin.String;kotlin.String;kotlin.Throwable?){}[0]
+    final fun w(kotlin/String, kotlin/String, kotlin/Throwable? = ...) // com.bumptech.glide.core.util/CoreLogger.w|w(kotlin.String;kotlin.String;kotlin.Throwable?){}[0]
+
+    abstract interface Backend { // com.bumptech.glide.core.util/CoreLogger.Backend|null[0]
+        abstract fun isLoggable(kotlin/String, kotlin/Int): kotlin/Boolean // com.bumptech.glide.core.util/CoreLogger.Backend.isLoggable|isLoggable(kotlin.String;kotlin.Int){}[0]
+        abstract fun log(kotlin/Int, kotlin/String, kotlin/String, kotlin/Throwable? = ...) // com.bumptech.glide.core.util/CoreLogger.Backend.log|log(kotlin.Int;kotlin.String;kotlin.String;kotlin.Throwable?){}[0]
+    }
 }
 
 final object com.bumptech.glide.core/GlideCoreMarker { // com.bumptech.glide.core/GlideCoreMarker|null[0]
