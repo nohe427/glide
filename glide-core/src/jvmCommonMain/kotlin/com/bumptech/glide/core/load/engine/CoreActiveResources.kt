@@ -69,6 +69,7 @@ actual constructor(
     }
 
     private fun cleanReferenceQueue() {
+        configureActiveResourcesThreadPriority()
         while (!isShutdown.value) {
             try {
                 val ref = resourceReferenceQueue.remove() as? ResourceWeakReference ?: continue

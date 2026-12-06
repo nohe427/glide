@@ -20,7 +20,7 @@ kotlin {
         namespace = "com.bumptech.glide.core"
         compileSdk = libs.versions.compile.sdk.version.get().toInt()
         minSdk = libs.versions.min.sdk.version.get().toInt()
-        withHostTest {}
+        withHostTest { isIncludeAndroidResources = true }
         optimization {
             consumerKeepRules.publish = true
             consumerKeepRules.files.add(file("consumer-proguard-rules.pro"))
@@ -59,6 +59,14 @@ kotlin {
             implementation(libs.kotlin.test)
             implementation(libs.coroutines.test)
             implementation(libs.okio.fakefilesystem)
+        }
+        getByName("jvmCommonTest").dependencies { implementation(libs.mockwebserver) }
+        getByName("androidHostTest").dependencies {
+            implementation(libs.robolectric)
+            implementation(libs.androidx.test.core)
+            implementation(libs.junit)
+            implementation(libs.kotlin.junit)
+            implementation(libs.mockwebserver)
         }
     }
 }

@@ -95,6 +95,8 @@ internal constructor(
 ) {
     private val memoryCategoryLock = ReentrantLock()
     private var currentMemoryCategory: CoreMemoryCategory = CoreMemoryCategory.NORMAL
+    private val shutdownHooksLock = ReentrantLock()
+    private val shutdownHooks = ArrayList<() -> Unit>()
     private val engineScope: CoroutineScope =
         CoroutineScope(SupervisorJob() + dispatchers.sourceDispatcher)
 
@@ -473,8 +475,21 @@ internal constructor(
 
     /** Cancels internal background jobs and shuts down [engine] active-resource workers. */
     public fun shutdown() {
+        val hooks =
+            shutdownHooksLock.withLock {
+                val snapshot = ArrayList(shutdownHooks)
+                shutdownHooks.clear()
+                snapshot
+            }
+        for (hook in hooks) {
+            hook()
+        }
         engineScope.cancel()
         engine.shutdown()
+    }
+
+    internal fun registerShutdownHook(hook: () -> Unit) {
+        shutdownHooksLock.withLock { shutdownHooks.add(hook) }
     }
 
     private suspend fun <R : Any> preloadTyped(request: ImageRequest<R>) {

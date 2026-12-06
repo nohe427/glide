@@ -1,3 +1,67 @@
+public final class com/bumptech/glide/core/AndroidGlideCoreDefaultsKt {
+	public static final fun withAndroidDefaults (Lcom/bumptech/glide/core/GlideCore$Builder;Landroid/content/Context;Ljava/lang/String;JZ)Lcom/bumptech/glide/core/GlideCore$Builder;
+	public static synthetic fun withAndroidDefaults$default (Lcom/bumptech/glide/core/GlideCore$Builder;Landroid/content/Context;Ljava/lang/String;JZILjava/lang/Object;)Lcom/bumptech/glide/core/GlideCore$Builder;
+}
+
+public final class com/bumptech/glide/core/AndroidMemoryPressureBridge : android/content/ComponentCallbacks2 {
+	public static final field Companion Lcom/bumptech/glide/core/AndroidMemoryPressureBridge$Companion;
+	public fun <init> (Lcom/bumptech/glide/core/GlideCore;)V
+	public fun <init> (Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;)V
+	public final fun isRegistered ()Z
+	public fun onConfigurationChanged (Landroid/content/res/Configuration;)V
+	public fun onLowMemory ()V
+	public fun onTrimMemory (I)V
+	public final fun register (Landroid/content/Context;)V
+	public final fun unregister (Landroid/content/Context;)V
+	public static synthetic fun unregister$default (Lcom/bumptech/glide/core/AndroidMemoryPressureBridge;Landroid/content/Context;ILjava/lang/Object;)V
+}
+
+public final class com/bumptech/glide/core/AndroidMemoryPressureBridge$Companion {
+	public final fun attach (Landroid/content/Context;Lcom/bumptech/glide/core/GlideCore;)Lcom/bumptech/glide/core/AndroidMemoryPressureBridge;
+	public final fun mapTrimMemoryLevel (I)Lcom/bumptech/glide/core/MemoryPressure;
+}
+
+public abstract class com/bumptech/glide/core/AndroidPlatformImage : com/bumptech/glide/core/PlatformImage {
+}
+
+public final class com/bumptech/glide/core/AndroidPlatformImage$BitmapImage : com/bumptech/glide/core/AndroidPlatformImage {
+	public fun <init> (Landroid/graphics/Bitmap;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBitmap ()Landroid/graphics/Bitmap;
+	public fun getByteSize ()I
+	public fun getHeight ()I
+	public fun getWidth ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/core/AndroidPlatformImage$DrawableImage : com/bumptech/glide/core/AndroidPlatformImage {
+	public fun <init> (Landroid/graphics/drawable/Drawable;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getByteSize ()I
+	public final fun getDrawable ()Landroid/graphics/drawable/Drawable;
+	public fun getHeight ()I
+	public fun getWidth ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/core/AndroidPlatformImageKt {
+	public static final fun getBitmapByteSize (IILandroid/graphics/Bitmap$Config;)I
+	public static final fun getBitmapByteSize (Landroid/graphics/Bitmap;)I
+	public static final fun getBytesPerPixel (Landroid/graphics/Bitmap$Config;)I
+}
+
+public final class com/bumptech/glide/core/AndroidPlatformImageResource : com/bumptech/glide/core/load/engine/CoreResource {
+	public fun <init> (Lcom/bumptech/glide/core/AndroidPlatformImage;Lkotlin/jvm/functions/Function1;)V
+	public synthetic fun <init> (Lcom/bumptech/glide/core/AndroidPlatformImage;Lkotlin/jvm/functions/Function1;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun get ()Lcom/bumptech/glide/core/AndroidPlatformImage;
+	public synthetic fun get ()Ljava/lang/Object;
+	public fun getResourceClass ()Lkotlin/reflect/KClass;
+	public fun getSize ()I
+	public fun recycle ()V
+}
+
 public final class com/bumptech/glide/core/CoreMemoryCategory : java/lang/Enum {
 	public static final field HIGH Lcom/bumptech/glide/core/CoreMemoryCategory;
 	public static final field LOW Lcom/bumptech/glide/core/CoreMemoryCategory;
@@ -290,6 +354,12 @@ public final class com/bumptech/glide/core/MemoryPressure : java/lang/Enum {
 	public static fun values ()[Lcom/bumptech/glide/core/MemoryPressure;
 }
 
+public abstract interface class com/bumptech/glide/core/PlatformImage {
+	public abstract fun getByteSize ()I
+	public abstract fun getHeight ()I
+	public abstract fun getWidth ()I
+}
+
 public final class com/bumptech/glide/core/ResourceReleaseHandle : java/lang/AutoCloseable {
 	public fun close ()V
 	public final fun isReleased ()Z
@@ -354,6 +424,23 @@ public final class com/bumptech/glide/core/concurrent/ReentrantLock {
 
 public final class com/bumptech/glide/core/concurrent/ReentrantLockKt {
 	public static final fun withLock (Lcom/bumptech/glide/core/concurrent/ReentrantLock;Lkotlin/jvm/functions/Function0;)Ljava/lang/Object;
+}
+
+public final class com/bumptech/glide/core/gifdecoder/AndroidGifBitmapBridge {
+	public static final field INSTANCE Lcom/bumptech/glide/core/gifdecoder/AndroidGifBitmapBridge;
+	public final fun toBitmap (Lcom/bumptech/glide/core/gifdecoder/GifFrameBuffer;Landroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;
+	public static synthetic fun toBitmap$default (Lcom/bumptech/glide/core/gifdecoder/AndroidGifBitmapBridge;Lcom/bumptech/glide/core/gifdecoder/GifFrameBuffer;Landroid/graphics/Bitmap$Config;ILjava/lang/Object;)Landroid/graphics/Bitmap;
+	public final fun toPlatformImage (Lcom/bumptech/glide/core/gifdecoder/GifFrameBuffer;Landroid/graphics/Bitmap$Config;)Lcom/bumptech/glide/core/AndroidPlatformImage$BitmapImage;
+	public static synthetic fun toPlatformImage$default (Lcom/bumptech/glide/core/gifdecoder/AndroidGifBitmapBridge;Lcom/bumptech/glide/core/gifdecoder/GifFrameBuffer;Landroid/graphics/Bitmap$Config;ILjava/lang/Object;)Lcom/bumptech/glide/core/AndroidPlatformImage$BitmapImage;
+	public final fun toResource (Lcom/bumptech/glide/core/gifdecoder/GifFrameBuffer;Landroid/graphics/Bitmap$Config;Lkotlin/jvm/functions/Function1;)Lcom/bumptech/glide/core/AndroidPlatformImageResource;
+	public static synthetic fun toResource$default (Lcom/bumptech/glide/core/gifdecoder/AndroidGifBitmapBridge;Lcom/bumptech/glide/core/gifdecoder/GifFrameBuffer;Landroid/graphics/Bitmap$Config;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lcom/bumptech/glide/core/AndroidPlatformImageResource;
+}
+
+public final class com/bumptech/glide/core/gifdecoder/AndroidGifBitmapBridgeKt {
+	public static final fun toAndroidBitmap (Lcom/bumptech/glide/core/gifdecoder/GifFrameBuffer;Landroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;
+	public static synthetic fun toAndroidBitmap$default (Lcom/bumptech/glide/core/gifdecoder/GifFrameBuffer;Landroid/graphics/Bitmap$Config;ILjava/lang/Object;)Landroid/graphics/Bitmap;
+	public static final fun toAndroidPlatformImage (Lcom/bumptech/glide/core/gifdecoder/GifFrameBuffer;Landroid/graphics/Bitmap$Config;)Lcom/bumptech/glide/core/AndroidPlatformImage$BitmapImage;
+	public static synthetic fun toAndroidPlatformImage$default (Lcom/bumptech/glide/core/gifdecoder/GifFrameBuffer;Landroid/graphics/Bitmap$Config;ILjava/lang/Object;)Lcom/bumptech/glide/core/AndroidPlatformImage$BitmapImage;
 }
 
 public final class com/bumptech/glide/core/gifdecoder/CoreGifDecoder {
@@ -489,6 +576,18 @@ public final class com/bumptech/glide/core/gifdecoder/GifFrameBuffer {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class com/bumptech/glide/core/load/BufferedSourceEncoder : com/bumptech/glide/core/load/CoreEncoder {
+	public fun <init> ()V
+	public synthetic fun encode (Ljava/lang/Object;Lokio/BufferedSink;Lcom/bumptech/glide/core/load/CoreOptions;)Z
+	public fun encode (Lokio/BufferedSource;Lokio/BufferedSink;Lcom/bumptech/glide/core/load/CoreOptions;)Z
+}
+
+public final class com/bumptech/glide/core/load/ByteArrayEncoder : com/bumptech/glide/core/load/CoreEncoder {
+	public fun <init> ()V
+	public synthetic fun encode (Ljava/lang/Object;Lokio/BufferedSink;Lcom/bumptech/glide/core/load/CoreOptions;)Z
+	public fun encode ([BLokio/BufferedSink;Lcom/bumptech/glide/core/load/CoreOptions;)Z
+}
+
 public final class com/bumptech/glide/core/load/CoreDataSource : java/lang/Enum {
 	public static final field DATA_DISK_CACHE Lcom/bumptech/glide/core/load/CoreDataSource;
 	public static final field LOCAL Lcom/bumptech/glide/core/load/CoreDataSource;
@@ -524,6 +623,18 @@ public final class com/bumptech/glide/core/load/CoreEncodeStrategy : java/lang/E
 
 public abstract interface class com/bumptech/glide/core/load/CoreEncoder {
 	public abstract fun encode (Ljava/lang/Object;Lokio/BufferedSink;Lcom/bumptech/glide/core/load/CoreOptions;)Z
+}
+
+public final class com/bumptech/glide/core/load/CoreHttpException : java/io/IOException {
+	public static final field Companion Lcom/bumptech/glide/core/load/CoreHttpException$Companion;
+	public static final field UNKNOWN I
+	public fun <init> (I)V
+	public fun <init> (Ljava/lang/String;ILjava/lang/Throwable;)V
+	public synthetic fun <init> (Ljava/lang/String;ILjava/lang/Throwable;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getStatusCode ()I
+}
+
+public final class com/bumptech/glide/core/load/CoreHttpException$Companion {
 }
 
 public abstract interface class com/bumptech/glide/core/load/CoreImageHeaderParser {
@@ -679,6 +790,43 @@ public final class com/bumptech/glide/core/load/data/CoreDataRewinderRegistry {
 	public fun <init> ()V
 	public final fun build (Ljava/lang/Object;)Lcom/bumptech/glide/core/load/data/CoreDataRewinder;
 	public final fun register (Lcom/bumptech/glide/core/load/data/CoreDataRewinder$Factory;)V
+}
+
+public final class com/bumptech/glide/core/load/data/HttpUrlConnectionDataFetcher : com/bumptech/glide/core/load/data/CoreDataFetcher {
+	public static final field Companion Lcom/bumptech/glide/core/load/data/HttpUrlConnectionDataFetcher$Companion;
+	public static final field DEFAULT_TIMEOUT_MS I
+	public static final field INVALID_STATUS_CODE I
+	public static final field MAX_REDIRECTS I
+	public fun <init> (Lcom/bumptech/glide/core/load/model/CoreGlideUrl;IZ)V
+	public synthetic fun <init> (Lcom/bumptech/glide/core/load/model/CoreGlideUrl;IZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun cancel ()V
+	public fun cleanup ()V
+	public fun getDataClass ()Lkotlin/reflect/KClass;
+	public fun getDataSource ()Lcom/bumptech/glide/core/load/CoreDataSource;
+	public fun loadData (Lcom/bumptech/glide/core/CorePriority;Lcom/bumptech/glide/core/load/data/CoreDataFetcher$DataCallback;)V
+}
+
+public final class com/bumptech/glide/core/load/data/HttpUrlConnectionDataFetcher$Companion {
+	public final fun getRedirectHeaders (Ljava/net/URL;Ljava/net/URL;Ljava/util/Map;)Ljava/util/Map;
+	public final fun isSameOrigin (Ljava/net/URL;Ljava/net/URL;)Z
+	public final fun isSensitiveHeader (Ljava/lang/String;)Z
+}
+
+public final class com/bumptech/glide/core/load/engine/AndroidDecodePolicyHook : com/bumptech/glide/core/load/engine/DecodePolicyHook {
+	public static final field ALLOW_HARDWARE_CONFIG_KEY Ljava/lang/String;
+	public static final field BYPASS_TRANSFORMATIONS_FOR_HARDWARE_BITMAPS_KEY Ljava/lang/String;
+	public static final field Companion Lcom/bumptech/glide/core/load/engine/AndroidDecodePolicyHook$Companion;
+	public static final field GLIDE_THREAD_PRIORITY_OVERRIDE_KEY Ljava/lang/String;
+	public fun enterDecodeScope (Lcom/bumptech/glide/core/load/CoreOptions;)Ljava/lang/Object;
+	public fun exitDecodeScope (Ljava/lang/Object;)V
+	public fun prepareDecodeOptions (Lcom/bumptech/glide/core/load/CoreOptions;Lcom/bumptech/glide/core/load/CoreDataSource;Z)Lcom/bumptech/glide/core/load/CoreOptions;
+	public fun shouldBypassTransformation (Lcom/bumptech/glide/core/load/engine/CoreResource;Lcom/bumptech/glide/core/load/CoreOptions;)Z
+}
+
+public final class com/bumptech/glide/core/load/engine/AndroidDecodePolicyHook$Companion {
+	public final fun getALLOW_HARDWARE_CONFIG ()Lcom/bumptech/glide/core/load/CoreOption;
+	public final fun getBYPASS_TRANSFORMATIONS_FOR_HARDWARE_BITMAPS ()Lcom/bumptech/glide/core/load/CoreOption;
+	public final fun getGLIDE_THREAD_PRIORITY_OVERRIDE ()Lcom/bumptech/glide/core/load/CoreOption;
 }
 
 public final class com/bumptech/glide/core/load/engine/CoreActiveResources {
@@ -1068,6 +1216,26 @@ public final class com/bumptech/glide/core/load/engine/bitmap_recycle/IntSortedM
 public final class com/bumptech/glide/core/load/engine/bitmap_recycle/IntSortedMultiset$Companion {
 }
 
+public final class com/bumptech/glide/core/load/engine/cache/AndroidDiskCacheFileFastPath {
+	public static final field INSTANCE Lcom/bumptech/glide/core/load/engine/cache/AndroidDiskCacheFileFastPath;
+	public final fun createImageDecoderSource (Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache$Snapshot;)Landroid/graphics/ImageDecoder$Source;
+	public final fun createImageDecoderSource (Lokio/Path;)Landroid/graphics/ImageDecoder$Source;
+	public final fun mmapFile (Ljava/io/File;)Ljava/nio/ByteBuffer;
+	public final fun mmapFile (Lokio/Path;)Ljava/nio/ByteBuffer;
+	public final fun mmapSnapshot (Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache$Snapshot;)Ljava/nio/ByteBuffer;
+	public final fun openParcelFileDescriptor (Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache$Snapshot;I)Landroid/os/ParcelFileDescriptor;
+	public final fun openParcelFileDescriptor (Lokio/Path;I)Landroid/os/ParcelFileDescriptor;
+	public static synthetic fun openParcelFileDescriptor$default (Lcom/bumptech/glide/core/load/engine/cache/AndroidDiskCacheFileFastPath;Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache$Snapshot;IILjava/lang/Object;)Landroid/os/ParcelFileDescriptor;
+	public static synthetic fun openParcelFileDescriptor$default (Lcom/bumptech/glide/core/load/engine/cache/AndroidDiskCacheFileFastPath;Lokio/Path;IILjava/lang/Object;)Landroid/os/ParcelFileDescriptor;
+}
+
+public final class com/bumptech/glide/core/load/engine/cache/AndroidDiskCacheKt {
+	public static final field DEFAULT_ANDROID_DISK_CACHE_DIR Ljava/lang/String;
+	public static final field DEFAULT_ANDROID_DISK_CACHE_SIZE J
+	public static final fun createAndroidDiskCache (Landroid/content/Context;Ljava/lang/String;JLkotlinx/coroutines/CoroutineDispatcher;)Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache;
+	public static synthetic fun createAndroidDiskCache$default (Landroid/content/Context;Ljava/lang/String;JLkotlinx/coroutines/CoroutineDispatcher;ILjava/lang/Object;)Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache;
+}
+
 public abstract interface class com/bumptech/glide/core/load/engine/cache/CoreDiskCache {
 	public abstract fun clear (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun delete (Lcom/bumptech/glide/core/load/CoreKey;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1114,6 +1282,12 @@ public abstract interface class com/bumptech/glide/core/load/engine/cache/CoreMe
 public final class com/bumptech/glide/core/load/engine/cache/CoreSafeKeyGenerator {
 	public fun <init> ()V
 	public final fun getSafeKey (Lcom/bumptech/glide/core/load/CoreKey;)Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/core/load/engine/cache/DiskCacheFileFastPath_jvmCommonKt {
+	public static final fun mmap (Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache$Snapshot;)Ljava/nio/ByteBuffer;
+	public static final fun mmapFile (Ljava/io/File;)Ljava/nio/ByteBuffer;
+	public static final fun mmapFile (Lokio/Path;)Ljava/nio/ByteBuffer;
 }
 
 public class com/bumptech/glide/core/load/engine/cache/LruCoreMemoryCache : com/bumptech/glide/core/util/CoreLruCache, com/bumptech/glide/core/load/engine/cache/CoreMemoryCache {
@@ -1266,6 +1440,20 @@ public final class com/bumptech/glide/core/load/model/CoreDataUrlLoader {
 	public final fun handles (Ljava/lang/String;)Z
 }
 
+public final class com/bumptech/glide/core/load/model/CoreDataUrlModelLoader : com/bumptech/glide/core/load/model/CoreModelLoader {
+	public fun <init> ()V
+	public synthetic fun buildLoadData (Ljava/lang/Object;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/model/CoreModelLoader$LoadData;
+	public fun buildLoadData (Ljava/lang/String;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/model/CoreModelLoader$LoadData;
+	public synthetic fun handles (Ljava/lang/Object;)Z
+	public fun handles (Ljava/lang/String;)Z
+}
+
+public final class com/bumptech/glide/core/load/model/CoreDataUrlModelLoader$Factory : com/bumptech/glide/core/load/model/CoreModelLoaderFactory {
+	public fun <init> ()V
+	public fun build (Lcom/bumptech/glide/core/load/model/CoreMultiModelLoaderFactory;)Lcom/bumptech/glide/core/load/model/CoreModelLoader;
+	public fun teardown ()V
+}
+
 public class com/bumptech/glide/core/load/model/CoreGlideUrl : com/bumptech/glide/core/load/CoreKey {
 	public static final field ALLOWED_URI_CHARS Ljava/lang/String;
 	public static final field Companion Lcom/bumptech/glide/core/load/model/CoreGlideUrl$Companion;
@@ -1366,6 +1554,57 @@ public final class com/bumptech/glide/core/load/model/CoreMultiModelLoaderFactor
 	public final fun replace (Lkotlin/reflect/KClass;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/model/CoreModelLoaderFactory;)Ljava/util/List;
 }
 
+public final class com/bumptech/glide/core/load/model/ExistingFilePathModelLoader : com/bumptech/glide/core/load/model/CoreModelLoader {
+	public fun <init> ()V
+	public synthetic fun buildLoadData (Ljava/lang/Object;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/model/CoreModelLoader$LoadData;
+	public fun buildLoadData (Lokio/Path;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/model/CoreModelLoader$LoadData;
+	public synthetic fun handles (Ljava/lang/Object;)Z
+	public fun handles (Lokio/Path;)Z
+}
+
+public final class com/bumptech/glide/core/load/model/ExistingFilePathModelLoader$Factory : com/bumptech/glide/core/load/model/CoreModelLoaderFactory {
+	public fun <init> ()V
+	public fun build (Lcom/bumptech/glide/core/load/model/CoreMultiModelLoaderFactory;)Lcom/bumptech/glide/core/load/model/CoreModelLoader;
+	public fun teardown ()V
+}
+
+public final class com/bumptech/glide/core/load/model/HttpUrlConnectionModelLoader : com/bumptech/glide/core/load/model/CoreModelLoader {
+	public static final field Companion Lcom/bumptech/glide/core/load/model/HttpUrlConnectionModelLoader$Companion;
+	public fun <init> ()V
+	public fun <init> (IZ)V
+	public synthetic fun <init> (IZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun buildLoadData (Lcom/bumptech/glide/core/load/model/CoreGlideUrl;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/model/CoreModelLoader$LoadData;
+	public synthetic fun buildLoadData (Ljava/lang/Object;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/model/CoreModelLoader$LoadData;
+	public fun handles (Lcom/bumptech/glide/core/load/model/CoreGlideUrl;)Z
+	public synthetic fun handles (Ljava/lang/Object;)Z
+}
+
+public final class com/bumptech/glide/core/load/model/HttpUrlConnectionModelLoader$Companion {
+	public final fun getTIMEOUT ()Lcom/bumptech/glide/core/load/CoreOption;
+}
+
+public final class com/bumptech/glide/core/load/model/HttpUrlConnectionModelLoader$Factory : com/bumptech/glide/core/load/model/CoreModelLoaderFactory {
+	public fun <init> ()V
+	public fun <init> (IZ)V
+	public synthetic fun <init> (IZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun build (Lcom/bumptech/glide/core/load/model/CoreMultiModelLoaderFactory;)Lcom/bumptech/glide/core/load/model/CoreModelLoader;
+	public fun teardown ()V
+}
+
+public final class com/bumptech/glide/core/load/model/HttpUrlStringModelLoader : com/bumptech/glide/core/load/model/CoreModelLoader {
+	public fun <init> (Lcom/bumptech/glide/core/load/model/CoreModelLoader;)V
+	public synthetic fun buildLoadData (Ljava/lang/Object;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/model/CoreModelLoader$LoadData;
+	public fun buildLoadData (Ljava/lang/String;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/model/CoreModelLoader$LoadData;
+	public synthetic fun handles (Ljava/lang/Object;)Z
+	public fun handles (Ljava/lang/String;)Z
+}
+
+public final class com/bumptech/glide/core/load/model/HttpUrlStringModelLoader$Factory : com/bumptech/glide/core/load/model/CoreModelLoaderFactory {
+	public fun <init> ()V
+	public fun build (Lcom/bumptech/glide/core/load/model/CoreMultiModelLoaderFactory;)Lcom/bumptech/glide/core/load/model/CoreModelLoader;
+	public fun teardown ()V
+}
+
 public final class com/bumptech/glide/core/load/resource/CoreUnitTransformation : com/bumptech/glide/core/load/CoreTransformation {
 	public static final field Companion Lcom/bumptech/glide/core/load/resource/CoreUnitTransformation$Companion;
 	public fun equals (Ljava/lang/Object;)Z
@@ -1376,6 +1615,50 @@ public final class com/bumptech/glide/core/load/resource/CoreUnitTransformation 
 
 public final class com/bumptech/glide/core/load/resource/CoreUnitTransformation$Companion {
 	public final fun get ()Lcom/bumptech/glide/core/load/resource/CoreUnitTransformation;
+}
+
+public final class com/bumptech/glide/core/load/resource/bitmap/AndroidBitmapDecoder {
+	public static final field INSTANCE Lcom/bumptech/glide/core/load/resource/bitmap/AndroidBitmapDecoder;
+	public final fun decodeBytes ([BIILcom/bumptech/glide/core/load/CoreOptions;Ljava/util/List;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public final fun decodeFile (Ljava/io/File;Lokio/Path;IILcom/bumptech/glide/core/load/CoreOptions;Ljava/util/List;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public final fun getDECODE_FORMAT ()Lcom/bumptech/glide/core/load/CoreOption;
+}
+
+public final class com/bumptech/glide/core/load/resource/bitmap/AndroidBufferedSourceBitmapDecoder : com/bumptech/glide/core/load/CoreResourceDecoder {
+	public fun <init> (Ljava/util/List;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)V
+	public fun <init> (Lkotlin/jvm/functions/Function0;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)V
+	public synthetic fun decode (Ljava/lang/Object;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public fun decode (Lokio/BufferedSource;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public synthetic fun handles (Ljava/lang/Object;Lcom/bumptech/glide/core/load/CoreOptions;)Z
+	public fun handles (Lokio/BufferedSource;Lcom/bumptech/glide/core/load/CoreOptions;)Z
+}
+
+public final class com/bumptech/glide/core/load/resource/bitmap/AndroidByteArrayBitmapDecoder : com/bumptech/glide/core/load/CoreResourceDecoder {
+	public fun <init> (Ljava/util/List;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)V
+	public fun <init> (Lkotlin/jvm/functions/Function0;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)V
+	public synthetic fun decode (Ljava/lang/Object;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public fun decode ([BIILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public synthetic fun handles (Ljava/lang/Object;Lcom/bumptech/glide/core/load/CoreOptions;)Z
+	public fun handles ([BLcom/bumptech/glide/core/load/CoreOptions;)Z
+}
+
+public final class com/bumptech/glide/core/load/resource/bitmap/AndroidPathBitmapDecoder : com/bumptech/glide/core/load/CoreResourceDecoder {
+	public fun <init> (Ljava/util/List;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)V
+	public fun <init> (Lkotlin/jvm/functions/Function0;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)V
+	public synthetic fun decode (Ljava/lang/Object;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public fun decode (Lokio/Path;IILcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public synthetic fun handles (Ljava/lang/Object;Lcom/bumptech/glide/core/load/CoreOptions;)Z
+	public fun handles (Lokio/Path;Lcom/bumptech/glide/core/load/CoreOptions;)Z
+}
+
+public final class com/bumptech/glide/core/load/resource/bitmap/AndroidPlatformImageToBitmapTranscoder : com/bumptech/glide/core/load/resource/transcode/CoreResourceTranscoder {
+	public fun <init> ()V
+	public fun transcode (Lcom/bumptech/glide/core/load/engine/CoreResource;Lcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/engine/CoreResource;
+}
+
+public final class com/bumptech/glide/core/load/resource/bitmap/AndroidPlatformImageToDrawableTranscoder : com/bumptech/glide/core/load/resource/transcode/CoreResourceTranscoder {
+	public fun <init> (Landroid/content/res/Resources;)V
+	public fun transcode (Lcom/bumptech/glide/core/load/engine/CoreResource;Lcom/bumptech/glide/core/load/CoreOptions;)Lcom/bumptech/glide/core/load/engine/CoreResource;
 }
 
 public final class com/bumptech/glide/core/load/resource/bitmap/CoreDefaultImageHeaderParser : com/bumptech/glide/core/load/CoreImageHeaderParser {
