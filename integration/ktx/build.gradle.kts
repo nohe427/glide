@@ -12,6 +12,14 @@ plugins {
 glideApiCompat {
     enableMetalava.set(true)
     metalavaKotlinSourceLevel.set("1.9")
+    japicmpExcludes.add(
+        // GlideIntegrationKt only held Kotlin `internal` split-package helpers (absent from
+        // Metalava public API) and was removed in favor of :library's
+        // @RestrictTo(LIBRARY_GROUP) RequestBuilderInternalBridge; Kotlin compiles
+        // top-level `internal` functions to a public JVM facade class which japicmp flags without
+        // Kotlin metadata awareness.
+        "com.bumptech.glide.GlideIntegrationKt"
+    )
 }
 
 android {

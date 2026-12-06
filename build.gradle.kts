@@ -2760,6 +2760,34 @@ tasks.register("verifyBuildHygiene") {
         }
       }
 
+    // P3-3: Zero split-package files in :integration:ktx under com/bumptech/glide/
+    val deletedGlideIntegration =
+      File(hygieneRootDir, "integration/ktx/src/main/java/com/bumptech/glide/GlideIntegration.kt")
+    failIf(
+      deletedGlideIntegration.exists(),
+      "Split-package hack integration/ktx/src/main/java/com/bumptech/glide/GlideIntegration.kt must remain deleted",
+    )
+    val ktxGlidePkgDir = File(hygieneRootDir, "integration/ktx/src/main/java/com/bumptech/glide")
+    val ktxAllowedDir = File(ktxGlidePkgDir, "integration/ktx").toPath()
+    if (ktxGlidePkgDir.isDirectory) {
+      val splitPackageFiles = mutableListOf<String>()
+      Files.walkFileTree(
+        ktxGlidePkgDir.toPath(),
+        object : SimpleFileVisitor<Path>() {
+          override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            if (!file.startsWith(ktxAllowedDir)) {
+              splitPackageFiles.add(rootPath.relativize(file).toString().replace('\\', '/'))
+            }
+            return FileVisitResult.CONTINUE
+          }
+        },
+      )
+      failIf(
+        splitPackageFiles.isNotEmpty(),
+        ":integration:ktx must not contain split-package files outside com.bumptech.glide.integration.ktx, found: $splitPackageFiles",
+      )
+    }
+
     if (errors.isNotEmpty()) {
       throw GradleException("Build hygiene check failed:\n - " + errors.joinToString("\n - "))
     }

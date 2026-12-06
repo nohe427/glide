@@ -3,7 +3,7 @@ package com.bumptech.glide.integration.ktx
 import android.graphics.drawable.Drawable
 import androidx.annotation.GuardedBy
 import com.bumptech.glide.RequestBuilder
-import com.bumptech.glide.intoDirect
+import com.bumptech.glide.RequestBuilderInternalBridge
 import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.engine.GlideException
 import com.bumptech.glide.request.Request
@@ -11,7 +11,6 @@ import com.bumptech.glide.request.RequestListener
 import com.bumptech.glide.request.target.SizeReadyCallback
 import com.bumptech.glide.request.target.Target
 import com.bumptech.glide.request.transition.Transition
-import com.bumptech.glide.requestManager
 import com.bumptech.glide.util.Util
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
@@ -217,16 +216,19 @@ public data class Resource<ResourceT>(
     }
 }
 
+// :integration:ktx publishes in the same com.github.bumptech.glide library group as :library,
+// though local Gradle subproject groups differ (glide-parent vs glide-parent.integration).
+@Suppress("RestrictedApi")
 @InternalGlideApi
 @ExperimentGlideFlows
 private fun <ResourceT : Any> RequestBuilder<ResourceT>.flow(
     size: ResolvableGlideSize
 ): Flow<GlideFlowInstant<ResourceT>> {
     val requestBuilder = this
-    val requestManager = requestBuilder.requestManager()
+    val requestManager = RequestBuilderInternalBridge.getRequestManager(requestBuilder)
     return callbackFlow {
         val target = FlowTarget(this, size)
-        requestBuilder.intoDirect(target)
+        RequestBuilderInternalBridge.intoDirect(requestBuilder, target)
         awaitClose { requestManager.clear(target) }
     }
 }
@@ -262,16 +264,18 @@ private class FlowTarget<ResourceT : Any>(
     private val scope: ProducerScope<GlideFlowInstant<ResourceT>>,
     private val size: ResolvableGlideSize,
 ) : Target<ResourceT>, RequestListener<ResourceT> {
-    @Volatile private var resolvedSize: Size? = null
+    private val sizeLock = Any()
+
+    @GuardedBy("sizeLock") @Volatile private var resolvedSize: Size? = null
     @Volatile private var currentRequest: Request? = null
     @Volatile private var lastResource: ResourceT? = null
 
-    @GuardedBy("this") private val sizeReadyCallbacks = mutableListOf<SizeReadyCallback>()
+    @GuardedBy("sizeLock") private val sizeReadyCallbacks = mutableListOf<SizeReadyCallback>()
 
     init {
         when (size) {
             // If we have a size, skip the coroutine, we can continue immediately.
-            is ImmediateGlideSize -> resolvedSize = size.size
+            is ImmediateGlideSize -> synchronized(sizeLock) { resolvedSize = size.size }
             // Otherwise, we do not want to block the flow while waiting on a size because one or
             // more
             // requests in the chain may have a fixed size, even if the primary request does not.
@@ -281,7 +285,7 @@ private class FlowTarget<ResourceT : Any>(
                 scope.launch {
                     val localResolvedSize = size.asyncSize()
                     val callbacksToNotify: List<SizeReadyCallback>
-                    synchronized(this) {
+                    synchronized(sizeLock) {
                         resolvedSize = localResolvedSize
                         callbacksToNotify = ArrayList(sizeReadyCallbacks)
                         sizeReadyCallbacks.clear()
@@ -334,18 +338,21 @@ private class FlowTarget<ResourceT : Any>(
             return
         }
 
-        synchronized(this@FlowTarget) {
-            val lockedResolvedSize = resolvedSize
-            if (lockedResolvedSize != null) {
-                cb.onSizeReady(lockedResolvedSize.width, lockedResolvedSize.height)
-            } else {
-                sizeReadyCallbacks.add(cb)
+        val lockedResolvedSize =
+            synchronized(sizeLock) {
+                val currentSize = resolvedSize
+                if (currentSize == null) {
+                    sizeReadyCallbacks.add(cb)
+                }
+                currentSize
             }
+        if (lockedResolvedSize != null) {
+            cb.onSizeReady(lockedResolvedSize.width, lockedResolvedSize.height)
         }
     }
 
     override fun removeCallback(cb: SizeReadyCallback) {
-        synchronized(this) { sizeReadyCallbacks.remove(cb) }
+        synchronized(sizeLock) { sizeReadyCallbacks.remove(cb) }
     }
 
     override fun setRequest(request: Request?) {

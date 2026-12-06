@@ -14,6 +14,7 @@ import androidx.test.espresso.Espresso.onIdle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.bumptech.glide.Glide
 import com.bumptech.glide.GlideBuilder
+import com.bumptech.glide.RequestBuilder
 import com.bumptech.glide.RequestManager
 import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.Key
@@ -26,17 +27,28 @@ import com.bumptech.glide.load.model.ModelLoader
 import com.bumptech.glide.load.model.ModelLoaderFactory
 import com.bumptech.glide.load.model.MultiModelLoaderFactory
 import com.bumptech.glide.request.RequestListener
+import com.bumptech.glide.request.target.SizeReadyCallback
 import com.bumptech.glide.request.target.Target
 import com.google.common.truth.Correspondence
 import com.google.common.truth.IterableSubject
 import com.google.common.truth.Truth.assertThat
 import java.io.File
 import java.lang.RuntimeException
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.reflect.KClass
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -47,7 +59,9 @@ import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.newSingleThreadContext
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -57,7 +71,7 @@ import org.junit.runner.RunWith
 
 // newFile throws IOException, which triggers this warning even though there's no reasonable
 // alternative :/.
-@Suppress("BlockingMethodInNonBlockingContext", "RedundantSuppression")
+@Suppress("BlockingMethodInNonBlockingContext", "LargeClass", "RedundantSuppression")
 @RunWith(AndroidJUnit4::class)
 class FlowsTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
@@ -610,6 +624,233 @@ class FlowsTest {
             assertThat(magic).isEqualTo(0xCAFEBABEL)
             val majorVersion = ((bytes[6].toInt() and 0xFF) shl 8) or (bytes[7].toInt() and 0xFF)
             assertThat(majorVersion).isEqualTo(52)
+        }
+    }
+
+    @Test
+    @Suppress("LongMethod", "TooGenericExceptionCaught")
+    fun flowTarget_concurrentAsyncSizeResolutionAndCallbacks_isThreadSafe() = runBlocking {
+        val iterations = 400
+        val callbacksPerWorker = 10
+        val expectedWidth = 120
+        val expectedHeight = 240
+        val workerPool = Executors.newFixedThreadPool(2)
+        val errors = ConcurrentLinkedQueue<Throwable>()
+
+        try {
+            val baseBuilder = Glide.with(context).load(FakeModel())
+            repeat(iterations) {
+                val capturedTarget = CompletableDeferred<Target<Drawable>>()
+                val capturingBuilder = TargetCapturingRequestBuilder(baseBuilder, capturedTarget)
+                val startBarrier = CyclicBarrier(3)
+                val persistentCallbacks = mutableListOf<RecordingSizeCallback>()
+                val removableCallbacks = mutableListOf<SizeReadyCallback>()
+                val allPersistentNotified = CountDownLatch(callbacksPerWorker * 2)
+
+                repeat(callbacksPerWorker * 2) {
+                    persistentCallbacks.add(RecordingSizeCallback(allPersistentNotified))
+                }
+                repeat(callbacksPerWorker) {
+                    removableCallbacks.add(SizeReadyCallback { _, _ -> })
+                }
+
+                val collectorJob =
+                    launch(Dispatchers.Default) {
+                        try {
+                            capturingBuilder
+                                .flowResolvable(
+                                    AsyncGlideSize {
+                                        startBarrier.await(10, TimeUnit.SECONDS)
+                                        Size(expectedWidth, expectedHeight)
+                                    }
+                                )
+                                .collect {}
+                        } catch (t: Throwable) {
+                            if (t !is kotlinx.coroutines.CancellationException) {
+                                errors.add(t)
+                            }
+                        }
+                    }
+
+                val target = withTimeout(10_000L) { capturedTarget.await() }
+                val workersDone = CountDownLatch(2)
+
+                workerPool.execute {
+                    try {
+                        startBarrier.await(10, TimeUnit.SECONDS)
+                        for (i in 0 until callbacksPerWorker) {
+                            target.getSize(removableCallbacks[i])
+                            target.getSize(persistentCallbacks[i])
+                        }
+                    } catch (t: Throwable) {
+                        errors.add(t)
+                    } finally {
+                        workersDone.countDown()
+                    }
+                }
+
+                workerPool.execute {
+                    try {
+                        startBarrier.await(10, TimeUnit.SECONDS)
+                        for (i in 0 until callbacksPerWorker) {
+                            target.removeCallback(removableCallbacks[i])
+                            target.getSize(persistentCallbacks[callbacksPerWorker + i])
+                        }
+                    } catch (t: Throwable) {
+                        errors.add(t)
+                    } finally {
+                        workersDone.countDown()
+                    }
+                }
+
+                assertThat(workersDone.await(10, TimeUnit.SECONDS)).isTrue()
+                assertThat(allPersistentNotified.await(10, TimeUnit.SECONDS)).isTrue()
+                collectorJob.cancelAndJoin()
+
+                assertThat(errors).isEmpty()
+                for (cb in persistentCallbacks) {
+                    assertThat(cb.callCount.get()).isEqualTo(1)
+                    assertThat(cb.lastSize.get()).isEqualTo(Size(expectedWidth, expectedHeight))
+                }
+            }
+        } finally {
+            workerPool.shutdownNow()
+        }
+    }
+
+    @Test
+    @Suppress("LongMethod")
+    fun flowTarget_reentrantAndCrossThreadRemoveCallbackDuringOnSizeReady_neverDeadlocks() =
+        runBlocking {
+            val workerPool = Executors.newSingleThreadExecutor()
+            try {
+                val baseBuilder = Glide.with(context).load(FakeModel())
+                val capturedTarget = CompletableDeferred<Target<Drawable>>()
+                val capturingBuilder = TargetCapturingRequestBuilder(baseBuilder, capturedTarget)
+                val releaseSize = CompletableDeferred<Size>()
+
+                val collectorJob =
+                    launch(Dispatchers.Default) {
+                        capturingBuilder
+                            .flowResolvable(AsyncGlideSize { releaseSize.await() })
+                            .collect {}
+                    }
+
+                val target = withTimeout(10_000L) { capturedTarget.await() }
+                val dummyCallback = SizeReadyCallback { _, _ -> }
+                val asyncPathDone = CountDownLatch(1)
+                val asyncPathCrossThreadSucceeded = AtomicReference<Boolean>(false)
+
+                lateinit var reentrantCallback: SizeReadyCallback
+                reentrantCallback = SizeReadyCallback { width, height ->
+                    assertThat(Size(width, height)).isEqualTo(Size(64, 96))
+                    // Re-entrant call on the same thread plus cross-thread removeCallback while
+                    // onSizeReady executes would deadlock if sizeLock were held during dispatch.
+                    target.removeCallback(reentrantCallback)
+                    val crossThreadDone = CountDownLatch(1)
+                    workerPool.execute {
+                        target.removeCallback(dummyCallback)
+                        crossThreadDone.countDown()
+                    }
+                    asyncPathCrossThreadSucceeded.set(crossThreadDone.await(5, TimeUnit.SECONDS))
+                    asyncPathDone.countDown()
+                }
+                target.getSize(reentrantCallback)
+
+                releaseSize.complete(Size(64, 96))
+                assertThat(asyncPathDone.await(10, TimeUnit.SECONDS)).isTrue()
+                assertThat(asyncPathCrossThreadSucceeded.get()).isTrue()
+
+                // Also verify getSize() after size resolution dispatches outside sizeLock.
+                val resolvedPathDone = CountDownLatch(1)
+                val resolvedPathCrossThreadSucceeded = AtomicReference<Boolean>(false)
+                target.getSize { width, height ->
+                    assertThat(Size(width, height)).isEqualTo(Size(64, 96))
+                    val crossThreadDone = CountDownLatch(1)
+                    workerPool.execute {
+                        target.removeCallback(dummyCallback)
+                        crossThreadDone.countDown()
+                    }
+                    resolvedPathCrossThreadSucceeded.set(crossThreadDone.await(5, TimeUnit.SECONDS))
+                    resolvedPathDone.countDown()
+                }
+                assertThat(resolvedPathDone.await(10, TimeUnit.SECONDS)).isTrue()
+                assertThat(resolvedPathCrossThreadSucceeded.get()).isTrue()
+
+                collectorJob.cancelAndJoin()
+            } finally {
+                workerPool.shutdownNow()
+            }
+        }
+
+    @Test
+    fun flowResolvable_withAsyncSizeUnderConcurrentCancellation_completesOrCancelsCleanly() =
+        runBlocking {
+            val imageFile = newImageFile()
+            val iterations = 40
+            val completedCount = AtomicInteger(0)
+
+            repeat(iterations) { index ->
+                if (index % 2 == 0) {
+                    val result =
+                        withTimeout(10_000L) {
+                            Glide.with(context)
+                                .load(imageFile)
+                                .flowResolvable(
+                                    AsyncGlideSize {
+                                        kotlinx.coroutines.yield()
+                                        Size(80, 80)
+                                    }
+                                )
+                                .firstLoad()
+                                .toList()
+                        }
+                    assertThat(result.last().status).isEqualTo(Status.SUCCEEDED)
+                    completedCount.incrementAndGet()
+                } else {
+                    val started = CompletableDeferred<Unit>()
+                    val job =
+                        launch(Dispatchers.Default) {
+                            Glide.with(context)
+                                .load(imageFile)
+                                .flowResolvable(
+                                    AsyncGlideSize {
+                                        started.complete(Unit)
+                                        delay(1)
+                                        Size(80, 80)
+                                    }
+                                )
+                                .collect {}
+                        }
+                    withTimeout(10_000L) { started.await() }
+                    job.cancelAndJoin()
+                }
+            }
+            assertThat(completedCount.get()).isEqualTo(iterations / 2)
+        }
+
+    private class RecordingSizeCallback(private val latch: CountDownLatch) : SizeReadyCallback {
+        val callCount = AtomicInteger(0)
+        val lastSize = AtomicReference<Size?>()
+
+        override fun onSizeReady(width: Int, height: Int) {
+            lastSize.set(Size(width, height))
+            callCount.incrementAndGet()
+            latch.countDown()
+        }
+    }
+
+    private class TargetCapturingRequestBuilder(
+        delegate: RequestBuilder<Drawable>,
+        private val capturedTarget: CompletableDeferred<Target<Drawable>>,
+    ) : RequestBuilder<Drawable>(Drawable::class.java, delegate) {
+        override fun <Y : Target<Drawable>> into(
+            target: Y,
+            targetListener: RequestListener<Drawable>?,
+            callbackExecutor: Executor,
+        ): Y {
+            capturedTarget.complete(target)
+            return target
         }
     }
 

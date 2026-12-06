@@ -427,6 +427,19 @@ public final class com/bumptech/glide/core/concurrent/ReentrantLockKt {
 	public static final fun withLock (Lcom/bumptech/glide/core/concurrent/ReentrantLock;Lkotlin/jvm/functions/Function0;)Ljava/lang/Object;
 }
 
+public final class com/bumptech/glide/core/coroutines/GlideFlowsKt {
+	public static final fun await (Lcom/bumptech/glide/core/GlideCore;Ljava/lang/Object;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/request/RequestConfig;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static final fun await (Lcom/bumptech/glide/core/ImageRequest;Lcom/bumptech/glide/core/GlideCore;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun await$default (Lcom/bumptech/glide/core/GlideCore;Ljava/lang/Object;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/request/RequestConfig;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static final fun flow (Lcom/bumptech/glide/core/GlideCore;Ljava/lang/Object;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/request/RequestConfig;)Lkotlinx/coroutines/flow/Flow;
+	public static final fun flow (Lcom/bumptech/glide/core/ImageRequest;Lcom/bumptech/glide/core/GlideCore;)Lkotlinx/coroutines/flow/Flow;
+	public static synthetic fun flow$default (Lcom/bumptech/glide/core/GlideCore;Ljava/lang/Object;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/request/RequestConfig;ILjava/lang/Object;)Lkotlinx/coroutines/flow/Flow;
+	public static final fun preload (Lcom/bumptech/glide/core/ImageRequest;Lcom/bumptech/glide/core/GlideCore;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static final fun use (Lcom/bumptech/glide/core/GlideCore;Ljava/lang/Object;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/request/RequestConfig;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static final fun use (Lcom/bumptech/glide/core/ImageRequest;Lcom/bumptech/glide/core/GlideCore;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun use$default (Lcom/bumptech/glide/core/GlideCore;Ljava/lang/Object;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/request/RequestConfig;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
 public final class com/bumptech/glide/core/gifdecoder/CoreGifDecoder {
 	public static final field Companion Lcom/bumptech/glide/core/gifdecoder/CoreGifDecoder$Companion;
 	public static final field STATUS_FORMAT_ERROR I
