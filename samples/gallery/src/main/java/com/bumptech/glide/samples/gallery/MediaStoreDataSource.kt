@@ -2,21 +2,29 @@ package com.bumptech.glide.samples.gallery
 
 import android.content.Context
 import android.database.ContentObserver
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.Parcel
 import android.os.Parcelable
 import android.provider.MediaStore
 import android.provider.MediaStore.Files.FileColumns
 import android.provider.MediaStore.MediaColumns
+import androidx.core.graphics.createBitmap
 import com.bumptech.glide.util.Preconditions
 import com.bumptech.glide.util.Util
+import java.io.File
+import java.io.FileOutputStream
 import java.util.ArrayList
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
-import android.os.Parcel
 
 /** Loads metadata from the media store for images and videos. */
 class MediaStoreDataSource
@@ -42,6 +50,62 @@ internal constructor(
     trySend(query())
 
     awaitClose { context.contentResolver.unregisterContentObserver(contentObserver) }
+  }
+
+  /** Generates and emits deterministic local JPEG files for Macrobenchmark runs. */
+  fun loadBenchmarkFixtureData(): Flow<List<MediaStoreData>> = flow {
+    emit(ensureBenchmarkFixtures())
+  }
+
+  private fun ensureBenchmarkFixtures(): List<MediaStoreData> {
+    val fixtureDir = File(context.cacheDir, BENCHMARK_FIXTURE_DIR)
+    fixtureDir.mkdirs()
+    val paint = Paint()
+    val items = ArrayList<MediaStoreData>(BENCHMARK_FIXTURE_COUNT)
+    for (index in 0 until BENCHMARK_FIXTURE_COUNT) {
+      val file = File(fixtureDir, "fixture_${index.toString().padStart(2, '0')}.jpg")
+      if (!file.isFile || file.length() == 0L) {
+        writeDeterministicFixtureImage(file, index, paint)
+      }
+      items.add(
+        MediaStoreData(
+          type = Type.IMAGE,
+          rowId = (index + 1).toLong(),
+          uri = Uri.fromFile(file),
+          mimeType = BENCHMARK_FIXTURE_MIME_TYPE,
+          dateModified = BENCHMARK_BASE_DATE_MODIFIED + index,
+          orientation = 0,
+          dateTaken = BENCHMARK_BASE_DATE_TAKEN + index * BENCHMARK_DATE_STEP_MS,
+          displayName = file.name,
+        )
+      )
+    }
+    return items
+  }
+
+  private fun writeDeterministicFixtureImage(file: File, index: Int, paint: Paint) {
+    val bitmap = createBitmap(BENCHMARK_IMAGE_SIZE_PX, BENCHMARK_IMAGE_SIZE_PX)
+    try {
+      val canvas = Canvas(bitmap)
+      val red = (index * COLOR_STEP_R) % COLOR_CHANNEL_MOD
+      val green = (index * COLOR_STEP_G + COLOR_OFFSET_G) % COLOR_CHANNEL_MOD
+      val blue = (index * COLOR_STEP_B + COLOR_OFFSET_B) % COLOR_CHANNEL_MOD
+      canvas.drawColor(Color.rgb(red, green, blue))
+      paint.color = Color.rgb(COLOR_MAX - red, COLOR_MAX - green, COLOR_MAX - blue)
+      val stripeTop = ((index % STRIPE_BANDS) * STRIPE_HEIGHT_PX).toFloat()
+      canvas.drawRect(
+        0f,
+        stripeTop,
+        BENCHMARK_IMAGE_SIZE_PX.toFloat(),
+        stripeTop + STRIPE_HEIGHT_PX,
+        paint,
+      )
+      FileOutputStream(file).use { out ->
+        bitmap.compress(Bitmap.CompressFormat.JPEG, BENCHMARK_JPEG_QUALITY, out)
+      }
+    } finally {
+      bitmap.recycle()
+    }
   }
 
   private fun query(): MutableList<MediaStoreData> {
@@ -104,6 +168,24 @@ internal constructor(
   }
 
   companion object {
+    internal const val BENCHMARK_FIXTURE_COUNT = 24
+    private const val BENCHMARK_FIXTURE_DIR = "benchmark_fixtures"
+    private const val BENCHMARK_FIXTURE_MIME_TYPE = "image/jpeg"
+    private const val BENCHMARK_IMAGE_SIZE_PX = 256
+    private const val BENCHMARK_JPEG_QUALITY = 80
+    private const val BENCHMARK_BASE_DATE_MODIFIED = 1_700_000_000L
+    private const val BENCHMARK_BASE_DATE_TAKEN = 1_700_000_000_000L
+    private const val BENCHMARK_DATE_STEP_MS = 1_000L
+    private const val COLOR_STEP_R = 47
+    private const val COLOR_STEP_G = 83
+    private const val COLOR_STEP_B = 131
+    private const val COLOR_OFFSET_G = 60
+    private const val COLOR_OFFSET_B = 120
+    private const val COLOR_CHANNEL_MOD = 256
+    private const val COLOR_MAX = 255
+    private const val STRIPE_BANDS = 4
+    private const val STRIPE_HEIGHT_PX = 64
+
     private val MEDIA_STORE_FILE_URI = MediaStore.Files.getContentUri("external")
     private val PROJECTION =
       arrayOf(

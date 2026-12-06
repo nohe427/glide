@@ -2212,6 +2212,105 @@ tasks.register("verifyBuildHygiene") {
       }
     }
 
+    // 20. Android microbenchmark & macrobenchmark coverage (M-5)
+    if (settingsFile.isFile) {
+      val settingsCode = stripComments(settingsFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !Pattern.compile("\\binclude\\(\\s*\":benchmark-macro\"\\s*\\)").matcher(settingsCode).find(),
+        "settings.gradle.kts must include :benchmark-macro",
+      )
+    }
+
+    val benchmarkMacroBuildFile = File(hygieneRootDir, "benchmark-macro/build.gradle.kts")
+    failIf(
+      !benchmarkMacroBuildFile.isFile || benchmarkMacroBuildFile.length() == 0L,
+      "Missing or empty benchmark-macro/build.gradle.kts",
+    )
+    if (benchmarkMacroBuildFile.isFile) {
+      val macroBuildCode = stripComments(benchmarkMacroBuildFile.readText(StandardCharsets.UTF_8))
+      listOf(
+          "com.android.test",
+          "targetProjectPath = \":samples:gallery\"",
+          "android.experimental.self-instrumenting",
+          "pixel6Api34",
+        )
+        .forEach { reqToken ->
+          failIf(
+            !macroBuildCode.contains(reqToken),
+            "benchmark-macro/build.gradle.kts must configure $reqToken",
+          )
+        }
+    }
+
+    listOf(
+        "benchmark-macro/src/main/java/com/bumptech/glide/benchmark/macro/GalleryStartupBenchmark.kt",
+        "benchmark-macro/src/main/java/com/bumptech/glide/benchmark/macro/GalleryScrollBenchmark.kt",
+        "benchmark-macro/benchmark-kpi-thresholds.json",
+        "benchmark/src/androidTest/java/com/bumptech/glide/benchmark/BenchmarkMemoryCacheHit.java",
+        "benchmark/src/androidTest/java/com/bumptech/glide/benchmark/BenchmarkArrayAndBitmapPool.java",
+        "benchmark/src/androidTest/java/com/bumptech/glide/benchmark/BenchmarkGifDecode.java",
+        "scripts/verify_android_benchmarks.py",
+        "scripts/test_verify_android_benchmarks.py",
+      )
+      .forEach { reqPath ->
+        val f = File(hygieneRootDir, reqPath)
+        failIf(!f.isFile || f.length() == 0L, "Missing or empty M-5 deliverable: $reqPath")
+      }
+
+    val mediaStoreBenchFile =
+      File(
+        hygieneRootDir,
+        "benchmark/src/androidTest/java/com/bumptech/glide/benchmark/BenchmarkMediaStoreData.java",
+      )
+    if (mediaStoreBenchFile.isFile) {
+      val mediaStoreCode = stripComments(mediaStoreBenchFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        mediaStoreCode.contains("/media/194"),
+        "BenchmarkMediaStoreData.java must not hardcode /media/194 URI",
+      )
+      failIf(
+        mediaStoreCode.contains("ACCESS_MEDIA_LOCATION") &&
+          mediaStoreCode.contains("Preconditions.checkState"),
+        "BenchmarkMediaStoreData.java must not require ACCESS_MEDIA_LOCATION via Preconditions.checkState",
+      )
+    }
+
+    val galleryManifestFile = File(hygieneRootDir, "samples/gallery/src/main/AndroidManifest.xml")
+    if (galleryManifestFile.isFile) {
+      val galleryManifestText = galleryManifestFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        !galleryManifestText.contains("<profileable") ||
+          !galleryManifestText.contains("android:shell=\"true\""),
+        "samples/gallery/src/main/AndroidManifest.xml must declare <profileable android:shell=\"true\" .../>",
+      )
+    }
+
+    if (galleryBuildFile.isFile) {
+      val galleryBuildCode = stripComments(galleryBuildFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !galleryBuildCode.contains("create(\"benchmark\")") ||
+          !galleryBuildCode.contains("isDebuggable = false"),
+        "samples/gallery/build.gradle.kts must define benchmark buildType with isDebuggable = false",
+      )
+    }
+
+    buildLintSamplesTokens?.let { tokens ->
+      listOf(":samples:gallery:assembleBenchmark", ":benchmark-macro:assembleBenchmark").forEach {
+        reqTask ->
+        failIf(
+          !tokens.contains(reqTask),
+          "build.yml job build-lint-samples must invoke $reqTask",
+        )
+      }
+    }
+
+    buildLintSamplesBody?.let { body ->
+      failIf(
+        !body.contains("scripts/test_verify_android_benchmarks.py"),
+        ".github/workflows/build.yml job build-lint-samples must invoke 'scripts/test_verify_android_benchmarks.py'",
+      )
+    }
+
     if (errors.isNotEmpty()) {
       throw GradleException("Build hygiene check failed:\n - " + errors.joinToString("\n - "))
     }

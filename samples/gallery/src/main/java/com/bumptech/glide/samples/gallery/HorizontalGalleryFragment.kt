@@ -2,18 +2,24 @@ package com.bumptech.glide.samples.gallery
 
 import android.graphics.drawable.Drawable
 import android.os.Bundle
-import androidx.fragment.app.Fragment
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import com.bumptech.glide.RequestBuilder
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
@@ -22,7 +28,7 @@ import com.bumptech.glide.integration.compose.rememberGlidePreloadingData
 import com.bumptech.glide.signature.MediaStoreSignature
 
 /** Displays media store data in a recycler view. */
-@OptIn(ExperimentalGlideComposeApi::class)
+@OptIn(ExperimentalGlideComposeApi::class, ExperimentalComposeUiApi::class)
 class HorizontalGalleryFragment : Fragment() {
 
   override fun onCreateView(
@@ -30,7 +36,11 @@ class HorizontalGalleryFragment : Fragment() {
     container: ViewGroup?,
     savedInstanceState: Bundle?,
   ): View {
-    val galleryViewModel: GalleryViewModel by viewModels()
+    val useBenchmarkFixtures =
+      arguments?.getBoolean(ARG_BENCHMARK_FIXTURE_MODE, false) ?: false
+    val galleryViewModel: GalleryViewModel by viewModels {
+      GalleryViewModel.Factory(requireActivity().application, useBenchmarkFixtures)
+    }
     return ComposeView(requireContext()).apply {
       setContent { LoadableDeviceMedia(galleryViewModel) }
     }
@@ -56,10 +66,15 @@ class HorizontalGalleryFragment : Fragment() {
         requestBuilderTransform = requestBuilderTransform,
       )
 
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-      items(preloadingData.size) { index ->
-        val (mediaStoreItem, preloadRequestBuilder) = preloadingData[index]
-        MediaStoreView(mediaStoreItem, preloadRequestBuilder, Modifier.fillParentMaxSize())
+    Box(modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+      LazyRow(
+        modifier = Modifier.fillMaxSize().testTag(GALLERY_LAZY_ROW_TEST_TAG),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        items(preloadingData.size) { index ->
+          val (mediaStoreItem, preloadRequestBuilder) = preloadingData[index]
+          MediaStoreView(mediaStoreItem, preloadRequestBuilder, Modifier.fillParentMaxSize())
+        }
       }
     }
   }
@@ -77,7 +92,15 @@ class HorizontalGalleryFragment : Fragment() {
     }
 
   companion object {
+    const val GALLERY_LAZY_ROW_TEST_TAG = "gallery_lazy_row"
+    internal const val ARG_BENCHMARK_FIXTURE_MODE = "benchmark_fixture_mode"
     private const val THUMBNAIL_DIMENSION = 50
     private val THUMBNAIL_SIZE = Size(THUMBNAIL_DIMENSION.toFloat(), THUMBNAIL_DIMENSION.toFloat())
+
+    fun newInstance(useBenchmarkFixtures: Boolean): HorizontalGalleryFragment =
+      HorizontalGalleryFragment().apply {
+        arguments =
+          Bundle().apply { putBoolean(ARG_BENCHMARK_FIXTURE_MODE, useBenchmarkFixtures) }
+      }
   }
 }

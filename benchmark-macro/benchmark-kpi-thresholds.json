@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "description": "Phase 2/3 Android Microbenchmark (:benchmark) and Macrobenchmark (:benchmark-macro) KPI regression gates.",
+  "microbenchmark": {
+    "module": ":benchmark",
+    "maxLatencyRegressionPercent": 5.0,
+    "latencyMetricKey": "timeNs",
+    "latencyStatistic": "median",
+    "zeroExtraAllocationBenchmarks": {
+      "classes": [
+        "com.bumptech.glide.benchmark.BenchmarkMemoryCacheHit"
+      ],
+      "allocationMetricKey": "allocationCount",
+      "allocationStatistic": "median",
+      "maxExtraAllocations": 0
+    }
+  },
+  "macrobenchmark": {
+    "module": ":benchmark-macro",
+    "targetModule": ":samples:gallery",
+    "maxTtidRegressionPercent": 5.0,
+    "ttidMetricKey": "timeToInitialDisplayMs",
+    "ttidStatistic": "median",
+    "maxP95FrameDurationCpuMsRegressionPercent": 5.0,
+    "frameDurationMetricKey": "frameDurationCpuMs",
+    "frameDurationStatistic": "P95",
+    "maxRssRegressionPercent": 5.0,
+    "rssMetricKeys": [
+      "memoryRssMaxKb",
+      "memoryRssAnonMaxKb",
+      "memoryRssFileMaxKb",
+      "memoryHeapSizeMaxKb"
+    ],
+    "rssStatistic": "median"
+  }
+}

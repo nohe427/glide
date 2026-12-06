@@ -36,6 +36,8 @@ jobs:
             :instrumentation:assembleAndroidTest \
             :integration:compose:assembleAndroidTest \
             :benchmark:assembleAndroidTest \
+            :samples:gallery:assembleBenchmark \
+            :benchmark-macro:assembleBenchmark \
             verifyBuildHygiene \
             verifyR8ConsumerRules \
             checkstyle \
@@ -50,8 +52,10 @@ jobs:
           ./gradlew -p build-logic :kmp-metrics:test
           ./gradlew :kmpMetricsCheck
 
-      - name: Run Footprint & Configuration Cache Script Tests
-        run: python3 scripts/test_measure_footprint.py
+      - name: Run Footprint, Configuration Cache & Benchmark KPI Script Tests
+        run: |
+          python3 scripts/test_measure_footprint.py
+          python3 scripts/test_verify_android_benchmarks.py
 
       - name: Verify Android & KMP Binary Footprint Gate
         run: ./scripts/measure_footprint.sh --baseline footprint-baseline.json --check
@@ -87,7 +91,8 @@ jobs:
             :third_party:disklrucache:testDebugUnitTest \
             :third_party:gif_decoder:testDebugUnitTest \
             :annotation:ksp:test:testDebugUnitTest \
-            :annotation:ksp:integrationtest:testDebugUnitTest
+            :annotation:ksp:integrationtest:testDebugUnitTest \
+            :samples:gallery:testDebugUnitTest
 
   unit-tests-integrations:
     runs-on: ubuntu-latest

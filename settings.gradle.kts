@@ -42,6 +42,8 @@ include(":annotation:ksp:integrationtest")
 
 include(":benchmark")
 
+include(":benchmark-macro")
+
 include(":benchmark-kmp")
 
 include(":third_party:gif_decoder")

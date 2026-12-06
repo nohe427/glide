@@ -18,22 +18,29 @@ class MainActivity : FragmentActivity() {
     super.onCreate(savedInstanceState)
     setContentView(R.layout.main_activity)
     Glide.get(this).setMemoryCategory(MemoryCategory.HIGH)
-    if (PERMISSIONS_REQUEST.any {
+    if (isBenchmarkFixtureMode()) {
+      replaceFragment(useBenchmarkFixtures = true)
+    } else if (
+      PERMISSIONS_REQUEST.any {
         ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-      }) {
+      }
+    ) {
       requestStoragePermission()
     } else {
-      replaceFragment()
+      replaceFragment(useBenchmarkFixtures = false)
     }
   }
+
+  private fun isBenchmarkFixtureMode(): Boolean =
+    intent?.getBooleanExtra(EXTRA_BENCHMARK_FIXTURE_MODE, false) == true
 
   private fun requestStoragePermission() {
     ActivityCompat.requestPermissions(
       this, PERMISSIONS_REQUEST, REQUEST_READ_STORAGE)
   }
 
-  private fun replaceFragment() {
-    val fragment: Fragment = HorizontalGalleryFragment()
+  private fun replaceFragment(useBenchmarkFixtures: Boolean = false) {
+    val fragment: Fragment = HorizontalGalleryFragment.newInstance(useBenchmarkFixtures)
     supportFragmentManager
       .beginTransaction()
       .replace(R.id.fragment_container, fragment)
@@ -58,6 +65,7 @@ class MainActivity : FragmentActivity() {
   }
 
   companion object {
+    const val EXTRA_BENCHMARK_FIXTURE_MODE = "BENCHMARK_FIXTURE_MODE"
     private const val REQUEST_READ_STORAGE = 0
     private val PERMISSIONS_REQUEST =
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
