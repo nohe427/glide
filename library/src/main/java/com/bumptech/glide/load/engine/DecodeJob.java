@@ -1,10 +1,5 @@
 package com.bumptech.glide.load.engine;
 
-import android.graphics.Bitmap;
-import android.graphics.drawable.BitmapDrawable;
-import android.os.Build;
-import android.os.Process;
-import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.bumptech.glide.GlideBuilder.OverrideGlideThreadPriority;
@@ -23,9 +18,10 @@ import com.bumptech.glide.load.data.DataFetcher;
 import com.bumptech.glide.load.data.DataRewinder;
 import com.bumptech.glide.load.engine.cache.DiskCache;
 import com.bumptech.glide.load.engine.executor.GlideExecutor;
-import com.bumptech.glide.load.resource.bitmap.Downsampler;
+import com.bumptech.glide.util.GlideLogger;
 import com.bumptech.glide.util.LogTime;
 import com.bumptech.glide.util.Synthetic;
+import com.bumptech.glide.util.ThreadPriorityController;
 import com.bumptech.glide.util.pool.FactoryPools.Poolable;
 import com.bumptech.glide.util.pool.GlidePool;
 import com.bumptech.glide.util.pool.GlideTrace;
@@ -277,8 +273,8 @@ class DecodeJob<R>
       // notification, uncaught throwables never notify the corresponding callbacks, which can cause
       // loads to silently hang forever, a case that's especially bad for users using Futures on
       // background threads.
-      if (Log.isLoggable(TAG, Log.DEBUG)) {
-        Log.d(
+      if (GlideLogger.isLoggable(TAG, GlideLogger.DEBUG)) {
+        GlideLogger.d(
             TAG,
             "DecodeJob threw unexpectedly" + ", isCancelled: " + isCancelled + ", stage: " + stage,
             t);
@@ -369,11 +365,11 @@ class DecodeJob<R>
     }
     if (glideThreadPriorityOverride != null && glideThreadPriorityOverride.get() != null) {
       try {
-        Process.setThreadPriority(Process.myTid(), GlideExecutor.DEFAULT_PRIORITY);
+        ThreadPriorityController.setCurrentThreadPriority(GlideExecutor.DEFAULT_PRIORITY);
       } catch (IllegalArgumentException | SecurityException e) {
         glideThreadPriorityOverride = null;
-        if (Log.isLoggable(TAG, Log.VERBOSE)) {
-          Log.v(
+        if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
+          GlideLogger.v(
               TAG,
               "Failed to set thread priority; using default priority for any subsequent jobs.",
               e);
@@ -480,7 +476,7 @@ class DecodeJob<R>
   }
 
   private void decodeFromRetrievedData() {
-    if (Log.isLoggable(TAG, Log.VERBOSE)) {
+    if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
       logWithTimeAndKey(
           "Retrieved data",
           startFetchTime,
@@ -495,11 +491,12 @@ class DecodeJob<R>
         && glideThreadPriorityOverride != null
         && glideThreadPriorityOverride.get() != null) {
       try {
-        Process.setThreadPriority(Process.myTid(), glideThreadPriorityOverride.get().intValue());
+        ThreadPriorityController.setCurrentThreadPriority(
+            glideThreadPriorityOverride.get().intValue());
       } catch (IllegalArgumentException | SecurityException e) {
         glideThreadPriorityOverride = null;
-        if (Log.isLoggable(TAG, Log.VERBOSE)) {
-          Log.v(
+        if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
+          GlideLogger.v(
               TAG,
               "Failed to set thread priority; using default priority for any subsequent jobs.",
               e);
@@ -564,7 +561,7 @@ class DecodeJob<R>
       }
       long startTime = LogTime.getLogTime();
       Resource<R> result = decodeFromFetcher(data, dataSource);
-      if (Log.isLoggable(TAG, Log.VERBOSE)) {
+      if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
         logWithTimeAndKey("Decoded result " + result, startTime);
       }
       return result;
@@ -582,28 +579,8 @@ class DecodeJob<R>
 
   @NonNull
   private Options getOptionsWithHardwareConfig(DataSource dataSource) {
-    Options options = this.options;
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-      return options;
-    }
-
-    boolean isHardwareConfigSafe =
-        dataSource == DataSource.RESOURCE_DISK_CACHE || decodeHelper.isScaleOnlyOrNoTransform();
-    Boolean isHardwareConfigAllowed = options.get(Downsampler.ALLOW_HARDWARE_CONFIG);
-
-    // If allow hardware config is defined, we can use it if it's set to false or if it's safe to
-    // use the hardware config for the request.
-    if (isHardwareConfigAllowed != null && (!isHardwareConfigAllowed || isHardwareConfigSafe)) {
-      return options;
-    }
-
-    // If allow hardware config is undefined or is set to true but it's unsafe for us to use the
-    // hardware config for this request, we need to override the config.
-    options = new Options();
-    options.putAll(this.options);
-    options.set(Downsampler.ALLOW_HARDWARE_CONFIG, isHardwareConfigSafe);
-
-    return options;
+    return DecodePlatformPolicy.getOptionsWithHardwareConfig(
+        this.options, dataSource, decodeHelper.isScaleOnlyOrNoTransform());
   }
 
   private <Data, ResourceType> Resource<R> runLoadPath(
@@ -625,7 +602,7 @@ class DecodeJob<R>
   }
 
   private void logWithTimeAndKey(String message, long startTime, String extraArgs) {
-    Log.v(
+    GlideLogger.v(
         TAG,
         message
             + " in "
@@ -653,8 +630,8 @@ class DecodeJob<R>
     if (dataSource != DataSource.RESOURCE_DISK_CACHE) {
       appliedTransformation = decodeHelper.getTransformation(resourceSubClass);
       if (shouldBypassSoftwareTransformation(decoded)) {
-        if (Log.isLoggable(TAG, Log.VERBOSE)) {
-          Log.v(
+        if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
+          GlideLogger.v(
               TAG,
               "Bypassing software transformations for resource: "
                   + decoded.get()
@@ -715,39 +692,15 @@ class DecodeJob<R>
     return result;
   }
 
-  private static boolean isHardwareBitmap(Resource<?> resource) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-      return false;
-    }
-    Object content = resource.get();
-    Bitmap bitmap = null;
-    if (content instanceof Bitmap) {
-      bitmap = (Bitmap) content;
-    } else if (content instanceof BitmapDrawable) {
-      bitmap = ((BitmapDrawable) content).getBitmap();
-    }
-    return bitmap != null && bitmap.getConfig() == Bitmap.Config.HARDWARE;
-  }
-
   /**
    * Returns {@code true} if we should bypass applying software transformations to the decoded
    * resource.
    *
-   * <p>This is only true if the resource is a hardware bitmap, and both ALLOW_HARDWARE_CONFIG and
-   * BYPASS_TRANSFORMATIONS_FOR_HARDWARE_BITMAPS options are enabled.
+   * <p>Delegates to {@link DecodePlatformPolicy}, which on Android O+ checks whether the resource
+   * is a hardware bitmap and both hardware-config and bypass options are enabled.
    */
   private <Z> boolean shouldBypassSoftwareTransformation(Resource<Z> decoded) {
-    Boolean bypassOption = options.get(Downsampler.BYPASS_TRANSFORMATIONS_FOR_HARDWARE_BITMAPS);
-    if (bypassOption == null || !bypassOption) {
-      return false;
-    }
-
-    Boolean allowHardware = options.get(Downsampler.ALLOW_HARDWARE_CONFIG);
-    if (allowHardware == null || !allowHardware) {
-      return false;
-    }
-
-    return isHardwareBitmap(decoded);
+    return DecodePlatformPolicy.shouldBypassSoftwareTransformation(decoded, options);
   }
 
   private final class DecodeCallback<Z> implements DecodePath.DecodeCallback<Z> {

@@ -1,12 +1,12 @@
 package com.bumptech.glide.load.engine.executor;
 
-import android.os.StrictMode;
-import android.os.StrictMode.ThreadPolicy;
-import android.util.Log;
 import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
 import androidx.annotation.VisibleForTesting;
+import com.bumptech.glide.util.GlideLogger;
+import com.bumptech.glide.util.NetworkPolicyEnforcer;
 import com.bumptech.glide.util.Synthetic;
+import com.bumptech.glide.util.ThreadPriorityController;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Collection;
 import java.util.List;
@@ -66,10 +66,12 @@ public final class GlideExecutor implements ExecutorService {
 
   private final ExecutorService delegate;
 
-  /** The default priority for threads created by Glide. */
-  public static final int DEFAULT_PRIORITY =
-      android.os.Process.THREAD_PRIORITY_BACKGROUND
-          + android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE;
+  /**
+   * The default priority for threads created by Glide (equivalent to {@code
+   * android.os.Process.THREAD_PRIORITY_BACKGROUND +
+   * android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE}).
+   */
+  public static final int DEFAULT_PRIORITY = 9;
 
   /**
    * Returns a new {@link Builder} with the {@link #DEFAULT_DISK_CACHE_EXECUTOR_THREADS} threads,
@@ -343,13 +345,13 @@ public final class GlideExecutor implements ExecutorService {
           }
         };
 
-    /** Logs the uncaught {@link Throwable}s using {@link #TAG} and {@link Log}. */
+    /** Logs the uncaught {@link Throwable}s using {@link #TAG} and {@link GlideLogger}. */
     UncaughtThrowableStrategy LOG =
         new UncaughtThrowableStrategy() {
           @Override
           public void handle(Throwable t) {
-            if (t != null && Log.isLoggable(TAG, Log.ERROR)) {
-              Log.e(TAG, "Request threw uncaught throwable", t);
+            if (t != null && GlideLogger.isLoggable(TAG, GlideLogger.ERROR)) {
+              GlideLogger.e(TAG, "Request threw uncaught throwable", t);
             }
           }
         };
@@ -381,7 +383,8 @@ public final class GlideExecutor implements ExecutorService {
         @Override
         public void run() {
           // why PMD suppression is needed: https://github.com/pmd/pmd/issues/808
-          android.os.Process.setThreadPriority(DEFAULT_PRIORITY); // NOPMD AccessorMethodGeneration
+          ThreadPriorityController.setThreadPriority(
+              DEFAULT_PRIORITY); // NOPMD AccessorMethodGeneration
           super.run();
         }
       };
@@ -419,8 +422,7 @@ public final class GlideExecutor implements ExecutorService {
                 @Override
                 public void run() {
                   if (preventNetworkOperations) {
-                    StrictMode.setThreadPolicy(
-                        new ThreadPolicy.Builder().detectNetwork().penaltyDeath().build());
+                    NetworkPolicyEnforcer.enforceNoNetworkOnThread();
                   }
                   try {
                     runnable.run();

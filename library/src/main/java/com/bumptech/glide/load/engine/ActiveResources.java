@@ -1,6 +1,5 @@
 package com.bumptech.glide.load.engine;
 
-import android.os.Process;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
@@ -8,6 +7,7 @@ import com.bumptech.glide.load.engine.EngineResource.ResourceListener;
 import com.bumptech.glide.util.Executors;
 import com.bumptech.glide.util.Preconditions;
 import com.bumptech.glide.util.Synthetic;
+import com.bumptech.glide.util.ThreadPriorityController;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.util.HashMap;
@@ -41,7 +41,7 @@ final class ActiveResources {
                     new Runnable() {
                       @Override
                       public void run() {
-                        Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                        ThreadPriorityController.setBackgroundPriority();
                         r.run();
                       }
                     },

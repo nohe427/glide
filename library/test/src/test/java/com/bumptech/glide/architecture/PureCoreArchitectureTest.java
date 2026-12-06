@@ -122,11 +122,17 @@ public final class PureCoreArchitectureTest {
       Collections.unmodifiableSet(
           new HashSet<>(
               Arrays.asList(
+                  "com.bumptech.glide.load.engine.ActiveResources",
+                  "com.bumptech.glide.load.engine.DecodeJob",
                   "com.bumptech.glide.load.engine.DecodePath",
+                  "com.bumptech.glide.load.engine.DecodePlatformPolicy",
+                  "com.bumptech.glide.load.engine.Engine",
+                  "com.bumptech.glide.load.engine.EngineCacheHitLogger",
                   "com.bumptech.glide.load.engine.SourceGenerator",
                   "com.bumptech.glide.load.engine.GlideException",
                   "com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool",
                   "com.bumptech.glide.load.engine.cache.DiskLruCacheWrapper",
+                  "com.bumptech.glide.load.engine.executor.GlideExecutor",
                   "com.bumptech.glide.load.data.HttpUrlFetcher",
                   "com.bumptech.glide.load.model.StreamEncoder",
                   "com.bumptech.glide.load.resource.bitmap.DefaultImageHeaderParser",
@@ -135,6 +141,17 @@ public final class PureCoreArchitectureTest {
                   "com.bumptech.glide.util.ContentLengthInputStream",
                   "com.bumptech.glide.util.Util",
                   "com.bumptech.glide.util.pool.FactoryPools")));
+
+  private static final Set<String> ENGINE_DECOUPLED_CLASSES =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList(
+                  "com.bumptech.glide.load.engine.ActiveResources",
+                  "com.bumptech.glide.load.engine.DecodeJob",
+                  "com.bumptech.glide.load.engine.DecodePlatformPolicy",
+                  "com.bumptech.glide.load.engine.Engine",
+                  "com.bumptech.glide.load.engine.EngineCacheHitLogger",
+                  "com.bumptech.glide.load.engine.executor.GlideExecutor")));
 
   private static final Set<String> NO_TEXT_UTILS_CLASSES =
       Collections.unmodifiableSet(
@@ -196,6 +213,7 @@ public final class PureCoreArchitectureTest {
             .withImportOption(excludeAndroidTestFixtures)
             .importPackages(PLATFORM_DECOUPLED_PACKAGES);
     assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_ANDROID_LOG_CLASSES);
+    assertAllTopLevelClassesPresent(platformDecoupledClasses, ENGINE_DECOUPLED_CLASSES);
     assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_TEXT_UTILS_CLASSES);
     assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_HANDLER_LOOPER_CLASSES);
     assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_ANDROIDX_POOLS_CLASSES);
@@ -348,6 +366,21 @@ public final class PureCoreArchitectureTest {
         .allowEmptyShould(false)
         .because(
             "Migrated core pool classes must use GlidePool instead of androidx.core.util.Pools.")
+        .check(platformDecoupledClasses);
+  }
+
+  @Test
+  public void engineCoreClasses_mustNotDependOnAndroidRuntimeApis() {
+    noClasses()
+        .that(inTopLevelSet(ENGINE_DECOUPLED_CLASSES))
+        .should()
+        .dependOnClassesThat()
+        .resideInAPackage("android..")
+        .allowEmptyShould(false)
+        .because(
+            "Engine, DecodeJob, ActiveResources, GlideExecutor, and their SPI facades must not"
+                + " depend directly on android.* APIs (Log, Process, StrictMode, Build, Bitmap,"
+                + " BitmapDrawable).")
         .check(platformDecoupledClasses);
   }
 

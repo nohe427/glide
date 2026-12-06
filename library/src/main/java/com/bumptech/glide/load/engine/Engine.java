@@ -1,7 +1,5 @@
 package com.bumptech.glide.load.engine;
 
-import android.graphics.Bitmap;
-import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
@@ -19,10 +17,10 @@ import com.bumptech.glide.load.engine.cache.MemoryCache;
 import com.bumptech.glide.load.engine.executor.GlideExecutor;
 import com.bumptech.glide.request.ResourceCallback;
 import com.bumptech.glide.util.Executors;
+import com.bumptech.glide.util.GlideLogger;
 import com.bumptech.glide.util.LogTime;
 import com.bumptech.glide.util.Preconditions;
 import com.bumptech.glide.util.Synthetic;
-import com.bumptech.glide.util.Util;
 import com.bumptech.glide.util.pool.FactoryPools;
 import com.bumptech.glide.util.pool.GlidePool;
 import java.util.Map;
@@ -42,16 +40,15 @@ public class Engine
   /**
    * Log tag used for tracking memory allocations and cache hits for Bitmaps.
    *
-   * <p>When logging is enabled at the {@link Log#DEBUG} level for this tag (e.g. via {@code adb
-   * shell setprop log.tag.GlideMemoryTracking DEBUG}), Glide will log detailed memory tracking
-   * information. This includes cache hits (from active resources or memory cache) and bitmap
-   * transformations or downsampling operations, along with bitmap dimensions, size in bytes, and
-   * identity hash codes.
+   * <p>When logging is enabled at the {@link android.util.Log#DEBUG} level for this tag (e.g. via
+   * {@code adb shell setprop log.tag.GlideMemoryTracking DEBUG}), Glide will log detailed memory
+   * tracking information. This includes cache hits (from active resources or memory cache) and
+   * bitmap transformations or downsampling operations, along with bitmap dimensions, size in bytes,
+   * and identity hash codes.
    */
   public static final String GLIDE_MEMORY_TRACKING_TAG = "GlideMemoryTracking";
 
   private static final int JOB_POOL_SIZE = 150;
-  private static final boolean VERBOSE_IS_LOGGABLE = Log.isLoggable(TAG, Log.VERBOSE);
   private final Jobs jobs;
   private final EngineKeyFactory keyFactory;
   private final MemoryCache cache;
@@ -192,7 +189,8 @@ public class Engine
       boolean onlyRetrieveFromCache,
       ResourceCallback cb,
       Executor callbackExecutor) {
-    long startTime = VERBOSE_IS_LOGGABLE ? LogTime.getLogTime() : 0;
+    boolean isVerboseLoggable = GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE);
+    long startTime = isVerboseLoggable ? LogTime.getLogTime() : 0;
 
     EngineKey engineKey =
         keyFactory.buildKey(
@@ -211,7 +209,12 @@ public class Engine
     EngineResource<?> memoryResource;
     synchronized (this) {
       memoryResource =
-          loadFromMemory(engineKey, isMemoryCacheable, isReleaseRaceFixEnabled, startTime);
+          loadFromMemory(
+              engineKey,
+              isMemoryCacheable,
+              isReleaseRaceFixEnabled,
+              startTime,
+              isVerboseLoggable);
 
       if (memoryResource == null) {
         return waitForExistingOrStartNewJob(
@@ -235,7 +238,8 @@ public class Engine
             priority,
             cb,
             callbackExecutor,
-            startTime);
+            startTime,
+            isVerboseLoggable);
       }
     }
 
@@ -267,12 +271,13 @@ public class Engine
       Priority priority,
       ResourceCallback cb,
       Executor callbackExecutor,
-      long startTime) {
+      long startTime,
+      boolean isVerboseLoggable) {
 
     EngineJob<?> current = jobs.get(engineKey, onlyRetrieveFromCache);
     if (current != null) {
       current.addCallback(cb, callbackExecutor);
-      if (VERBOSE_IS_LOGGABLE) {
+      if (isVerboseLoggable) {
         logWithTimeAndKey("Added to existing load", startTime, engineKey);
       }
       return new LoadStatus(cb, current);
@@ -310,7 +315,7 @@ public class Engine
     engineJob.addCallback(cb, callbackExecutor);
     engineJob.start(decodeJob);
 
-    if (VERBOSE_IS_LOGGABLE) {
+    if (isVerboseLoggable) {
       logWithTimeAndKey("Started new load", startTime, engineKey);
     }
     return new LoadStatus(cb, engineJob);
@@ -318,29 +323,33 @@ public class Engine
 
   @Nullable
   private EngineResource<?> loadFromMemory(
-      EngineKey key, boolean isMemoryCacheable, boolean isReleaseRaceFixEnabled, long startTime) {
+      EngineKey key,
+      boolean isMemoryCacheable,
+      boolean isReleaseRaceFixEnabled,
+      long startTime,
+      boolean isVerboseLoggable) {
     if (!isMemoryCacheable) {
       return null;
     }
 
     EngineResource<?> active = loadFromActiveResources(key, isReleaseRaceFixEnabled);
     if (active != null) {
-      if (VERBOSE_IS_LOGGABLE) {
+      if (isVerboseLoggable) {
         logWithTimeAndKey("Loaded resource from active resources", startTime, key);
       }
-      if (Log.isLoggable(GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
-        logCacheHit("active", active);
+      if (GlideLogger.isLoggable(GLIDE_MEMORY_TRACKING_TAG, GlideLogger.DEBUG)) {
+        EngineCacheHitLogger.logCacheHit("active", active);
       }
       return active;
     }
 
     EngineResource<?> cached = loadFromCache(key);
     if (cached != null) {
-      if (VERBOSE_IS_LOGGABLE) {
+      if (isVerboseLoggable) {
         logWithTimeAndKey("Loaded resource from cache", startTime, key);
       }
-      if (Log.isLoggable(GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
-        logCacheHit("cache", cached);
+      if (GlideLogger.isLoggable(GLIDE_MEMORY_TRACKING_TAG, GlideLogger.DEBUG)) {
+        EngineCacheHitLogger.logCacheHit("cache", cached);
       }
       return cached;
     }
@@ -349,45 +358,7 @@ public class Engine
   }
 
   private static void logWithTimeAndKey(String log, long startTime, Key key) {
-    Log.v(TAG, log + " in " + LogTime.getElapsedMillis(startTime) + "ms, key: " + key);
-  }
-
-  /**
-   * Logs memory cache hits (from active resources or memory cache). Handles both raw Bitmaps and
-   * Bitmaps wrapped inside BitmapDrawable resources.
-   */
-  private static void logCacheHit(String source, EngineResource<?> resource) {
-    if (!Log.isLoggable(GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
-      return;
-    }
-
-    Object data = resource.get();
-    Bitmap bitmap = null;
-    if (data instanceof Bitmap) {
-      bitmap = (Bitmap) data;
-    } else if (data instanceof android.graphics.drawable.BitmapDrawable) {
-      bitmap = ((android.graphics.drawable.BitmapDrawable) data).getBitmap();
-    }
-    if (bitmap == null) {
-      return;
-    }
-
-    int bitmapIdentity = System.identityHashCode(bitmap);
-    Log.d(
-        GLIDE_MEMORY_TRACKING_TAG,
-        "Engine [Device: "
-            + android.os.Build.DEVICE
-            + "]: Loaded bitmap [ID: "
-            + bitmapIdentity
-            + "] from memory cache ("
-            + source
-            + "). Size: ["
-            + bitmap.getWidth()
-            + "x"
-            + bitmap.getHeight()
-            + "] ("
-            + Util.getBitmapByteSize(bitmap)
-            + " bytes)");
+    GlideLogger.v(TAG, log + " in " + LogTime.getElapsedMillis(startTime) + "ms, key: " + key);
   }
 
   @Nullable
