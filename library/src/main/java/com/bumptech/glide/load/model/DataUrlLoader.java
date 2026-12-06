@@ -1,8 +1,8 @@
 package com.bumptech.glide.load.model;
 
-import android.util.Base64;
 import androidx.annotation.NonNull;
 import com.bumptech.glide.Priority;
+import com.bumptech.glide.core.load.model.CoreDataUrlLoader;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.data.DataFetcher;
@@ -27,8 +27,6 @@ import java.io.InputStream;
  */
 public final class DataUrlLoader<Model, Data> implements ModelLoader<Model, Data> {
 
-  private static final String DATA_SCHEME_IMAGE = "data:image";
-  private static final String BASE64_TAG = ";base64";
   private final DataDecoder<Data> dataDecoder;
 
   // Public API.
@@ -48,7 +46,7 @@ public final class DataUrlLoader<Model, Data> implements ModelLoader<Model, Data
   public boolean handles(@NonNull Model model) {
     // We expect Model to be a Uri or a String, both of which implement toString() efficiently. We
     // should reconsider this implementation before adding any new Model types.
-    return model.toString().startsWith(DATA_SCHEME_IMAGE);
+    return CoreDataUrlLoader.INSTANCE.handles(model.toString());
   }
 
   /**
@@ -127,23 +125,7 @@ public final class DataUrlLoader<Model, Data> implements ModelLoader<Model, Data
           new DataDecoder<InputStream>() {
             @Override
             public InputStream decode(String url) {
-              if (!url.startsWith(DATA_SCHEME_IMAGE)) {
-                throw new IllegalArgumentException("Not a valid image data URL.");
-              }
-
-              int commaIndex = url.indexOf(',');
-              if (commaIndex == -1) {
-                throw new IllegalArgumentException("Missing comma in data URL.");
-              }
-
-              String beforeComma = url.substring(0, commaIndex);
-              if (!beforeComma.endsWith(BASE64_TAG)) {
-                throw new IllegalArgumentException("Not a base64 image data URL.");
-              }
-
-              String afterComma = url.substring(commaIndex + 1);
-              byte[] bytes = Base64.decode(afterComma, Base64.DEFAULT);
-
+              byte[] bytes = CoreDataUrlLoader.INSTANCE.decode(url);
               return new ByteArrayInputStream(bytes);
             }
 

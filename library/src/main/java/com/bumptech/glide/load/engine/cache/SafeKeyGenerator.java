@@ -1,16 +1,15 @@
 package com.bumptech.glide.load.engine.cache;
 
 import androidx.annotation.NonNull;
+import com.bumptech.glide.core.load.engine.cache.Sha256Digest;
+import com.bumptech.glide.core.util.CoreLruCache;
 import com.bumptech.glide.load.Key;
-import com.bumptech.glide.util.LruCache;
 import com.bumptech.glide.util.Preconditions;
 import com.bumptech.glide.util.Synthetic;
 import com.bumptech.glide.util.Util;
 import com.bumptech.glide.util.pool.FactoryPools;
 import com.bumptech.glide.util.pool.GlidePool;
 import com.bumptech.glide.util.pool.StateVerifier;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 
 /**
  * A class that generates and caches safe and unique string file names from {@link
@@ -19,30 +18,21 @@ import java.security.NoSuchAlgorithmException;
 // Public API.
 @SuppressWarnings("WeakerAccess")
 public class SafeKeyGenerator {
-  private final LruCache<Key, String> loadIdToSafeHash = new LruCache<>(1000);
+  private final CoreLruCache<Key, String> loadIdToSafeHash = new CoreLruCache<>(1000L);
   private final GlidePool<PoolableDigestContainer> digestPool =
       FactoryPools.threadSafeGlidePool(
           10,
           new FactoryPools.Factory<PoolableDigestContainer>() {
             @Override
             public PoolableDigestContainer create() {
-              try {
-                return new PoolableDigestContainer(MessageDigest.getInstance("SHA-256"));
-              } catch (NoSuchAlgorithmException e) {
-                throw new RuntimeException(e);
-              }
+              return new PoolableDigestContainer(new Sha256Digest());
             }
           });
 
   public String getSafeKey(Key key) {
-    String safeKey;
-    synchronized (loadIdToSafeHash) {
-      safeKey = loadIdToSafeHash.get(key);
-    }
+    String safeKey = loadIdToSafeHash.get(key);
     if (safeKey == null) {
       safeKey = calculateHexStringDigest(key);
-    }
-    synchronized (loadIdToSafeHash) {
       loadIdToSafeHash.put(key, safeKey);
     }
     return safeKey;
@@ -50,22 +40,28 @@ public class SafeKeyGenerator {
 
   private String calculateHexStringDigest(Key key) {
     PoolableDigestContainer container = Preconditions.checkNotNull(digestPool.acquire());
+    boolean completed = false;
     try {
-      key.updateDiskCacheKey(container.messageDigest);
+      key.updateDiskCacheKey(container.digest);
       // calling digest() will automatically reset()
-      return Util.sha256BytesToHex(container.messageDigest.digest());
+      String result = Util.sha256BytesToHex(container.digest.digest());
+      completed = true;
+      return result;
     } finally {
+      if (!completed) {
+        container.digest.reset();
+      }
       digestPool.release(container);
     }
   }
 
   private static final class PoolableDigestContainer implements FactoryPools.Poolable {
 
-    @Synthetic final MessageDigest messageDigest;
+    @Synthetic final Sha256Digest digest;
     private final StateVerifier stateVerifier = StateVerifier.newInstance();
 
-    PoolableDigestContainer(MessageDigest messageDigest) {
-      this.messageDigest = messageDigest;
+    PoolableDigestContainer(Sha256Digest digest) {
+      this.digest = digest;
     }
 
     @NonNull

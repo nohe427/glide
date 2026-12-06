@@ -2,9 +2,10 @@ package com.bumptech.glide.load.model;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import com.bumptech.glide.core.load.model.CoreGlideUrl;
+import com.bumptech.glide.core.load.model.CoreHeaders;
 import com.bumptech.glide.load.Key;
 import com.bumptech.glide.util.Preconditions;
-import com.bumptech.glide.util.UriEncoder;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.security.MessageDigest;
@@ -25,7 +26,6 @@ import java.util.Map;
  * convenience.
  */
 public class GlideUrl implements Key {
-  private static final String ALLOWED_URI_CHARS = "@#&=*+-_.,:!?()/~'%;$[]";
   private final Headers headers;
   @Nullable private final URL url;
   @Nullable private final String stringUrl;
@@ -87,7 +87,8 @@ public class GlideUrl implements Key {
       if (unsafeStringUrl == null || unsafeStringUrl.isEmpty()) {
         unsafeStringUrl = Preconditions.checkNotNull(url).toString();
       }
-      safeStringUrl = UriEncoder.encode(unsafeStringUrl, ALLOWED_URI_CHARS);
+      safeStringUrl =
+          new CoreGlideUrl(unsafeStringUrl, CoreHeaders.Companion.getNONE()).toStringUrl();
     }
     return safeStringUrl;
   }

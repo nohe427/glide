@@ -270,6 +270,7 @@ kotlin {
                 "Landscape_6.jpg",
             )
             dependencies {
+                implementation(project(":glide-core"))
                 implementation(project(":annotation"))
                 implementation(libs.androidx.collection)
                 implementation(libs.androidx.annotation)
@@ -336,6 +337,7 @@ tasks.withType<JavaExec>().configureEach {
         }
     if (profileDir != null) {
         mainClass.set("com.bumptech.glide.benchmark.kmp.GcProfilerJmhRunnerKt")
+        doFirst { mainClass.set("com.bumptech.glide.benchmark.kmp.GcProfilerJmhRunnerKt") }
         val stableOut =
             objects.fileProperty().apply {
                 set(layout.buildDirectory.file("reports/benchmarks/$profileDir/jvm/jvm.json"))

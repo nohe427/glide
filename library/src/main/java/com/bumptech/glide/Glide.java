@@ -13,9 +13,13 @@ import android.view.View;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RestrictTo;
+import androidx.annotation.RestrictTo.Scope;
 import androidx.annotation.VisibleForTesting;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
+import com.bumptech.glide.core.GlideCore;
+import com.bumptech.glide.corebridge.GlideCoreBridge;
 import com.bumptech.glide.load.DecodeFormat;
 import com.bumptech.glide.load.engine.Engine;
 import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
@@ -84,6 +88,10 @@ public class Glide implements ComponentCallbacks2 {
   @GuardedBy("this")
   @Nullable
   private BitmapPreFiller bitmapPreFiller;
+
+  @GuardedBy("this")
+  @Nullable
+  private GlideCore glideCore;
 
   private boolean inBackground;
   private MemoryCategory memoryCategoryInBackground;
@@ -221,6 +229,7 @@ public class Glide implements ComponentCallbacks2 {
         glide.getContext().getApplicationContext().unregisterComponentCallbacks(glide);
         glide.unregisterActivityLifecycleCallbacks();
         glide.engine.shutdown();
+        glide.shutdownGlideCoreIfInitialized();
       }
       glide = null;
     }
@@ -426,6 +435,26 @@ public class Glide implements ComponentCallbacks2 {
   @NonNull
   GlideContext getGlideContext() {
     return glideContext;
+  }
+
+  /**
+   * Returns a lazily constructed {@link GlideCore} instance wired to this {@link Glide}
+   * singleton's application {@link Context}, shared array pool, and Android decode/pool hooks.
+   */
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  @NonNull
+  public synchronized GlideCore getGlideCore() {
+    if (glideCore == null) {
+      glideCore = GlideCoreBridge.create(this);
+    }
+    return glideCore;
+  }
+
+  private synchronized void shutdownGlideCoreIfInitialized() {
+    if (glideCore != null) {
+      glideCore.shutdown();
+      glideCore = null;
+    }
   }
 
   /**

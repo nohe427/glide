@@ -1,8 +1,9 @@
 package com.bumptech.glide.load.engine.cache;
 
-import android.annotation.SuppressLint;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import com.bumptech.glide.core.MemoryPressure;
+import com.bumptech.glide.corebridge.CoreEnumMappers;
 import com.bumptech.glide.load.Key;
 import com.bumptech.glide.load.engine.Resource;
 import com.bumptech.glide.util.LruCache;
@@ -41,15 +42,15 @@ public class LruResourceCache extends LruCache<Key, Resource<?>> implements Memo
     }
   }
 
-  @SuppressLint("InlinedApi")
   @Override
   public void trimMemory(int level) {
-    if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+    MemoryPressure pressure = CoreEnumMappers.trimLevelToMemoryPressure(level);
+    if (pressure == MemoryPressure.BACKGROUND) {
       // Entering list of cached background apps
       // Evict our entire bitmap cache
       clearMemory();
-    } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
-        || level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+    } else if (pressure == MemoryPressure.UI_HIDDEN
+        || pressure == MemoryPressure.RUNNING_CRITICAL) {
       // The app's UI is no longer visible, or app is in the foreground but system is running
       // critically low on memory
       // Evict oldest half of our bitmap cache

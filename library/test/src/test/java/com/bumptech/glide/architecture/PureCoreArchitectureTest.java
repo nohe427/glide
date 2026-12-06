@@ -55,7 +55,6 @@ public final class PureCoreArchitectureTest {
                   "com.bumptech.glide.load.engine.cache.ExternalCacheDiskCacheFactory",
                   "com.bumptech.glide.load.engine.cache.ExternalPreferredCacheDiskCacheFactory",
                   "com.bumptech.glide.load.engine.cache.InternalCacheDiskCacheFactory",
-                  "com.bumptech.glide.load.engine.cache.LruResourceCache",
                   "com.bumptech.glide.load.engine.cache.MemorySizeCalculator",
                   // load.engine.bitmap_recycle
                   "com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool",

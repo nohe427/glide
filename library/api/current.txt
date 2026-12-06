@@ -429,9 +429,8 @@ package com.bumptech.glide.load {
     field public static final int MARK_READ_LIMIT = 5242880; // 0x500000
   }
 
-  public interface Key {
-    method public boolean equals(Object?);
-    method public int hashCode();
+  public interface Key extends com.bumptech.glide.core.load.CoreKey {
+    method public default void updateDiskCacheKey(com.bumptech.glide.core.load.KeyDigest);
     method public void updateDiskCacheKey(java.security.MessageDigest);
     field public static final java.nio.charset.Charset! CHARSET;
     field public static final String STRING_CHARSET_NAME = "UTF-8";

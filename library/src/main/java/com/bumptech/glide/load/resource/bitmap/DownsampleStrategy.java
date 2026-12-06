@@ -1,5 +1,7 @@
 package com.bumptech.glide.load.resource.bitmap;
 
+import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy;
+import com.bumptech.glide.corebridge.CoreEnumMappers;
 import com.bumptech.glide.load.Option;
 import com.bumptech.glide.util.Synthetic;
 
@@ -35,15 +37,17 @@ public abstract class DownsampleStrategy {
    *
    * <p>Does not upscale if the requested dimensions are larger than the original dimensions.
    */
-  public static final DownsampleStrategy AT_LEAST = new AtLeast();
+  public static final DownsampleStrategy AT_LEAST =
+      new DelegatingStrategy(CoreDownsampleStrategy.Companion.getAT_LEAST());
 
   /**
    * Downsamples so the image's largest dimension is between 1/2 the given dimensions and the given
-   * dimensions, with no restrictions on the image's smallest dimension.
+   * dimensions, with no size restrictions on the image's smallest dimension.
    *
    * <p>Does not upscale if the requested dimensions are larger than the original dimensions.
    */
-  public static final DownsampleStrategy AT_MOST = new AtMost();
+  public static final DownsampleStrategy AT_MOST =
+      new DelegatingStrategy(CoreDownsampleStrategy.Companion.getAT_MOST());
 
   /**
    * Scales, maintaining the original aspect ratio, so that one of the image's dimensions is exactly
@@ -60,10 +64,12 @@ public abstract class DownsampleStrategy {
    * only one dimension, not both, are greater than or equal to the requested dimensions, the other
    * may be smaller.
    */
-  public static final DownsampleStrategy FIT_CENTER = new FitCenter();
+  public static final DownsampleStrategy FIT_CENTER =
+      new DelegatingStrategy(CoreDownsampleStrategy.Companion.getFIT_CENTER());
 
   /** Identical to {@link #FIT_CENTER}, but never upscales. */
-  public static final DownsampleStrategy CENTER_INSIDE = new CenterInside();
+  public static final DownsampleStrategy CENTER_INSIDE =
+      new DelegatingStrategy(CoreDownsampleStrategy.Companion.getCENTER_INSIDE());
 
   /**
    * Scales, maintaining the original aspect ratio, so that one of the image's dimensions is exactly
@@ -77,10 +83,12 @@ public abstract class DownsampleStrategy {
    * <p>On pre-KitKat devices, {@link Downsampler} treats this as equivalent to {@link #AT_LEAST}
    * because only power of two downsampling can be used.
    */
-  public static final DownsampleStrategy CENTER_OUTSIDE = new CenterOutside();
+  public static final DownsampleStrategy CENTER_OUTSIDE =
+      new DelegatingStrategy(CoreDownsampleStrategy.Companion.getCENTER_OUTSIDE());
 
   /** Performs no downsampling or scaling. */
-  public static final DownsampleStrategy NONE = new None();
+  public static final DownsampleStrategy NONE =
+      new DelegatingStrategy(CoreDownsampleStrategy.Companion.getNONE());
 
   public static final DownsampleStrategy DEFAULT = CENTER_OUTSIDE;
 
@@ -92,8 +100,7 @@ public abstract class DownsampleStrategy {
   // The exact String value here is retained to avoid breaking cache keys for images that were
   // loaded with older versions of Glide.
   public static final Option<DownsampleStrategy> OPTION =
-      Option.memory(
-          "com.bumptech.glide.load.resource.bitmap.Downsampler.DownsampleStrategy", DEFAULT);
+      Option.memory(CoreDownsampleStrategy.OPTION_KEY, DEFAULT);
 
   /**
    * Returns a float (0, +infinity) indicating a scale factor to apply to the source width and
@@ -128,132 +135,26 @@ public abstract class DownsampleStrategy {
   public abstract SampleSizeRounding getSampleSizeRounding(
       int sourceWidth, int sourceHeight, int requestedWidth, int requestedHeight);
 
-  private static class FitCenter extends DownsampleStrategy {
+  private static final class DelegatingStrategy extends DownsampleStrategy {
+    private final CoreDownsampleStrategy delegate;
 
     @Synthetic
-    FitCenter() {}
+    DelegatingStrategy(CoreDownsampleStrategy delegate) {
+      this.delegate = delegate;
+    }
 
     @Override
     public float getScaleFactor(
         int sourceWidth, int sourceHeight, int requestedWidth, int requestedHeight) {
-      float widthPercentage = requestedWidth / (float) sourceWidth;
-      float heightPercentage = requestedHeight / (float) sourceHeight;
-
-      return Math.min(widthPercentage, heightPercentage);
+      return delegate.getScaleFactor(sourceWidth, sourceHeight, requestedWidth, requestedHeight);
     }
 
     @Override
     public SampleSizeRounding getSampleSizeRounding(
         int sourceWidth, int sourceHeight, int requestedWidth, int requestedHeight) {
-      return SampleSizeRounding.QUALITY;
-    }
-  }
-
-  private static class CenterOutside extends DownsampleStrategy {
-
-    @Synthetic
-    CenterOutside() {}
-
-    @Override
-    public float getScaleFactor(
-        int sourceWidth, int sourceHeight, int requestedWidth, int requestedHeight) {
-      float widthPercentage = requestedWidth / (float) sourceWidth;
-      float heightPercentage = requestedHeight / (float) sourceHeight;
-      return Math.max(widthPercentage, heightPercentage);
-    }
-
-    @Override
-    public SampleSizeRounding getSampleSizeRounding(
-        int sourceWidth, int sourceHeight, int requestedWidth, int requestedHeight) {
-      return SampleSizeRounding.QUALITY;
-    }
-  }
-
-  private static class AtLeast extends DownsampleStrategy {
-
-    @Synthetic
-    AtLeast() {}
-
-    @Override
-    public float getScaleFactor(
-        int sourceWidth, int sourceHeight, int requestedWidth, int requestedHeight) {
-      int minIntegerFactor = Math.min(sourceHeight / requestedHeight, sourceWidth / requestedWidth);
-      return minIntegerFactor == 0 ? 1f : 1f / Integer.highestOneBit(minIntegerFactor);
-    }
-
-    @Override
-    public SampleSizeRounding getSampleSizeRounding(
-        int sourceWidth, int sourceHeight, int requestedWidth, int requestedHeight) {
-      return SampleSizeRounding.QUALITY;
-    }
-  }
-
-  private static class AtMost extends DownsampleStrategy {
-
-    @Synthetic
-    AtMost() {}
-
-    @Override
-    public float getScaleFactor(
-        int sourceWidth, int sourceHeight, int requestedWidth, int requestedHeight) {
-      int maxIntegerFactor =
-          (int)
-              Math.ceil(
-                  Math.max(
-                      sourceHeight / (float) requestedHeight,
-                      sourceWidth / (float) requestedWidth));
-      int lesserOrEqualSampleSize = Math.max(1, Integer.highestOneBit(maxIntegerFactor));
-      int greaterOrEqualSampleSize =
-          lesserOrEqualSampleSize << (lesserOrEqualSampleSize < maxIntegerFactor ? 1 : 0);
-      return 1f / greaterOrEqualSampleSize;
-    }
-
-    @Override
-    public SampleSizeRounding getSampleSizeRounding(
-        int sourceWidth, int sourceHeight, int requestedWidth, int requestedHeight) {
-      return SampleSizeRounding.MEMORY;
-    }
-  }
-
-  private static class None extends DownsampleStrategy {
-
-    @Synthetic
-    None() {}
-
-    @Override
-    public float getScaleFactor(
-        int sourceWidth, int sourceHeight, int requestedWidth, int requestedHeight) {
-      return 1f;
-    }
-
-    @Override
-    public SampleSizeRounding getSampleSizeRounding(
-        int sourceWidth, int sourceHeight, int requestedWidth, int requestedHeight) {
-      return SampleSizeRounding.QUALITY;
-    }
-  }
-
-  private static class CenterInside extends DownsampleStrategy {
-
-    @Synthetic
-    CenterInside() {}
-
-    @Override
-    public float getScaleFactor(
-        int sourceWidth, int sourceHeight, int requestedWidth, int requestedHeight) {
-
-      return Math.min(
-          1.f,
-          FIT_CENTER.getScaleFactor(sourceWidth, sourceHeight, requestedWidth, requestedHeight));
-    }
-
-    @Override
-    public SampleSizeRounding getSampleSizeRounding(
-        int sourceWidth, int sourceHeight, int requestedWidth, int requestedHeight) {
-      return getScaleFactor(sourceWidth, sourceHeight, requestedWidth, requestedHeight) == 1.f
-          ? SampleSizeRounding.QUALITY
-          : FIT_CENTER.getSampleSizeRounding(
-              sourceWidth, sourceHeight, requestedWidth, requestedHeight);
+      return CoreEnumMappers.fromCore(
+          delegate.getSampleSizeRounding(
+              sourceWidth, sourceHeight, requestedWidth, requestedHeight));
     }
   }
 

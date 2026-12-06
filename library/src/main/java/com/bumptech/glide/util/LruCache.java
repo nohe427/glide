@@ -2,9 +2,7 @@ package com.bumptech.glide.util;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import java.util.Iterator;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import com.bumptech.glide.core.util.CoreLruCache;
 
 /**
  * A general purpose size limited cache that evicts items using an LRU algorithm. By default every
@@ -15,10 +13,7 @@ import java.util.Map;
  * @param <Y> The type of the values.
  */
 public class LruCache<T, Y> {
-  private final Map<T, Entry<Y>> cache = new LinkedHashMap<>(100, 0.75f, true);
-  private final long initialMaxSize;
-  private long maxSize;
-  private long currentSize;
+  private final LruCacheDelegate<T, Y> delegate;
 
   /**
    * Constructor for LruCache.
@@ -26,9 +21,12 @@ public class LruCache<T, Y> {
    * @param size The maximum size of the cache, the units must match the units used in {@link
    *     #getSize(Object)}.
    */
+  @SuppressWarnings("this-escape")
   public LruCache(long size) {
-    this.initialMaxSize = size;
-    this.maxSize = size;
+    this.delegate =
+        getClass() == LruCache.class
+            ? new DirectCoreLruCache<T, Y>(size)
+            : new SubclassCoreLruCache<>(this, size);
   }
 
   /**
@@ -38,12 +36,8 @@ public class LruCache<T, Y> {
    *
    * @param multiplier The multiplier to apply.
    */
-  public synchronized void setSizeMultiplier(float multiplier) {
-    if (multiplier < 0) {
-      throw new IllegalArgumentException("Multiplier must be >= 0");
-    }
-    maxSize = Math.round(initialMaxSize * multiplier);
-    evict();
+  public void setSizeMultiplier(float multiplier) {
+    delegate.setSizeMultiplier(multiplier);
   }
 
   /**
@@ -58,8 +52,8 @@ public class LruCache<T, Y> {
   }
 
   /** Returns the number of entries stored in cache. */
-  protected synchronized int getCount() {
-    return cache.size();
+  protected int getCount() {
+    return delegate.getCountDelegate();
   }
 
   /**
@@ -73,13 +67,13 @@ public class LruCache<T, Y> {
   }
 
   /** Returns the current maximum size of the cache in bytes. */
-  public synchronized long getMaxSize() {
-    return maxSize;
+  public long getMaxSize() {
+    return delegate.getMaxSize();
   }
 
   /** Returns the sum of the sizes of all items in the cache. */
-  public synchronized long getCurrentSize() {
-    return currentSize;
+  public long getCurrentSize() {
+    return delegate.getCurrentSize();
   }
 
   /**
@@ -87,8 +81,8 @@ public class LruCache<T, Y> {
    *
    * @param key The key to check.
    */
-  public synchronized boolean contains(@NonNull T key) {
-    return cache.containsKey(key);
+  public boolean contains(@NonNull T key) {
+    return delegate.contains(key);
   }
 
   /**
@@ -97,9 +91,8 @@ public class LruCache<T, Y> {
    * @param key The key to check.
    */
   @Nullable
-  public synchronized Y get(@NonNull T key) {
-    Entry<Y> entry = cache.get(key);
-    return entry != null ? entry.value : null;
+  public Y get(@NonNull T key) {
+    return delegate.get(key);
   }
 
   /**
@@ -127,27 +120,8 @@ public class LruCache<T, Y> {
    * @param item The item to add.
    */
   @Nullable
-  public synchronized Y put(@NonNull T key, @Nullable Y item) {
-    final int itemSize = getSize(item);
-    if (itemSize >= maxSize) {
-      onItemEvicted(key, item);
-      return null;
-    }
-
-    if (item != null) {
-      currentSize += itemSize;
-    }
-    @Nullable Entry<Y> old = cache.put(key, item == null ? null : new Entry<>(item, itemSize));
-    if (old != null) {
-      currentSize -= old.size;
-
-      if (!old.value.equals(item)) {
-        onItemEvicted(key, old.value);
-      }
-    }
-    evict();
-
-    return old != null ? old.value : null;
+  public Y put(@NonNull T key, @Nullable Y item) {
+    return delegate.put(key, item);
   }
 
   /**
@@ -156,13 +130,8 @@ public class LruCache<T, Y> {
    * @param key The key to remove the item at.
    */
   @Nullable
-  public synchronized Y remove(@NonNull T key) {
-    Entry<Y> entry = cache.remove(key);
-    if (entry == null) {
-      return null;
-    }
-    currentSize -= entry.size;
-    return entry.value;
+  public Y remove(@NonNull T key) {
+    return delegate.remove(key);
   }
 
   /** Clears all items in the cache. */
@@ -176,33 +145,56 @@ public class LruCache<T, Y> {
    *
    * @param size The size the cache should be less than.
    */
-  protected synchronized void trimToSize(long size) {
-    Map.Entry<T, Entry<Y>> last;
-    Iterator<Map.Entry<T, Entry<Y>>> cacheIterator;
-    while (currentSize > size) {
-      cacheIterator = cache.entrySet().iterator();
-      last = cacheIterator.next();
-      final Entry<Y> toRemove = last.getValue();
-      currentSize -= toRemove.size;
-      final T key = last.getKey();
-      cacheIterator.remove();
-      onItemEvicted(key, toRemove.value);
+  protected void trimToSize(long size) {
+    delegate.trimToSizeDelegate(size);
+  }
+
+  private abstract static class LruCacheDelegate<T, Y> extends CoreLruCache<T, Y> {
+    @Synthetic
+    LruCacheDelegate(long size) {
+      super(size);
+    }
+
+    @Synthetic
+    final int getCountDelegate() {
+      return getCount();
+    }
+
+    @Synthetic
+    final void trimToSizeDelegate(long size) {
+      super.trimToSize(size);
     }
   }
 
-  private void evict() {
-    trimToSize(maxSize);
+  private static final class DirectCoreLruCache<T, Y> extends LruCacheDelegate<T, Y> {
+    @Synthetic
+    DirectCoreLruCache(long size) {
+      super(size);
+    }
   }
 
-  @Synthetic
-  static final class Entry<Y> {
-    final Y value;
-    final int size;
+  private static final class SubclassCoreLruCache<T, Y> extends LruCacheDelegate<T, Y> {
+    private final LruCache<T, Y> owner;
 
     @Synthetic
-    Entry(Y value, int size) {
-      this.value = value;
-      this.size = size;
+    SubclassCoreLruCache(LruCache<T, Y> owner, long size) {
+      super(size);
+      this.owner = owner;
+    }
+
+    @Override
+    protected int getSize(@Nullable Y item) {
+      return owner.getSize(item);
+    }
+
+    @Override
+    protected void onItemEvicted(@NonNull T key, @Nullable Y item) {
+      owner.onItemEvicted(key, item);
+    }
+
+    @Override
+    protected void trimToSize(long size) {
+      owner.trimToSize(size);
     }
   }
 }

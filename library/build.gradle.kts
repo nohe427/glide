@@ -45,6 +45,7 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 dependencies {
+  api(project(":glide-core"))
   api(project(":third_party:gif_decoder"))
   api(project(":third_party:disklrucache"))
   api(project(":annotation"))

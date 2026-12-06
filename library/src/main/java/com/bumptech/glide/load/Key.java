@@ -1,6 +1,9 @@
 package com.bumptech.glide.load;
 
 import androidx.annotation.NonNull;
+import com.bumptech.glide.core.load.CoreKey;
+import com.bumptech.glide.core.load.KeyDigest;
+import com.bumptech.glide.corebridge.JvmMessageDigestKeyDigest;
 import java.nio.charset.Charset;
 import java.security.MessageDigest;
 
@@ -12,7 +15,7 @@ import java.security.MessageDigest;
  * #updateDiskCacheKey(java.security.MessageDigest)}}, although this requirement is not as strict
  * for partial cache key signatures.
  */
-public interface Key {
+public interface Key extends CoreKey {
   String STRING_CHARSET_NAME = "UTF-8";
   Charset CHARSET = Charset.forName(STRING_CHARSET_NAME);
 
@@ -23,6 +26,11 @@ public interface Key {
    * in undefined behavior.
    */
   void updateDiskCacheKey(@NonNull MessageDigest messageDigest);
+
+  @Override
+  default void updateDiskCacheKey(@NonNull KeyDigest digest) {
+    JvmMessageDigestKeyDigest.updateDiskCacheKey(this, digest);
+  }
 
   /**
    * For caching to work correctly, implementations <em>must</em> implement this method and {@link
