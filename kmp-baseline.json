@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "glideVersion": "5.0.10",
-  "baselineCommit": "0b03f3f",
+  "baselineCommit": "64796da",
   "modules": {
     ":library": {
       "mainFiles": 340,
@@ -190,11 +190,11 @@
       "unitTestFiles": 0,
       "testMethodCount": 0,
       "robolectricTestFiles": 0,
-      "commonMainFiles": 88,
-      "commonMainLoc": 9728,
+      "commonMainFiles": 109,
+      "commonMainLoc": 12369,
       "commonMainPlatformImports": 0,
-      "commonTestFiles": 22,
-      "commonTestLoc": 5475,
+      "commonTestFiles": 26,
+      "commonTestLoc": 7196,
       "commonTestPlatformImports": 0
     }
   }

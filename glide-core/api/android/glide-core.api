@@ -495,6 +495,120 @@ public final class com/bumptech/glide/core/load/data/CoreDataRewinderRegistry {
 	public final fun register (Lcom/bumptech/glide/core/load/data/CoreDataRewinder$Factory;)V
 }
 
+public final class com/bumptech/glide/core/load/engine/CoreActiveResources {
+	public fun <init> (ZLcom/bumptech/glide/core/load/engine/CoreEngineResource$ResourceListener;)V
+	public final fun activate (Lcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/core/load/engine/CoreEngineResource;)V
+	public final fun deactivate (Lcom/bumptech/glide/core/load/CoreKey;)V
+	public final fun get (Lcom/bumptech/glide/core/load/CoreKey;)Lcom/bumptech/glide/core/load/engine/CoreEngineResource;
+	public final fun shutdown ()V
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreCallbackException : java/lang/RuntimeException {
+	public fun <init> (Ljava/lang/Throwable;)V
+}
+
+public abstract interface class com/bumptech/glide/core/load/engine/CoreCallbackExecutor {
+	public static final field Companion Lcom/bumptech/glide/core/load/engine/CoreCallbackExecutor$Companion;
+	public abstract fun execute (Lkotlin/jvm/functions/Function0;)V
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreCallbackExecutor$Companion {
+	public final fun fromMainFrameScheduler (Lcom/bumptech/glide/core/load/engine/MainFrameScheduler;)Lcom/bumptech/glide/core/load/engine/CoreCallbackExecutor;
+	public final fun getDIRECT ()Lcom/bumptech/glide/core/load/engine/CoreCallbackExecutor;
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreDataCacheGenerator : com/bumptech/glide/core/load/engine/CoreDataFetcherGenerator {
+	public fun <init> (Lcom/bumptech/glide/core/load/engine/CoreDecodeHelper;)V
+	public fun <init> (Ljava/util/List;Lcom/bumptech/glide/core/load/engine/CoreDecodeHelper;)V
+	public fun cancel ()V
+	public fun close ()V
+	public fun fetchNext (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreDataCacheKey : com/bumptech/glide/core/load/CoreKey {
+	public fun <init> (Lcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/core/load/CoreKey;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSignature ()Lcom/bumptech/glide/core/load/CoreKey;
+	public final fun getSourceKey ()Lcom/bumptech/glide/core/load/CoreKey;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+	public fun updateDiskCacheKey (Lcom/bumptech/glide/core/load/KeyDigest;)V
+}
+
+public abstract interface class com/bumptech/glide/core/load/engine/CoreDataFetcherGenerator {
+	public abstract fun cancel ()V
+	public fun close ()V
+	public abstract fun fetchNext (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreDataFetcherGenerator$DefaultImpls {
+	public static fun close (Lcom/bumptech/glide/core/load/engine/CoreDataFetcherGenerator;)V
+}
+
+public abstract interface class com/bumptech/glide/core/load/engine/CoreDataFetcherGenerator$FetchOutcome {
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreDataFetcherGenerator$FetchOutcome$DataReady : com/bumptech/glide/core/load/engine/CoreDataFetcherGenerator$FetchOutcome {
+	public fun <init> (Lcom/bumptech/glide/core/load/CoreKey;Ljava/lang/Object;Lcom/bumptech/glide/core/load/data/CoreDataFetcher;Lcom/bumptech/glide/core/load/CoreDataSource;Lcom/bumptech/glide/core/load/CoreKey;)V
+	public final fun getAttemptedKey ()Lcom/bumptech/glide/core/load/CoreKey;
+	public final fun getData ()Ljava/lang/Object;
+	public final fun getDataSource ()Lcom/bumptech/glide/core/load/CoreDataSource;
+	public final fun getFetcher ()Lcom/bumptech/glide/core/load/data/CoreDataFetcher;
+	public final fun getSourceKey ()Lcom/bumptech/glide/core/load/CoreKey;
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreDataFetcherGenerator$FetchOutcome$Failed : com/bumptech/glide/core/load/engine/CoreDataFetcherGenerator$FetchOutcome {
+	public fun <init> (Lcom/bumptech/glide/core/load/CoreKey;Ljava/lang/Exception;Lcom/bumptech/glide/core/load/data/CoreDataFetcher;Lcom/bumptech/glide/core/load/CoreDataSource;)V
+	public final fun getAttemptedKey ()Lcom/bumptech/glide/core/load/CoreKey;
+	public final fun getDataSource ()Lcom/bumptech/glide/core/load/CoreDataSource;
+	public final fun getException ()Ljava/lang/Exception;
+	public final fun getFetcher ()Lcom/bumptech/glide/core/load/data/CoreDataFetcher;
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreDecodeHelper {
+	public fun <init> (Lcom/bumptech/glide/core/CoreRegistry;Ljava/lang/Object;Lcom/bumptech/glide/core/load/CoreKey;IILkotlin/reflect/KClass;Lkotlin/reflect/KClass;Ljava/util/Map;Lcom/bumptech/glide/core/load/CoreOptions;Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache;ZZLcom/bumptech/glide/core/CorePriority;)V
+	public final fun getCacheKeys ()Ljava/util/List;
+	public final fun getDiskCache ()Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache;
+	public final fun getDiskCacheStrategy ()Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;
+	public final fun getHeight ()I
+	public final fun getLoadData ()Ljava/util/List;
+	public final fun getLoadPath (Lkotlin/reflect/KClass;)Lcom/bumptech/glide/core/load/engine/CoreLoadPath;
+	public final fun getModel ()Ljava/lang/Object;
+	public final fun getModelClass ()Lkotlin/reflect/KClass;
+	public final fun getModelLoadersOrEmpty (Ljava/lang/Object;)Ljava/util/List;
+	public final fun getOptions ()Lcom/bumptech/glide/core/load/CoreOptions;
+	public final fun getPriority ()Lcom/bumptech/glide/core/CorePriority;
+	public final fun getRegisteredResourceClasses ()Ljava/util/List;
+	public final fun getRegistry ()Lcom/bumptech/glide/core/CoreRegistry;
+	public final fun getResourceClass ()Lkotlin/reflect/KClass;
+	public final fun getResultEncoder (Lcom/bumptech/glide/core/load/engine/CoreResource;)Lcom/bumptech/glide/core/load/CoreResourceEncoder;
+	public final fun getRewinder (Ljava/lang/Object;)Lcom/bumptech/glide/core/load/data/CoreDataRewinder;
+	public final fun getSignature ()Lcom/bumptech/glide/core/load/CoreKey;
+	public final fun getSourceEncoder (Ljava/lang/Object;)Lcom/bumptech/glide/core/load/CoreEncoder;
+	public final fun getTranscodeClass ()Lkotlin/reflect/KClass;
+	public final fun getTransformation (Lkotlin/reflect/KClass;)Lcom/bumptech/glide/core/load/CoreTransformation;
+	public final fun getTransformations ()Ljava/util/Map;
+	public final fun getWidth ()I
+	public final fun hasLoadPath (Lkotlin/reflect/KClass;)Z
+	public final fun isResourceEncoderAvailable (Lcom/bumptech/glide/core/load/engine/CoreResource;)Z
+	public final fun isScaleOnlyOrNoTransform ()Z
+	public final fun isSourceKey (Lcom/bumptech/glide/core/load/CoreKey;)Z
+	public final fun isTransformationRequired ()Z
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreDecodeJob {
+	public fun <init> (Lcom/bumptech/glide/core/load/engine/CoreDecodeHelper;Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers;Lcom/bumptech/glide/core/load/CoreKey;ZZZLcom/bumptech/glide/core/load/engine/CoreDecodeJob$Callback;Lcom/bumptech/glide/core/load/engine/DecodePolicyHook;)V
+	public synthetic fun <init> (Lcom/bumptech/glide/core/load/engine/CoreDecodeHelper;Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers;Lcom/bumptech/glide/core/load/CoreKey;ZZZLcom/bumptech/glide/core/load/engine/CoreDecodeJob$Callback;Lcom/bumptech/glide/core/load/engine/DecodePolicyHook;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun cancel ()V
+	public final fun run (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun willDecodeFromCache ()Z
+}
+
+public abstract interface class com/bumptech/glide/core/load/engine/CoreDecodeJob$Callback {
+	public abstract fun onLoadFailed (Lcom/bumptech/glide/core/load/engine/CoreGlideException;)V
+	public abstract fun onResourceReady (Lcom/bumptech/glide/core/load/engine/CoreResource;Lcom/bumptech/glide/core/load/CoreDataSource;Z)V
+}
+
 public final class com/bumptech/glide/core/load/engine/CoreDecodePath {
 	public fun <init> (Lkotlin/reflect/KClass;Lkotlin/reflect/KClass;Lkotlin/reflect/KClass;Ljava/util/List;Lcom/bumptech/glide/core/load/resource/transcode/CoreResourceTranscoder;)V
 	public final fun decode (Lcom/bumptech/glide/core/load/data/CoreDataRewinder;IILcom/bumptech/glide/core/load/CoreOptions;Lcom/bumptech/glide/core/load/engine/CoreDecodePath$DecodeCallback;)Lcom/bumptech/glide/core/load/engine/CoreResource;
@@ -527,6 +641,86 @@ public final class com/bumptech/glide/core/load/engine/CoreDiskCacheStrategy$Com
 	public final fun getRESOURCE ()Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;
 }
 
+public final class com/bumptech/glide/core/load/engine/CoreEngine : com/bumptech/glide/core/load/engine/CoreEngineJobListener, com/bumptech/glide/core/load/engine/CoreEngineResource$ResourceListener, com/bumptech/glide/core/load/engine/cache/CoreMemoryCache$ResourceRemovedListener {
+	public fun <init> (Lcom/bumptech/glide/core/load/engine/cache/CoreMemoryCache;Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache;Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers;ZLcom/bumptech/glide/core/load/engine/CoreResourceRecycler;Lcom/bumptech/glide/core/load/engine/DecodePolicyHook;Lcom/bumptech/glide/core/load/engine/CoreActiveResources;)V
+	public synthetic fun <init> (Lcom/bumptech/glide/core/load/engine/cache/CoreMemoryCache;Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache;Lcom/bumptech/glide/core/load/engine/executor/GlideDispatchers;ZLcom/bumptech/glide/core/load/engine/CoreResourceRecycler;Lcom/bumptech/glide/core/load/engine/DecodePolicyHook;Lcom/bumptech/glide/core/load/engine/CoreActiveResources;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun clearDiskCache (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun getActiveJobCount ()I
+	public final fun getActiveResources ()Lcom/bumptech/glide/core/load/engine/CoreActiveResources;
+	public final fun load (Lcom/bumptech/glide/core/CoreRegistry;Ljava/lang/Object;Lcom/bumptech/glide/core/load/CoreKey;IILkotlin/reflect/KClass;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/CorePriority;Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;Ljava/util/Map;ZZLcom/bumptech/glide/core/load/CoreOptions;ZZZZLcom/bumptech/glide/core/load/engine/CoreResourceCallback;Lcom/bumptech/glide/core/load/engine/CoreCallbackExecutor;Lkotlinx/coroutines/CoroutineScope;Z)Lcom/bumptech/glide/core/load/engine/CoreEngine$JobHandle;
+	public static synthetic fun load$default (Lcom/bumptech/glide/core/load/engine/CoreEngine;Lcom/bumptech/glide/core/CoreRegistry;Ljava/lang/Object;Lcom/bumptech/glide/core/load/CoreKey;IILkotlin/reflect/KClass;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/CorePriority;Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;Ljava/util/Map;ZZLcom/bumptech/glide/core/load/CoreOptions;ZZZZLcom/bumptech/glide/core/load/engine/CoreResourceCallback;Lcom/bumptech/glide/core/load/engine/CoreCallbackExecutor;Lkotlinx/coroutines/CoroutineScope;ZILjava/lang/Object;)Lcom/bumptech/glide/core/load/engine/CoreEngine$JobHandle;
+	public fun onEngineJobCancelled (Lcom/bumptech/glide/core/load/engine/CoreEngineJob;Lcom/bumptech/glide/core/load/CoreKey;)V
+	public fun onEngineJobComplete (Lcom/bumptech/glide/core/load/engine/CoreEngineJob;Lcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/core/load/engine/CoreEngineResource;)V
+	public fun onResourceReleased (Lcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/core/load/engine/CoreEngineResource;)V
+	public fun onResourceRemoved (Lcom/bumptech/glide/core/load/engine/CoreResource;)V
+	public final fun release (Lcom/bumptech/glide/core/load/engine/CoreResource;)V
+	public final fun shutdown ()V
+	public final fun tryLoadFromMemory (Lcom/bumptech/glide/core/load/CoreKey;ZZ)Lcom/bumptech/glide/core/load/engine/CoreEngineResource;
+	public static synthetic fun tryLoadFromMemory$default (Lcom/bumptech/glide/core/load/engine/CoreEngine;Lcom/bumptech/glide/core/load/CoreKey;ZZILjava/lang/Object;)Lcom/bumptech/glide/core/load/engine/CoreEngineResource;
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreEngine$JobHandle {
+	public final fun cancel ()V
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreEngineJob : com/bumptech/glide/core/load/engine/CoreDecodeJob$Callback {
+	public fun <init> (Lcom/bumptech/glide/core/load/CoreKey;ZZLcom/bumptech/glide/core/load/engine/CoreEngineJobListener;Lcom/bumptech/glide/core/load/engine/CoreEngineResource$ResourceListener;)V
+	public final fun addCallback (Lcom/bumptech/glide/core/load/engine/CoreResourceCallback;Lcom/bumptech/glide/core/load/engine/CoreCallbackExecutor;)V
+	public final fun cancel ()V
+	public final fun decrementPendingCallbacks ()V
+	public final fun getKey ()Lcom/bumptech/glide/core/load/CoreKey;
+	public final fun getOnlyRetrieveFromCache ()Z
+	public final fun incrementPendingCallbacks (I)V
+	public final fun isCacheable ()Z
+	public final fun isCancelled ()Z
+	public fun onLoadFailed (Lcom/bumptech/glide/core/load/engine/CoreGlideException;)V
+	public fun onResourceReady (Lcom/bumptech/glide/core/load/engine/CoreResource;Lcom/bumptech/glide/core/load/CoreDataSource;Z)V
+	public final fun removeCallback (Lcom/bumptech/glide/core/load/engine/CoreResourceCallback;)V
+	public final fun start (Lcom/bumptech/glide/core/load/engine/CoreDecodeJob;Lkotlinx/coroutines/CoroutineScope;)V
+}
+
+public abstract interface class com/bumptech/glide/core/load/engine/CoreEngineJobListener {
+	public abstract fun onEngineJobCancelled (Lcom/bumptech/glide/core/load/engine/CoreEngineJob;Lcom/bumptech/glide/core/load/CoreKey;)V
+	public abstract fun onEngineJobComplete (Lcom/bumptech/glide/core/load/engine/CoreEngineJob;Lcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/core/load/engine/CoreEngineResource;)V
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreEngineKey : com/bumptech/glide/core/load/CoreKey {
+	public fun <init> (Ljava/lang/Object;Lcom/bumptech/glide/core/load/CoreKey;IILkotlin/reflect/KClass;Lkotlin/reflect/KClass;Ljava/util/Map;Lcom/bumptech/glide/core/load/CoreOptions;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHeight ()I
+	public final fun getModel ()Ljava/lang/Object;
+	public final fun getOptions ()Lcom/bumptech/glide/core/load/CoreOptions;
+	public final fun getResourceClass ()Lkotlin/reflect/KClass;
+	public final fun getSignature ()Lcom/bumptech/glide/core/load/CoreKey;
+	public final fun getTranscodeClass ()Lkotlin/reflect/KClass;
+	public final fun getTransformations ()Ljava/util/Map;
+	public final fun getWidth ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+	public fun updateDiskCacheKey (Lcom/bumptech/glide/core/load/KeyDigest;)V
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreEngineResource : com/bumptech/glide/core/load/engine/CoreResource {
+	public fun <init> (Lcom/bumptech/glide/core/load/engine/CoreResource;ZZLcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/core/load/engine/CoreEngineResource$ResourceListener;)V
+	public final fun acquire ()V
+	public final fun acquireIfInUse ()Z
+	public fun get ()Ljava/lang/Object;
+	public final fun getAcquiredCount ()I
+	public final fun getKey ()Lcom/bumptech/glide/core/load/CoreKey;
+	public final fun getResource ()Lcom/bumptech/glide/core/load/engine/CoreResource;
+	public fun getResourceClass ()Lkotlin/reflect/KClass;
+	public fun getSize ()I
+	public final fun isMemoryCacheable ()Z
+	public final fun isRecyclable ()Z
+	public fun recycle ()V
+	public final fun release ()V
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class com/bumptech/glide/core/load/engine/CoreEngineResource$ResourceListener {
+	public abstract fun onResourceReleased (Lcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/core/load/engine/CoreEngineResource;)V
+}
+
 public final class com/bumptech/glide/core/load/engine/CoreGlideException : java/lang/Exception {
 	public fun <init> (Ljava/lang/String;Ljava/lang/Throwable;)V
 	public fun <init> (Ljava/lang/String;Ljava/util/List;)V
@@ -535,6 +729,10 @@ public final class com/bumptech/glide/core/load/engine/CoreGlideException : java
 	public final fun getDetailMessage ()Ljava/lang/String;
 	public fun getMessage ()Ljava/lang/String;
 	public final fun getRootCauses ()Ljava/util/List;
+}
+
+public abstract interface class com/bumptech/glide/core/load/engine/CoreInitializable {
+	public abstract fun initialize ()V
 }
 
 public final class com/bumptech/glide/core/load/engine/CoreLoadPath {
@@ -547,11 +745,28 @@ public final class com/bumptech/glide/core/load/engine/CoreLoadPath {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class com/bumptech/glide/core/load/engine/CoreLockedResource : com/bumptech/glide/core/load/engine/CoreInitializable, com/bumptech/glide/core/load/engine/CoreResource {
+	public fun <init> (Lcom/bumptech/glide/core/load/engine/CoreResource;)V
+	public fun get ()Ljava/lang/Object;
+	public fun getResourceClass ()Lkotlin/reflect/KClass;
+	public fun getSize ()I
+	public fun initialize ()V
+	public fun recycle ()V
+	public final fun unlock ()V
+}
+
 public abstract interface class com/bumptech/glide/core/load/engine/CoreResource {
 	public abstract fun get ()Ljava/lang/Object;
 	public abstract fun getResourceClass ()Lkotlin/reflect/KClass;
 	public abstract fun getSize ()I
 	public abstract fun recycle ()V
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreResourceCacheGenerator : com/bumptech/glide/core/load/engine/CoreDataFetcherGenerator {
+	public fun <init> (Lcom/bumptech/glide/core/load/engine/CoreDecodeHelper;)V
+	public fun cancel ()V
+	public fun close ()V
+	public fun fetchNext (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public final class com/bumptech/glide/core/load/engine/CoreResourceCacheKey : com/bumptech/glide/core/load/CoreKey {
@@ -567,6 +782,57 @@ public final class com/bumptech/glide/core/load/engine/CoreResourceCacheKey : co
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 	public fun updateDiskCacheKey (Lcom/bumptech/glide/core/load/KeyDigest;)V
+}
+
+public abstract interface class com/bumptech/glide/core/load/engine/CoreResourceCallback {
+	public abstract fun getLock ()Lcom/bumptech/glide/core/concurrent/ReentrantLock;
+	public abstract fun onLoadFailed (Lcom/bumptech/glide/core/load/engine/CoreGlideException;)V
+	public abstract fun onResourceReady (Lcom/bumptech/glide/core/load/engine/CoreResource;Lcom/bumptech/glide/core/load/CoreDataSource;Z)V
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreResourceRecycler {
+	public fun <init> ()V
+	public fun <init> (Lcom/bumptech/glide/core/load/engine/MainFrameScheduler;)V
+	public synthetic fun <init> (Lcom/bumptech/glide/core/load/engine/MainFrameScheduler;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun recycle (Lcom/bumptech/glide/core/load/engine/CoreResource;Z)V
+	public static synthetic fun recycle$default (Lcom/bumptech/glide/core/load/engine/CoreResourceRecycler;Lcom/bumptech/glide/core/load/engine/CoreResource;ZILjava/lang/Object;)V
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreSourceGenerator : com/bumptech/glide/core/load/engine/CoreDataFetcherGenerator {
+	public fun <init> (Lcom/bumptech/glide/core/load/engine/CoreDecodeHelper;)V
+	public fun cancel ()V
+	public fun close ()V
+	public fun fetchNext (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public abstract interface class com/bumptech/glide/core/load/engine/DecodePolicyHook {
+	public fun enterDecodeScope (Lcom/bumptech/glide/core/load/CoreOptions;)Ljava/lang/Object;
+	public fun exitDecodeScope (Ljava/lang/Object;)V
+	public fun prepareDecodeOptions (Lcom/bumptech/glide/core/load/CoreOptions;Lcom/bumptech/glide/core/load/CoreDataSource;Z)Lcom/bumptech/glide/core/load/CoreOptions;
+	public fun shouldBypassTransformation (Lcom/bumptech/glide/core/load/engine/CoreResource;Lcom/bumptech/glide/core/load/CoreOptions;)Z
+}
+
+public final class com/bumptech/glide/core/load/engine/DecodePolicyHook$DefaultImpls {
+	public static fun enterDecodeScope (Lcom/bumptech/glide/core/load/engine/DecodePolicyHook;Lcom/bumptech/glide/core/load/CoreOptions;)Ljava/lang/Object;
+	public static fun exitDecodeScope (Lcom/bumptech/glide/core/load/engine/DecodePolicyHook;Ljava/lang/Object;)V
+	public static fun prepareDecodeOptions (Lcom/bumptech/glide/core/load/engine/DecodePolicyHook;Lcom/bumptech/glide/core/load/CoreOptions;Lcom/bumptech/glide/core/load/CoreDataSource;Z)Lcom/bumptech/glide/core/load/CoreOptions;
+	public static fun shouldBypassTransformation (Lcom/bumptech/glide/core/load/engine/DecodePolicyHook;Lcom/bumptech/glide/core/load/engine/CoreResource;Lcom/bumptech/glide/core/load/CoreOptions;)Z
+}
+
+public abstract interface class com/bumptech/glide/core/load/engine/MainFrameScheduler {
+	public abstract fun scheduleNextFrame (Lkotlin/jvm/functions/Function0;)V
+}
+
+public final class com/bumptech/glide/core/load/engine/MainFrameScheduler_androidKt {
+	public static final fun createDefaultMainFrameScheduler ()Lcom/bumptech/glide/core/load/engine/MainFrameScheduler;
+}
+
+public final class com/bumptech/glide/core/load/engine/NoOpDecodePolicyHook : com/bumptech/glide/core/load/engine/DecodePolicyHook {
+	public static final field INSTANCE Lcom/bumptech/glide/core/load/engine/NoOpDecodePolicyHook;
+	public fun enterDecodeScope (Lcom/bumptech/glide/core/load/CoreOptions;)Ljava/lang/Object;
+	public fun exitDecodeScope (Ljava/lang/Object;)V
+	public fun prepareDecodeOptions (Lcom/bumptech/glide/core/load/CoreOptions;Lcom/bumptech/glide/core/load/CoreDataSource;Z)Lcom/bumptech/glide/core/load/CoreOptions;
+	public fun shouldBypassTransformation (Lcom/bumptech/glide/core/load/engine/CoreResource;Lcom/bumptech/glide/core/load/CoreOptions;)Z
 }
 
 public final class com/bumptech/glide/core/load/engine/bitmap_recycle/ArrayKind : java/lang/Enum {
