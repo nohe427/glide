@@ -1,0 +1,11 @@
+// Klib ABI Dump
+// Targets: [iosArm64, iosSimulatorArm64, macosArm64, wasmJs]
+// Rendering settings:
+// - Signature version: 2
+// - Show manifest properties: true
+// - Show declarations: true
+
+// Library unique name: <glide-parent:glide-core>
+final object com.bumptech.glide.core/GlideCoreMarker { // com.bumptech.glide.core/GlideCoreMarker|null[0]
+    final fun platformName(): kotlin/String // com.bumptech.glide.core/GlideCoreMarker.platformName|platformName(){}[0]
+}

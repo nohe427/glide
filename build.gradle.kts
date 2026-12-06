@@ -24,11 +24,33 @@ plugins {
   id("glide.kmp.metrics")
 }
 
+// Kotlin/WasmJs toolchains resolve Node.js, Yarn, and Binaryen from settings.gradle.kts so
+// RepositoriesMode.FAIL_ON_PROJECT_REPOS stays enforced across the build.
+plugins.withType<org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsPlugin> {
+  extensions.configure<org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsEnvSpec> {
+    downloadBaseUrl.set(null as String?)
+  }
+}
+plugins.withType<org.jetbrains.kotlin.gradle.targets.wasm.yarn.WasmYarnPlugin> {
+  extensions.configure<org.jetbrains.kotlin.gradle.targets.wasm.yarn.WasmYarnRootEnvSpec> {
+    downloadBaseUrl.set(null as String?)
+  }
+}
+@OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
+run {
+  plugins.withType<org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenPlugin> {
+    extensions.configure<org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenEnvSpec> {
+      downloadBaseUrl.set(null as String?)
+    }
+  }
+}
+
 dokka {
   moduleName.set("Glide")
 }
 
 dependencies {
+  dokka(project(":glide-core"))
   dokka(project(":library"))
   dokka(project(":third_party:disklrucache"))
   dokka(project(":annotation"))
@@ -778,7 +800,14 @@ tasks.register("verifyBuildHygiene") {
         }
 
         val requiredJobs =
-          listOf("build-lint-samples", "unit-tests-core", "unit-tests-integrations", "api-abi-check")
+          listOf(
+            "build-lint-samples",
+            "unit-tests-core",
+            "unit-tests-integrations",
+            "api-abi-check",
+            "glide-core-linux",
+            "glide-core-apple",
+          )
         requiredJobs.forEach { jobName ->
           failIf(
             !jobBlocks.containsKey(jobName),
@@ -954,6 +983,53 @@ tasks.register("verifyBuildHygiene") {
               "build.yml job api-abi-check must invoke $reqTask",
             )
           }
+        }
+
+        jobBlocks["glide-core-linux"]?.let { linesList ->
+          val body = linesList.joinToString("\n")
+          val tokens = extractTokens(body)
+          failIf(
+            !Pattern.compile("(?m)\\bruns-on\\s*:\\s*[\"']?ubuntu-latest[\"']?\\s*$")
+              .matcher(body)
+              .find(),
+            "build.yml job glide-core-linux must run on ubuntu-latest",
+          )
+          listOf(
+              ":glide-core:jvmTest",
+              ":glide-core:testAndroidHostTest",
+              ":glide-core:wasmJsNodeTest",
+              ":glide-core:checkKotlinAbi",
+              ":glide-core:dokkaGeneratePublicationHtml",
+              "--configuration-cache",
+            )
+            .forEach { reqTask ->
+              failIf(
+                !tokens.contains(reqTask),
+                "build.yml job glide-core-linux must invoke $reqTask",
+              )
+            }
+        }
+
+        jobBlocks["glide-core-apple"]?.let { linesList ->
+          val body = linesList.joinToString("\n")
+          val tokens = extractTokens(body)
+          failIf(
+            !Pattern.compile("(?m)\\bruns-on\\s*:\\s*[\"']?macos-15[\"']?\\s*$")
+              .matcher(body)
+              .find(),
+            "build.yml job glide-core-apple must run on macos-15",
+          )
+          listOf(
+              ":glide-core:iosSimulatorArm64Test",
+              ":glide-core:macosArm64Test",
+              ":glide-core:compileKotlinIosArm64",
+            )
+            .forEach { reqTask ->
+              failIf(
+                !tokens.contains(reqTask),
+                "build.yml job glide-core-apple must invoke $reqTask",
+              )
+            }
         }
       }
     }
@@ -2309,6 +2385,141 @@ tasks.register("verifyBuildHygiene") {
         !body.contains("scripts/test_verify_android_benchmarks.py"),
         ".github/workflows/build.yml job build-lint-samples must invoke 'scripts/test_verify_android_benchmarks.py'",
       )
+    }
+
+    // 21. :glide-core Kotlin Multiplatform module scaffold (P2-1)
+    if (settingsFile.isFile) {
+      val settingsCode = stripComments(settingsFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !Pattern.compile("\\binclude\\(\\s*\":glide-core\"\\s*\\)").matcher(settingsCode).find(),
+        "settings.gradle.kts must include(\":glide-core\")",
+      )
+    }
+
+    if (tomlFile.isFile) {
+      val tomlText = tomlFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        !Pattern.compile("(?m)^\\s*okio\\s*=\\s*\"[^\"]+\"\\s*$").matcher(tomlText).find(),
+        "gradle/libs.versions.toml must define okio version",
+      )
+      failIf(
+        !tomlText.contains("com.squareup.okio") || !tomlText.contains("okio-fakefilesystem"),
+        "gradle/libs.versions.toml must define okio and okio-fakefilesystem libraries",
+      )
+    }
+
+    if (rootBuildWithoutVerify != null) {
+      val rootBuildCode = stripComments(rootBuildWithoutVerify!!)
+      failIf(
+        !Pattern.compile("\\bdokka\\(\\s*project\\(\\s*\":glide-core\"\\s*\\)\\s*\\)")
+          .matcher(rootBuildCode)
+          .find(),
+        "Root build.gradle.kts must aggregate dokka(project(\":glide-core\"))",
+      )
+    }
+
+    val glideCoreBuildFile = File(hygieneRootDir, "glide-core/build.gradle.kts")
+    failIf(
+      !glideCoreBuildFile.isFile || glideCoreBuildFile.length() == 0L,
+      "Missing or empty glide-core/build.gradle.kts",
+    )
+    if (glideCoreBuildFile.isFile) {
+      val glideCoreCode = stripComments(glideCoreBuildFile.readText(StandardCharsets.UTF_8))
+      listOf(
+          "id(\"glide.kmp.library\")",
+          "id(\"glide.maven.publish\")",
+          "id(\"glide.dokka\")",
+          "explicitApi()",
+          "abiValidation",
+          "namespace = \"com.bumptech.glide.core\"",
+          "withHostTest",
+          "consumerKeepRules",
+          "consumer-proguard-rules.pro",
+          "jvm()",
+          "iosArm64()",
+          "iosSimulatorArm64()",
+          "macosArm64()",
+          "wasmJs",
+          "jvmCommon",
+        )
+        .forEach { reqToken ->
+          failIf(
+            !glideCoreCode.contains(reqToken),
+            "glide-core/build.gradle.kts must configure $reqToken",
+          )
+        }
+      failIf(
+        glideCoreCode.contains("binary-compatibility-validator"),
+        "glide-core/build.gradle.kts must not use standalone binary-compatibility-validator",
+      )
+    }
+
+    val glideCorePropsFile = File(hygieneRootDir, "glide-core/gradle.properties")
+    failIf(
+      !glideCorePropsFile.isFile || glideCorePropsFile.length() == 0L,
+      "Missing or empty glide-core/gradle.properties",
+    )
+    if (glideCorePropsFile.isFile) {
+      val propsText = glideCorePropsFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        !Pattern.compile("(?m)^\\s*POM_ARTIFACT_ID\\s*=\\s*glide-core\\s*$")
+          .matcher(propsText)
+          .find(),
+        "glide-core/gradle.properties must set POM_ARTIFACT_ID=glide-core",
+      )
+    }
+
+    val glideCoreConsumerRules = File(hygieneRootDir, "glide-core/consumer-proguard-rules.pro")
+    failIf(
+      !glideCoreConsumerRules.isFile || glideCoreConsumerRules.length() == 0L,
+      "Missing or empty glide-core/consumer-proguard-rules.pro",
+    )
+
+    val glideCoreSrcDir = File(hygieneRootDir, "glide-core/src")
+    if (glideCoreSrcDir.isDirectory) {
+      val forbiddenIdsXml = mutableListOf<String>()
+      Files.walkFileTree(
+        glideCoreSrcDir.toPath(),
+        object : SimpleFileVisitor<Path>() {
+          override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            val rel = glideCoreSrcDir.toPath().relativize(file).toString().replace('\\', '/')
+            if (rel.endsWith("/res/values/ids.xml") || rel == "res/values/ids.xml") {
+              forbiddenIdsXml.add("glide-core/src/$rel")
+            }
+            return FileVisitResult.CONTINUE
+          }
+        },
+      )
+      failIf(
+        forbiddenIdsXml.isNotEmpty(),
+        ":glide-core must not define Android res/values/ids.xml (view IDs remain in :library), found: $forbiddenIdsXml",
+      )
+    }
+
+    listOf(
+        "glide-core/api/android/glide-core.api",
+        "glide-core/api/jvm/glide-core.api",
+        "glide-core/api/glide-core.klib.api",
+      )
+      .forEach { abiRel ->
+        val abiFile = File(hygieneRootDir, abiRel)
+        failIf(
+          !abiFile.isFile || abiFile.length() == 0L,
+          "Missing or empty :glide-core KGP ABI validation dump: $abiRel",
+        )
+      }
+
+    if (kmpBaselineFile.isFile && kmpBaselineFile.length() > 0L) {
+      try {
+        val parsedEl = JsonParser.parseString(kmpBaselineFile.readText(StandardCharsets.UTF_8))
+        val kmpModsObj = parsedEl.takeIf { it.isJsonObject }?.asJsonObject?.objOrNull("kmpModules")
+        failIf(
+          kmpModsObj?.objOrNull(":glide-core") == null,
+          "kmp-baseline.json kmpModules must record :glide-core",
+        )
+      } catch (_: Exception) {
+        // Parse errors are already reported in section 15.
+      }
     }
 
     if (errors.isNotEmpty()) {

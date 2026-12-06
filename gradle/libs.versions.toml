@@ -69,6 +69,7 @@ archunit = "1.5.1"
 konsist = "0.18.1"
 kotlinx-benchmark = "0.5.0"
 jmh = "1.37"
+okio = "3.18.2"
 
 [libraries]
 androidx-multidex = { group = "androidx.multidex", name = "multidex", version.ref = "androidx-multidex" }
@@ -114,6 +115,8 @@ mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", versio
 okhttp2 = { group = "com.squareup.okhttp", name = "okhttp", version.ref = "okhttp2" }
 okhttp3 = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp3" }
 okhttp4 = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp4" }
+okio = { group = "com.squareup.okio", name = "okio", version.ref = "okio" }
+okio-fakefilesystem = { group = "com.squareup.okio", name = "okio-fakefilesystem", version.ref = "okio" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 rx-android = { group = "io.reactivex", name = "rxandroid", version.ref = "rx-android" }
 rx-java = { group = "io.reactivex", name = "rxjava", version.ref = "rx-java" }

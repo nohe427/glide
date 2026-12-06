@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "glideVersion": "5.0.10",
-  "baselineCommit": "c0bb68b",
+  "baselineCommit": "41fba06",
   "modules": {
     ":library": {
       "mainFiles": 340,
@@ -172,5 +172,30 @@
       "commonTestPlatformImports": 0
     }
   },
-  "kmpModules": {}
+  "kmpModules": {
+    ":glide-core": {
+      "mainFiles": 0,
+      "mainJavaFiles": 0,
+      "mainKotlinFiles": 0,
+      "mainLoc": 0,
+      "filesWithAndroidRuntimeImports": 0,
+      "androidRuntimeImportCount": 0,
+      "androidxAnnotationImportCount": 0,
+      "javaIoFiles": 0,
+      "javaNioFiles": 0,
+      "javaSecurityFiles": 0,
+      "javaUtilConcurrentFiles": 0,
+      "javaNetFiles": 0,
+      "testSourceFiles": 0,
+      "unitTestFiles": 0,
+      "testMethodCount": 0,
+      "robolectricTestFiles": 0,
+      "commonMainFiles": 1,
+      "commonMainLoc": 14,
+      "commonMainPlatformImports": 0,
+      "commonTestFiles": 1,
+      "commonTestLoc": 29,
+      "commonTestPlatformImports": 0
+    }
+  }
 }

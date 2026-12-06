@@ -77,8 +77,16 @@ run {
       source.from(
         "src/commonMain/kotlin",
         "src/commonTest/kotlin",
+        "src/jvmCommonMain/kotlin",
+        "src/jvmCommonTest/kotlin",
+        "src/androidMain/kotlin",
+        "src/androidHostTest/kotlin",
         "src/jvmMain/kotlin",
         "src/jvmTest/kotlin",
+        "src/appleMain/kotlin",
+        "src/appleTest/kotlin",
+        "src/wasmJsMain/kotlin",
+        "src/wasmJsTest/kotlin",
       )
     }
   }

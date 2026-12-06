@@ -1,6 +1,12 @@
 import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
 import com.bumptech.glide.buildlogic.convention.glideCatalogVersionInt
 import org.gradle.api.plugins.ExtensionAware
+import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
+import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
+import org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenEnvSpec
+import org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenPlugin
+import org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsEnvSpec
+import org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsPlugin
 
 plugins {
   id("org.jetbrains.kotlin.multiplatform")
@@ -13,6 +19,11 @@ private val defaultCompileSdk = glideCatalogVersionInt("compile-sdk-version", 37
 private val defaultMinSdk = glideCatalogVersionInt("min-sdk-version", 23)
 
 kotlin {
+  jvmToolchain(21)
+
+  @OptIn(ExperimentalAbiValidation::class)
+  abiValidation()
+
   (this as ExtensionAware).extensions.configure(KotlinMultiplatformAndroidLibraryTarget::class.java) {
     compileSdk = defaultCompileSdk
     minSdk = defaultMinSdk
@@ -27,6 +38,21 @@ kotlin {
           "ExpiredTargetSdkVersion",
           "SimilarGradleDependency",
         )
+    }
+  }
+}
+
+plugins.withType<WasmNodeJsPlugin> {
+  extensions.configure<WasmNodeJsEnvSpec> {
+    downloadBaseUrl.set(null as String?)
+  }
+}
+
+@OptIn(ExperimentalWasmDsl::class)
+run {
+  plugins.withType<BinaryenPlugin> {
+    extensions.configure<BinaryenEnvSpec> {
+      downloadBaseUrl.set(null as String?)
     }
   }
 }

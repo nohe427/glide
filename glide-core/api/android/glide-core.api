@@ -1,0 +1,5 @@
+public final class com/bumptech/glide/core/GlideCoreMarker {
+	public static final field INSTANCE Lcom/bumptech/glide/core/GlideCoreMarker;
+	public final fun platformName ()Ljava/lang/String;
+}
+

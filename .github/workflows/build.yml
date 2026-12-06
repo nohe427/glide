@@ -61,7 +61,9 @@ jobs:
         run: ./scripts/measure_footprint.sh --baseline footprint-baseline.json --check
 
       - name: Generate Dokka API Documentation
-        run: ./gradlew :dokkaGeneratePublicationHtml --configuration-cache -Dorg.gradle.unsafe.isolated-projects=true
+        # Note: Project Isolation (-Dorg.gradle.unsafe.isolated-projects=true) is omitted here
+        # because KGP 2.4.20's upstream wasmJs plugins in :glide-core still touch rootProject/allprojects.
+        run: ./gradlew :dokkaGeneratePublicationHtml --configuration-cache
 
       - name: Verify Gradle Configuration Cache & Build Velocity Gate
         run: ./scripts/verify_config_cache.sh --baseline footprint-baseline.json
@@ -137,3 +139,52 @@ jobs:
 
       - name: Check API Signatures and Binary ABI Compatibility
         run: ./gradlew checkApi japicmpCheck
+
+  glide-core-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "zulu"
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Glide Core Multiplatform Tests, ABI Validation, and Dokka
+        run: |
+          ./gradlew \
+            :glide-core:jvmTest \
+            :glide-core:testAndroidHostTest \
+            :glide-core:wasmJsNodeTest \
+            :glide-core:checkKotlinAbi \
+            :glide-core:dokkaGeneratePublicationHtml \
+            --configuration-cache
+
+  glide-core-apple:
+    runs-on: macos-15
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "zulu"
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Glide Core Apple Tests and iOS arm64 Compilation
+        run: |
+          ./gradlew \
+            :glide-core:iosSimulatorArm64Test \
+            :glide-core:macosArm64Test \
+            :glide-core:compileKotlinIosArm64 \
+            :glide-core:checkKotlinAbi \
+            --configuration-cache

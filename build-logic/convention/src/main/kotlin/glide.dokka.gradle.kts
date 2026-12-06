@@ -12,10 +12,6 @@ run {
   val circleLogoFile = rootProjectDir.file("static/glide_circle_logo.png").asFile
 
   extensions.configure(DokkaExtension::class.java) {
-    // Work around upstream Dokka 2.3.0 standalone Kotlin Analysis API missing extension point
-    // `com.intellij.java.expressionTypeNullabilityPatcher` when parsing Java conditional field
-    // initializers (e.g. SingleRequest.java) while staying on Dokka Gradle plugin 2.3.0.
-    dokkaEngineVersion.set("2.2.0")
     pluginsConfiguration.named("html", DokkaHtmlPluginParameters::class.java) {
       if (logoStylesFile.isFile) {
         customStyleSheets.from(logoStylesFile)
@@ -25,6 +21,18 @@ run {
       }
       if (circleLogoFile.isFile) {
         customAssets.from(circleLogoFile)
+      }
+    }
+  }
+
+  // Work around upstream Dokka 2.3.0 standalone Kotlin Analysis API missing extension point
+  // `com.intellij.java.expressionTypeNullabilityPatcher` when parsing Java conditional field
+  // initializers (e.g. SingleRequest.java) while keeping Dokka 2.3.0 engine for KMP (wasmJs)
+  // modules and root Dokka v2 HTML aggregation.
+  listOf("com.android.library", "java-library", "java").forEach { javaPluginId ->
+    pluginManager.withPlugin(javaPluginId) {
+      extensions.configure(DokkaExtension::class.java) {
+        dokkaEngineVersion.set("2.2.0")
       }
     }
   }
