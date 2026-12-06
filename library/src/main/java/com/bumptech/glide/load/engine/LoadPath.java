@@ -1,10 +1,14 @@
 package com.bumptech.glide.load.engine;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.RestrictTo;
+import androidx.annotation.RestrictTo.Scope;
 import androidx.core.util.Pools.Pool;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.data.DataRewinder;
+import com.bumptech.glide.platform.android.GlidePoolAdapter;
 import com.bumptech.glide.util.Preconditions;
+import com.bumptech.glide.util.pool.GlidePool;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -22,7 +26,7 @@ import java.util.List;
  */
 public class LoadPath<Data, ResourceType, Transcode> {
   private final Class<Data> dataClass;
-  private final Pool<List<Throwable>> listPool;
+  private final GlidePool<List<Throwable>> listPool;
   private final List<? extends DecodePath<Data, ResourceType, Transcode>> decodePaths;
   private final String failureMessage;
 
@@ -32,6 +36,21 @@ public class LoadPath<Data, ResourceType, Transcode> {
       Class<Transcode> transcodeClass,
       List<DecodePath<Data, ResourceType, Transcode>> decodePaths,
       Pool<List<Throwable>> listPool) {
+    this(
+        dataClass,
+        resourceClass,
+        transcodeClass,
+        decodePaths,
+        listPool != null ? GlidePoolAdapter.asGlidePool(listPool) : null);
+  }
+
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  public LoadPath(
+      Class<Data> dataClass,
+      Class<ResourceType> resourceClass,
+      Class<Transcode> transcodeClass,
+      List<DecodePath<Data, ResourceType, Transcode>> decodePaths,
+      GlidePool<List<Throwable>> listPool) {
     this.dataClass = dataClass;
     this.listPool = listPool;
     this.decodePaths = Preconditions.checkNotEmpty(decodePaths);

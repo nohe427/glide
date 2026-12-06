@@ -8,10 +8,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import androidx.core.util.Pools.Pool;
 import com.bumptech.glide.Registry.NoModelLoaderAvailableException;
 import com.bumptech.glide.tests.Util;
 import com.bumptech.glide.util.pool.FactoryPools;
+import com.bumptech.glide.util.pool.GlidePool;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Before;
@@ -35,13 +35,13 @@ public class MultiModelLoaderFactoryTest {
   @Mock private ModelLoaderFactory<String, String> secondFactory;
   @Mock private ModelLoader<String, String> secondModelLoader;
 
-  private Pool<List<Throwable>> throwableListPool;
+  private GlidePool<List<Throwable>> throwableListPool;
   private MultiModelLoaderFactory multiFactory;
 
   @Before
   public void setUp() {
     MockitoAnnotations.initMocks(this);
-    throwableListPool = FactoryPools.threadSafeList();
+    throwableListPool = FactoryPools.threadSafeGlideList();
 
     multiFactory = new MultiModelLoaderFactory(throwableListPool, multiModelLoaderFactory);
     when(firstFactory.build(eq(multiFactory))).thenReturn(firstModelLoader);

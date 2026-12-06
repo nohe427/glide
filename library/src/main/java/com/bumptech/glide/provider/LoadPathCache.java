@@ -7,7 +7,9 @@ import com.bumptech.glide.load.engine.DecodePath;
 import com.bumptech.glide.load.engine.LoadPath;
 import com.bumptech.glide.load.resource.transcode.UnitTranscoder;
 import com.bumptech.glide.util.MultiClassKey;
+import com.bumptech.glide.util.pool.GlidePool;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -27,8 +29,8 @@ public class LoadPathCache {
                   Object.class,
                   Collections.<ResourceDecoder<Object, Object>>emptyList(),
                   new UnitTranscoder<>(),
-                  /* listPool= */ null)),
-          /* listPool= */ null);
+                  /* listPool= */ (GlidePool<List<Throwable>>) null)),
+          /* listPool= */ (GlidePool<List<Throwable>>) null);
 
   private final ArrayMap<MultiClassKey, LoadPath<?, ?, ?>> cache = new ArrayMap<>();
   private final AtomicReference<MultiClassKey> keyRef = new AtomicReference<>();

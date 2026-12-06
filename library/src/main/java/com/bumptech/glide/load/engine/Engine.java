@@ -5,7 +5,6 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
-import androidx.core.util.Pools;
 import com.bumptech.glide.GlideBuilder.EnableActiveResourceReleaseRaceFix;
 import com.bumptech.glide.GlideContext;
 import com.bumptech.glide.Priority;
@@ -25,6 +24,7 @@ import com.bumptech.glide.util.Preconditions;
 import com.bumptech.glide.util.Synthetic;
 import com.bumptech.glide.util.Util;
 import com.bumptech.glide.util.pool.FactoryPools;
+import com.bumptech.glide.util.pool.GlidePool;
 import java.util.Map;
 import java.util.concurrent.Executor;
 
@@ -554,8 +554,8 @@ public class Engine
     @Synthetic final DecodeJob.DiskCacheProvider diskCacheProvider;
 
     @Synthetic
-    final Pools.Pool<DecodeJob<?>> pool =
-        FactoryPools.threadSafe(
+    final GlidePool<DecodeJob<?>> pool =
+        FactoryPools.threadSafeGlidePool(
             JOB_POOL_SIZE,
             new FactoryPools.Factory<DecodeJob<?>>() {
               @Override
@@ -620,8 +620,8 @@ public class Engine
     @Synthetic final ResourceListener resourceListener;
 
     @Synthetic
-    final Pools.Pool<EngineJob<?>> pool =
-        FactoryPools.threadSafe(
+    final GlidePool<EngineJob<?>> pool =
+        FactoryPools.threadSafeGlidePool(
             JOB_POOL_SIZE,
             new FactoryPools.Factory<EngineJob<?>>() {
               @Override

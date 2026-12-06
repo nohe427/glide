@@ -48,8 +48,6 @@ public final class PureCoreArchitectureTest {
       Collections.unmodifiableSet(
           new HashSet<>(
               Arrays.asList(
-                  // util.pool
-                  "com.bumptech.glide.util.pool.FactoryPools",
                   // signature (Android-specific Key implementations)
                   "com.bumptech.glide.signature.AndroidResourceSignature",
                   "com.bumptech.glide.signature.ApplicationVersionSignature",
@@ -83,8 +81,6 @@ public final class PureCoreArchitectureTest {
                   // provider
                   "com.bumptech.glide.provider.LoadPathCache",
                   "com.bumptech.glide.provider.ModelToResourceClassCache",
-                  // load.engine.cache
-                  "com.bumptech.glide.load.engine.cache.SafeKeyGenerator",
                   // util
                   "com.bumptech.glide.util.CachedHashCodeArrayMap")));
 
@@ -107,6 +103,7 @@ public final class PureCoreArchitectureTest {
                   "com.bumptech.glide.util.ByteBufferUtil")));
 
   private static final String[] PLATFORM_DECOUPLED_PACKAGES = {
+    "com.bumptech.glide",
     "com.bumptech.glide.load.data",
     "com.bumptech.glide.load.engine",
     "com.bumptech.glide.load.engine.bitmap_recycle",
@@ -136,7 +133,8 @@ public final class PureCoreArchitectureTest {
                   "com.bumptech.glide.load.resource.gif.StreamGifDecoder",
                   "com.bumptech.glide.manager.RequestTracker",
                   "com.bumptech.glide.util.ContentLengthInputStream",
-                  "com.bumptech.glide.util.Util")));
+                  "com.bumptech.glide.util.Util",
+                  "com.bumptech.glide.util.pool.FactoryPools")));
 
   private static final Set<String> NO_TEXT_UTILS_CLASSES =
       Collections.unmodifiableSet(
@@ -156,6 +154,21 @@ public final class PureCoreArchitectureTest {
               Arrays.asList(
                   "com.bumptech.glide.load.engine.ResourceRecycler",
                   "com.bumptech.glide.util.Util")));
+
+  private static final Set<String> NO_ANDROIDX_POOLS_CLASSES =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList(
+                  "com.bumptech.glide.Registry",
+                  "com.bumptech.glide.load.engine.Engine",
+                  "com.bumptech.glide.load.engine.DecodeJob",
+                  "com.bumptech.glide.load.engine.EngineJob",
+                  "com.bumptech.glide.load.engine.LockedResource",
+                  "com.bumptech.glide.load.engine.cache.SafeKeyGenerator",
+                  "com.bumptech.glide.load.model.MultiModelLoader",
+                  "com.bumptech.glide.util.pool.GlidePool",
+                  "com.bumptech.glide.util.pool.SimpleGlidePool",
+                  "com.bumptech.glide.util.pool.SynchronizedGlidePool")));
 
   private static JavaClasses pureCoreClasses;
   private static JavaClasses platformDecoupledClasses;
@@ -185,6 +198,7 @@ public final class PureCoreArchitectureTest {
     assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_ANDROID_LOG_CLASSES);
     assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_TEXT_UTILS_CLASSES);
     assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_HANDLER_LOOPER_CLASSES);
+    assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_ANDROIDX_POOLS_CLASSES);
   }
 
   @Test
@@ -322,6 +336,19 @@ public final class PureCoreArchitectureTest {
             "Util must delegate memory tracking logging to AndroidBitmapMemoryLogger instead of"
                 + " referencing android.os.Build.")
         .check(pureCoreClasses);
+  }
+
+  @Test
+  public void migratedPoolClasses_mustNotDependOnAndroidxPools() {
+    noClasses()
+        .that(inTopLevelSet(NO_ANDROIDX_POOLS_CLASSES))
+        .should()
+        .dependOnClassesThat()
+        .haveNameMatching("androidx\\.core\\.util\\.Pools(\\$.*)?")
+        .allowEmptyShould(false)
+        .because(
+            "Migrated core pool classes must use GlidePool instead of androidx.core.util.Pools.")
+        .check(platformDecoupledClasses);
   }
 
   private interface TargetPredicate {

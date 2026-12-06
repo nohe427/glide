@@ -1,13 +1,13 @@
 package com.bumptech.glide.load.engine.cache;
 
 import androidx.annotation.NonNull;
-import androidx.core.util.Pools;
 import com.bumptech.glide.load.Key;
 import com.bumptech.glide.util.LruCache;
 import com.bumptech.glide.util.Preconditions;
 import com.bumptech.glide.util.Synthetic;
 import com.bumptech.glide.util.Util;
 import com.bumptech.glide.util.pool.FactoryPools;
+import com.bumptech.glide.util.pool.GlidePool;
 import com.bumptech.glide.util.pool.StateVerifier;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -20,8 +20,8 @@ import java.security.NoSuchAlgorithmException;
 @SuppressWarnings("WeakerAccess")
 public class SafeKeyGenerator {
   private final LruCache<Key, String> loadIdToSafeHash = new LruCache<>(1000);
-  private final Pools.Pool<PoolableDigestContainer> digestPool =
-      FactoryPools.threadSafe(
+  private final GlidePool<PoolableDigestContainer> digestPool =
+      FactoryPools.threadSafeGlidePool(
           10,
           new FactoryPools.Factory<PoolableDigestContainer>() {
             @Override

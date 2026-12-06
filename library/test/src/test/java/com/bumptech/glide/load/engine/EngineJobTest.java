@@ -19,13 +19,15 @@ import static org.mockito.Mockito.when;
 
 import android.os.Handler;
 import android.os.Looper;
-import androidx.core.util.Pools;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.engine.EngineResource.ResourceListener;
 import com.bumptech.glide.load.engine.executor.GlideExecutor;
 import com.bumptech.glide.load.engine.executor.MockGlideExecutor;
 import com.bumptech.glide.request.ResourceCallback;
 import com.bumptech.glide.util.Executors;
+import com.bumptech.glide.util.pool.GlidePool;
+import com.bumptech.glide.util.pool.SimpleGlidePool;
+import com.bumptech.glide.util.pool.SynchronizedGlidePool;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Before;
@@ -528,7 +530,7 @@ public class EngineJobTest {
     final GlideExecutor sourceService = MockGlideExecutor.newMainThreadExecutor();
     final GlideExecutor sourceUnlimitedService = MockGlideExecutor.newMainThreadExecutor();
     final GlideExecutor animationService = MockGlideExecutor.newMainThreadExecutor();
-    final Pools.Pool<EngineJob<?>> pool = new Pools.SimplePool<>(1);
+    final GlidePool<EngineJob<?>> pool = new SimpleGlidePool<>(1);
     final DecodeJob<Object> decodeJob = mock(DecodeJob.class);
     final DataSource dataSource = DataSource.LOCAL;
     final boolean isLoadedFromAlternateCacheKey = true;
@@ -579,7 +581,7 @@ public class EngineJobTest {
     final boolean useAnimationPool = false;
     final boolean onlyRetrieveFromCache = false;
     final DecodeJob<Object> decodeJob = mock(DecodeJob.class);
-    final Pools.Pool<EngineJob<?>> pool = new Pools.SynchronizedPool<>(1);
+    final GlidePool<EngineJob<?>> pool = new SynchronizedGlidePool<>(1);
     final DataSource dataSource = DataSource.DATA_DISK_CACHE;
     final boolean isLoadedFromAlternateCacheKey = true;
 

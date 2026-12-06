@@ -2,9 +2,13 @@ package com.bumptech.glide.load.model;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RestrictTo;
+import androidx.annotation.RestrictTo.Scope;
 import androidx.core.util.Pools.Pool;
 import com.bumptech.glide.Registry.NoModelLoaderAvailableException;
+import com.bumptech.glide.platform.android.GlidePoolAdapter;
 import com.bumptech.glide.util.Synthetic;
+import com.bumptech.glide.util.pool.GlidePool;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -23,6 +27,11 @@ public class ModelLoaderRegistry {
   private final ModelLoaderCache cache = new ModelLoaderCache();
 
   public ModelLoaderRegistry(@NonNull Pool<List<Throwable>> throwableListPool) {
+    this(GlidePoolAdapter.asGlidePool(throwableListPool));
+  }
+
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  public ModelLoaderRegistry(@NonNull GlidePool<List<Throwable>> throwableListPool) {
     this(new MultiModelLoaderFactory(throwableListPool));
   }
 

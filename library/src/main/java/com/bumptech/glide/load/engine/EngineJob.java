@@ -3,7 +3,6 @@ package com.bumptech.glide.load.engine;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.NonNull;
 import androidx.annotation.VisibleForTesting;
-import androidx.core.util.Pools;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.engine.EngineResource.ResourceListener;
 import com.bumptech.glide.load.engine.executor.GlideExecutor;
@@ -12,6 +11,7 @@ import com.bumptech.glide.util.Executors;
 import com.bumptech.glide.util.Preconditions;
 import com.bumptech.glide.util.Synthetic;
 import com.bumptech.glide.util.pool.FactoryPools.Poolable;
+import com.bumptech.glide.util.pool.GlidePool;
 import com.bumptech.glide.util.pool.StateVerifier;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -32,7 +32,7 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
 
   private final StateVerifier stateVerifier = StateVerifier.newInstance();
   private final ResourceListener resourceListener;
-  private final Pools.Pool<EngineJob<?>> pool;
+  private final GlidePool<EngineJob<?>> pool;
   private final EngineResourceFactory engineResourceFactory;
   private final EngineJobListener engineJobListener;
   private final GlideExecutor diskCacheExecutor;
@@ -77,7 +77,7 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
       GlideExecutor animationExecutor,
       EngineJobListener engineJobListener,
       ResourceListener resourceListener,
-      Pools.Pool<EngineJob<?>> pool) {
+      GlidePool<EngineJob<?>> pool) {
     this(
         diskCacheExecutor,
         sourceExecutor,
@@ -97,7 +97,7 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
       GlideExecutor animationExecutor,
       EngineJobListener engineJobListener,
       ResourceListener resourceListener,
-      Pools.Pool<EngineJob<?>> pool,
+      GlidePool<EngineJob<?>> pool,
       EngineResourceFactory engineResourceFactory) {
     this.diskCacheExecutor = diskCacheExecutor;
     this.sourceExecutor = sourceExecutor;

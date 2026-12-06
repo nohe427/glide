@@ -1,10 +1,10 @@
 package com.bumptech.glide.load.engine;
 
 import androidx.annotation.NonNull;
-import androidx.core.util.Pools;
 import com.bumptech.glide.util.Preconditions;
 import com.bumptech.glide.util.Synthetic;
 import com.bumptech.glide.util.pool.FactoryPools;
+import com.bumptech.glide.util.pool.GlidePool;
 import com.bumptech.glide.util.pool.StateVerifier;
 
 /**
@@ -15,8 +15,8 @@ import com.bumptech.glide.util.pool.StateVerifier;
  * recycle the resource.
  */
 final class LockedResource<Z> implements Resource<Z>, FactoryPools.Poolable {
-  private static final Pools.Pool<LockedResource<?>> POOL =
-      FactoryPools.threadSafe(
+  private static final GlidePool<LockedResource<?>> POOL =
+      FactoryPools.threadSafeGlidePool(
           20,
           new FactoryPools.Factory<LockedResource<?>>() {
             @Override

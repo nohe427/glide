@@ -2,7 +2,6 @@ package com.bumptech.glide.load.model;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.core.util.Pools.Pool;
 import com.bumptech.glide.Priority;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.Key;
@@ -11,6 +10,7 @@ import com.bumptech.glide.load.data.DataFetcher;
 import com.bumptech.glide.load.data.DataFetcher.DataCallback;
 import com.bumptech.glide.load.engine.GlideException;
 import com.bumptech.glide.util.Preconditions;
+import com.bumptech.glide.util.pool.GlidePool;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -27,11 +27,11 @@ import java.util.List;
 class MultiModelLoader<Model, Data> implements ModelLoader<Model, Data> {
 
   private final List<ModelLoader<Model, Data>> modelLoaders;
-  private final Pool<List<Throwable>> exceptionListPool;
+  private final GlidePool<List<Throwable>> exceptionListPool;
 
   MultiModelLoader(
       @NonNull List<ModelLoader<Model, Data>> modelLoaders,
-      @NonNull Pool<List<Throwable>> exceptionListPool) {
+      @NonNull GlidePool<List<Throwable>> exceptionListPool) {
     this.modelLoaders = modelLoaders;
     this.exceptionListPool = exceptionListPool;
   }
@@ -76,7 +76,7 @@ class MultiModelLoader<Model, Data> implements ModelLoader<Model, Data> {
   static class MultiFetcher<Data> implements DataFetcher<Data>, DataCallback<Data> {
 
     private final List<DataFetcher<Data>> fetchers;
-    private final Pool<List<Throwable>> throwableListPool;
+    private final GlidePool<List<Throwable>> throwableListPool;
     private int currentIndex;
     private Priority priority;
     private DataCallback<? super Data> callback;
@@ -85,7 +85,7 @@ class MultiModelLoader<Model, Data> implements ModelLoader<Model, Data> {
 
     MultiFetcher(
         @NonNull List<DataFetcher<Data>> fetchers,
-        @NonNull Pool<List<Throwable>> throwableListPool) {
+        @NonNull GlidePool<List<Throwable>> throwableListPool) {
       this.throwableListPool = throwableListPool;
       Preconditions.checkNotEmpty(fetchers);
       this.fetchers = fetchers;

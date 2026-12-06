@@ -1,10 +1,11 @@
 package com.bumptech.glide.util.pool;
 
-import android.util.Log;
 import androidx.annotation.NonNull;
+import androidx.annotation.RestrictTo;
+import androidx.annotation.RestrictTo.Scope;
 import androidx.core.util.Pools.Pool;
-import androidx.core.util.Pools.SimplePool;
-import androidx.core.util.Pools.SynchronizedPool;
+import com.bumptech.glide.platform.android.GlidePoolAdapter;
+import com.bumptech.glide.util.GlideLogger;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -38,7 +39,7 @@ public final class FactoryPools {
    */
   @NonNull
   public static <T extends Poolable> Pool<T> simple(int size, @NonNull Factory<T> factory) {
-    return build(new SimplePool<T>(size), factory);
+    return GlidePoolAdapter.asAndroidxPool(simpleGlidePool(size, factory));
   }
 
   /**
@@ -47,7 +48,7 @@ public final class FactoryPools {
    */
   @NonNull
   public static <T extends Poolable> Pool<T> threadSafe(int size, @NonNull Factory<T> factory) {
-    return build(new SynchronizedPool<T>(size), factory);
+    return GlidePoolAdapter.asAndroidxPool(threadSafeGlidePool(size, factory));
   }
 
   /**
@@ -66,7 +67,7 @@ public final class FactoryPools {
   @NonNull
   public static <T extends Poolable> Pool<T> threadSafe(
       int size, @NonNull Factory<T> factory, @NonNull Resetter<T> resetter) {
-    return build(new SynchronizedPool<T>(size), factory, resetter);
+    return GlidePoolAdapter.asAndroidxPool(threadSafeGlidePool(size, factory, resetter));
   }
 
   /**
@@ -96,8 +97,61 @@ public final class FactoryPools {
   @SuppressWarnings("WeakerAccess")
   @NonNull
   public static <T> Pool<List<T>> threadSafeList(int size) {
+    return GlidePoolAdapter.asAndroidxPool(threadSafeGlideList(size));
+  }
+
+  /**
+   * Returns a pure-JVM non-thread-safe {@link GlidePool} that never returns {@code null} from
+   * {@link GlidePool#acquire()}.
+   */
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  @NonNull
+  public static <T extends Poolable> GlidePool<T> simpleGlidePool(
+      int size, @NonNull Factory<T> factory) {
+    return build(new SimpleGlidePool<T>(size), factory);
+  }
+
+  /**
+   * Returns a pure-JVM thread-safe {@link GlidePool} that never returns {@code null} from {@link
+   * GlidePool#acquire()}.
+   */
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  @NonNull
+  public static <T extends Poolable> GlidePool<T> threadSafeGlidePool(
+      int size, @NonNull Factory<T> factory) {
+    return build(new SynchronizedGlidePool<T>(size), factory);
+  }
+
+  /**
+   * Returns a pure-JVM thread-safe {@link GlidePool} that never returns {@code null} from {@link
+   * GlidePool#acquire()} and invokes {@code resetter} on release.
+   */
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  @NonNull
+  public static <T extends Poolable> GlidePool<T> threadSafeGlidePool(
+      int size, @NonNull Factory<T> factory, @NonNull Resetter<T> resetter) {
+    return build(new SynchronizedGlidePool<T>(size), factory, resetter);
+  }
+
+  /**
+   * Returns a pure-JVM thread-safe {@link GlidePool} of {@link List Lists} with a default maximum
+   * size of 20.
+   */
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  @NonNull
+  public static <T> GlidePool<List<T>> threadSafeGlideList() {
+    return threadSafeGlideList(DEFAULT_POOL_SIZE);
+  }
+
+  /**
+   * Returns a pure-JVM thread-safe {@link GlidePool} of {@link List Lists} with the given maximum
+   * size.
+   */
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  @NonNull
+  public static <T> GlidePool<List<T>> threadSafeGlideList(int size) {
     return build(
-        new SynchronizedPool<List<T>>(size),
+        new SynchronizedGlidePool<List<T>>(size),
         new Factory<List<T>>() {
           @NonNull
           @Override
@@ -114,14 +168,14 @@ public final class FactoryPools {
   }
 
   @NonNull
-  private static <T extends Poolable> Pool<T> build(
-      @NonNull Pool<T> pool, @NonNull Factory<T> factory) {
+  private static <T extends Poolable> GlidePool<T> build(
+      @NonNull GlidePool<T> pool, @NonNull Factory<T> factory) {
     return build(pool, factory, FactoryPools.<T>emptyResetter());
   }
 
   @NonNull
-  private static <T> Pool<T> build(
-      @NonNull Pool<T> pool, @NonNull Factory<T> factory, @NonNull Resetter<T> resetter) {
+  private static <T> GlidePool<T> build(
+      @NonNull GlidePool<T> pool, @NonNull Factory<T> factory, @NonNull Resetter<T> resetter) {
     return new FactoryPool<>(pool, factory, resetter);
   }
 
@@ -158,12 +212,13 @@ public final class FactoryPools {
     StateVerifier getVerifier();
   }
 
-  private static final class FactoryPool<T> implements Pool<T> {
+  private static final class FactoryPool<T> implements GlidePool<T> {
     private final Factory<T> factory;
     private final Resetter<T> resetter;
-    private final Pool<T> pool;
+    private final GlidePool<T> pool;
 
-    FactoryPool(@NonNull Pool<T> pool, @NonNull Factory<T> factory, @NonNull Resetter<T> resetter) {
+    FactoryPool(
+        @NonNull GlidePool<T> pool, @NonNull Factory<T> factory, @NonNull Resetter<T> resetter) {
       this.pool = pool;
       this.factory = factory;
       this.resetter = resetter;
@@ -174,8 +229,8 @@ public final class FactoryPools {
       T result = pool.acquire();
       if (result == null) {
         result = factory.create();
-        if (Log.isLoggable(TAG, Log.VERBOSE)) {
-          Log.v(TAG, "Created new " + result.getClass());
+        if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
+          GlideLogger.v(TAG, "Created new " + result.getClass());
         }
       }
       if (result instanceof Poolable) {
