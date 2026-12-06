@@ -77,7 +77,6 @@ dependencies {
 
   implementation(libs.compose.foundation)
   implementation(libs.compose.ui)
-  implementation(libs.drawablepainter)
   implementation(libs.androidx.lifecycle.runtime.compose)
   debugImplementation(libs.compose.ui.testmanifest)
   testImplementation(libs.compose.ui.testmanifest)

@@ -39,7 +39,6 @@ androidx-uiautomator = "2.3.0"
 androidx-vectordrawable = "1.1.0"
 cronet = "17.0.1"
 dokka-gradle = "2.3.0"
-drawablepainter = "0.25.1"
 errorprone-gradle = "4.1.0"
 findbugs-jsr305 = "3.0.2"
 guava = "28.1-android"
@@ -102,7 +101,6 @@ gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
 compose-material = { group = "androidx.compose.material", name = "material", version.ref = "compose" }
 cronet = { group = "com.google.android.gms", name = "play-services-cronet", version.ref = "cronet" }
 dokka-gradle = { group = "org.jetbrains.dokka", name = "dokka-gradle-plugin", version.ref = "dokka-gradle" }
-drawablepainter = { group = "com.google.accompanist", name = "accompanist-drawablepainter", version.ref = "drawablepainter" }
 errorprone-gradle = { group = "net.ltgt.gradle", name = "gradle-errorprone-plugin", version.ref = "errorprone-gradle" }
 findbugs-jsr305 = { group = "com.google.code.findbugs", name = "jsr305", version.ref = "findbugs-jsr305" }
 guava = { group = "com.google.guava", name = "guava", version.ref = "guava" }

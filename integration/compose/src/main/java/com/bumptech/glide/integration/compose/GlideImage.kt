@@ -34,7 +34,6 @@ import com.bumptech.glide.integration.ktx.InternalGlideApi
 import com.bumptech.glide.integration.ktx.ResolvableGlideSize
 import com.bumptech.glide.integration.ktx.Size
 import com.bumptech.glide.integration.ktx.Status
-import com.google.accompanist.drawablepainter.rememberDrawablePainter
 
 /** Mutates and returns the given [RequestBuilder] to apply relevant options. */
 public typealias RequestBuilderTransform<T> = (RequestBuilder<T>) -> RequestBuilder<T>
@@ -165,7 +164,7 @@ private fun PreviewResourceOrDrawable(
                 )
         }
     Image(
-        painter = rememberDrawablePainter(drawable),
+        painter = rememberGlideDrawablePainter(drawable),
         modifier = modifier,
         contentDescription = contentDescription,
     )

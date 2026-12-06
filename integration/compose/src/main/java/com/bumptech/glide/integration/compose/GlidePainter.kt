@@ -31,7 +31,6 @@ import com.bumptech.glide.integration.ktx.ResolvableGlideSize
 import com.bumptech.glide.integration.ktx.Resource
 import com.bumptech.glide.integration.ktx.Status
 import com.bumptech.glide.integration.ktx.flowResolvable
-import com.google.accompanist.drawablepainter.DrawablePainter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,9 +74,7 @@ constructor(
         // If the Lifecycle state is at least STARTED, start the animation. Otherwise, stop the
         // animation.
         lifecycleOwner.lifecycle.currentStateFlow.collect { state ->
-            (currentDrawable.value as? Animatable)?.let {
-                if (state.isAtLeast(Lifecycle.State.STARTED)) it.start() else it.stop()
-            }
+            setAnimatableRunning(state.isAtLeast(Lifecycle.State.STARTED))
         }
     }
 
@@ -132,7 +129,7 @@ constructor(
                     Lifecycle.State.STARTED
                 ) -> clearDrawableAndDelegate()
                 !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) ->
-                    (currentDrawable.value as? Animatable)?.stop()
+                    setAnimatableRunning(false)
             }
             return
         }
@@ -143,11 +140,7 @@ constructor(
         // animation,
         // stop it here again.
         if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            currentDrawable.value?.let { drawable ->
-                if (drawable is Animatable) {
-                    drawable.stop()
-                }
-            }
+            setAnimatableRunning(false)
         }
     }
 
@@ -162,7 +155,7 @@ constructor(
 
     @OptIn(ExperimentGlideFlows::class)
     private fun clearDrawableAndDelegate() {
-        (currentDrawable.value as? Animatable)?.stop()
+        setAnimatableRunning(false)
         updateDelegate(null)
         currentDrawable.value = null
         status = Status.CLEARED
@@ -188,7 +181,7 @@ constructor(
         when (this) {
             is BitmapDrawable -> BitmapPainter(bitmap.asImageBitmap())
             is ColorDrawable -> ColorPainter(Color(color))
-            else -> DrawablePainter(mutate())
+            else -> GlideDrawablePainter(mutate())
         }
 
     private fun updateDelegate(drawable: Drawable?) {
@@ -199,9 +192,18 @@ constructor(
             (newDelegate as? RememberObserver)?.onRemembered()
             currentDrawable.value = drawable
             delegate = newDelegate
-            if (clearOnStop && !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                (drawable as? Animatable)?.stop()
+            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                setAnimatableRunning(false)
             }
+        }
+    }
+
+    private fun setAnimatableRunning(running: Boolean) {
+        val current = currentDrawable.value
+        val delegateDrawable = (delegate as? GlideDrawablePainter)?.drawable
+        (current as? Animatable)?.let { if (running) it.start() else it.stop() }
+        if (delegateDrawable !== current) {
+            (delegateDrawable as? Animatable)?.let { if (running) it.start() else it.stop() }
         }
     }
 

@@ -2788,6 +2788,56 @@ tasks.register("verifyBuildHygiene") {
       )
     }
 
+    // P3-4: Zero accompanist-drawablepainter references; internal GlideDrawablePainter present
+    val glideDrawablePainterFile =
+      File(
+        hygieneRootDir,
+        "integration/compose/src/main/java/com/bumptech/glide/integration/compose/GlideDrawablePainter.kt",
+      )
+    failIf(
+      !glideDrawablePainterFile.isFile || glideDrawablePainterFile.length() == 0L,
+      "Missing or empty integration/compose/src/main/java/com/bumptech/glide/integration/compose/GlideDrawablePainter.kt",
+    )
+    if (tomlFile.isFile) {
+      val tomlText = tomlFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        tomlText.contains("accompanist", ignoreCase = true) ||
+          tomlText.contains("drawablepainter", ignoreCase = true),
+        "gradle/libs.versions.toml must not reference accompanist or drawablepainter",
+      )
+    }
+    if (composeBuildFile.isFile) {
+      val composeBuildCode = stripComments(composeBuildFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        composeBuildCode.contains("accompanist", ignoreCase = true) ||
+          composeBuildCode.contains("drawablepainter", ignoreCase = true),
+        "integration/compose/build.gradle.kts must not depend on accompanist-drawablepainter",
+      )
+    }
+    val composeSrcDir = File(hygieneRootDir, "integration/compose/src")
+    if (composeSrcDir.isDirectory) {
+      val accompanistRefs = mutableListOf<String>()
+      Files.walkFileTree(
+        composeSrcDir.toPath(),
+        object : SimpleFileVisitor<Path>() {
+          override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            val fileName = file.fileName.toString()
+            if (fileName.endsWith(".kt") || fileName.endsWith(".java")) {
+              val text = file.toFile().readText(StandardCharsets.UTF_8)
+              if (text.contains("com.google.accompanist", ignoreCase = true)) {
+                accompanistRefs.add(rootPath.relativize(file).toString().replace('\\', '/'))
+              }
+            }
+            return FileVisitResult.CONTINUE
+          }
+        },
+      )
+      failIf(
+        accompanistRefs.isNotEmpty(),
+        "integration/compose/src must not reference com.google.accompanist, found in: $accompanistRefs",
+      )
+    }
+
     if (errors.isNotEmpty()) {
       throw GradleException("Build hygiene check failed:\n - " + errors.joinToString("\n - "))
     }
