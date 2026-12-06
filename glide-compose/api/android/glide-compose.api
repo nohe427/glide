@@ -1,0 +1,189 @@
+public final class com/bumptech/glide/compose/AnimatedFramesPainter : androidx/compose/ui/graphics/painter/Painter, androidx/compose/runtime/RememberObserver, com/bumptech/glide/compose/GlideAnimatablePainter {
+	public static final field $stable I
+	public static final field Companion Lcom/bumptech/glide/compose/AnimatedFramesPainter$Companion;
+	public static final field LOOP_FOREVER I
+	public fun <init> (Ljava/util/List;Lkotlinx/coroutines/CoroutineScope;I)V
+	public synthetic fun <init> (Ljava/util/List;Lkotlinx/coroutines/CoroutineScope;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getCurrentFrameIndex ()I
+	public fun getIntrinsicSize-NH-jbRc ()J
+	public fun isAnimationRunning ()Z
+	public fun onAbandoned ()V
+	public fun onForgotten ()V
+	public fun onRemembered ()V
+	public fun startAnimation ()V
+	public fun stopAnimation ()V
+}
+
+public final class com/bumptech/glide/compose/AnimatedFramesPainter$Companion {
+}
+
+public final class com/bumptech/glide/compose/AnimatedImageFrame {
+	public static final field $stable I
+	public fun <init> (Landroidx/compose/ui/graphics/painter/Painter;J)V
+	public final fun component1 ()Landroidx/compose/ui/graphics/painter/Painter;
+	public final fun component2 ()J
+	public final fun copy (Landroidx/compose/ui/graphics/painter/Painter;J)Lcom/bumptech/glide/compose/AnimatedImageFrame;
+	public static synthetic fun copy$default (Lcom/bumptech/glide/compose/AnimatedImageFrame;Landroidx/compose/ui/graphics/painter/Painter;JILjava/lang/Object;)Lcom/bumptech/glide/compose/AnimatedImageFrame;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDurationMillis ()J
+	public final fun getPainter ()Landroidx/compose/ui/graphics/painter/Painter;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/compose/AsyncGlideSize : com/bumptech/glide/compose/ResolvableGlideSize {
+	public static final field $stable I
+	public fun <init> (Lkotlin/jvm/functions/Function1;)V
+	public final fun getSize (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public abstract interface class com/bumptech/glide/compose/GlideAnimatablePainter {
+	public abstract fun isAnimationRunning ()Z
+	public abstract fun startAnimation ()V
+	public abstract fun stopAnimation ()V
+}
+
+public final class com/bumptech/glide/compose/GlideImageKt {
+	public static final fun GlideImage (Ljava/lang/Object;Ljava/lang/String;Landroidx/compose/ui/Modifier;Landroidx/compose/ui/Alignment;Landroidx/compose/ui/layout/ContentScale;FLandroidx/compose/ui/graphics/ColorFilter;Lcom/bumptech/glide/compose/Placeholder;Lcom/bumptech/glide/compose/Placeholder;Lcom/bumptech/glide/compose/GlideRequestManager;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;III)V
+	public static final fun placeholder (Landroidx/compose/ui/graphics/painter/Painter;)Lcom/bumptech/glide/compose/Placeholder;
+	public static final fun placeholder (Lkotlin/jvm/functions/Function2;)Lcom/bumptech/glide/compose/Placeholder;
+	public static final fun placeholder-8_81llA (J)Lcom/bumptech/glide/compose/Placeholder;
+}
+
+public final class com/bumptech/glide/compose/GlideLifecycleState {
+	public static final field $stable I
+	public fun <init> ()V
+	public fun <init> (Lcom/bumptech/glide/compose/GlideLifecycleStatus;)V
+	public synthetic fun <init> (Lcom/bumptech/glide/compose/GlideLifecycleStatus;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getStatus ()Lcom/bumptech/glide/compose/GlideLifecycleStatus;
+	public final fun isStarted ()Z
+	public final fun isStartedFlow ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun setStatus (Lcom/bumptech/glide/compose/GlideLifecycleStatus;)V
+	public final fun start ()V
+	public final fun stop ()V
+}
+
+public final class com/bumptech/glide/compose/GlideLifecycleState_androidKt {
+	public static final fun rememberGlideLifecycleState (Landroidx/compose/runtime/Composer;I)Lcom/bumptech/glide/compose/GlideLifecycleState;
+}
+
+public final class com/bumptech/glide/compose/GlideLifecycleStatus : java/lang/Enum {
+	public static final field STARTED Lcom/bumptech/glide/compose/GlideLifecycleStatus;
+	public static final field STOPPED Lcom/bumptech/glide/compose/GlideLifecycleStatus;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/bumptech/glide/compose/GlideLifecycleStatus;
+	public static fun values ()[Lcom/bumptech/glide/compose/GlideLifecycleStatus;
+}
+
+public final class com/bumptech/glide/compose/GlidePainter : androidx/compose/ui/graphics/painter/Painter, androidx/compose/runtime/RememberObserver {
+	public static final field $stable I
+	public final fun getCurrentImage ()Lcom/bumptech/glide/core/PlatformImage;
+	public fun getIntrinsicSize-NH-jbRc ()J
+	public final fun getStatus ()Lcom/bumptech/glide/compose/GlidePainterStatus;
+	public fun onAbandoned ()V
+	public fun onForgotten ()V
+	public fun onRemembered ()V
+}
+
+public final class com/bumptech/glide/compose/GlidePainterKt {
+	public static final fun rememberGlidePainter (Ljava/lang/Object;Landroidx/compose/ui/layout/ContentScale;Landroidx/compose/ui/graphics/painter/Painter;Landroidx/compose/ui/graphics/painter/Painter;Lcom/bumptech/glide/compose/GlideRequestManager;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;II)Lcom/bumptech/glide/compose/GlidePainter;
+}
+
+public final class com/bumptech/glide/compose/GlidePainterStatus : java/lang/Enum {
+	public static final field CLEARED Lcom/bumptech/glide/compose/GlidePainterStatus;
+	public static final field FAILED Lcom/bumptech/glide/compose/GlidePainterStatus;
+	public static final field RUNNING Lcom/bumptech/glide/compose/GlidePainterStatus;
+	public static final field SUCCEEDED Lcom/bumptech/glide/compose/GlidePainterStatus;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/bumptech/glide/compose/GlidePainterStatus;
+	public static fun values ()[Lcom/bumptech/glide/compose/GlidePainterStatus;
+}
+
+public final class com/bumptech/glide/compose/GlideRequestBuilder {
+	public static final field $stable I
+	public final fun buildImageRequest (Lcom/bumptech/glide/compose/GlideSize;)Lcom/bumptech/glide/core/ImageRequest;
+	public static synthetic fun buildImageRequest$default (Lcom/bumptech/glide/compose/GlideRequestBuilder;Lcom/bumptech/glide/compose/GlideSize;ILjava/lang/Object;)Lcom/bumptech/glide/core/ImageRequest;
+	public final fun centerCrop ()Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun centerInside ()Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun clearOnStop (Z)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun diskCacheStrategy (Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun dontTransform ()Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun downsample (Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun fitCenter ()Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun getClearOnStop ()Z
+	public final fun getConfig ()Lcom/bumptech/glide/core/request/RequestConfig;
+	public final fun getGlideCore ()Lcom/bumptech/glide/core/GlideCore;
+	public final fun getModel ()Ljava/lang/Object;
+	public fun hashCode ()I
+	public final fun load (Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun onlyRetrieveFromCache (Z)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun option (Lcom/bumptech/glide/core/load/CoreOption;Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun override (I)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun override (II)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun priority (Lcom/bumptech/glide/core/CorePriority;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun requestConfig (Lkotlin/jvm/functions/Function1;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun signature (Lcom/bumptech/glide/core/load/CoreKey;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun sizeMultiplier (F)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun skipMemoryCache (Z)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/compose/GlideRequestManager {
+	public static final field $stable I
+	public fun <init> (Lcom/bumptech/glide/core/GlideCore;Lcom/bumptech/glide/core/request/RequestConfig;)V
+	public synthetic fun <init> (Lcom/bumptech/glide/core/GlideCore;Lcom/bumptech/glide/core/request/RequestConfig;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDefaultConfig ()Lcom/bumptech/glide/core/request/RequestConfig;
+	public final fun getGlideCore ()Lcom/bumptech/glide/core/GlideCore;
+	public fun hashCode ()I
+	public final fun load (Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/compose/GlideSize {
+	public static final field $stable I
+	public fun <init> (II)V
+	public final fun component1 ()I
+	public final fun component2 ()I
+	public final fun copy (II)Lcom/bumptech/glide/compose/GlideSize;
+	public static synthetic fun copy$default (Lcom/bumptech/glide/compose/GlideSize;IIILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideSize;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHeight ()I
+	public final fun getWidth ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/compose/ImmediateGlideSize : com/bumptech/glide/compose/ResolvableGlideSize {
+	public static final field $stable I
+	public fun <init> (Lcom/bumptech/glide/compose/GlideSize;)V
+	public final fun component1 ()Lcom/bumptech/glide/compose/GlideSize;
+	public final fun copy (Lcom/bumptech/glide/compose/GlideSize;)Lcom/bumptech/glide/compose/ImmediateGlideSize;
+	public static synthetic fun copy$default (Lcom/bumptech/glide/compose/ImmediateGlideSize;Lcom/bumptech/glide/compose/GlideSize;ILjava/lang/Object;)Lcom/bumptech/glide/compose/ImmediateGlideSize;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSize ()Lcom/bumptech/glide/compose/GlideSize;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/compose/LocalGlideRequestManagerKt {
+	public static final fun getLocalGlideRequestManager ()Landroidx/compose/runtime/ProvidableCompositionLocal;
+}
+
+public abstract class com/bumptech/glide/compose/Placeholder {
+	public static final field $stable I
+}
+
+public final class com/bumptech/glide/compose/PlatformImagePainter_androidKt {
+	public static final fun toPainter (Lcom/bumptech/glide/core/PlatformImage;)Landroidx/compose/ui/graphics/painter/Painter;
+}
+
+public abstract class com/bumptech/glide/compose/ResolvableGlideSize {
+	public static final field $stable I
+}
+
+public final class com/bumptech/glide/compose/SizesKt {
+	public static final fun isValidGlideDimension (I)Z
+}
+

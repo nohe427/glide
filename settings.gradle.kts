@@ -62,6 +62,8 @@ include(":glide-core")
 
 include(":glide-ktor")
 
+include(":glide-compose")
+
 include(":library")
 
 include(":library:test")

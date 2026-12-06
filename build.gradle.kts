@@ -52,6 +52,7 @@ dokka {
 dependencies {
   dokka(project(":glide-core"))
   dokka(project(":glide-ktor"))
+  dokka(project(":glide-compose"))
   dokka(project(":library"))
   dokka(project(":third_party:disklrucache"))
   dokka(project(":annotation"))
@@ -2836,6 +2837,195 @@ tasks.register("verifyBuildHygiene") {
         accompanistRefs.isNotEmpty(),
         "integration/compose/src must not reference com.google.accompanist, found in: $accompanistRefs",
       )
+    }
+
+    // 24. :glide-compose pure-KMP Compose Multiplatform module (P3-5)
+    if (settingsFile.isFile) {
+      val settingsCode = stripComments(settingsFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !Pattern.compile("\\binclude\\(\\s*\":glide-compose\"\\s*\\)").matcher(settingsCode).find(),
+        "settings.gradle.kts must include(\":glide-compose\")",
+      )
+    }
+
+    if (tomlFile.isFile) {
+      val tomlText = tomlFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        !Pattern.compile("(?m)^\\s*compose-multiplatform\\s*=\\s*\"[^\"]+\"\\s*$")
+          .matcher(tomlText)
+          .find(),
+        "gradle/libs.versions.toml must define compose-multiplatform version",
+      )
+      listOf(
+          "compose-mp-runtime",
+          "compose-mp-foundation",
+          "compose-mp-ui",
+          "compose-mp-animation-core",
+        )
+        .forEach { alias ->
+          failIf(
+            !tomlText.contains(alias),
+            "gradle/libs.versions.toml must define $alias library",
+          )
+        }
+    }
+
+    if (rootBuildWithoutVerify != null) {
+      val rootBuildCode = stripComments(rootBuildWithoutVerify!!)
+      failIf(
+        !Pattern.compile("\\bdokka\\(\\s*project\\(\\s*\":glide-compose\"\\s*\\)\\s*\\)")
+          .matcher(rootBuildCode)
+          .find(),
+        "Root build.gradle.kts must aggregate dokka(project(\":glide-compose\"))",
+      )
+    }
+
+    val glideComposeBuildFile = File(hygieneRootDir, "glide-compose/build.gradle.kts")
+    failIf(
+      !glideComposeBuildFile.isFile || glideComposeBuildFile.length() == 0L,
+      "Missing or empty glide-compose/build.gradle.kts",
+    )
+    if (glideComposeBuildFile.isFile) {
+      val glideComposeCode = stripComments(glideComposeBuildFile.readText(StandardCharsets.UTF_8))
+      listOf(
+          "id(\"glide.kmp.library\")",
+          "id(\"org.jetbrains.kotlin.plugin.compose\")",
+          "id(\"glide.maven.publish\")",
+          "id(\"glide.dokka\")",
+          "explicitApi()",
+          "abiValidation",
+          "JvmTarget.JVM_11",
+          "namespace = \"com.bumptech.glide.compose\"",
+          "withHostTest",
+          "jvm",
+          "iosArm64()",
+          "iosSimulatorArm64()",
+          "macosArm64()",
+          "wasmJs",
+          "api(project(\":glide-core\"))",
+          "verifyKmpClasspath",
+        )
+        .forEach { reqToken ->
+          failIf(
+            !glideComposeCode.contains(reqToken),
+            "glide-compose/build.gradle.kts must configure $reqToken",
+          )
+        }
+      failIf(
+        glideComposeCode.contains("binary-compatibility-validator"),
+        "glide-compose/build.gradle.kts must not use standalone binary-compatibility-validator",
+      )
+      listOf(
+          "project(\":library\")",
+          "project(\":integration:compose\")",
+          "project(\":integration:ktx\")",
+          "org.jetbrains.androidx.lifecycle",
+        )
+        .forEach { forbiddenDep ->
+          failIf(
+            glideComposeCode.contains(forbiddenDep),
+            "glide-compose/build.gradle.kts must not depend on $forbiddenDep",
+          )
+        }
+      val topLevelLegacyAndroid =
+        Pattern.compile("(?m)^android\\s*\\{").matcher(glideComposeCode).find()
+      failIf(
+        topLevelLegacyAndroid,
+        "glide-compose/build.gradle.kts must not declare a top-level legacy android {} block",
+      )
+    }
+
+    val glideComposePropsFile = File(hygieneRootDir, "glide-compose/gradle.properties")
+    failIf(
+      !glideComposePropsFile.isFile || glideComposePropsFile.length() == 0L,
+      "Missing or empty glide-compose/gradle.properties",
+    )
+    if (glideComposePropsFile.isFile) {
+      val propsText = glideComposePropsFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        !Pattern.compile("(?m)^\\s*POM_ARTIFACT_ID\\s*=\\s*glide-compose\\s*$")
+          .matcher(propsText)
+          .find(),
+        "glide-compose/gradle.properties must set POM_ARTIFACT_ID=glide-compose",
+      )
+    }
+
+    val glideComposeSrcDir = File(hygieneRootDir, "glide-compose/src")
+    if (glideComposeSrcDir.isDirectory) {
+      val forbiddenComposeIdsXml = mutableListOf<String>()
+      val forbiddenComposeRefs = mutableListOf<String>()
+      Files.walkFileTree(
+        glideComposeSrcDir.toPath(),
+        object : SimpleFileVisitor<Path>() {
+          override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            val rel = glideComposeSrcDir.toPath().relativize(file).toString().replace('\\', '/')
+            if (rel.endsWith("/res/values/ids.xml") || rel == "res/values/ids.xml") {
+              forbiddenComposeIdsXml.add("glide-compose/src/$rel")
+            }
+            if (rel.endsWith(".kt") || rel.endsWith(".java")) {
+              val text = file.toFile().readText(StandardCharsets.UTF_8)
+              if (text.contains("com.google.accompanist", ignoreCase = true)) {
+                forbiddenComposeRefs.add("glide-compose/src/$rel")
+              }
+            }
+            return FileVisitResult.CONTINUE
+          }
+        },
+      )
+      failIf(
+        forbiddenComposeIdsXml.isNotEmpty(),
+        ":glide-compose must not define Android res/values/ids.xml, found: $forbiddenComposeIdsXml",
+      )
+      failIf(
+        forbiddenComposeRefs.isNotEmpty(),
+        ":glide-compose must not reference com.google.accompanist, found: $forbiddenComposeRefs",
+      )
+    }
+
+    listOf(
+        "glide-compose/api/android/glide-compose.api",
+        "glide-compose/api/jvm/glide-compose.api",
+        "glide-compose/api/glide-compose.klib.api",
+      )
+      .forEach { abiRel ->
+        val abiFile = File(hygieneRootDir, abiRel)
+        failIf(
+          !abiFile.isFile || abiFile.length() == 0L,
+          "Missing or empty :glide-compose KGP ABI validation dump: $abiRel",
+        )
+      }
+
+    if (kmpBaselineFile.isFile && kmpBaselineFile.length() > 0L) {
+      try {
+        val parsedEl = JsonParser.parseString(kmpBaselineFile.readText(StandardCharsets.UTF_8))
+        val kmpModsObj = parsedEl.takeIf { it.isJsonObject }?.asJsonObject?.objOrNull("kmpModules")
+        failIf(
+          kmpModsObj?.objOrNull(":glide-compose") == null,
+          "kmp-baseline.json kmpModules must record :glide-compose",
+        )
+      } catch (_: Exception) {
+        // Parse errors are already reported in section 15.
+      }
+    }
+
+    if (buildWorkflowFile.isFile) {
+      val workflowCode = stripYamlComments(buildWorkflowFile.readText(StandardCharsets.UTF_8))
+      listOf(
+          ":glide-compose:jvmTest",
+          ":glide-compose:testAndroidHostTest",
+          ":glide-compose:wasmJsNodeTest",
+          ":glide-compose:verifyKmpClasspath",
+          ":glide-compose:checkKotlinAbi",
+          ":glide-compose:iosSimulatorArm64Test",
+          ":glide-compose:macosArm64Test",
+          ":glide-compose:compileKotlinIosArm64",
+        )
+        .forEach { reqTask ->
+          failIf(
+            !workflowCode.contains(reqTask),
+            ".github/workflows/build.yml must run $reqTask",
+          )
+        }
     }
 
     if (errors.isNotEmpty()) {

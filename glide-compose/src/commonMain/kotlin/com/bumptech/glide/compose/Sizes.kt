@@ -1,0 +1,95 @@
+package com.bumptech.glide.compose
+
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import com.bumptech.glide.core.request.target.CoreTarget
+import kotlinx.coroutines.CompletableDeferred
+
+/**
+ * Target pixel dimensions used by `:glide-compose` when submitting image requests to `:glide-core`.
+ *
+ * Both [width] and [height] must satisfy [isValidGlideDimension] (either strictly positive or
+ * [CoreTarget.SIZE_ORIGINAL]).
+ */
+public data class GlideSize(public val width: Int, public val height: Int) {
+    init {
+        require(width.isValidGlideDimension()) {
+            "Invalid GlideSize width: $width (must be > 0 or CoreTarget.SIZE_ORIGINAL)"
+        }
+        require(height.isValidGlideDimension()) {
+            "Invalid GlideSize height: $height (must be > 0 or CoreTarget.SIZE_ORIGINAL)"
+        }
+    }
+}
+
+/**
+ * Returns `true` if this dimension is valid for a Glide request (strictly positive or
+ * [CoreTarget.SIZE_ORIGINAL]).
+ */
+public fun Int.isValidGlideDimension(): Boolean = CoreTarget.isValidDimension(this)
+
+/**
+ * Represents a [GlideSize] that is either already known synchronously ([ImmediateGlideSize]) or
+ * resolved asynchronously during Compose layout ([AsyncGlideSize]).
+ */
+public sealed class ResolvableGlideSize
+
+/**
+ * A [ResolvableGlideSize] whose pixel dimensions are known immediately without waiting for layout.
+ */
+public data class ImmediateGlideSize(public val size: GlideSize) : ResolvableGlideSize()
+
+/** A [ResolvableGlideSize] whose pixel dimensions are resolved asynchronously during layout. */
+public class AsyncGlideSize(private val getSizeAsync: suspend () -> GlideSize) :
+    ResolvableGlideSize() {
+    /** Suspends until the layout phase supplies a valid [GlideSize]. */
+    public suspend fun getSize(): GlideSize = getSizeAsync()
+}
+
+internal class SizeObserver {
+    private val size = CompletableDeferred<GlideSize>()
+
+    fun setSize(size: GlideSize) {
+        this.size.complete(size)
+    }
+
+    suspend fun getSize(): GlideSize = size.await()
+}
+
+internal fun GlideRequestBuilder.overrideSize(): GlideSize? {
+    if (!hasExplicitOverride) {
+        return null
+    }
+    val width = config.overrideWidth
+    val height = config.overrideHeight
+    return if (width.isValidGlideDimension() && height.isValidGlideDimension()) {
+        GlideSize(width, height)
+    } else {
+        null
+    }
+}
+
+/**
+ * Infers a [GlideSize] from Compose [Constraints], returning `null` if either resolved dimension is
+ * invalid (for example `0`-width or `0`-height `FillBounds` constraints before measurement settles)
+ * so composition never crashes on zero-sized constraints.
+ */
+internal fun Constraints.inferredGlideSize(): GlideSize? {
+    val width = if (hasBoundedWidth) maxWidth else CoreTarget.SIZE_ORIGINAL
+    val height = if (hasBoundedHeight) maxHeight else CoreTarget.SIZE_ORIGINAL
+    if (!width.isValidGlideDimension() || !height.isValidGlideDimension()) {
+        return null
+    }
+    return GlideSize(width, height)
+}
+
+internal fun Modifier.sizeObservingModifier(sizeObserver: SizeObserver): Modifier =
+    this.layout { measurable, constraints ->
+        val inferredSize = constraints.inferredGlideSize()
+        if (inferredSize != null) {
+            sizeObserver.setSize(inferredSize)
+        }
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }

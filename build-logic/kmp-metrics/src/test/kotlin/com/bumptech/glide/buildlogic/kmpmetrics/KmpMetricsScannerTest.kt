@@ -338,6 +338,58 @@ class KmpMetricsScannerTest {
   }
 
   @Test
+  fun scanInputs_commonMainAllowsMultiplatformComposeAndStillFlagsLifecycle() {
+    val composeCommonMain =
+      """
+      package com.bumptech.glide.compose
+      import androidx.compose.runtime.Composable
+      import androidx.compose.ui.Modifier
+      import androidx.compose.ui.graphics.painter.Painter
+      @Composable
+      fun CleanImage(modifier: Modifier = androidx.compose.ui.Modifier) {}
+      """
+        .trimIndent()
+
+    val composeCommonWithLifecycle =
+      """
+      package com.bumptech.glide.compose
+      import androidx.compose.runtime.Composable
+      import androidx.lifecycle.compose.LocalLifecycleOwner
+      @Composable
+      fun DirtyImage() {
+        val owner = LocalLifecycleOwner.current
+      }
+      """
+        .trimIndent()
+
+    val result =
+      KmpMetricsScanner.scanInputs(
+        ":glide-compose",
+        listOf(
+          FileScanInput(
+            "glide-compose/src/commonMain/kotlin/CleanImage.kt",
+            true,
+            SourceSetType.COMMON_MAIN,
+            composeCommonMain,
+          ),
+          FileScanInput(
+            "glide-compose/src/commonMain/kotlin/DirtyImage.kt",
+            true,
+            SourceSetType.COMMON_MAIN,
+            composeCommonWithLifecycle,
+          ),
+        ),
+      )
+
+    assertThat(result.metrics.commonMainFiles).isEqualTo(2)
+    assertThat(result.metrics.commonMainPlatformImports).isEqualTo(1)
+    assertThat(result.offenders.commonMainPlatform)
+      .containsExactly(
+        "glide-compose/src/commonMain/kotlin/DirtyImage.kt:3: import androidx.lifecycle.compose.LocalLifecycleOwner"
+      )
+  }
+
+  @Test
   fun countPhysicalLines_matchesBufferedReaderAndHandlesTrailingNewline() {
     assertThat(KmpMetricsScanner.countPhysicalLines("")).isEqualTo(0)
     assertThat(KmpMetricsScanner.countPhysicalLines("one")).isEqualTo(1)

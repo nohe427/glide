@@ -16,6 +16,11 @@ object KmpMetricsScanner {
       """(?<![.\w$])(?:android\.(?:[a-z][A-Za-z0-9_]*\.[A-Za-z0-9_.$]+|(?:R|Manifest)\.[A-Za-z0-9_.$]+)|androidx\.(?!annotation\.)[a-z][A-Za-z0-9_]*\.[A-Za-z0-9_.$]+)"""
     )
 
+  private val COMMON_INLINE_ANDROID_FQN_REGEX =
+    Regex(
+      """(?<![.\w$])(?:android\.(?:[a-z][A-Za-z0-9_]*\.[A-Za-z0-9_.$]+|(?:R|Manifest)\.[A-Za-z0-9_.$]+)|androidx\.(?!(?:annotation|compose)\.)[a-z][A-Za-z0-9_]*\.[A-Za-z0-9_.$]+)"""
+    )
+
   private val INLINE_JAVA_CATEGORY_REGEX =
     Regex("""(?<![.\w$])java\.(io|nio|security|util\.concurrent|net)\.[A-Za-z0-9_.$]+""")
 
@@ -281,7 +286,10 @@ object KmpMetricsScanner {
             if (IMPORT_LINE_REGEX.containsMatchIn(line)) {
               for (match in IMPORT_STMT_REGEX.findAll(line)) {
                 val symbol = match.groupValues[1]
-                if (symbol.startsWith("androidx.annotation.")) {
+                if (
+                  symbol.startsWith("androidx.annotation.") ||
+                    symbol.startsWith("androidx.compose.")
+                ) {
                   continue
                 }
                 if (
@@ -294,7 +302,7 @@ object KmpMetricsScanner {
                 }
               }
             } else if (!PACKAGE_LINE_REGEX.containsMatchIn(line)) {
-              for (match in INLINE_ANDROID_FQN_REGEX.findAll(line)) {
+              for (match in COMMON_INLINE_ANDROID_FQN_REGEX.findAll(line)) {
                 platformHits++
                 locations.add("${input.relativePath}:$lineNumber: ${match.value}")
               }

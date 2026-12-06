@@ -1,0 +1,179 @@
+package com.bumptech.glide.compose
+
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import androidx.compose.runtime.RememberObserver
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.asAndroidColorFilter
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.unit.LayoutDirection
+import com.bumptech.glide.core.AndroidPlatformImage
+import com.bumptech.glide.core.PlatformImage
+import kotlin.math.roundToInt
+
+private const val MAX_ALPHA = 255
+
+public actual fun PlatformImage.toPainter(): Painter =
+    when (this) {
+        is AndroidPlatformImage.BitmapImage ->
+            if (!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
+                BitmapPainter(bitmap.asImageBitmap())
+            } else {
+                EmptyPlatformImagePainter(width, height)
+            }
+        is AndroidPlatformImage.DrawableImage -> drawable.toAndroidPainter(width, height)
+        else -> EmptyPlatformImagePainter(width, height)
+    }
+
+private fun Drawable.toAndroidPainter(fallbackWidth: Int, fallbackHeight: Int): Painter =
+    when (this) {
+        is ColorDrawable -> ColorPainter(Color(color))
+        is BitmapDrawable -> {
+            val bmp = bitmap
+            if (bmp != null && bmp.isDrawableBitmapValid()) {
+                BitmapPainter(bmp.asImageBitmap())
+            } else {
+                EmptyPlatformImagePainter(fallbackWidth, fallbackHeight)
+            }
+        }
+        else -> AndroidDrawablePainter(mutate())
+    }
+
+private fun android.graphics.Bitmap.isDrawableBitmapValid(): Boolean =
+    !isRecycled && width > 0 && height > 0
+
+/**
+ * Internal Android [Painter] rendering any [Drawable] onto a Compose [DrawScope] with zero
+ * third-party dependencies, supporting invalidation callbacks, alpha, color filters, layout
+ * direction, and [Animatable] pause/resume via [GlideAnimatablePainter].
+ */
+internal class AndroidDrawablePainter(internal val drawable: Drawable) :
+    Painter(), RememberObserver, GlideAnimatablePainter {
+    private var drawInvalidateTick by mutableIntStateOf(0)
+    private var drawableIntrinsicSize by mutableStateOf(drawable.composeIntrinsicSize)
+    private val mainHandlerLazy: Lazy<Handler> = lazy { Handler(Looper.getMainLooper()) }
+
+    private val callback: Drawable.Callback by lazy {
+        object : Drawable.Callback {
+            override fun invalidateDrawable(d: Drawable) {
+                drawInvalidateTick++
+                drawableIntrinsicSize = drawable.composeIntrinsicSize
+            }
+
+            override fun scheduleDrawable(d: Drawable, what: Runnable, time: Long) {
+                mainHandlerLazy.value.postAtTime(what, drawable, time)
+            }
+
+            override fun unscheduleDrawable(d: Drawable, what: Runnable) {
+                if (mainHandlerLazy.isInitialized()) {
+                    mainHandlerLazy.value.removeCallbacks(what, drawable)
+                }
+            }
+        }
+    }
+
+    init {
+        if (drawable.intrinsicWidth >= 0 && drawable.intrinsicHeight >= 0) {
+            drawable.setBounds(0, 0, drawable.intrinsicWidth, drawable.intrinsicHeight)
+        }
+    }
+
+    override val intrinsicSize: Size
+        get() = drawableIntrinsicSize
+
+    override val isAnimationRunning: Boolean
+        get() = (drawable as? Animatable)?.isRunning == true
+
+    override fun startAnimation() {
+        (drawable as? Animatable)?.start()
+    }
+
+    override fun stopAnimation() {
+        (drawable as? Animatable)?.stop()
+    }
+
+    override fun onRemembered() {
+        drawable.callback = callback
+        drawable.setVisible(true, true)
+        startAnimation()
+    }
+
+    override fun onAbandoned() = onForgotten()
+
+    override fun onForgotten() {
+        stopAnimation()
+        drawable.setVisible(false, false)
+        drawable.callback = null
+        if (mainHandlerLazy.isInitialized()) {
+            mainHandlerLazy.value.removeCallbacksAndMessages(drawable)
+        }
+    }
+
+    override fun applyAlpha(alpha: Float): Boolean {
+        drawable.alpha =
+            if (alpha.isFinite()) {
+                (alpha * MAX_ALPHA).roundToInt().coerceIn(0, MAX_ALPHA)
+            } else {
+                MAX_ALPHA
+            }
+        return true
+    }
+
+    override fun applyColorFilter(colorFilter: ColorFilter?): Boolean {
+        drawable.colorFilter = colorFilter?.asAndroidColorFilter()
+        return true
+    }
+
+    override fun applyLayoutDirection(layoutDirection: LayoutDirection): Boolean {
+        val androidLayoutDirection =
+            when (layoutDirection) {
+                LayoutDirection.Ltr -> View.LAYOUT_DIRECTION_LTR
+                LayoutDirection.Rtl -> View.LAYOUT_DIRECTION_RTL
+            }
+        return drawable.setLayoutDirection(androidLayoutDirection)
+    }
+
+    override fun DrawScope.onDraw() {
+        drawIntoCanvas { canvas ->
+            // Read tick state so Compose redraws whenever invalidateDrawable() fires.
+            drawInvalidateTick
+
+            val width = if (size.width.isFinite()) size.width.roundToInt().coerceAtLeast(0) else 0
+            val height =
+                if (size.height.isFinite()) size.height.roundToInt().coerceAtLeast(0) else 0
+            drawable.setBounds(0, 0, width, height)
+
+            canvas.save()
+            try {
+                drawable.draw(canvas.nativeCanvas)
+            } finally {
+                canvas.restore()
+            }
+        }
+    }
+}
+
+private val Drawable.composeIntrinsicSize: Size
+    get() =
+        if (intrinsicWidth > 0 && intrinsicHeight > 0) {
+            Size(width = intrinsicWidth.toFloat(), height = intrinsicHeight.toFloat())
+        } else {
+            Size.Unspecified
+        }
