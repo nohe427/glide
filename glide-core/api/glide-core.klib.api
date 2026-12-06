@@ -6,6 +6,440 @@
 // - Show declarations: true
 
 // Library unique name: <glide-parent:glide-core>
+final enum class com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind : kotlin/Enum<com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind> { // com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind|null[0]
+    enum entry BYTE_ARRAY // com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind.BYTE_ARRAY|null[0]
+    enum entry INT_ARRAY // com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind.INT_ARRAY|null[0]
+
+    final val elementSizeInBytes // com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind.elementSizeInBytes|{}elementSizeInBytes[0]
+        final fun <get-elementSizeInBytes>(): kotlin/Int // com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind.elementSizeInBytes.<get-elementSizeInBytes>|<get-elementSizeInBytes>(){}[0]
+    final val entries // com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind> // com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind.entries.<get-entries>|<get-entries>#static(){}[0]
+
+    final fun valueOf(kotlin/String): com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind // com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind> // com.bumptech.glide.core.load.engine.bitmap_recycle/ArrayKind.values|values#static(){}[0]
+}
+
+final enum class com.bumptech.glide.core.load/CoreDataSource : kotlin/Enum<com.bumptech.glide.core.load/CoreDataSource> { // com.bumptech.glide.core.load/CoreDataSource|null[0]
+    enum entry DATA_DISK_CACHE // com.bumptech.glide.core.load/CoreDataSource.DATA_DISK_CACHE|null[0]
+    enum entry LOCAL // com.bumptech.glide.core.load/CoreDataSource.LOCAL|null[0]
+    enum entry MEMORY_CACHE // com.bumptech.glide.core.load/CoreDataSource.MEMORY_CACHE|null[0]
+    enum entry REMOTE // com.bumptech.glide.core.load/CoreDataSource.REMOTE|null[0]
+    enum entry RESOURCE_DISK_CACHE // com.bumptech.glide.core.load/CoreDataSource.RESOURCE_DISK_CACHE|null[0]
+
+    final val entries // com.bumptech.glide.core.load/CoreDataSource.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.bumptech.glide.core.load/CoreDataSource> // com.bumptech.glide.core.load/CoreDataSource.entries.<get-entries>|<get-entries>#static(){}[0]
+
+    final fun valueOf(kotlin/String): com.bumptech.glide.core.load/CoreDataSource // com.bumptech.glide.core.load/CoreDataSource.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.bumptech.glide.core.load/CoreDataSource> // com.bumptech.glide.core.load/CoreDataSource.values|values#static(){}[0]
+}
+
+final enum class com.bumptech.glide.core.load/CoreDecodeFormat : kotlin/Enum<com.bumptech.glide.core.load/CoreDecodeFormat> { // com.bumptech.glide.core.load/CoreDecodeFormat|null[0]
+    enum entry PREFER_ARGB_8888 // com.bumptech.glide.core.load/CoreDecodeFormat.PREFER_ARGB_8888|null[0]
+    enum entry PREFER_RGB_565 // com.bumptech.glide.core.load/CoreDecodeFormat.PREFER_RGB_565|null[0]
+
+    final val entries // com.bumptech.glide.core.load/CoreDecodeFormat.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.bumptech.glide.core.load/CoreDecodeFormat> // com.bumptech.glide.core.load/CoreDecodeFormat.entries.<get-entries>|<get-entries>#static(){}[0]
+
+    final fun valueOf(kotlin/String): com.bumptech.glide.core.load/CoreDecodeFormat // com.bumptech.glide.core.load/CoreDecodeFormat.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.bumptech.glide.core.load/CoreDecodeFormat> // com.bumptech.glide.core.load/CoreDecodeFormat.values|values#static(){}[0]
+
+    final object Companion { // com.bumptech.glide.core.load/CoreDecodeFormat.Companion|null[0]
+        final val DEFAULT // com.bumptech.glide.core.load/CoreDecodeFormat.Companion.DEFAULT|{}DEFAULT[0]
+            final fun <get-DEFAULT>(): com.bumptech.glide.core.load/CoreDecodeFormat // com.bumptech.glide.core.load/CoreDecodeFormat.Companion.DEFAULT.<get-DEFAULT>|<get-DEFAULT>(){}[0]
+    }
+}
+
+final enum class com.bumptech.glide.core.load/CoreEncodeStrategy : kotlin/Enum<com.bumptech.glide.core.load/CoreEncodeStrategy> { // com.bumptech.glide.core.load/CoreEncodeStrategy|null[0]
+    enum entry NONE // com.bumptech.glide.core.load/CoreEncodeStrategy.NONE|null[0]
+    enum entry SOURCE // com.bumptech.glide.core.load/CoreEncodeStrategy.SOURCE|null[0]
+    enum entry TRANSFORMED // com.bumptech.glide.core.load/CoreEncodeStrategy.TRANSFORMED|null[0]
+
+    final val entries // com.bumptech.glide.core.load/CoreEncodeStrategy.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.bumptech.glide.core.load/CoreEncodeStrategy> // com.bumptech.glide.core.load/CoreEncodeStrategy.entries.<get-entries>|<get-entries>#static(){}[0]
+
+    final fun valueOf(kotlin/String): com.bumptech.glide.core.load/CoreEncodeStrategy // com.bumptech.glide.core.load/CoreEncodeStrategy.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.bumptech.glide.core.load/CoreEncodeStrategy> // com.bumptech.glide.core.load/CoreEncodeStrategy.values|values#static(){}[0]
+}
+
+final enum class com.bumptech.glide.core.load/CorePreferredColorSpace : kotlin/Enum<com.bumptech.glide.core.load/CorePreferredColorSpace> { // com.bumptech.glide.core.load/CorePreferredColorSpace|null[0]
+    enum entry DISPLAY_P3 // com.bumptech.glide.core.load/CorePreferredColorSpace.DISPLAY_P3|null[0]
+    enum entry SRGB // com.bumptech.glide.core.load/CorePreferredColorSpace.SRGB|null[0]
+
+    final val entries // com.bumptech.glide.core.load/CorePreferredColorSpace.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.bumptech.glide.core.load/CorePreferredColorSpace> // com.bumptech.glide.core.load/CorePreferredColorSpace.entries.<get-entries>|<get-entries>#static(){}[0]
+
+    final fun valueOf(kotlin/String): com.bumptech.glide.core.load/CorePreferredColorSpace // com.bumptech.glide.core.load/CorePreferredColorSpace.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.bumptech.glide.core.load/CorePreferredColorSpace> // com.bumptech.glide.core.load/CorePreferredColorSpace.values|values#static(){}[0]
+}
+
+final enum class com.bumptech.glide.core/CoreMemoryCategory : kotlin/Enum<com.bumptech.glide.core/CoreMemoryCategory> { // com.bumptech.glide.core/CoreMemoryCategory|null[0]
+    enum entry HIGH // com.bumptech.glide.core/CoreMemoryCategory.HIGH|null[0]
+    enum entry LOW // com.bumptech.glide.core/CoreMemoryCategory.LOW|null[0]
+    enum entry NORMAL // com.bumptech.glide.core/CoreMemoryCategory.NORMAL|null[0]
+    enum entry ZERO // com.bumptech.glide.core/CoreMemoryCategory.ZERO|null[0]
+
+    final val entries // com.bumptech.glide.core/CoreMemoryCategory.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.bumptech.glide.core/CoreMemoryCategory> // com.bumptech.glide.core/CoreMemoryCategory.entries.<get-entries>|<get-entries>#static(){}[0]
+    final val multiplier // com.bumptech.glide.core/CoreMemoryCategory.multiplier|{}multiplier[0]
+        final fun <get-multiplier>(): kotlin/Float // com.bumptech.glide.core/CoreMemoryCategory.multiplier.<get-multiplier>|<get-multiplier>(){}[0]
+
+    final fun valueOf(kotlin/String): com.bumptech.glide.core/CoreMemoryCategory // com.bumptech.glide.core/CoreMemoryCategory.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.bumptech.glide.core/CoreMemoryCategory> // com.bumptech.glide.core/CoreMemoryCategory.values|values#static(){}[0]
+}
+
+final enum class com.bumptech.glide.core/CorePriority : kotlin/Enum<com.bumptech.glide.core/CorePriority> { // com.bumptech.glide.core/CorePriority|null[0]
+    enum entry HIGH // com.bumptech.glide.core/CorePriority.HIGH|null[0]
+    enum entry IMMEDIATE // com.bumptech.glide.core/CorePriority.IMMEDIATE|null[0]
+    enum entry LOW // com.bumptech.glide.core/CorePriority.LOW|null[0]
+    enum entry NORMAL // com.bumptech.glide.core/CorePriority.NORMAL|null[0]
+
+    final val entries // com.bumptech.glide.core/CorePriority.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.bumptech.glide.core/CorePriority> // com.bumptech.glide.core/CorePriority.entries.<get-entries>|<get-entries>#static(){}[0]
+
+    final fun valueOf(kotlin/String): com.bumptech.glide.core/CorePriority // com.bumptech.glide.core/CorePriority.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.bumptech.glide.core/CorePriority> // com.bumptech.glide.core/CorePriority.values|values#static(){}[0]
+}
+
+final enum class com.bumptech.glide.core/MemoryPressure : kotlin/Enum<com.bumptech.glide.core/MemoryPressure> { // com.bumptech.glide.core/MemoryPressure|null[0]
+    enum entry BACKGROUND // com.bumptech.glide.core/MemoryPressure.BACKGROUND|null[0]
+    enum entry RUNNING_CRITICAL // com.bumptech.glide.core/MemoryPressure.RUNNING_CRITICAL|null[0]
+    enum entry UI_HIDDEN // com.bumptech.glide.core/MemoryPressure.UI_HIDDEN|null[0]
+
+    final val entries // com.bumptech.glide.core/MemoryPressure.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.bumptech.glide.core/MemoryPressure> // com.bumptech.glide.core/MemoryPressure.entries.<get-entries>|<get-entries>#static(){}[0]
+
+    final fun valueOf(kotlin/String): com.bumptech.glide.core/MemoryPressure // com.bumptech.glide.core/MemoryPressure.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.bumptech.glide.core/MemoryPressure> // com.bumptech.glide.core/MemoryPressure.values|values#static(){}[0]
+}
+
+abstract fun interface com.bumptech.glide.core.load.model/CoreLazyHeaderFactory { // com.bumptech.glide.core.load.model/CoreLazyHeaderFactory|null[0]
+    abstract fun buildHeader(): kotlin/String? // com.bumptech.glide.core.load.model/CoreLazyHeaderFactory.buildHeader|buildHeader(){}[0]
+}
+
+abstract interface com.bumptech.glide.core.load.model/CoreHeaders { // com.bumptech.glide.core.load.model/CoreHeaders|null[0]
+    abstract fun getHeaders(): kotlin.collections/Map<kotlin/String, kotlin/String> // com.bumptech.glide.core.load.model/CoreHeaders.getHeaders|getHeaders(){}[0]
+
+    final object Companion { // com.bumptech.glide.core.load.model/CoreHeaders.Companion|null[0]
+        final val DEFAULT // com.bumptech.glide.core.load.model/CoreHeaders.Companion.DEFAULT|{}DEFAULT[0]
+            final fun <get-DEFAULT>(): com.bumptech.glide.core.load.model/CoreHeaders // com.bumptech.glide.core.load.model/CoreHeaders.Companion.DEFAULT.<get-DEFAULT>|<get-DEFAULT>(){}[0]
+        final val NONE // com.bumptech.glide.core.load.model/CoreHeaders.Companion.NONE|{}NONE[0]
+            final fun <get-NONE>(): com.bumptech.glide.core.load.model/CoreHeaders // com.bumptech.glide.core.load.model/CoreHeaders.Companion.NONE.<get-NONE>|<get-NONE>(){}[0]
+    }
+}
+
+abstract interface com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.core.load/CoreKey|null[0]
+    abstract fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.load/CoreKey.equals|equals(kotlin.Any?){}[0]
+    abstract fun hashCode(): kotlin/Int // com.bumptech.glide.core.load/CoreKey.hashCode|hashCode(){}[0]
+    abstract fun updateDiskCacheKey(com.bumptech.glide.core.load/KeyDigest) // com.bumptech.glide.core.load/CoreKey.updateDiskCacheKey|updateDiskCacheKey(com.bumptech.glide.core.load.KeyDigest){}[0]
+
+    final object Companion { // com.bumptech.glide.core.load/CoreKey.Companion|null[0]
+        final const val STRING_CHARSET_NAME // com.bumptech.glide.core.load/CoreKey.Companion.STRING_CHARSET_NAME|{}STRING_CHARSET_NAME[0]
+            final fun <get-STRING_CHARSET_NAME>(): kotlin/String // com.bumptech.glide.core.load/CoreKey.Companion.STRING_CHARSET_NAME.<get-STRING_CHARSET_NAME>|<get-STRING_CHARSET_NAME>(){}[0]
+    }
+}
+
+abstract interface com.bumptech.glide.core.load/KeyDigest { // com.bumptech.glide.core.load/KeyDigest|null[0]
+    abstract fun update(kotlin/ByteArray, kotlin/Int = ..., kotlin/Int = ...) // com.bumptech.glide.core.load/KeyDigest.update|update(kotlin.ByteArray;kotlin.Int;kotlin.Int){}[0]
+    abstract fun updateByte(kotlin/Byte) // com.bumptech.glide.core.load/KeyDigest.updateByte|updateByte(kotlin.Byte){}[0]
+    open fun updateInt(kotlin/Int) // com.bumptech.glide.core.load/KeyDigest.updateInt|updateInt(kotlin.Int){}[0]
+    open fun updateUtf8(kotlin/String) // com.bumptech.glide.core.load/KeyDigest.updateUtf8|updateUtf8(kotlin.String){}[0]
+}
+
+abstract class com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy { // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.<init>|<init>(){}[0]
+
+    abstract fun decodeCachedData(): kotlin/Boolean // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.decodeCachedData|decodeCachedData(){}[0]
+    abstract fun decodeCachedResource(): kotlin/Boolean // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.decodeCachedResource|decodeCachedResource(){}[0]
+    abstract fun isDataCacheable(com.bumptech.glide.core.load/CoreDataSource): kotlin/Boolean // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.isDataCacheable|isDataCacheable(com.bumptech.glide.core.load.CoreDataSource){}[0]
+    abstract fun isResourceCacheable(kotlin/Boolean, com.bumptech.glide.core.load/CoreDataSource, com.bumptech.glide.core.load/CoreEncodeStrategy): kotlin/Boolean // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.isResourceCacheable|isResourceCacheable(kotlin.Boolean;com.bumptech.glide.core.load.CoreDataSource;com.bumptech.glide.core.load.CoreEncodeStrategy){}[0]
+
+    final object Companion { // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.Companion|null[0]
+        final val ALL // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.Companion.ALL|{}ALL[0]
+            final fun <get-ALL>(): com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.Companion.ALL.<get-ALL>|<get-ALL>(){}[0]
+        final val AUTOMATIC // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.Companion.AUTOMATIC|{}AUTOMATIC[0]
+            final fun <get-AUTOMATIC>(): com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.Companion.AUTOMATIC.<get-AUTOMATIC>|<get-AUTOMATIC>(){}[0]
+        final val DATA // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.Companion.DATA|{}DATA[0]
+            final fun <get-DATA>(): com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.Companion.DATA.<get-DATA>|<get-DATA>(){}[0]
+        final val NONE // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.Companion.NONE|{}NONE[0]
+            final fun <get-NONE>(): com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.Companion.NONE.<get-NONE>|<get-NONE>(){}[0]
+        final val RESOURCE // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.Companion.RESOURCE|{}RESOURCE[0]
+            final fun <get-RESOURCE>(): com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy // com.bumptech.glide.core.load.engine/CoreDiskCacheStrategy.Companion.RESOURCE.<get-RESOURCE>|<get-RESOURCE>(){}[0]
+    }
+}
+
+final class <#A: kotlin/Any> com.bumptech.glide.core.load/CoreOption { // com.bumptech.glide.core.load/CoreOption|null[0]
+    final val defaultValue // com.bumptech.glide.core.load/CoreOption.defaultValue|{}defaultValue[0]
+        final fun <get-defaultValue>(): #A? // com.bumptech.glide.core.load/CoreOption.defaultValue.<get-defaultValue>|<get-defaultValue>(){}[0]
+
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.load/CoreOption.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.core.load/CoreOption.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.core.load/CoreOption.toString|toString(){}[0]
+    final fun update(#A, com.bumptech.glide.core.load/KeyDigest) // com.bumptech.glide.core.load/CoreOption.update|update(1:0;com.bumptech.glide.core.load.KeyDigest){}[0]
+
+    abstract fun interface <#A1: kotlin/Any> CacheKeyUpdater { // com.bumptech.glide.core.load/CoreOption.CacheKeyUpdater|null[0]
+        abstract fun update(kotlin/ByteArray, #A1, com.bumptech.glide.core.load/KeyDigest) // com.bumptech.glide.core.load/CoreOption.CacheKeyUpdater.update|update(kotlin.ByteArray;1:0;com.bumptech.glide.core.load.KeyDigest){}[0]
+    }
+
+    final object Companion { // com.bumptech.glide.core.load/CoreOption.Companion|null[0]
+        final fun <#A2: kotlin/Any> disk(kotlin/String, #A2?, com.bumptech.glide.core.load/CoreOption.CacheKeyUpdater<#A2>): com.bumptech.glide.core.load/CoreOption<#A2> // com.bumptech.glide.core.load/CoreOption.Companion.disk|disk(kotlin.String;0:0?;com.bumptech.glide.core.load.CoreOption.CacheKeyUpdater<0:0>){0§<kotlin.Any>}[0]
+        final fun <#A2: kotlin/Any> disk(kotlin/String, com.bumptech.glide.core.load/CoreOption.CacheKeyUpdater<#A2>): com.bumptech.glide.core.load/CoreOption<#A2> // com.bumptech.glide.core.load/CoreOption.Companion.disk|disk(kotlin.String;com.bumptech.glide.core.load.CoreOption.CacheKeyUpdater<0:0>){0§<kotlin.Any>}[0]
+        final fun <#A2: kotlin/Any> memory(kotlin/String): com.bumptech.glide.core.load/CoreOption<#A2> // com.bumptech.glide.core.load/CoreOption.Companion.memory|memory(kotlin.String){0§<kotlin.Any>}[0]
+        final fun <#A2: kotlin/Any> memory(kotlin/String, #A2): com.bumptech.glide.core.load/CoreOption<#A2> // com.bumptech.glide.core.load/CoreOption.Companion.memory|memory(kotlin.String;0:0){0§<kotlin.Any>}[0]
+    }
+}
+
+final class <#A: kotlin/Any?, #B: kotlin/Any?> com.bumptech.glide.core.util/CachedHashCodeMap : kotlin.collections/MutableMap<#A, #B> { // com.bumptech.glide.core.util/CachedHashCodeMap|null[0]
+    constructor <init>() // com.bumptech.glide.core.util/CachedHashCodeMap.<init>|<init>(){}[0]
+
+    final val entries // com.bumptech.glide.core.util/CachedHashCodeMap.entries|{}entries[0]
+        final fun <get-entries>(): kotlin.collections/MutableSet<kotlin.collections/MutableMap.MutableEntry<#A, #B>> // com.bumptech.glide.core.util/CachedHashCodeMap.entries.<get-entries>|<get-entries>(){}[0]
+    final val keys // com.bumptech.glide.core.util/CachedHashCodeMap.keys|{}keys[0]
+        final fun <get-keys>(): kotlin.collections/MutableSet<#A> // com.bumptech.glide.core.util/CachedHashCodeMap.keys.<get-keys>|<get-keys>(){}[0]
+    final val size // com.bumptech.glide.core.util/CachedHashCodeMap.size|{}size[0]
+        final fun <get-size>(): kotlin/Int // com.bumptech.glide.core.util/CachedHashCodeMap.size.<get-size>|<get-size>(){}[0]
+    final val values // com.bumptech.glide.core.util/CachedHashCodeMap.values|{}values[0]
+        final fun <get-values>(): kotlin.collections/MutableCollection<#B> // com.bumptech.glide.core.util/CachedHashCodeMap.values.<get-values>|<get-values>(){}[0]
+
+    final fun clear() // com.bumptech.glide.core.util/CachedHashCodeMap.clear|clear(){}[0]
+    final fun containsKey(#A): kotlin/Boolean // com.bumptech.glide.core.util/CachedHashCodeMap.containsKey|containsKey(1:0){}[0]
+    final fun containsValue(#B): kotlin/Boolean // com.bumptech.glide.core.util/CachedHashCodeMap.containsValue|containsValue(1:1){}[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.util/CachedHashCodeMap.equals|equals(kotlin.Any?){}[0]
+    final fun get(#A): #B? // com.bumptech.glide.core.util/CachedHashCodeMap.get|get(1:0){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.core.util/CachedHashCodeMap.hashCode|hashCode(){}[0]
+    final fun isEmpty(): kotlin/Boolean // com.bumptech.glide.core.util/CachedHashCodeMap.isEmpty|isEmpty(){}[0]
+    final fun keyAt(kotlin/Int): #A // com.bumptech.glide.core.util/CachedHashCodeMap.keyAt|keyAt(kotlin.Int){}[0]
+    final fun put(#A, #B): #B? // com.bumptech.glide.core.util/CachedHashCodeMap.put|put(1:0;1:1){}[0]
+    final fun putAll(kotlin.collections/Map<out #A, #B>) // com.bumptech.glide.core.util/CachedHashCodeMap.putAll|putAll(kotlin.collections.Map<out|1:0,1:1>){}[0]
+    final fun remove(#A): #B? // com.bumptech.glide.core.util/CachedHashCodeMap.remove|remove(1:0){}[0]
+    final fun removeAt(kotlin/Int): #B // com.bumptech.glide.core.util/CachedHashCodeMap.removeAt|removeAt(kotlin.Int){}[0]
+    final fun setValueAt(kotlin/Int, #B): #B // com.bumptech.glide.core.util/CachedHashCodeMap.setValueAt|setValueAt(kotlin.Int;1:1){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.core.util/CachedHashCodeMap.toString|toString(){}[0]
+    final fun valueAt(kotlin/Int): #B // com.bumptech.glide.core.util/CachedHashCodeMap.valueAt|valueAt(kotlin.Int){}[0]
+}
+
+final class <#A: kotlin/Any?> com.bumptech.glide.core.concurrent/AtomicRef { // com.bumptech.glide.core.concurrent/AtomicRef|null[0]
+    constructor <init>(#A) // com.bumptech.glide.core.concurrent/AtomicRef.<init>|<init>(1:0){}[0]
+
+    final var value // com.bumptech.glide.core.concurrent/AtomicRef.value|{}value[0]
+        final fun <get-value>(): #A // com.bumptech.glide.core.concurrent/AtomicRef.value.<get-value>|<get-value>(){}[0]
+        final fun <set-value>(#A) // com.bumptech.glide.core.concurrent/AtomicRef.value.<set-value>|<set-value>(1:0){}[0]
+
+    final fun compareAndSet(#A, #A): kotlin/Boolean // com.bumptech.glide.core.concurrent/AtomicRef.compareAndSet|compareAndSet(1:0;1:0){}[0]
+    final fun getAndSet(#A): #A // com.bumptech.glide.core.concurrent/AtomicRef.getAndSet|getAndSet(1:0){}[0]
+}
+
+final class com.bumptech.glide.core.concurrent/AtomicBoolean { // com.bumptech.glide.core.concurrent/AtomicBoolean|null[0]
+    constructor <init>(kotlin/Boolean = ...) // com.bumptech.glide.core.concurrent/AtomicBoolean.<init>|<init>(kotlin.Boolean){}[0]
+
+    final var value // com.bumptech.glide.core.concurrent/AtomicBoolean.value|{}value[0]
+        final fun <get-value>(): kotlin/Boolean // com.bumptech.glide.core.concurrent/AtomicBoolean.value.<get-value>|<get-value>(){}[0]
+        final fun <set-value>(kotlin/Boolean) // com.bumptech.glide.core.concurrent/AtomicBoolean.value.<set-value>|<set-value>(kotlin.Boolean){}[0]
+
+    final fun compareAndSet(kotlin/Boolean, kotlin/Boolean): kotlin/Boolean // com.bumptech.glide.core.concurrent/AtomicBoolean.compareAndSet|compareAndSet(kotlin.Boolean;kotlin.Boolean){}[0]
+    final fun getAndSet(kotlin/Boolean): kotlin/Boolean // com.bumptech.glide.core.concurrent/AtomicBoolean.getAndSet|getAndSet(kotlin.Boolean){}[0]
+}
+
+final class com.bumptech.glide.core.concurrent/AtomicInt { // com.bumptech.glide.core.concurrent/AtomicInt|null[0]
+    constructor <init>(kotlin/Int = ...) // com.bumptech.glide.core.concurrent/AtomicInt.<init>|<init>(kotlin.Int){}[0]
+
+    final var value // com.bumptech.glide.core.concurrent/AtomicInt.value|{}value[0]
+        final fun <get-value>(): kotlin/Int // com.bumptech.glide.core.concurrent/AtomicInt.value.<get-value>|<get-value>(){}[0]
+        final fun <set-value>(kotlin/Int) // com.bumptech.glide.core.concurrent/AtomicInt.value.<set-value>|<set-value>(kotlin.Int){}[0]
+
+    final fun addAndGet(kotlin/Int): kotlin/Int // com.bumptech.glide.core.concurrent/AtomicInt.addAndGet|addAndGet(kotlin.Int){}[0]
+    final fun compareAndSet(kotlin/Int, kotlin/Int): kotlin/Boolean // com.bumptech.glide.core.concurrent/AtomicInt.compareAndSet|compareAndSet(kotlin.Int;kotlin.Int){}[0]
+    final fun decrementAndGet(): kotlin/Int // com.bumptech.glide.core.concurrent/AtomicInt.decrementAndGet|decrementAndGet(){}[0]
+    final fun getAndAdd(kotlin/Int): kotlin/Int // com.bumptech.glide.core.concurrent/AtomicInt.getAndAdd|getAndAdd(kotlin.Int){}[0]
+    final fun getAndDecrement(): kotlin/Int // com.bumptech.glide.core.concurrent/AtomicInt.getAndDecrement|getAndDecrement(){}[0]
+    final fun getAndIncrement(): kotlin/Int // com.bumptech.glide.core.concurrent/AtomicInt.getAndIncrement|getAndIncrement(){}[0]
+    final fun getAndSet(kotlin/Int): kotlin/Int // com.bumptech.glide.core.concurrent/AtomicInt.getAndSet|getAndSet(kotlin.Int){}[0]
+    final fun incrementAndGet(): kotlin/Int // com.bumptech.glide.core.concurrent/AtomicInt.incrementAndGet|incrementAndGet(){}[0]
+}
+
+final class com.bumptech.glide.core.concurrent/AtomicLong { // com.bumptech.glide.core.concurrent/AtomicLong|null[0]
+    constructor <init>(kotlin/Long = ...) // com.bumptech.glide.core.concurrent/AtomicLong.<init>|<init>(kotlin.Long){}[0]
+
+    final var value // com.bumptech.glide.core.concurrent/AtomicLong.value|{}value[0]
+        final fun <get-value>(): kotlin/Long // com.bumptech.glide.core.concurrent/AtomicLong.value.<get-value>|<get-value>(){}[0]
+        final fun <set-value>(kotlin/Long) // com.bumptech.glide.core.concurrent/AtomicLong.value.<set-value>|<set-value>(kotlin.Long){}[0]
+
+    final fun addAndGet(kotlin/Long): kotlin/Long // com.bumptech.glide.core.concurrent/AtomicLong.addAndGet|addAndGet(kotlin.Long){}[0]
+    final fun compareAndSet(kotlin/Long, kotlin/Long): kotlin/Boolean // com.bumptech.glide.core.concurrent/AtomicLong.compareAndSet|compareAndSet(kotlin.Long;kotlin.Long){}[0]
+    final fun decrementAndGet(): kotlin/Long // com.bumptech.glide.core.concurrent/AtomicLong.decrementAndGet|decrementAndGet(){}[0]
+    final fun getAndAdd(kotlin/Long): kotlin/Long // com.bumptech.glide.core.concurrent/AtomicLong.getAndAdd|getAndAdd(kotlin.Long){}[0]
+    final fun getAndDecrement(): kotlin/Long // com.bumptech.glide.core.concurrent/AtomicLong.getAndDecrement|getAndDecrement(){}[0]
+    final fun getAndIncrement(): kotlin/Long // com.bumptech.glide.core.concurrent/AtomicLong.getAndIncrement|getAndIncrement(){}[0]
+    final fun getAndSet(kotlin/Long): kotlin/Long // com.bumptech.glide.core.concurrent/AtomicLong.getAndSet|getAndSet(kotlin.Long){}[0]
+    final fun incrementAndGet(): kotlin/Long // com.bumptech.glide.core.concurrent/AtomicLong.incrementAndGet|incrementAndGet(){}[0]
+}
+
+final class com.bumptech.glide.core.concurrent/ReentrantLock { // com.bumptech.glide.core.concurrent/ReentrantLock|null[0]
+    constructor <init>() // com.bumptech.glide.core.concurrent/ReentrantLock.<init>|<init>(){}[0]
+
+    final fun lock() // com.bumptech.glide.core.concurrent/ReentrantLock.lock|lock(){}[0]
+    final fun unlock() // com.bumptech.glide.core.concurrent/ReentrantLock.unlock|unlock(){}[0]
+}
+
+final class com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool { // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool|null[0]
+    constructor <init>(kotlin/Int = ...) // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.<init>|<init>(kotlin.Int){}[0]
+
+    final val currentSize // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.currentSize|{}currentSize[0]
+        final fun <get-currentSize>(): kotlin/Int // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.currentSize.<get-currentSize>|<get-currentSize>(){}[0]
+
+    final fun clearMemory() // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.clearMemory|clearMemory(){}[0]
+    final fun getByteArray(kotlin/Int): kotlin/ByteArray // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.getByteArray|getByteArray(kotlin.Int){}[0]
+    final fun getExactByteArray(kotlin/Int): kotlin/ByteArray // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.getExactByteArray|getExactByteArray(kotlin.Int){}[0]
+    final fun getExactIntArray(kotlin/Int): kotlin/IntArray // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.getExactIntArray|getExactIntArray(kotlin.Int){}[0]
+    final fun getIntArray(kotlin/Int): kotlin/IntArray // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.getIntArray|getIntArray(kotlin.Int){}[0]
+    final fun put(kotlin/ByteArray) // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.put|put(kotlin.ByteArray){}[0]
+    final fun put(kotlin/IntArray) // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.put|put(kotlin.IntArray){}[0]
+    final fun trimMemory(com.bumptech.glide.core/MemoryPressure) // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.trimMemory|trimMemory(com.bumptech.glide.core.MemoryPressure){}[0]
+
+    final object Companion { // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.Companion|null[0]
+        final const val DEFAULT_SIZE // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.Companion.DEFAULT_SIZE|{}DEFAULT_SIZE[0]
+            final fun <get-DEFAULT_SIZE>(): kotlin/Int // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.Companion.DEFAULT_SIZE.<get-DEFAULT_SIZE>|<get-DEFAULT_SIZE>(){}[0]
+        final const val MAX_OVER_SIZE_MULTIPLE // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.Companion.MAX_OVER_SIZE_MULTIPLE|{}MAX_OVER_SIZE_MULTIPLE[0]
+            final fun <get-MAX_OVER_SIZE_MULTIPLE>(): kotlin/Int // com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool.Companion.MAX_OVER_SIZE_MULTIPLE.<get-MAX_OVER_SIZE_MULTIPLE>|<get-MAX_OVER_SIZE_MULTIPLE>(){}[0]
+    }
+}
+
+final class com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset { // com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset.<init>|<init>(){}[0]
+
+    final val distinctCount // com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset.distinctCount|{}distinctCount[0]
+        final fun <get-distinctCount>(): kotlin/Int // com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset.distinctCount.<get-distinctCount>|<get-distinctCount>(){}[0]
+
+    final fun ceilingKey(kotlin/Int): kotlin/Int? // com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset.ceilingKey|ceilingKey(kotlin.Int){}[0]
+    final fun ceilingKeyOrMinusOne(kotlin/Int): kotlin/Int // com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset.ceilingKeyOrMinusOne|ceilingKeyOrMinusOne(kotlin.Int){}[0]
+    final fun clear() // com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset.clear|clear(){}[0]
+    final fun countOf(kotlin/Int): kotlin/Int // com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset.countOf|countOf(kotlin.Int){}[0]
+    final fun decrement(kotlin/Int) // com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset.decrement|decrement(kotlin.Int){}[0]
+    final fun increment(kotlin/Int) // com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset.increment|increment(kotlin.Int){}[0]
+    final fun isEmpty(): kotlin/Boolean // com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset.isEmpty|isEmpty(){}[0]
+
+    final object Companion { // com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset.Companion|null[0]
+        final const val NOT_FOUND // com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset.Companion.NOT_FOUND|{}NOT_FOUND[0]
+            final fun <get-NOT_FOUND>(): kotlin/Int // com.bumptech.glide.core.load.engine.bitmap_recycle/IntSortedMultiset.Companion.NOT_FOUND.<get-NOT_FOUND>|<get-NOT_FOUND>(){}[0]
+    }
+}
+
+final class com.bumptech.glide.core.load.engine.cache/CoreSafeKeyGenerator { // com.bumptech.glide.core.load.engine.cache/CoreSafeKeyGenerator|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.engine.cache/CoreSafeKeyGenerator.<init>|<init>(){}[0]
+
+    final fun getSafeKey(com.bumptech.glide.core.load/CoreKey): kotlin/String // com.bumptech.glide.core.load.engine.cache/CoreSafeKeyGenerator.getSafeKey|getSafeKey(com.bumptech.glide.core.load.CoreKey){}[0]
+}
+
+final class com.bumptech.glide.core.load.engine.cache/Sha256Digest : com.bumptech.glide.core.load/KeyDigest { // com.bumptech.glide.core.load.engine.cache/Sha256Digest|null[0]
+    constructor <init>() // com.bumptech.glide.core.load.engine.cache/Sha256Digest.<init>|<init>(){}[0]
+
+    final fun digest(): kotlin/ByteArray // com.bumptech.glide.core.load.engine.cache/Sha256Digest.digest|digest(){}[0]
+    final fun reset() // com.bumptech.glide.core.load.engine.cache/Sha256Digest.reset|reset(){}[0]
+    final fun update(kotlin/ByteArray, kotlin/Int, kotlin/Int) // com.bumptech.glide.core.load.engine.cache/Sha256Digest.update|update(kotlin.ByteArray;kotlin.Int;kotlin.Int){}[0]
+    final fun updateByte(kotlin/Byte) // com.bumptech.glide.core.load.engine.cache/Sha256Digest.updateByte|updateByte(kotlin.Byte){}[0]
+    final fun updateInt(kotlin/Int) // com.bumptech.glide.core.load.engine.cache/Sha256Digest.updateInt|updateInt(kotlin.Int){}[0]
+}
+
+final class com.bumptech.glide.core.load.model/CoreLazyHeaders : com.bumptech.glide.core.load.model/CoreHeaders { // com.bumptech.glide.core.load.model/CoreLazyHeaders|null[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.load.model/CoreLazyHeaders.equals|equals(kotlin.Any?){}[0]
+    final fun getHeaders(): kotlin.collections/Map<kotlin/String, kotlin/String> // com.bumptech.glide.core.load.model/CoreLazyHeaders.getHeaders|getHeaders(){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.core.load.model/CoreLazyHeaders.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.core.load.model/CoreLazyHeaders.toString|toString(){}[0]
+
+    final class Builder { // com.bumptech.glide.core.load.model/CoreLazyHeaders.Builder|null[0]
+        constructor <init>() // com.bumptech.glide.core.load.model/CoreLazyHeaders.Builder.<init>|<init>(){}[0]
+
+        final fun addHeader(kotlin/String, com.bumptech.glide.core.load.model/CoreLazyHeaderFactory): com.bumptech.glide.core.load.model/CoreLazyHeaders.Builder // com.bumptech.glide.core.load.model/CoreLazyHeaders.Builder.addHeader|addHeader(kotlin.String;com.bumptech.glide.core.load.model.CoreLazyHeaderFactory){}[0]
+        final fun addHeader(kotlin/String, kotlin/String): com.bumptech.glide.core.load.model/CoreLazyHeaders.Builder // com.bumptech.glide.core.load.model/CoreLazyHeaders.Builder.addHeader|addHeader(kotlin.String;kotlin.String){}[0]
+        final fun build(): com.bumptech.glide.core.load.model/CoreLazyHeaders // com.bumptech.glide.core.load.model/CoreLazyHeaders.Builder.build|build(){}[0]
+        final fun setHeader(kotlin/String, com.bumptech.glide.core.load.model/CoreLazyHeaderFactory?): com.bumptech.glide.core.load.model/CoreLazyHeaders.Builder // com.bumptech.glide.core.load.model/CoreLazyHeaders.Builder.setHeader|setHeader(kotlin.String;com.bumptech.glide.core.load.model.CoreLazyHeaderFactory?){}[0]
+        final fun setHeader(kotlin/String, kotlin/String?): com.bumptech.glide.core.load.model/CoreLazyHeaders.Builder // com.bumptech.glide.core.load.model/CoreLazyHeaders.Builder.setHeader|setHeader(kotlin.String;kotlin.String?){}[0]
+
+        final object Companion { // com.bumptech.glide.core.load.model/CoreLazyHeaders.Builder.Companion|null[0]
+            final fun getSanitizedUserAgent(): kotlin/String? // com.bumptech.glide.core.load.model/CoreLazyHeaders.Builder.Companion.getSanitizedUserAgent|getSanitizedUserAgent(){}[0]
+        }
+    }
+}
+
+final class com.bumptech.glide.core.load/CoreOptions : com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.core.load/CoreOptions|null[0]
+    constructor <init>() // com.bumptech.glide.core.load/CoreOptions.<init>|<init>(){}[0]
+
+    final fun <#A1: kotlin/Any> get(com.bumptech.glide.core.load/CoreOption<#A1>): #A1? // com.bumptech.glide.core.load/CoreOptions.get|get(com.bumptech.glide.core.load.CoreOption<0:0>){0§<kotlin.Any>}[0]
+    final fun <#A1: kotlin/Any> set(com.bumptech.glide.core.load/CoreOption<#A1>, #A1): com.bumptech.glide.core.load/CoreOptions // com.bumptech.glide.core.load/CoreOptions.set|set(com.bumptech.glide.core.load.CoreOption<0:0>;0:0){0§<kotlin.Any>}[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.load/CoreOptions.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.core.load/CoreOptions.hashCode|hashCode(){}[0]
+    final fun putAll(com.bumptech.glide.core.load/CoreOptions) // com.bumptech.glide.core.load/CoreOptions.putAll|putAll(com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun remove(com.bumptech.glide.core.load/CoreOption<*>): com.bumptech.glide.core.load/CoreOptions // com.bumptech.glide.core.load/CoreOptions.remove|remove(com.bumptech.glide.core.load.CoreOption<*>){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.core.load/CoreOptions.toString|toString(){}[0]
+    final fun updateDiskCacheKey(com.bumptech.glide.core.load/KeyDigest) // com.bumptech.glide.core.load/CoreOptions.updateDiskCacheKey|updateDiskCacheKey(com.bumptech.glide.core.load.KeyDigest){}[0]
+}
+
+final class com.bumptech.glide.core.signature/CoreObjectKey : com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.core.signature/CoreObjectKey|null[0]
+    constructor <init>(kotlin/Any) // com.bumptech.glide.core.signature/CoreObjectKey.<init>|<init>(kotlin.Any){}[0]
+
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.signature/CoreObjectKey.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.core.signature/CoreObjectKey.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.core.signature/CoreObjectKey.toString|toString(){}[0]
+    final fun updateDiskCacheKey(com.bumptech.glide.core.load/KeyDigest) // com.bumptech.glide.core.signature/CoreObjectKey.updateDiskCacheKey|updateDiskCacheKey(com.bumptech.glide.core.load.KeyDigest){}[0]
+}
+
+open class <#A: kotlin/Any, #B: kotlin/Any> com.bumptech.glide.core.util/CoreLruCache { // com.bumptech.glide.core.util/CoreLruCache|null[0]
+    constructor <init>(kotlin/Long) // com.bumptech.glide.core.util/CoreLruCache.<init>|<init>(kotlin.Long){}[0]
+
+    final val currentSize // com.bumptech.glide.core.util/CoreLruCache.currentSize|{}currentSize[0]
+        final fun <get-currentSize>(): kotlin/Long // com.bumptech.glide.core.util/CoreLruCache.currentSize.<get-currentSize>|<get-currentSize>(){}[0]
+    final val maxSize // com.bumptech.glide.core.util/CoreLruCache.maxSize|{}maxSize[0]
+        final fun <get-maxSize>(): kotlin/Long // com.bumptech.glide.core.util/CoreLruCache.maxSize.<get-maxSize>|<get-maxSize>(){}[0]
+
+    final fun clearMemory() // com.bumptech.glide.core.util/CoreLruCache.clearMemory|clearMemory(){}[0]
+    final fun contains(#A): kotlin/Boolean // com.bumptech.glide.core.util/CoreLruCache.contains|contains(1:0){}[0]
+    final fun get(#A): #B? // com.bumptech.glide.core.util/CoreLruCache.get|get(1:0){}[0]
+    final fun getCount(): kotlin/Int // com.bumptech.glide.core.util/CoreLruCache.getCount|getCount(){}[0]
+    final fun put(#A, #B?): #B? // com.bumptech.glide.core.util/CoreLruCache.put|put(1:0;1:1?){}[0]
+    final fun remove(#A): #B? // com.bumptech.glide.core.util/CoreLruCache.remove|remove(1:0){}[0]
+    final fun setSizeMultiplier(kotlin/Float) // com.bumptech.glide.core.util/CoreLruCache.setSizeMultiplier|setSizeMultiplier(kotlin.Float){}[0]
+    open fun getSize(#B?): kotlin/Int // com.bumptech.glide.core.util/CoreLruCache.getSize|getSize(1:1?){}[0]
+    open fun onItemEvicted(#A, #B?) // com.bumptech.glide.core.util/CoreLruCache.onItemEvicted|onItemEvicted(1:0;1:1?){}[0]
+    open fun trimToSize(kotlin/Long) // com.bumptech.glide.core.util/CoreLruCache.trimToSize|trimToSize(kotlin.Long){}[0]
+}
+
+open class com.bumptech.glide.core.load.model/CoreGlideUrl : com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.core.load.model/CoreGlideUrl|null[0]
+    constructor <init>(kotlin/String, com.bumptech.glide.core.load.model/CoreHeaders = ...) // com.bumptech.glide.core.load.model/CoreGlideUrl.<init>|<init>(kotlin.String;com.bumptech.glide.core.load.model.CoreHeaders){}[0]
+
+    final fun getHeaders(): kotlin.collections/Map<kotlin/String, kotlin/String> // com.bumptech.glide.core.load.model/CoreGlideUrl.getHeaders|getHeaders(){}[0]
+    final fun toStringUrl(): kotlin/String // com.bumptech.glide.core.load.model/CoreGlideUrl.toStringUrl|toStringUrl(){}[0]
+    open fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.load.model/CoreGlideUrl.equals|equals(kotlin.Any?){}[0]
+    open fun getCacheKey(): kotlin/String // com.bumptech.glide.core.load.model/CoreGlideUrl.getCacheKey|getCacheKey(){}[0]
+    open fun hashCode(): kotlin/Int // com.bumptech.glide.core.load.model/CoreGlideUrl.hashCode|hashCode(){}[0]
+    open fun toString(): kotlin/String // com.bumptech.glide.core.load.model/CoreGlideUrl.toString|toString(){}[0]
+    open fun updateDiskCacheKey(com.bumptech.glide.core.load/KeyDigest) // com.bumptech.glide.core.load.model/CoreGlideUrl.updateDiskCacheKey|updateDiskCacheKey(com.bumptech.glide.core.load.KeyDigest){}[0]
+
+    final object Companion { // com.bumptech.glide.core.load.model/CoreGlideUrl.Companion|null[0]
+        final const val ALLOWED_URI_CHARS // com.bumptech.glide.core.load.model/CoreGlideUrl.Companion.ALLOWED_URI_CHARS|{}ALLOWED_URI_CHARS[0]
+            final fun <get-ALLOWED_URI_CHARS>(): kotlin/String // com.bumptech.glide.core.load.model/CoreGlideUrl.Companion.ALLOWED_URI_CHARS.<get-ALLOWED_URI_CHARS>|<get-ALLOWED_URI_CHARS>(){}[0]
+    }
+}
+
+final object com.bumptech.glide.core.load.model/CoreDataUrlLoader { // com.bumptech.glide.core.load.model/CoreDataUrlLoader|null[0]
+    final const val BASE64_TAG // com.bumptech.glide.core.load.model/CoreDataUrlLoader.BASE64_TAG|{}BASE64_TAG[0]
+        final fun <get-BASE64_TAG>(): kotlin/String // com.bumptech.glide.core.load.model/CoreDataUrlLoader.BASE64_TAG.<get-BASE64_TAG>|<get-BASE64_TAG>(){}[0]
+    final const val DATA_SCHEME_IMAGE // com.bumptech.glide.core.load.model/CoreDataUrlLoader.DATA_SCHEME_IMAGE|{}DATA_SCHEME_IMAGE[0]
+        final fun <get-DATA_SCHEME_IMAGE>(): kotlin/String // com.bumptech.glide.core.load.model/CoreDataUrlLoader.DATA_SCHEME_IMAGE.<get-DATA_SCHEME_IMAGE>|<get-DATA_SCHEME_IMAGE>(){}[0]
+
+    final fun decode(kotlin/String): kotlin/ByteArray // com.bumptech.glide.core.load.model/CoreDataUrlLoader.decode|decode(kotlin.String){}[0]
+    final fun handles(kotlin/String): kotlin/Boolean // com.bumptech.glide.core.load.model/CoreDataUrlLoader.handles|handles(kotlin.String){}[0]
+}
+
+final object com.bumptech.glide.core.signature/CoreEmptySignature : com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.core.signature/CoreEmptySignature|null[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.core.signature/CoreEmptySignature.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.core.signature/CoreEmptySignature.hashCode|hashCode(){}[0]
+    final fun obtain(): com.bumptech.glide.core.signature/CoreEmptySignature // com.bumptech.glide.core.signature/CoreEmptySignature.obtain|obtain(){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.core.signature/CoreEmptySignature.toString|toString(){}[0]
+    final fun updateDiskCacheKey(com.bumptech.glide.core.load/KeyDigest) // com.bumptech.glide.core.signature/CoreEmptySignature.updateDiskCacheKey|updateDiskCacheKey(com.bumptech.glide.core.load.KeyDigest){}[0]
+}
+
 final object com.bumptech.glide.core/GlideCoreMarker { // com.bumptech.glide.core/GlideCoreMarker|null[0]
     final fun platformName(): kotlin/String // com.bumptech.glide.core/GlideCoreMarker.platformName|platformName(){}[0]
 }
+
+final fun com.bumptech.glide.core.util/sha256BytesToHex(kotlin/ByteArray): kotlin/String // com.bumptech.glide.core.util/sha256BytesToHex|sha256BytesToHex(kotlin.ByteArray){}[0]
+final inline fun <#A: kotlin/Any?> (com.bumptech.glide.core.concurrent/ReentrantLock).com.bumptech.glide.core.concurrent/withLock(kotlin/Function0<#A>): #A // com.bumptech.glide.core.concurrent/withLock|withLock@com.bumptech.glide.core.concurrent.ReentrantLock(kotlin.Function0<0:0>){0§<kotlin.Any?>}[0]

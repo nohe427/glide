@@ -1,0 +1,191 @@
+@file:Suppress("PackageNaming")
+
+package com.bumptech.glide.core.load.engine.bitmap_recycle
+
+import com.bumptech.glide.core.MemoryPressure
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotSame
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+@Suppress("TooManyFunctions")
+public class CoreLruArrayPoolTest {
+    private lateinit var pool: CoreLruArrayPool
+
+    @BeforeTest
+    public fun setUp() {
+        pool = CoreLruArrayPool(MAX_SIZE)
+    }
+
+    @Test
+    public fun intSortedMultisetBinarySearchAndCeilingKey() {
+        val multiset = IntSortedMultiset()
+        assertTrue(multiset.isEmpty())
+        assertEquals(IntSortedMultiset.NOT_FOUND, multiset.ceilingKeyOrMinusOne(0))
+        assertNull(multiset.ceilingKey(0))
+
+        multiset.increment(SIZE_SIXTEEN)
+        multiset.increment(SIZE_FOUR)
+        multiset.increment(SIZE_EIGHT)
+        multiset.increment(SIZE_EIGHT)
+
+        assertEquals(THREE_DISTINCT, multiset.distinctCount)
+        assertEquals(2, multiset.countOf(SIZE_EIGHT))
+        assertEquals(SIZE_FOUR, multiset.ceilingKeyOrMinusOne(1))
+        assertEquals(SIZE_FOUR, multiset.ceilingKeyOrMinusOne(SIZE_FOUR))
+        assertEquals(SIZE_EIGHT, multiset.ceilingKeyOrMinusOne(SIZE_FIVE))
+        assertEquals(SIZE_SIXTEEN, multiset.ceilingKeyOrMinusOne(SIZE_NINE))
+        assertEquals(IntSortedMultiset.NOT_FOUND, multiset.ceilingKeyOrMinusOne(SIZE_SEVENTEEN))
+        assertNull(multiset.ceilingKey(SIZE_SEVENTEEN))
+
+        multiset.decrement(SIZE_EIGHT)
+        assertEquals(1, multiset.countOf(SIZE_EIGHT))
+        assertEquals(SIZE_EIGHT, multiset.ceilingKeyOrMinusOne(SIZE_FIVE))
+
+        multiset.decrement(SIZE_EIGHT)
+        assertEquals(0, multiset.countOf(SIZE_EIGHT))
+        assertEquals(SIZE_SIXTEEN, multiset.ceilingKeyOrMinusOne(SIZE_FIVE))
+
+        assertFailsWith<IllegalStateException> { multiset.decrement(SIZE_EIGHT) }
+        multiset.clear()
+        assertTrue(multiset.isEmpty())
+    }
+
+    @Test
+    public fun newPoolIsEmptyAndSizeLimited() {
+        assertEquals(0, pool.currentSize)
+        repeat(MAX_SIZE + 1) { pool.put(ByteArray(1)) }
+        assertTrue(pool.currentSize <= MAX_SIZE)
+    }
+
+    @Test
+    public fun arrayLargerThanHalfPoolIsNotRetained() {
+        val oversized = ByteArray(MAX_PUT_SIZE + 1)
+        pool.put(oversized)
+        assertEquals(0, pool.currentSize)
+        assertNotSame(oversized, pool.getByteArray(MAX_PUT_SIZE + 1))
+
+        val intPool = CoreLruArrayPool(INT_POOL_SIZE)
+        val oversizedInts =
+            IntArray((INT_POOL_SIZE / 2 / ArrayKind.INT_ARRAY.elementSizeInBytes) + 1)
+        intPool.put(oversizedInts)
+        assertEquals(0, intPool.currentSize)
+    }
+
+    @Test
+    public fun clearMemoryAndTrimMemoryRespectMemoryPressure() {
+        repeat(MAX_SIZE) { pool.put(ByteArray(1)) }
+        assertEquals(MAX_SIZE, pool.currentSize)
+        pool.clearMemory()
+        assertEquals(0, pool.currentSize)
+
+        repeat(MAX_SIZE) { pool.put(ByteArray(1)) }
+        pool.trimMemory(MemoryPressure.UI_HIDDEN)
+        assertEquals(MAX_SIZE / 2, pool.currentSize)
+
+        // Already half full -> UI_HIDDEN removes nothing further.
+        pool.trimMemory(MemoryPressure.UI_HIDDEN)
+        assertEquals(MAX_SIZE / 2, pool.currentSize)
+
+        repeat(MAX_SIZE / 2) { pool.put(ByteArray(1)) }
+        pool.trimMemory(MemoryPressure.RUNNING_CRITICAL)
+        assertEquals(MAX_SIZE / 2, pool.currentSize)
+
+        pool.trimMemory(MemoryPressure.BACKGROUND)
+        assertEquals(0, pool.currentSize)
+    }
+
+    @Test
+    public fun getByteArrayReusesCeilingArrayAccordingToOverSizeThreshold() {
+        assertEquals(MAX_PUT_SIZE, pool.getByteArray(MAX_PUT_SIZE).size)
+
+        val expected = ByteArray(MAX_PUT_SIZE)
+        pool.put(expected)
+        assertSame(expected, pool.getByteArray(MAX_PUT_SIZE - 1))
+
+        pool.put(ByteArray(MAX_PUT_SIZE - 1))
+        assertEquals(MAX_PUT_SIZE, pool.getByteArray(MAX_PUT_SIZE).size)
+
+        // Pool <= half full -> returns much larger array for size 1.
+        pool.clearMemory()
+        val halfArray = ByteArray(MAX_SIZE / 2)
+        pool.put(halfArray)
+        assertSame(halfArray, pool.getByteArray(1))
+
+        // Pool > half full and requested size within MAX_OVER_SIZE_MULTIPLE -> reuses.
+        pool.clearMemory()
+        val pooled = HashSet<ByteArray>()
+        repeat(THREE_ARRAYS) {
+            val arr = ByteArray(MAX_SIZE / THREE_ARRAYS)
+            pooled.add(arr)
+            pool.put(arr)
+        }
+        val received = pool.getByteArray(2)
+        assertTrue(pooled.contains(received))
+
+        // Pool > half full and requested size below threshold -> allocates exact new array.
+        val largePool = CoreLruArrayPool(LARGE_POOL_SIZE)
+        repeat(THREE_ARRAYS) { largePool.put(ByteArray(LARGE_POOL_SIZE / THREE_ARRAYS)) }
+        val smallRequested =
+            LARGE_POOL_SIZE / THREE_ARRAYS / CoreLruArrayPool.MAX_OVER_SIZE_MULTIPLE
+        assertEquals(smallRequested, largePool.getByteArray(smallRequested).size)
+    }
+
+    @Test
+    public fun getExactByteArrayAndIntArrayMatchStrictLength() {
+        val exactByte = ByteArray(MAX_PUT_SIZE)
+        pool.put(exactByte)
+        assertEquals(MAX_PUT_SIZE - 1, pool.getExactByteArray(MAX_PUT_SIZE - 1).size)
+        assertEquals(MAX_PUT_SIZE + 1, pool.getExactByteArray(MAX_PUT_SIZE + 1).size)
+        assertSame(exactByte, pool.getExactByteArray(MAX_PUT_SIZE))
+
+        val intPool = CoreLruArrayPool(INT_POOL_SIZE)
+        val intArr = IntArray(SIZE_FOUR)
+        intPool.put(intArr)
+        assertEquals(SIZE_FOUR * ArrayKind.INT_ARRAY.elementSizeInBytes, intPool.currentSize)
+        assertEquals(2, intPool.getExactIntArray(2).size)
+        assertSame(intArr, intPool.getExactIntArray(SIZE_FOUR))
+        assertEquals(0, intPool.currentSize)
+
+        intPool.put(intArr)
+        assertSame(intArr, intPool.getIntArray(2))
+        assertEquals(0, intPool.currentSize)
+    }
+
+    @Test
+    public fun supportsMixedByteAndIntArraysInSamePool() {
+        val mixedPool = CoreLruArrayPool(INT_POOL_SIZE)
+        val bytes = ByteArray(SIZE_EIGHT)
+        val ints = IntArray(SIZE_FOUR)
+
+        mixedPool.put(bytes)
+        mixedPool.put(ints)
+        assertEquals(
+            SIZE_EIGHT + SIZE_FOUR * ArrayKind.INT_ARRAY.elementSizeInBytes,
+            mixedPool.currentSize,
+        )
+
+        assertSame(bytes, mixedPool.getByteArray(SIZE_EIGHT))
+        assertSame(ints, mixedPool.getIntArray(SIZE_FOUR))
+        assertEquals(0, mixedPool.currentSize)
+    }
+
+    private companion object {
+        private const val MAX_SIZE = 10
+        private const val MAX_PUT_SIZE = MAX_SIZE / 2
+        private const val LARGE_POOL_SIZE = 100
+        private const val INT_POOL_SIZE = 64
+        private const val THREE_DISTINCT = 3
+        private const val THREE_ARRAYS = 3
+        private const val SIZE_FOUR = 4
+        private const val SIZE_FIVE = 5
+        private const val SIZE_EIGHT = 8
+        private const val SIZE_NINE = 9
+        private const val SIZE_SIXTEEN = 16
+        private const val SIZE_SEVENTEEN = 17
+    }
+}

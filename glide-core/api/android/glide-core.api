@@ -1,5 +1,397 @@
+public final class com/bumptech/glide/core/CoreMemoryCategory : java/lang/Enum {
+	public static final field HIGH Lcom/bumptech/glide/core/CoreMemoryCategory;
+	public static final field LOW Lcom/bumptech/glide/core/CoreMemoryCategory;
+	public static final field NORMAL Lcom/bumptech/glide/core/CoreMemoryCategory;
+	public static final field ZERO Lcom/bumptech/glide/core/CoreMemoryCategory;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getMultiplier ()F
+	public static fun valueOf (Ljava/lang/String;)Lcom/bumptech/glide/core/CoreMemoryCategory;
+	public static fun values ()[Lcom/bumptech/glide/core/CoreMemoryCategory;
+}
+
+public final class com/bumptech/glide/core/CorePriority : java/lang/Enum {
+	public static final field HIGH Lcom/bumptech/glide/core/CorePriority;
+	public static final field IMMEDIATE Lcom/bumptech/glide/core/CorePriority;
+	public static final field LOW Lcom/bumptech/glide/core/CorePriority;
+	public static final field NORMAL Lcom/bumptech/glide/core/CorePriority;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/bumptech/glide/core/CorePriority;
+	public static fun values ()[Lcom/bumptech/glide/core/CorePriority;
+}
+
 public final class com/bumptech/glide/core/GlideCoreMarker {
 	public static final field INSTANCE Lcom/bumptech/glide/core/GlideCoreMarker;
 	public final fun platformName ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/core/MemoryPressure : java/lang/Enum {
+	public static final field BACKGROUND Lcom/bumptech/glide/core/MemoryPressure;
+	public static final field RUNNING_CRITICAL Lcom/bumptech/glide/core/MemoryPressure;
+	public static final field UI_HIDDEN Lcom/bumptech/glide/core/MemoryPressure;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/bumptech/glide/core/MemoryPressure;
+	public static fun values ()[Lcom/bumptech/glide/core/MemoryPressure;
+}
+
+public final class com/bumptech/glide/core/concurrent/AtomicBoolean {
+	public fun <init> ()V
+	public fun <init> (Z)V
+	public synthetic fun <init> (ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun compareAndSet (ZZ)Z
+	public final fun getAndSet (Z)Z
+	public final fun getValue ()Z
+	public final fun setValue (Z)V
+}
+
+public final class com/bumptech/glide/core/concurrent/AtomicInt {
+	public fun <init> ()V
+	public fun <init> (I)V
+	public synthetic fun <init> (IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun addAndGet (I)I
+	public final fun compareAndSet (II)Z
+	public final fun decrementAndGet ()I
+	public final fun getAndAdd (I)I
+	public final fun getAndDecrement ()I
+	public final fun getAndIncrement ()I
+	public final fun getAndSet (I)I
+	public final fun getValue ()I
+	public final fun incrementAndGet ()I
+	public final fun setValue (I)V
+}
+
+public final class com/bumptech/glide/core/concurrent/AtomicLong {
+	public fun <init> ()V
+	public fun <init> (J)V
+	public synthetic fun <init> (JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun addAndGet (J)J
+	public final fun compareAndSet (JJ)Z
+	public final fun decrementAndGet ()J
+	public final fun getAndAdd (J)J
+	public final fun getAndDecrement ()J
+	public final fun getAndIncrement ()J
+	public final fun getAndSet (J)J
+	public final fun getValue ()J
+	public final fun incrementAndGet ()J
+	public final fun setValue (J)V
+}
+
+public final class com/bumptech/glide/core/concurrent/AtomicRef {
+	public fun <init> (Ljava/lang/Object;)V
+	public final fun compareAndSet (Ljava/lang/Object;Ljava/lang/Object;)Z
+	public final fun getAndSet (Ljava/lang/Object;)Ljava/lang/Object;
+	public final fun getValue ()Ljava/lang/Object;
+	public final fun setValue (Ljava/lang/Object;)V
+}
+
+public final class com/bumptech/glide/core/concurrent/ReentrantLock {
+	public fun <init> ()V
+	public final fun lock ()V
+	public final fun unlock ()V
+}
+
+public final class com/bumptech/glide/core/concurrent/ReentrantLockKt {
+	public static final fun withLock (Lcom/bumptech/glide/core/concurrent/ReentrantLock;Lkotlin/jvm/functions/Function0;)Ljava/lang/Object;
+}
+
+public final class com/bumptech/glide/core/load/CoreDataSource : java/lang/Enum {
+	public static final field DATA_DISK_CACHE Lcom/bumptech/glide/core/load/CoreDataSource;
+	public static final field LOCAL Lcom/bumptech/glide/core/load/CoreDataSource;
+	public static final field MEMORY_CACHE Lcom/bumptech/glide/core/load/CoreDataSource;
+	public static final field REMOTE Lcom/bumptech/glide/core/load/CoreDataSource;
+	public static final field RESOURCE_DISK_CACHE Lcom/bumptech/glide/core/load/CoreDataSource;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/bumptech/glide/core/load/CoreDataSource;
+	public static fun values ()[Lcom/bumptech/glide/core/load/CoreDataSource;
+}
+
+public final class com/bumptech/glide/core/load/CoreDecodeFormat : java/lang/Enum {
+	public static final field Companion Lcom/bumptech/glide/core/load/CoreDecodeFormat$Companion;
+	public static final field PREFER_ARGB_8888 Lcom/bumptech/glide/core/load/CoreDecodeFormat;
+	public static final field PREFER_RGB_565 Lcom/bumptech/glide/core/load/CoreDecodeFormat;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/bumptech/glide/core/load/CoreDecodeFormat;
+	public static fun values ()[Lcom/bumptech/glide/core/load/CoreDecodeFormat;
+}
+
+public final class com/bumptech/glide/core/load/CoreDecodeFormat$Companion {
+	public final fun getDEFAULT ()Lcom/bumptech/glide/core/load/CoreDecodeFormat;
+}
+
+public final class com/bumptech/glide/core/load/CoreEncodeStrategy : java/lang/Enum {
+	public static final field NONE Lcom/bumptech/glide/core/load/CoreEncodeStrategy;
+	public static final field SOURCE Lcom/bumptech/glide/core/load/CoreEncodeStrategy;
+	public static final field TRANSFORMED Lcom/bumptech/glide/core/load/CoreEncodeStrategy;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/bumptech/glide/core/load/CoreEncodeStrategy;
+	public static fun values ()[Lcom/bumptech/glide/core/load/CoreEncodeStrategy;
+}
+
+public abstract interface class com/bumptech/glide/core/load/CoreKey {
+	public static final field Companion Lcom/bumptech/glide/core/load/CoreKey$Companion;
+	public static final field STRING_CHARSET_NAME Ljava/lang/String;
+	public abstract fun equals (Ljava/lang/Object;)Z
+	public abstract fun hashCode ()I
+	public abstract fun updateDiskCacheKey (Lcom/bumptech/glide/core/load/KeyDigest;)V
+}
+
+public final class com/bumptech/glide/core/load/CoreKey$Companion {
+	public static final field STRING_CHARSET_NAME Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/core/load/CoreOption {
+	public static final field Companion Lcom/bumptech/glide/core/load/CoreOption$Companion;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDefaultValue ()Ljava/lang/Object;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+	public final fun update (Ljava/lang/Object;Lcom/bumptech/glide/core/load/KeyDigest;)V
+}
+
+public abstract interface class com/bumptech/glide/core/load/CoreOption$CacheKeyUpdater {
+	public abstract fun update ([BLjava/lang/Object;Lcom/bumptech/glide/core/load/KeyDigest;)V
+}
+
+public final class com/bumptech/glide/core/load/CoreOption$Companion {
+	public final fun disk (Ljava/lang/String;Lcom/bumptech/glide/core/load/CoreOption$CacheKeyUpdater;)Lcom/bumptech/glide/core/load/CoreOption;
+	public final fun disk (Ljava/lang/String;Ljava/lang/Object;Lcom/bumptech/glide/core/load/CoreOption$CacheKeyUpdater;)Lcom/bumptech/glide/core/load/CoreOption;
+	public final fun memory (Ljava/lang/String;)Lcom/bumptech/glide/core/load/CoreOption;
+	public final fun memory (Ljava/lang/String;Ljava/lang/Object;)Lcom/bumptech/glide/core/load/CoreOption;
+}
+
+public final class com/bumptech/glide/core/load/CoreOptions : com/bumptech/glide/core/load/CoreKey {
+	public fun <init> ()V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun get (Lcom/bumptech/glide/core/load/CoreOption;)Ljava/lang/Object;
+	public fun hashCode ()I
+	public final fun putAll (Lcom/bumptech/glide/core/load/CoreOptions;)V
+	public final fun remove (Lcom/bumptech/glide/core/load/CoreOption;)Lcom/bumptech/glide/core/load/CoreOptions;
+	public final fun set (Lcom/bumptech/glide/core/load/CoreOption;Ljava/lang/Object;)Lcom/bumptech/glide/core/load/CoreOptions;
+	public fun toString ()Ljava/lang/String;
+	public fun updateDiskCacheKey (Lcom/bumptech/glide/core/load/KeyDigest;)V
+}
+
+public final class com/bumptech/glide/core/load/CorePreferredColorSpace : java/lang/Enum {
+	public static final field DISPLAY_P3 Lcom/bumptech/glide/core/load/CorePreferredColorSpace;
+	public static final field SRGB Lcom/bumptech/glide/core/load/CorePreferredColorSpace;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/bumptech/glide/core/load/CorePreferredColorSpace;
+	public static fun values ()[Lcom/bumptech/glide/core/load/CorePreferredColorSpace;
+}
+
+public abstract interface class com/bumptech/glide/core/load/KeyDigest {
+	public abstract fun update ([BII)V
+	public static synthetic fun update$default (Lcom/bumptech/glide/core/load/KeyDigest;[BIIILjava/lang/Object;)V
+	public abstract fun updateByte (B)V
+	public fun updateInt (I)V
+	public fun updateUtf8 (Ljava/lang/String;)V
+}
+
+public final class com/bumptech/glide/core/load/KeyDigest$DefaultImpls {
+	public static synthetic fun update$default (Lcom/bumptech/glide/core/load/KeyDigest;[BIIILjava/lang/Object;)V
+	public static fun updateInt (Lcom/bumptech/glide/core/load/KeyDigest;I)V
+	public static fun updateUtf8 (Lcom/bumptech/glide/core/load/KeyDigest;Ljava/lang/String;)V
+}
+
+public abstract class com/bumptech/glide/core/load/engine/CoreDiskCacheStrategy {
+	public static final field Companion Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy$Companion;
+	public fun <init> ()V
+	public abstract fun decodeCachedData ()Z
+	public abstract fun decodeCachedResource ()Z
+	public abstract fun isDataCacheable (Lcom/bumptech/glide/core/load/CoreDataSource;)Z
+	public abstract fun isResourceCacheable (ZLcom/bumptech/glide/core/load/CoreDataSource;Lcom/bumptech/glide/core/load/CoreEncodeStrategy;)Z
+}
+
+public final class com/bumptech/glide/core/load/engine/CoreDiskCacheStrategy$Companion {
+	public final fun getALL ()Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;
+	public final fun getAUTOMATIC ()Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;
+	public final fun getDATA ()Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;
+	public final fun getNONE ()Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;
+	public final fun getRESOURCE ()Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;
+}
+
+public final class com/bumptech/glide/core/load/engine/bitmap_recycle/ArrayKind : java/lang/Enum {
+	public static final field BYTE_ARRAY Lcom/bumptech/glide/core/load/engine/bitmap_recycle/ArrayKind;
+	public static final field INT_ARRAY Lcom/bumptech/glide/core/load/engine/bitmap_recycle/ArrayKind;
+	public final fun getElementSizeInBytes ()I
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/bumptech/glide/core/load/engine/bitmap_recycle/ArrayKind;
+	public static fun values ()[Lcom/bumptech/glide/core/load/engine/bitmap_recycle/ArrayKind;
+}
+
+public final class com/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool {
+	public static final field Companion Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool$Companion;
+	public static final field DEFAULT_SIZE I
+	public static final field MAX_OVER_SIZE_MULTIPLE I
+	public fun <init> ()V
+	public fun <init> (I)V
+	public synthetic fun <init> (IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun clearMemory ()V
+	public final fun getByteArray (I)[B
+	public final fun getCurrentSize ()I
+	public final fun getExactByteArray (I)[B
+	public final fun getExactIntArray (I)[I
+	public final fun getIntArray (I)[I
+	public final fun put ([B)V
+	public final fun put ([I)V
+	public final fun trimMemory (Lcom/bumptech/glide/core/MemoryPressure;)V
+}
+
+public final class com/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool$Companion {
+}
+
+public final class com/bumptech/glide/core/load/engine/bitmap_recycle/IntSortedMultiset {
+	public static final field Companion Lcom/bumptech/glide/core/load/engine/bitmap_recycle/IntSortedMultiset$Companion;
+	public static final field NOT_FOUND I
+	public fun <init> ()V
+	public final fun ceilingKey (I)Ljava/lang/Integer;
+	public final fun ceilingKeyOrMinusOne (I)I
+	public final fun clear ()V
+	public final fun countOf (I)I
+	public final fun decrement (I)V
+	public final fun getDistinctCount ()I
+	public final fun increment (I)V
+	public final fun isEmpty ()Z
+}
+
+public final class com/bumptech/glide/core/load/engine/bitmap_recycle/IntSortedMultiset$Companion {
+}
+
+public final class com/bumptech/glide/core/load/engine/cache/CoreSafeKeyGenerator {
+	public fun <init> ()V
+	public final fun getSafeKey (Lcom/bumptech/glide/core/load/CoreKey;)Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/core/load/engine/cache/Sha256Digest : com/bumptech/glide/core/load/KeyDigest {
+	public fun <init> ()V
+	public final fun digest ()[B
+	public final fun reset ()V
+	public fun update ([BII)V
+	public fun updateByte (B)V
+	public fun updateInt (I)V
+	public fun updateUtf8 (Ljava/lang/String;)V
+}
+
+public final class com/bumptech/glide/core/load/model/CoreDataUrlLoader {
+	public static final field BASE64_TAG Ljava/lang/String;
+	public static final field DATA_SCHEME_IMAGE Ljava/lang/String;
+	public static final field INSTANCE Lcom/bumptech/glide/core/load/model/CoreDataUrlLoader;
+	public final fun decode (Ljava/lang/String;)[B
+	public final fun handles (Ljava/lang/String;)Z
+}
+
+public class com/bumptech/glide/core/load/model/CoreGlideUrl : com/bumptech/glide/core/load/CoreKey {
+	public static final field ALLOWED_URI_CHARS Ljava/lang/String;
+	public static final field Companion Lcom/bumptech/glide/core/load/model/CoreGlideUrl$Companion;
+	public fun <init> (Ljava/lang/String;Lcom/bumptech/glide/core/load/model/CoreHeaders;)V
+	public synthetic fun <init> (Ljava/lang/String;Lcom/bumptech/glide/core/load/model/CoreHeaders;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getCacheKey ()Ljava/lang/String;
+	public final fun getHeaders ()Ljava/util/Map;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+	public final fun toStringUrl ()Ljava/lang/String;
+	public fun updateDiskCacheKey (Lcom/bumptech/glide/core/load/KeyDigest;)V
+}
+
+public final class com/bumptech/glide/core/load/model/CoreGlideUrl$Companion {
+}
+
+public abstract interface class com/bumptech/glide/core/load/model/CoreHeaders {
+	public static final field Companion Lcom/bumptech/glide/core/load/model/CoreHeaders$Companion;
+	public abstract fun getHeaders ()Ljava/util/Map;
+}
+
+public final class com/bumptech/glide/core/load/model/CoreHeaders$Companion {
+	public final fun getDEFAULT ()Lcom/bumptech/glide/core/load/model/CoreHeaders;
+	public final fun getNONE ()Lcom/bumptech/glide/core/load/model/CoreHeaders;
+}
+
+public abstract interface class com/bumptech/glide/core/load/model/CoreLazyHeaderFactory {
+	public abstract fun buildHeader ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/core/load/model/CoreLazyHeaders : com/bumptech/glide/core/load/model/CoreHeaders {
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getHeaders ()Ljava/util/Map;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/core/load/model/CoreLazyHeaders$Builder {
+	public static final field Companion Lcom/bumptech/glide/core/load/model/CoreLazyHeaders$Builder$Companion;
+	public fun <init> ()V
+	public final fun addHeader (Ljava/lang/String;Lcom/bumptech/glide/core/load/model/CoreLazyHeaderFactory;)Lcom/bumptech/glide/core/load/model/CoreLazyHeaders$Builder;
+	public final fun addHeader (Ljava/lang/String;Ljava/lang/String;)Lcom/bumptech/glide/core/load/model/CoreLazyHeaders$Builder;
+	public final fun build ()Lcom/bumptech/glide/core/load/model/CoreLazyHeaders;
+	public final fun setHeader (Ljava/lang/String;Lcom/bumptech/glide/core/load/model/CoreLazyHeaderFactory;)Lcom/bumptech/glide/core/load/model/CoreLazyHeaders$Builder;
+	public final fun setHeader (Ljava/lang/String;Ljava/lang/String;)Lcom/bumptech/glide/core/load/model/CoreLazyHeaders$Builder;
+}
+
+public final class com/bumptech/glide/core/load/model/CoreLazyHeaders$Builder$Companion {
+	public final fun getSanitizedUserAgent ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/core/signature/CoreEmptySignature : com/bumptech/glide/core/load/CoreKey {
+	public static final field INSTANCE Lcom/bumptech/glide/core/signature/CoreEmptySignature;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public final fun obtain ()Lcom/bumptech/glide/core/signature/CoreEmptySignature;
+	public fun toString ()Ljava/lang/String;
+	public fun updateDiskCacheKey (Lcom/bumptech/glide/core/load/KeyDigest;)V
+}
+
+public final class com/bumptech/glide/core/signature/CoreObjectKey : com/bumptech/glide/core/load/CoreKey {
+	public fun <init> (Ljava/lang/Object;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+	public fun updateDiskCacheKey (Lcom/bumptech/glide/core/load/KeyDigest;)V
+}
+
+public final class com/bumptech/glide/core/util/CachedHashCodeMap : java/util/Map, kotlin/jvm/internal/markers/KMutableMap {
+	public fun <init> ()V
+	public fun clear ()V
+	public fun containsKey (Ljava/lang/Object;)Z
+	public fun containsValue (Ljava/lang/Object;)Z
+	public final fun entrySet ()Ljava/util/Set;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun get (Ljava/lang/Object;)Ljava/lang/Object;
+	public fun getEntries ()Ljava/util/Set;
+	public fun getKeys ()Ljava/util/Set;
+	public fun getSize ()I
+	public fun getValues ()Ljava/util/Collection;
+	public fun hashCode ()I
+	public fun isEmpty ()Z
+	public final fun keyAt (I)Ljava/lang/Object;
+	public final fun keySet ()Ljava/util/Set;
+	public fun put (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+	public fun putAll (Ljava/util/Map;)V
+	public fun remove (Ljava/lang/Object;)Ljava/lang/Object;
+	public final fun removeAt (I)Ljava/lang/Object;
+	public final fun setValueAt (ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun size ()I
+	public fun toString ()Ljava/lang/String;
+	public final fun valueAt (I)Ljava/lang/Object;
+	public final fun values ()Ljava/util/Collection;
+}
+
+public class com/bumptech/glide/core/util/CoreLruCache {
+	public fun <init> (J)V
+	public final fun clearMemory ()V
+	public final fun contains (Ljava/lang/Object;)Z
+	public final fun get (Ljava/lang/Object;)Ljava/lang/Object;
+	protected final fun getCount ()I
+	public final fun getCurrentSize ()J
+	public final fun getMaxSize ()J
+	protected fun getSize (Ljava/lang/Object;)I
+	protected fun onItemEvicted (Ljava/lang/Object;Ljava/lang/Object;)V
+	public final fun put (Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+	public final fun remove (Ljava/lang/Object;)Ljava/lang/Object;
+	public final fun setSizeMultiplier (F)V
+	protected fun trimToSize (J)V
+}
+
+public final class com/bumptech/glide/core/util/HexUtilKt {
+	public static final fun sha256BytesToHex ([B)Ljava/lang/String;
 }
 
