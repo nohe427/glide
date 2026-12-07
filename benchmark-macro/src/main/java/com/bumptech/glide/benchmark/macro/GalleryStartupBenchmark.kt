@@ -27,11 +27,7 @@ class GalleryStartupBenchmark {
     fun startupCold() {
         benchmarkRule.measureRepeated(
             packageName = TARGET_PACKAGE_NAME,
-            metrics =
-                listOf(
-                    StartupTimingMetric(),
-                    MemoryUsageMetric(MemoryUsageMetric.Mode.Max),
-                ),
+            metrics = listOf(StartupTimingMetric(), MemoryUsageMetric(MemoryUsageMetric.Mode.Max)),
             compilationMode = CompilationMode.Partial(),
             iterations = ITERATIONS,
             startupMode = StartupMode.COLD,

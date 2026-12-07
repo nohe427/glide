@@ -7,19 +7,14 @@ plugins {
     id("glide.quality.kotlin")
 }
 
-tasks.withType<JavaCompile>().configureEach {
-    options.setFork(true)
-}
+tasks.withType<JavaCompile>().configureEach { options.setFork(true) }
 
-kotlin {
-    compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_11)
-    }
-}
+kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_11) } }
 
 android {
     testOptions.unitTests.all { testTask ->
-        testTask.maxParallelForks = if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") 1 else 2
+        testTask.maxParallelForks =
+            if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") 1 else 2
     }
 
     namespace = "com.bumptech.glide.test"
@@ -29,19 +24,13 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
 
-    lint {
-        disable += "CheckResult"
-    }
+    lint { disable += "CheckResult" }
 
     testOptions.unitTests.isIncludeAndroidResources = true
 
     sourceSets {
-        getByName("androidTest") {
-            resources.directories.add("../../exifsamples")
-        }
-        getByName("test") {
-            resources.directories.add("../../exifsamples")
-        }
+        getByName("androidTest") { resources.directories.add("../../exifsamples") }
+        getByName("test") { resources.directories.add("../../exifsamples") }
     }
 }
 
@@ -64,10 +53,10 @@ dependencies {
     testImplementation(libs.konsist)
 }
 
-tasks.matching {
-    it.name == "lint" ||
-        it.name == "compileReleaseJavaWithJavac" ||
-        it.name == "compileDebugJavaWithJavac"
-}.configureEach {
-    enabled = false
-}
+tasks
+    .matching {
+        it.name == "lint" ||
+            it.name == "compileReleaseJavaWithJavac" ||
+            it.name == "compileDebugJavaWithJavac"
+    }
+    .configureEach { enabled = false }

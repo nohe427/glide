@@ -118,7 +118,7 @@ class GlideImageCustomDrawableTransformationTest(
 
 @Suppress("DeprecatedCallableAddReplaceWith")
 private open class FakeDrawable : Drawable() {
-    override fun draw(p0: Canvas) {}
+    override fun draw(p0: Canvas) = Unit
 
     override fun setAlpha(p0: Int) = throw UnsupportedOperationException()
 

@@ -1153,7 +1153,10 @@ tasks.register("verifyBuildHygiene") {
         "library/test/build.gradle.kts must not use $rootExtraPattern or $afterEvaluatePattern",
       )
       failIf(
-        !Pattern.compile("maxParallelForks\\s*=[^\\n;]*GITHUB_ACTIONS[^\\n;]*1\\b")
+        // Allow ktfmt's line break after '=' when maxParallelForks exceeds 100 columns.
+        !Pattern.compile(
+            "maxParallelForks\\s*=[ \\t]*(?:\\n[ \\t]*)?[^\\n;{}]*GITHUB_ACTIONS[^\\n;]*1\\b"
+          )
           .matcher(libTestCode)
           .find(),
         "library/test/build.gradle.kts must gate maxParallelForks to 1 on GITHUB_ACTIONS",

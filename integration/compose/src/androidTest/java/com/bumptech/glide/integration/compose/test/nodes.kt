@@ -9,10 +9,6 @@ import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.test.core.app.ApplicationProvider
 
-object Constants {
-    const val DEFAULT_DESCRIPTION = "test"
-}
-
 fun ComposeContentTestRule.onNodeWithDefaultContentDescription() =
     onNodeWithContentDescription(Constants.DEFAULT_DESCRIPTION)
 

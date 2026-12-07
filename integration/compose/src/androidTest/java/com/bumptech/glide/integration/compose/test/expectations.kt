@@ -62,15 +62,12 @@ fun expectDisplayedDrawable(expectedValue: Drawable?): SemanticsMatcher =
 
 fun expectNoDrawable(): SemanticsMatcher = expectDisplayedDrawable(null)
 
-private fun compareBitmaps(first: Bitmap?, second: Bitmap?): Boolean {
-    if (first == null && second == null) {
-        return true
+private fun compareBitmaps(first: Bitmap?, second: Bitmap?): Boolean =
+    when {
+        first == null && second == null -> true
+        first == null || second == null -> false
+        else -> first.sameAs(second)
     }
-    if (first == null || second == null) {
-        return false
-    }
-    return first.sameAs(second)
-}
 
 private fun <ValueT> expectDisplayedDrawable(
     expectedValue: ValueT,

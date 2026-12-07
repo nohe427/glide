@@ -108,15 +108,16 @@ constructor(
         (delegate as? RememberObserver)?.onRemembered()
         if (clearOnStop) {
             if (currentJob?.isActive != true) {
-                currentJob = scope.launch {
-                    clearOnStopLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        try {
-                            collectRequest()
-                        } finally {
-                            clearDrawableAndDelegate()
+                currentJob =
+                    scope.launch {
+                        clearOnStopLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                            try {
+                                collectRequest()
+                            } finally {
+                                clearDrawableAndDelegate()
+                            }
                         }
                     }
-                }
             }
             if (
                 clearOnStopLifecycleOwner !== lifecycleOwner &&

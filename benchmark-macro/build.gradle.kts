@@ -4,11 +4,7 @@ plugins {
     id("glide.quality.kotlin")
 }
 
-kotlin {
-    jvmToolchain {
-        languageVersion.set(JavaLanguageVersion.of(11))
-    }
-}
+kotlin { jvmToolchain { languageVersion.set(JavaLanguageVersion.of(11)) } }
 
 android {
     namespace = "com.bumptech.glide.benchmark.macro"
@@ -48,11 +44,7 @@ android {
     }
 }
 
-androidComponents {
-    beforeVariants(selector().all()) {
-        it.enable = it.buildType == "benchmark"
-    }
-}
+androidComponents { beforeVariants(selector().all()) { it.enable = it.buildType == "benchmark" } }
 
 dependencies {
     implementation(libs.androidx.junit)

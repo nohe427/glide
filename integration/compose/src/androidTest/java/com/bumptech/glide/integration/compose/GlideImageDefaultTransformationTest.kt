@@ -138,7 +138,7 @@ class GlideImageDefaultTransformationTest {
 
     private suspend fun loadExpectedDrawable(
         @DrawableRes resourceId: Int,
-        transformation: (RequestBuilder<Drawable>) -> RequestBuilder<Drawable> = { it -> it },
+        transformation: (RequestBuilder<Drawable>) -> RequestBuilder<Drawable> = { it },
     ): Drawable =
         transformation(
                 Glide.with(context)
@@ -151,7 +151,7 @@ class GlideImageDefaultTransformationTest {
     private fun ContentScaleGlideImage(
         model: Any?,
         contentScale: ContentScale,
-        requestBuilderTransform: RequestBuilderTransform<Drawable> = { it -> it },
+        requestBuilderTransform: RequestBuilderTransform<Drawable> = { it },
     ) =
         GlideImage(
             model = model,

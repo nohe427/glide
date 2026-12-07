@@ -962,6 +962,275 @@ class ConventionPluginsTest {
   }
 
   @Test
+  fun qualityKotlinPlugin_executesKtfmtOnAgp9BuiltInKotlinAndroidModule_withConfigurationCache() {
+    val root = tempFolder.newFolder("agp9-android-ktfmt-fixture")
+    setupSyntheticSettings(root, ":android-kt")
+    val repoRoot = findRepoRoot()
+    File(root, "config/detekt").mkdirs()
+    File(repoRoot, "config/detekt/detekt.yml").copyTo(File(root, "config/detekt/detekt.yml"))
+
+    val androidDir = File(root, "android-kt").apply { mkdirs() }
+    File(androidDir, "src/main/java/example").mkdirs()
+    File(androidDir, "src/main/kotlin/example").mkdirs()
+    File(androidDir, "src/test/java/example").mkdirs()
+    File(androidDir, "src/androidTest/java/example").mkdirs()
+
+    val mainSample = File(androidDir, "src/main/java/example/MainSample.kt")
+    mainSample.writeText(
+      """
+      package example
+
+      class MainSample {
+        fun value(): Int = 1
+      }
+      """
+        .trimIndent() + "\n"
+    )
+    File(androidDir, "src/main/kotlin/example/KotlinDirSample.kt")
+      .writeText(
+        """
+        package example
+
+        class KotlinDirSample {
+            fun value(): Int = 2
+        }
+        """
+          .trimIndent() + "\n"
+      )
+    File(androidDir, "src/test/java/example/UnitTestSample.kt")
+      .writeText(
+        """
+        package example
+
+        class UnitTestSample {
+            fun value(): Int = 3
+        }
+        """
+          .trimIndent() + "\n"
+      )
+    val androidTestSample = File(androidDir, "src/androidTest/java/example/AndroidTestSample.kt")
+    androidTestSample.writeText(
+      """
+      package example
+
+      class AndroidTestSample {
+        fun value(): Int = 4
+      }
+      """
+        .trimIndent() + "\n"
+    )
+    val buildFile = File(androidDir, "build.gradle.kts")
+    buildFile.writeText(
+      """
+      plugins {
+          id("glide.android.library")
+          id("glide.quality.kotlin")
+      }
+
+      android { namespace = "com.bumptech.glide.test.androidktfmt" }
+      """
+        .trimIndent() + "\n"
+    )
+
+    val initialFail =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":android-kt:ktfmtCheck",
+          "--info",
+          "--continue",
+          "--console=plain",
+        )
+        .buildAndFail()
+    assertThat(initialFail.task(":android-kt:ktfmtCheckMain")?.outcome)
+      .isEqualTo(TaskOutcome.FAILED)
+    assertThat(initialFail.task(":android-kt:ktfmtCheckAndroidTest")?.outcome)
+      .isEqualTo(TaskOutcome.FAILED)
+    assertThat(initialFail.task(":android-kt:ktfmtCheckTest")?.outcome)
+      .isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(initialFail.task(":android-kt:ktfmtCheckScripts")?.outcome)
+      .isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(initialFail.output).contains("[ktfmt] Invalid formatting for: ${mainSample.path}")
+    assertThat(initialFail.output)
+      .contains("[ktfmt] Invalid formatting for: ${androidTestSample.path}")
+    assertThat(initialFail.output).contains("KotlinDirSample.kt")
+    assertThat(initialFail.output).contains("UnitTestSample.kt")
+    assertThat(initialFail.output).contains("build.gradle.kts")
+
+    val formatRun =
+      gradleRunner(root, emptyMap(), ":android-kt:ktfmtFormat", "--console=plain").build()
+    assertThat(formatRun.task(":android-kt:ktfmtFormatMain")?.outcome)
+      .isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(formatRun.task(":android-kt:ktfmtFormatAndroidTest")?.outcome)
+      .isEqualTo(TaskOutcome.SUCCESS)
+
+    val run1 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":android-kt:ktfmtCheck",
+          "--rerun-tasks",
+          "--info",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(run1.task(":android-kt:ktfmtCheckMain")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.task(":android-kt:ktfmtCheckTest")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.task(":android-kt:ktfmtCheckAndroidTest")?.outcome)
+      .isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.task(":android-kt:ktfmtCheckScripts")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.output).contains("[ktfmt] Valid formatting for: ${mainSample.path}")
+    assertThat(run1.output).contains("[ktfmt] Valid formatting for: ${androidTestSample.path}")
+    assertThat(run1.output).contains("Configuration cache entry stored.")
+
+    val run2 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":android-kt:ktfmtCheck",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(run2.output).contains("Reusing configuration cache.")
+
+    // Verify glideBase { enableKtfmt.set(false) } skips the registered Android ktfmt tasks.
+    mainSample.writeText(
+      """
+      package example
+
+      class MainSample {
+        fun value(): Int = 1
+      }
+      """
+        .trimIndent() + "\n"
+    )
+    buildFile.writeText(
+      """
+      plugins {
+          id("glide.android.library")
+          id("glide.quality.kotlin")
+      }
+
+      glideBase {
+          enableKtfmt.set(false)
+      }
+
+      android {
+          namespace = "com.bumptech.glide.test.androidktfmt"
+      }
+      """
+        .trimIndent() + "\n"
+    )
+    val disabledRun =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":android-kt:ktfmtCheck",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(disabledRun.task(":android-kt:ktfmtCheckMain")?.outcome)
+      .isEqualTo(TaskOutcome.SKIPPED)
+    assertThat(disabledRun.task(":android-kt:ktfmtCheckAndroidTest")?.outcome)
+      .isEqualTo(TaskOutcome.SKIPPED)
+  }
+
+  @Test
+  fun qualityKotlinPlugin_wiresDetektToAndroidTestTasks_withConfigurationCache() {
+    val root = tempFolder.newFolder("agp9-android-detekt-fixture")
+    setupSyntheticSettings(root, ":android-kt")
+    val repoRoot = findRepoRoot()
+    File(root, "config/detekt").mkdirs()
+    File(repoRoot, "config/detekt/detekt.yml").copyTo(File(root, "config/detekt/detekt.yml"))
+
+    val androidDir = File(root, "android-kt").apply { mkdirs() }
+    File(androidDir, "src/main/java/example").mkdirs()
+    File(androidDir, "src/androidTest/java/example").mkdirs()
+
+    File(androidDir, "src/main/java/example/MainSample.kt")
+      .writeText(
+        """
+        package example
+
+        class MainSample {
+            fun value(input: Int): Int = input + 1
+        }
+        """
+          .trimIndent() + "\n"
+      )
+    val androidTestSample = File(androidDir, "src/androidTest/java/example/AndroidTestSample.kt")
+    androidTestSample.writeText(
+      """
+      package example
+
+      class AndroidTestSample {
+          fun emptyHelperForDetekt() {}
+      }
+      """
+        .trimIndent() + "\n"
+    )
+    File(androidDir, "build.gradle.kts")
+      .writeText(
+        """
+        plugins {
+            id("glide.android.library")
+            id("glide.quality.kotlin")
+        }
+
+        android {
+            namespace = "com.bumptech.glide.test.androiddetekt"
+        }
+        """
+          .trimIndent() + "\n"
+      )
+
+    val detektFail =
+      gradleRunner(root, emptyMap(), ":android-kt:detekt", "--console=plain").buildAndFail()
+    assertThat(detektFail.task(":android-kt:detektDebugAndroidTest")?.outcome)
+      .isEqualTo(TaskOutcome.FAILED)
+    assertThat(detektFail.output).contains("EmptyFunctionBlock")
+
+    androidTestSample.writeText(
+      """
+      package example
+
+      class AndroidTestSample {
+          fun helper(prefix: String, suffix: String): String = "${'$'}prefix-${'$'}suffix"
+      }
+      """
+        .trimIndent() + "\n"
+    )
+
+    val run1 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":android-kt:detekt",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(run1.task(":android-kt:detektDebugAndroidTest")?.outcome)
+      .isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.task(":android-kt:detekt")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.output).contains("Configuration cache entry stored.")
+
+    val run2 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":android-kt:detekt",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(run2.output).contains("Reusing configuration cache.")
+  }
+
+  @Test
   fun apiCompatPlugin_registersJapicmpMetalavaAndApiCheckTasks_withConfigurationCache() {
     val root = tempFolder.newFolder("api-compat-fixture")
     setupSyntheticSettings(root, ":api-lib")

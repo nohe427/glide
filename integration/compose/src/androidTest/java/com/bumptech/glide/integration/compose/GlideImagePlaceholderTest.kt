@@ -140,7 +140,7 @@ class GlideImagePlaceholderTest {
     }
 
     @Test
-    fun loading_setViaLoadingParameterWithResourceId_andRequestBuilderTransform_prefersLoadingParameter() {
+    fun loading_loadingParameterResourceId_andTransform_prefersParameter() {
         val description = "test"
         val waitModel = waitModelLoaderRule.waitOn(android.R.drawable.star_big_on)
         val placeholderResourceId = android.R.drawable.star_big_off
@@ -160,7 +160,7 @@ class GlideImagePlaceholderTest {
     }
 
     @Test
-    fun loading_setViaLoadingParameterWithDrawable_andRequestBuilderTransform_prefersLoadingParameter() {
+    fun loading_loadingParameterDrawable_andTransform_prefersParameter() {
         val description = "test"
         val waitModel = waitModelLoaderRule.waitOn(android.R.drawable.star_big_on)
         val placeholderDrawable = context.getDrawable(android.R.drawable.star_big_off)
@@ -180,7 +180,7 @@ class GlideImagePlaceholderTest {
     }
 
     @Test
-    fun loading_setViaLoadingParameterWithNullDrawable_andRequestBuilderTransform_showsNoResource() {
+    fun loading_loadingParameterNullDrawable_andTransform_showsNoResource() {
         val description = "test"
         val waitModel = waitModelLoaderRule.waitOn(android.R.drawable.star_big_on)
         composeRule.setContent {

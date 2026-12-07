@@ -28,11 +28,7 @@ class GalleryScrollBenchmark {
     fun scrollGalleryLazyRow() {
         benchmarkRule.measureRepeated(
             packageName = TARGET_PACKAGE_NAME,
-            metrics =
-                listOf(
-                    FrameTimingMetric(),
-                    MemoryUsageMetric(MemoryUsageMetric.Mode.Max),
-                ),
+            metrics = listOf(FrameTimingMetric(), MemoryUsageMetric(MemoryUsageMetric.Mode.Max)),
             compilationMode = CompilationMode.Partial(),
             iterations = ITERATIONS,
             startupMode = StartupMode.WARM,

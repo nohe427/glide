@@ -25,18 +25,12 @@ glideApiCompat {
 android {
     namespace = "com.bumptech.glide.integration.ktx"
 
-    defaultConfig {
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    }
+    defaultConfig { testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
 
     buildTypes { getByName("release") { isMinifyEnabled = false } }
 }
 
-kotlin {
-    compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_1_8)
-    }
-}
+kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_1_8) } }
 
 // Enable strict mode, but exclude tests.
 tasks.withType(KotlinCompile::class.java).configureEach {

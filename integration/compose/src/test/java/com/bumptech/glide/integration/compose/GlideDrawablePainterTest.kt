@@ -193,8 +193,7 @@ class GlideDrawablePainterTest {
         assertTrue(observedReads.isNotEmpty())
 
         val observedWrites = mutableSetOf<Any>()
-        val writeObserverHandle =
-            Snapshot.registerGlobalWriteObserver { observedWrites.add(it) }
+        val writeObserverHandle = Snapshot.registerGlobalWriteObserver { observedWrites.add(it) }
         try {
             drawable.invalidateSelf()
             Snapshot.sendApplyNotifications()
@@ -509,10 +508,7 @@ class GlideDrawablePainterTest {
 
     private fun initGlide(clearOnStop: Boolean) {
         Glide.tearDown()
-        Glide.init(
-            context,
-            GlideBuilder().experimentalSetClearGlidePainterOnStop(clearOnStop),
-        )
+        Glide.init(context, GlideBuilder().experimentalSetClearGlidePainterOnStop(clearOnStop))
     }
 
     private fun waitForDrawable(painter: GlidePainter, expected: Drawable) {
@@ -566,10 +562,7 @@ class GlideDrawablePainterTest {
         }
     }
 
-    private open class RecordingDrawable(
-        width: Int = 10,
-        height: Int = 10,
-    ) : Drawable() {
+    private open class RecordingDrawable(width: Int = 10, height: Int = 10) : Drawable() {
         var intrinsicW: Int = width
         var intrinsicH: Int = height
         var drawCount: Int = 0
@@ -596,8 +589,7 @@ class GlideDrawablePainterTest {
             lastColorFilter = colorFilter
         }
 
-        @Deprecated("Deprecated in Java")
-        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        @Deprecated("Deprecated in Java") override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 
         override fun setVisible(visible: Boolean, restart: Boolean): Boolean {
             lastVisibleCall = visible to restart
@@ -611,7 +603,7 @@ class GlideDrawablePainterTest {
     }
 
     private class TestAnimatableDrawable(
-        private val mutatedInstance: TestAnimatableDrawable? = null,
+        private val mutatedInstance: TestAnimatableDrawable? = null
     ) : RecordingDrawable(width = 20, height = 20), Animatable {
         private var animating = false
 

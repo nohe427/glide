@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -386,25 +387,28 @@ class GlideImageTest {
     }
 
     @Test
-    fun glideImage_childLifecycleStoppedWhileActivityStarted_experimentEnabled_stopsAnimatableDrawable() {
+    fun glideImage_childStoppedWhileActivityStarted_experimentEnabled_stopsAnimatable() {
         val description = "test"
         val animatableDrawable = TestAnimatableDrawable()
         initGlideWithClearOnStop(enabled = true)
         val childLifecycleOwner =
-            setGlideImageWithModelAndLifecycle(
-                model = animatableDrawable,
-                description = description,
-                modifier = Modifier.size(100.dp),
-                localContext = null,
-            )
+            setLifecycleContent(localContext = null) {
+                GlideImage(
+                    model = animatableDrawable,
+                    contentDescription = description,
+                    modifier = Modifier.size(100.dp),
+                )
+            }
 
-        glideComposeRule.onNodeWithContentDescription(description)
+        glideComposeRule
+            .onNodeWithContentDescription(description)
             .assert(expectSameInstance(animatableDrawable))
         assertThat(animatableDrawable.isRunning).isTrue()
 
         childLifecycleOwner.handleLifecycleEventAndWaitForIdle(Lifecycle.Event.ON_STOP)
 
-        glideComposeRule.onNodeWithContentDescription(description)
+        glideComposeRule
+            .onNodeWithContentDescription(description)
             .assert(expectSameInstance(animatableDrawable))
         assertThat(animatableDrawable.isRunning).isFalse()
 
@@ -414,18 +418,18 @@ class GlideImageTest {
     }
 
     @Test
-    fun glideImage_childLifecycleCreatedWhileActivityStarted_experimentEnabled_loadsPausedAnimatable() {
+    fun glideImage_childCreatedWhileActivityStarted_experimentEnabled_loadsPausedAnimatable() {
         val description = "test"
         val animatableDrawable = TestAnimatableDrawable()
         initGlideWithClearOnStop(enabled = true)
         val childLifecycleOwner =
-            setGlideImageWithModelAndLifecycle(
-                model = animatableDrawable,
-                description = description,
-                modifier = Modifier.size(100.dp),
-                initialState = Lifecycle.State.CREATED,
-                localContext = null,
-            )
+            setLifecycleContent(initialState = Lifecycle.State.CREATED, localContext = null) {
+                GlideImage(
+                    model = animatableDrawable,
+                    contentDescription = description,
+                    modifier = Modifier.size(100.dp),
+                )
+            }
 
         glideComposeRule
             .onNodeWithContentDescription(description)
@@ -471,14 +475,18 @@ class GlideImageTest {
     }
 
     @Test
-    fun glideImage_selfReferentialContextWrapper_experimentEnabled_fallsBackToLocalLifecycleOwner() {
+    fun glideImage_selfReferentialContextWrapper_experimentEnabled_fallsBackToLocalLifecycle() {
         val resourceId = android.R.drawable.star_big_on
         val description = "test"
         initGlideWithClearOnStop(enabled = true)
         Glide.with(context)
         val selfReferentialContext = SelfReferentialContextWrapper(context)
         val lifecycleOwner =
-            setGlideImageWithLifecycle(resourceId, description, localContext = selfReferentialContext)
+            setGlideImageWithLifecycle(
+                resourceId,
+                description,
+                localContext = selfReferentialContext,
+            )
 
         lifecycleOwner.handleLifecycleEventAndWaitForIdle(Lifecycle.Event.ON_STOP)
 
@@ -489,15 +497,17 @@ class GlideImageTest {
     fun glidePainter_onForgottenWithDistinctLifecycles_experimentEnabled_cancelsChildJobs() {
         initGlideWithClearOnStop(enabled = true)
         val parentJob = Job()
-        val painter = glideComposeRule.runOnIdle {
-            GlidePainter(
-                Glide.with(context).load(android.R.drawable.star_big_on),
-                ImmediateGlideSize(Size(10, 10)),
-                CoroutineScope(parentJob),
-                TestLifecycleOwner(Lifecycle.State.RESUMED),
-                TestLifecycleOwner(Lifecycle.State.RESUMED),
-            ).apply { onRemembered() }
-        }
+        val painter =
+            glideComposeRule.runOnIdle {
+                GlidePainter(
+                        Glide.with(context).load(android.R.drawable.star_big_on),
+                        ImmediateGlideSize(Size(10, 10)),
+                        CoroutineScope(parentJob),
+                        TestLifecycleOwner(Lifecycle.State.RESUMED),
+                        TestLifecycleOwner(Lifecycle.State.RESUMED),
+                    )
+                    .apply { onRemembered() }
+            }
         glideComposeRule.waitForIdle()
         val supervisorJob = parentJob.children.single()
         assertThat(supervisorJob.children.toList()).isNotEmpty()
@@ -523,21 +533,20 @@ class GlideImageTest {
         localContext: Context? = context,
         onResourceReadyCounter: AtomicInteger? = null,
     ): TestLifecycleOwner =
-        setGlideImageWithModelAndLifecycle(
-            model = resourceId,
-            description = description,
-            initialState = initialState,
-            localContext = localContext,
-            onResourceReadyCounter = onResourceReadyCounter,
-        )
+        setLifecycleContent(initialState = initialState, localContext = localContext) {
+            GlideImage(model = resourceId, contentDescription = description) { builder ->
+                if (onResourceReadyCounter != null) {
+                    builder.listener(countingRequestListener(onResourceReadyCounter))
+                } else {
+                    builder
+                }
+            }
+        }
 
-    private fun setGlideImageWithModelAndLifecycle(
-        model: Any?,
-        description: String,
-        modifier: Modifier = Modifier,
+    private fun setLifecycleContent(
         initialState: Lifecycle.State = Lifecycle.State.RESUMED,
         localContext: Context? = context,
-        onResourceReadyCounter: AtomicInteger? = null,
+        content: @Composable () -> Unit,
     ): TestLifecycleOwner {
         val lifecycleOwner = TestLifecycleOwner(initialState)
         glideComposeRule.setContent {
@@ -546,14 +555,7 @@ class GlideImageTest {
                 LocalContext provides effectiveContext,
                 LocalLifecycleOwner provides lifecycleOwner,
             ) {
-                GlideImage(model = model, contentDescription = description, modifier = modifier) {
-                    builder ->
-                    if (onResourceReadyCounter != null) {
-                        builder.listener(countingRequestListener(onResourceReadyCounter))
-                    } else {
-                        builder
-                    }
-                }
+                content()
             }
         }
         glideComposeRule.waitForIdle()
@@ -603,22 +605,36 @@ class GlideImageTest {
 
     private class SelfReferentialContextWrapper(base: Context) : ContextWrapper(base) {
         override fun getBaseContext(): Context = this
+
         override fun getApplicationContext(): Context? = null
     }
 
     private class LifecycleOwnerActivity(base: Context, delegate: LifecycleOwner) :
         Activity(), LifecycleOwner by delegate {
-        init { attachBaseContext(base) }
+        init {
+            attachBaseContext(base)
+        }
     }
 
     private class TestAnimatableDrawable : Drawable(), Animatable {
         private var animating = false
-        override fun draw(canvas: Canvas) {}
-        override fun setAlpha(alpha: Int) {}
-        override fun setColorFilter(colorFilter: ColorFilter?) {}
+
+        override fun draw(canvas: Canvas) = Unit
+
+        override fun setAlpha(alpha: Int) = Unit
+
+        override fun setColorFilter(colorFilter: ColorFilter?) = Unit
+
         @Deprecated("Deprecated in Java") override fun getOpacity(): Int = PixelFormat.TRANSPARENT
-        override fun start() { animating = true }
-        override fun stop() { animating = false }
+
+        override fun start() {
+            animating = true
+        }
+
+        override fun stop() {
+            animating = false
+        }
+
         override fun isRunning(): Boolean = animating
     }
 }

@@ -1,5 +1,6 @@
 import com.bumptech.glide.buildlogic.convention.GlideBaseExtension
 import com.bumptech.glide.buildlogic.convention.GlideKotlinQualityExtension
+import com.bumptech.glide.buildlogic.convention.configureAndroidKotlinQuality
 import com.ncorti.ktfmt.gradle.KtfmtExtension
 import com.ncorti.ktfmt.gradle.tasks.KtfmtBaseTask
 import dev.detekt.gradle.Detekt
@@ -100,4 +101,8 @@ run {
     val enabled = enableDetektProp
     onlyIf { enabled.get() }
   }
+}
+
+pluginManager.withPlugin("com.android.base") {
+  configureAndroidKotlinQuality()
 }

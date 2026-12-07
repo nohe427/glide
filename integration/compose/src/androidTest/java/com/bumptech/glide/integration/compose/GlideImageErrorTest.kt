@@ -125,7 +125,7 @@ class GlideImageErrorTest {
     }
 
     @Test
-    fun failure_setViaFailureParameterWithResourceId_andRequestBuilderTransform_prefersFailureParameter() {
+    fun failure_failureParameterResourceId_andTransform_prefersParameter() {
         val description = "test"
         val failureResourceId = android.R.drawable.star_big_off
         glideComposeRule.setContent {
@@ -144,7 +144,7 @@ class GlideImageErrorTest {
     }
 
     @Test
-    fun failure_setViaFailureParameterWithDrawable_andRequestBuilderTransform_prefersFailureParameter() {
+    fun failure_failureParameterDrawable_andTransform_prefersParameter() {
         val description = "test"
         val failureDrawable = context.getDrawable(android.R.drawable.star_big_off)
         glideComposeRule.setContent {
@@ -163,7 +163,7 @@ class GlideImageErrorTest {
     }
 
     @Test
-    fun failure_setViaFailureParameterWithNullDrawable_andRequestBuilderTransformWithNonNullDrawable_showsNoPlaceholder() {
+    fun failure_failureParameterNullDrawable_andTransform_showsNoPlaceholder() {
         val description = "test"
         glideComposeRule.setContent {
             GlideImage(

@@ -650,9 +650,7 @@ class FlowsTest {
                 repeat(callbacksPerWorker * 2) {
                     persistentCallbacks.add(RecordingSizeCallback(allPersistentNotified))
                 }
-                repeat(callbacksPerWorker) {
-                    removableCallbacks.add(SizeReadyCallback { _, _ -> })
-                }
+                repeat(callbacksPerWorker) { removableCallbacks.add(SizeReadyCallback { _, _ -> }) }
 
                 val collectorJob =
                     launch(Dispatchers.Default) {
@@ -1013,9 +1011,7 @@ private data class StatusAndType(val status: Status, val type: KClass<out GlideF
 private fun IterableSubject.compareStatusAndType() = comparingElementsUsing(statusAndType())
 
 private fun statusAndType(): Correspondence<GlideFlowInstant<*>, StatusAndType> =
-    ktCorrespondenceFrom("statusAndType") { actual, expected ->
-        actual.statusAndType() == expected
-    }
+    ktCorrespondenceFrom("statusAndType") { actual, expected -> actual.statusAndType() == expected }
 
 private fun GlideFlowInstant<*>.statusAndType() =
     StatusAndType(
