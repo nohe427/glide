@@ -61,10 +61,11 @@ jobs:
           ./gradlew -p build-logic :kmp-metrics:test
           ./gradlew :kmpMetricsCheck
 
-      - name: Run Footprint, Configuration Cache & Benchmark KPI Script Tests
+      - name: Run Footprint, Configuration Cache, Benchmark KPI & Publication Audit Script Tests
         run: |
           python3 scripts/test_measure_footprint.py
           python3 scripts/test_verify_android_benchmarks.py
+          python3 scripts/test_audit_maven_publication.py
 
       - name: Verify Android & KMP Binary Footprint Gate
         run: ./scripts/measure_footprint.sh --baseline footprint-baseline.json --check

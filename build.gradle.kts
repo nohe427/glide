@@ -125,6 +125,44 @@ tasks.register("apiCheck") {
   dependsOn("checkApi", "japicmpCheck")
 }
 
+private val publishableReleaseModules =
+  listOf(
+    ":glide-core",
+    ":glide-ktor",
+    ":glide-compose",
+    ":library",
+    ":annotation",
+    ":annotation:compiler",
+    ":annotation:ksp",
+    ":third_party:disklrucache",
+    ":third_party:gif_decoder",
+    ":mocks",
+    ":integration:avif",
+    ":integration:compose",
+    ":integration:concurrent",
+    ":integration:cronet",
+    ":integration:gifencoder",
+    ":integration:ktx",
+    ":integration:okhttp",
+    ":integration:okhttp3",
+    ":integration:okhttp4",
+    ":integration:recyclerview",
+    ":integration:sqljournaldiskcache",
+    ":integration:volley",
+  )
+
+tasks.register("publishAllReleaseModulesToMavenCentral") {
+  group = "publishing"
+  description = "Publishes all 22 release modules (KMP, Android, JVM) to Maven Central."
+  dependsOn(publishableReleaseModules.map { "$it:publishToMavenCentral" })
+}
+
+tasks.register("publishAllReleaseModulesToMavenLocal") {
+  group = "publishing"
+  description = "Publishes all 22 release modules (KMP, Android, JVM) to Maven Local for staging and audit."
+  dependsOn(publishableReleaseModules.map { "$it:publishToMavenLocal" })
+}
+
 if (gradle.includedBuilds.any { it.name == "build-logic" }) {
   tasks.named("kmpMetricsCheck").configure {
     dependsOn(gradle.includedBuild("build-logic").task(":kmp-metrics:test"))
@@ -135,6 +173,7 @@ if (gradle.includedBuilds.any { it.name == "build-logic" }) {
 tasks.register("verifyBuildHygiene") {
   val hygieneRootDir: File = layout.projectDirectory.asFile
   val hygieneGradleVersion: String = GradleVersion.current().version
+  val configuredPublishableModules: List<String> = publishableReleaseModules
   group = "verification"
   description =
     "Verifies build hygiene invariants across wrapper, version catalog, build scripts, and properties."
@@ -3057,6 +3096,219 @@ tasks.register("verifyBuildHygiene") {
             ".github/workflows/build.yml must run $reqTask",
           )
         }
+    }
+
+    // 25. Declarative Maven release publishing, atomic macOS workflow & artifact audit (P3-9)
+    if (rootBuildWithoutVerify != null) {
+      val rootBuildCode = stripComments(rootBuildWithoutVerify!!)
+      listOf("publishAllReleaseModulesToMavenCentral", "publishAllReleaseModulesToMavenLocal")
+        .forEach { reqPubTask ->
+          failIf(
+            !Pattern.compile("tasks\\.register\\(\\s*\"$reqPubTask\"\\s*\\)")
+              .matcher(rootBuildCode)
+              .find(),
+            "Root build.gradle.kts must register declarative aggregate task $reqPubTask",
+          )
+        }
+      failIf(
+        !rootBuildCode.contains(":publishToMavenCentral") ||
+          !rootBuildCode.contains(":publishToMavenLocal"),
+        "Root build.gradle.kts publish aggregate tasks must wire :publishToMavenCentral and :publishToMavenLocal",
+      )
+    }
+
+    val configuredPublishSet = configuredPublishableModules.toSet()
+    failIf(
+      configuredPublishSet.size != configuredPublishableModules.size,
+      "publishableReleaseModules in root build.gradle.kts must not contain duplicate entries",
+    )
+
+    val mavenPublishPluginPattern = Pattern.compile("\\bid\\(\\s*\"glide\\.maven\\.publish\"\\s*\\)")
+    val discoveredPublishModules = sortedSetOf<String>()
+    discoveredBuildFiles.forEach { file ->
+      val rel = rootPath.relativize(file).toString().replace('\\', '/')
+      if (
+        rel == "build.gradle.kts" ||
+          rel.startsWith("build-logic/") ||
+          !rel.endsWith("/build.gradle.kts")
+      ) {
+        return@forEach
+      }
+      val modCode = stripComments(Files.readString(file))
+      if (mavenPublishPluginPattern.matcher(modCode).find()) {
+        val modRelDir = rel.removeSuffix("/build.gradle.kts")
+        val modPath = ":" + modRelDir.replace('/', ':')
+        discoveredPublishModules.add(modPath)
+
+        val modPropsFile = File(hygieneRootDir, "$modRelDir/gradle.properties")
+        failIf(
+          !modPropsFile.isFile,
+          "Publishable module $modPath applying glide.maven.publish is missing $modRelDir/gradle.properties",
+        )
+        if (modPropsFile.isFile) {
+          val modProps = Properties()
+          modPropsFile.reader(StandardCharsets.UTF_8).use { modProps.load(it) }
+          val artifactId = modProps.getProperty("POM_ARTIFACT_ID")?.trim()
+          failIf(
+            artifactId.isNullOrEmpty(),
+            "Publishable module $modPath must define non-empty POM_ARTIFACT_ID in $modRelDir/gradle.properties",
+          )
+        }
+      }
+    }
+
+    val missingFromAggregate = discoveredPublishModules - configuredPublishSet
+    val extraInAggregate = configuredPublishSet - discoveredPublishModules
+    failIf(
+      missingFromAggregate.isNotEmpty(),
+      "Modules applying id(\"glide.maven.publish\") missing from publishableReleaseModules: $missingFromAggregate",
+    )
+    failIf(
+      extraInAggregate.isNotEmpty(),
+      "Modules in publishableReleaseModules that do not apply id(\"glide.maven.publish\"): $extraInAggregate",
+    )
+
+    discoveredPublishModules.forEach { pubMod ->
+      val isForbiddenNonPublishable =
+        pubMod == legacyGlideModulePath ||
+          pubMod.startsWith(":samples:") ||
+          pubMod == ":glide-parity-tests" ||
+          pubMod == ":benchmark" ||
+          pubMod.startsWith(":benchmark-") ||
+          pubMod == ":testutil" ||
+          pubMod == ":instrumentation" ||
+          pubMod == ":compat-java-test" ||
+          pubMod == ":library:test" ||
+          (pubMod.startsWith(":annotation:") && pubMod.endsWith(":test"))
+      failIf(
+        isForbiddenNonPublishable,
+        "Non-publishable module $pubMod must not apply glide.maven.publish",
+      )
+    }
+
+    listOf("scripts/audit_maven_publication.py", "scripts/test_audit_maven_publication.py")
+      .forEach { scriptRel ->
+        val sf = File(hygieneRootDir, scriptRel)
+        failIf(!sf.isFile || sf.length() == 0L, "Missing or empty P3-9 script: $scriptRel")
+        if (sf.isFile) {
+          failIf(!Files.isExecutable(sf.toPath()), "$scriptRel must be executable")
+        }
+      }
+
+    buildLintSamplesBody?.let { body ->
+      failIf(
+        !body.contains("scripts/test_audit_maven_publication.py"),
+        ".github/workflows/build.yml job build-lint-samples must invoke 'scripts/test_audit_maven_publication.py'",
+      )
+    }
+
+    if (publishWorkflowFile.isFile) {
+      val publishCode = stripYamlComments(publishWorkflowFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !Pattern.compile("(?m)\\bruns-on\\s*:\\s*[\"']?macos-15[\"']?\\s*$")
+          .matcher(publishCode)
+          .find(),
+        ".github/workflows/publish-manual.yml must run on macos-15",
+      )
+      failIf(
+        publishCode.contains("ubuntu-latest"),
+        ".github/workflows/publish-manual.yml must not use ubuntu-latest (must be single atomic macos-15 job)",
+      )
+      failIf(
+        !Pattern.compile("(?m)\\bdistribution\\s*:\\s*[\"']?zulu[\"']?\\s*$")
+          .matcher(publishCode)
+          .find(),
+        ".github/workflows/publish-manual.yml must configure distribution: \"zulu\"",
+      )
+      failIf(
+        !publishCode.contains("gradle/actions/setup-gradle@v4"),
+        ".github/workflows/publish-manual.yml must use gradle/actions/setup-gradle@v4",
+      )
+      failIf(
+        !publishCode.contains("actions/cache@v4") ||
+          !publishCode.contains("~/.konan") ||
+          !publishCode.contains("gradle/libs.versions.toml"),
+        ".github/workflows/publish-manual.yml must cache ~/.konan with actions/cache@v4 keyed by gradle/libs.versions.toml",
+      )
+      val pubJvmMatcher =
+        Pattern.compile("(?m)^\\s*ORG_GRADLE_JVMARGS\\s*:\\s*([^\\n]+)").matcher(publishCode)
+      val pubHasBoundedJvm =
+        pubJvmMatcher.find() &&
+          pubJvmMatcher.group(1).contains("-Xmx2560M") &&
+          pubJvmMatcher.group(1).contains("-XX:MaxMetaspaceSize=768M")
+      failIf(
+        !pubHasBoundedJvm,
+        ".github/workflows/publish-manual.yml must set ORG_GRADLE_JVMARGS with -Xmx2560M -XX:MaxMetaspaceSize=768M",
+      )
+      failIf(
+        !Pattern.compile("(?s)\\bdry_run\\s*:(?:(?!\\bautomatic_release\\s*:).)*\\btype\\s*:\\s*boolean\\b(?:(?!\\bautomatic_release\\s*:).)*\\bdefault\\s*:\\s*true\\b")
+          .matcher(publishCode)
+          .find(),
+        ".github/workflows/publish-manual.yml must define workflow_dispatch input dry_run (type: boolean, default: true)",
+      )
+      failIf(
+        !Pattern.compile("(?ms)\\bautomatic_release\\s*:(?:(?!^jobs\\s*:).)*\\btype\\s*:\\s*boolean\\b(?:(?!^jobs\\s*:).)*\\bdefault\\s*:\\s*false\\b")
+          .matcher(publishCode)
+          .find(),
+        ".github/workflows/publish-manual.yml must define workflow_dispatch input automatic_release (type: boolean, default: false)",
+      )
+      listOf(
+          "~/.m2/repository/com/github/bumptech/glide",
+          "publishAllReleaseModulesToMavenLocal",
+          "publishAllReleaseModulesToMavenCentral",
+          "scripts/audit_maven_publication.py",
+          "--expect-apple",
+          "--require-signatures",
+          "ORG_GRADLE_PROJECT_signAllPublications",
+          "ORG_GRADLE_PROJECT_mavenCentralAutomaticPublishing",
+          "MAVEN_CENTRAL_USERNAME",
+          "MAVEN_CENTRAL_PASSWORD",
+          "MAVEN_SIGNING_KEY_ID",
+          "MAVEN_SIGNING_PRIVATE_KEY",
+          "MAVEN_SIGNING_PRIVATE_KEY_PASSWORD",
+        )
+        .forEach { reqToken ->
+          failIf(
+            !publishCode.contains(reqToken),
+            ".github/workflows/publish-manual.yml must include $reqToken",
+          )
+        }
+      failIf(
+        Pattern.compile(":[a-zA-Z0-9_:-]+:publishToMavenCentral\\b").matcher(publishCode).find(),
+        ".github/workflows/publish-manual.yml must not hardcode per-module :publishToMavenCentral task lists",
+      )
+      val pubLines = publishCode.lines()
+      val pubJobsIdx =
+        pubLines.indexOfFirst { Pattern.compile("^\\s*jobs\\s*:\\s*$").matcher(it).matches() }
+      if (pubJobsIdx >= 0) {
+        val pubJobNames = mutableListOf<String>()
+        var pubJobIndent: Int? = null
+        val indRe = Pattern.compile("^(\\s*)")
+        val jHeaderRe = Pattern.compile("^(\\s+)([A-Za-z0-9_-]+)\\s*:\\s*$")
+        for (i in (pubJobsIdx + 1) until pubLines.size) {
+          val l = pubLines[i]
+          if (l.trim().isEmpty()) continue
+          val im = indRe.matcher(l)
+          val indLen = if (im.find()) im.group(1).length else 0
+          if (indLen == 0) break
+          if (pubJobIndent == null) {
+            val hm = jHeaderRe.matcher(l)
+            if (hm.matches()) {
+              pubJobIndent = hm.group(1).length
+              pubJobNames.add(hm.group(2))
+            }
+          } else if (indLen == pubJobIndent) {
+            val hm = jHeaderRe.matcher(l)
+            if (hm.matches()) {
+              pubJobNames.add(hm.group(2))
+            }
+          }
+        }
+        failIf(
+          pubJobNames.size != 1,
+          ".github/workflows/publish-manual.yml must define exactly 1 atomic job, found: $pubJobNames",
+        )
+      }
     }
 
     if (errors.isNotEmpty()) {
