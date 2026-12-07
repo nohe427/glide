@@ -31,15 +31,33 @@ enum class BenchmarkProfileMode(val cliName: String, val maxLatencyRegressionPct
 
 data class BenchmarkThresholds(
     val hitAllocDeltaMaxBytes: Double = 1.0,
+    val composeHitAllocDeltaMaxBytes: Double = DEFAULT_COMPOSE_HIT_ALLOC_MAX_BYTES,
     val throughputAllocRegressionMaxPct: Double = 5.0,
+    val preloadAllocRegressionMaxPct: Double = DEFAULT_PRELOAD_ALLOC_MAX_PCT,
+    val minLatencyRegressionDeltaNs: Double = DEFAULT_MIN_LATENCY_DELTA_NS,
 ) {
     init {
         require(hitAllocDeltaMaxBytes > 0.0 && hitAllocDeltaMaxBytes < 16.0) {
             "hitAllocDeltaMaxBytes must be in (0.0, 16.0), got $hitAllocDeltaMaxBytes"
         }
+        require(composeHitAllocDeltaMaxBytes >= hitAllocDeltaMaxBytes) {
+            "composeHitAllocDeltaMaxBytes must be >= hitAllocDeltaMaxBytes"
+        }
         require(throughputAllocRegressionMaxPct >= 0.0) {
             "throughputAllocRegressionMaxPct must be >= 0.0, got $throughputAllocRegressionMaxPct"
         }
+        require(preloadAllocRegressionMaxPct >= throughputAllocRegressionMaxPct) {
+            "preloadAllocRegressionMaxPct must be >= throughputAllocRegressionMaxPct"
+        }
+        require(minLatencyRegressionDeltaNs >= 0.0) {
+            "minLatencyRegressionDeltaNs must be >= 0.0, got $minLatencyRegressionDeltaNs"
+        }
+    }
+
+    companion object {
+        const val DEFAULT_COMPOSE_HIT_ALLOC_MAX_BYTES: Double = 320.0
+        const val DEFAULT_PRELOAD_ALLOC_MAX_PCT: Double = 12.0
+        const val DEFAULT_MIN_LATENCY_DELTA_NS: Double = 1.0
     }
 }
 
@@ -55,6 +73,8 @@ data class BenchmarkMetricRecord(
 
 enum class GateKind(val label: String) {
     HIT_ZERO_ALLOC("hit (0 B/op)"),
+    HIT_COMPOSE_BOUNDED("hit (<320 B/op)"),
+    PRELOAD_LOOKAHEAD("preload (<=+12%)"),
     THROUGHPUT("throughput"),
 }
 
@@ -193,6 +213,9 @@ object BenchmarkRegressionEvaluator {
         if (shortName.startsWith("EngineMemoryHitBenchmark.")) {
             return true
         }
+        if (shortName.startsWith("GlideComposeMemoryHitBenchmark.inferredGlideSize")) {
+            return true
+        }
         if (shortName.startsWith("LruCacheBenchmark.getHit_")) {
             return true
         }
@@ -206,6 +229,12 @@ object BenchmarkRegressionEvaluator {
         }
         return false
     }
+
+    fun isBoundedComposeHitPath(benchmarkName: String): Boolean =
+        toShortName(benchmarkName) == "GlideComposeMemoryHitBenchmark.glidePainterMemoryCacheHit"
+
+    fun isPreloadLookaheadPath(benchmarkName: String): Boolean =
+        toShortName(benchmarkName).startsWith("PreloadWindowTrackerBenchmark.")
 
     fun evaluateFiles(
         baselineFile: File,
@@ -247,8 +276,13 @@ object BenchmarkRegressionEvaluator {
                 continue
             }
 
-            val isHit = isZeroAllocHitPath(fullName)
-            val gateKind = if (isHit) GateKind.HIT_ZERO_ALLOC else GateKind.THROUGHPUT
+            val gateKind =
+                when {
+                    isZeroAllocHitPath(fullName) -> GateKind.HIT_ZERO_ALLOC
+                    isBoundedComposeHitPath(fullName) -> GateKind.HIT_COMPOSE_BOUNDED
+                    isPreloadLookaheadPath(fullName) -> GateKind.PRELOAD_LOOKAHEAD
+                    else -> GateKind.THROUGHPUT
+                }
 
             val latencyDeltaPct =
                 if (base.latencyNsPerOp > 0.0) {
@@ -265,36 +299,74 @@ object BenchmarkRegressionEvaluator {
                 }
 
             val rowFailures = mutableListOf<String>()
-            if (isHit) {
-                if (allocDeltaBytes >= thresholds.hitAllocDeltaMaxBytes) {
-                    val msg =
-                        "${base.shortName}: hit-path allocation regression " +
-                            "${formatNum(base.allocBytesPerOp)} -> ${formatNum(cur.allocBytesPerOp)} B/op " +
-                            "(+${formatNum(allocDeltaBytes)} B/op >= ${formatNum(thresholds.hitAllocDeltaMaxBytes)} B/op limit)"
-                    rowFailures.add(msg)
-                    violations.add(msg)
-                }
-            } else {
-                val throughputAllocRegressed =
-                    if (base.allocBytesPerOp >= 1.0) {
-                        val pct = allocDeltaPct ?: 0.0
-                        pct > thresholds.throughputAllocRegressionMaxPct &&
-                            allocDeltaBytes >= thresholds.hitAllocDeltaMaxBytes
-                    } else {
-                        allocDeltaBytes >= thresholds.hitAllocDeltaMaxBytes
+            when (gateKind) {
+                GateKind.HIT_ZERO_ALLOC -> {
+                    if (allocDeltaBytes >= thresholds.hitAllocDeltaMaxBytes) {
+                        val msg =
+                            "${base.shortName}: hit-path allocation regression " +
+                                "${formatNum(base.allocBytesPerOp)} -> ${formatNum(cur.allocBytesPerOp)} B/op " +
+                                "(+${formatNum(allocDeltaBytes)} B/op >= ${formatNum(thresholds.hitAllocDeltaMaxBytes)} B/op limit)"
+                        rowFailures.add(msg)
+                        violations.add(msg)
                     }
-                if (throughputAllocRegressed) {
-                    val pctText = allocDeltaPct?.let { formatSignedPct(it) } ?: "N/A"
-                    val msg =
-                        "${base.shortName}: allocation regression " +
-                            "${formatNum(base.allocBytesPerOp)} -> ${formatNum(cur.allocBytesPerOp)} B/op " +
-                            "($pctText > +${formatNum(thresholds.throughputAllocRegressionMaxPct)}%)"
-                    rowFailures.add(msg)
-                    violations.add(msg)
+                }
+                GateKind.HIT_COMPOSE_BOUNDED -> {
+                    if (allocDeltaBytes >= thresholds.composeHitAllocDeltaMaxBytes) {
+                        val msg =
+                            "${base.shortName}: Compose hit-path allocation regression " +
+                                "${formatNum(base.allocBytesPerOp)} -> ${formatNum(cur.allocBytesPerOp)} B/op " +
+                                "(+${formatNum(allocDeltaBytes)} B/op >= ${formatNum(thresholds.composeHitAllocDeltaMaxBytes)} B/op limit)"
+                        rowFailures.add(msg)
+                        violations.add(msg)
+                    }
+                }
+                GateKind.PRELOAD_LOOKAHEAD -> {
+                    val preloadRegressed =
+                        isPctAllocRegressed(
+                            baselineAllocBytes = base.allocBytesPerOp,
+                            allocDeltaBytes = allocDeltaBytes,
+                            allocDeltaPct = allocDeltaPct,
+                            maxAllocPct = thresholds.preloadAllocRegressionMaxPct,
+                            minDeltaBytes = thresholds.hitAllocDeltaMaxBytes,
+                        )
+                    if (preloadRegressed) {
+                        val pctText = allocDeltaPct?.let { formatSignedPct(it) } ?: "N/A"
+                        val msg =
+                            "${base.shortName}: preload allocation regression " +
+                                "${formatNum(base.allocBytesPerOp)} -> " +
+                                "${formatNum(cur.allocBytesPerOp)} B/op " +
+                                "($pctText > " +
+                                "+${formatNum(thresholds.preloadAllocRegressionMaxPct)}%)"
+                        rowFailures.add(msg)
+                        violations.add(msg)
+                    }
+                }
+                GateKind.THROUGHPUT -> {
+                    val throughputAllocRegressed =
+                        isPctAllocRegressed(
+                            baselineAllocBytes = base.allocBytesPerOp,
+                            allocDeltaBytes = allocDeltaBytes,
+                            allocDeltaPct = allocDeltaPct,
+                            maxAllocPct = thresholds.throughputAllocRegressionMaxPct,
+                            minDeltaBytes = thresholds.hitAllocDeltaMaxBytes,
+                        )
+                    if (throughputAllocRegressed) {
+                        val pctText = allocDeltaPct?.let { formatSignedPct(it) } ?: "N/A"
+                        val msg =
+                            "${base.shortName}: allocation regression " +
+                                "${formatNum(base.allocBytesPerOp)} -> ${formatNum(cur.allocBytesPerOp)} B/op " +
+                                "($pctText > +${formatNum(thresholds.throughputAllocRegressionMaxPct)}%)"
+                        rowFailures.add(msg)
+                        violations.add(msg)
+                    }
                 }
             }
 
-            if (latencyDeltaPct > profileMode.maxLatencyRegressionPct) {
+            val latencyDeltaNs = cur.latencyNsPerOp - base.latencyNsPerOp
+            if (
+                latencyDeltaPct > profileMode.maxLatencyRegressionPct &&
+                    latencyDeltaNs >= thresholds.minLatencyRegressionDeltaNs
+            ) {
                 val msg =
                     "${base.shortName}: latency regression " +
                         "${formatNum(base.latencyNsPerOp)} -> ${formatNum(cur.latencyNsPerOp)} ns/op " +
@@ -342,8 +414,13 @@ object BenchmarkRegressionEvaluator {
         appendLine()
         appendLine(
             "- Profile mode: `${profileMode.cliName}` " +
-                "(latency limit `<= +${formatNum(profileMode.maxLatencyRegressionPct)}%`, " +
+                "(latency limit `<= +${formatNum(profileMode.maxLatencyRegressionPct)}%` " +
+                "with `>= +${formatNum(thresholds.minLatencyRegressionDeltaNs)} ns/op` floor, " +
                 "hit-path alloc delta `< +${formatNum(thresholds.hitAllocDeltaMaxBytes)} B/op`, " +
+                "compose hit-path alloc delta " +
+                "`< +${formatNum(thresholds.composeHitAllocDeltaMaxBytes)} B/op`, " +
+                "preload alloc limit " +
+                "`<= +${formatNum(thresholds.preloadAllocRegressionMaxPct)}%`, " +
                 "throughput alloc limit `<= +${formatNum(thresholds.throughputAllocRegressionMaxPct)}%`)"
         )
         appendLine()
@@ -353,7 +430,10 @@ object BenchmarkRegressionEvaluator {
         appendLine("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |")
         for (row in rows) {
             val allocDeltaText =
-                if (row.gateKind == GateKind.HIT_ZERO_ALLOC) {
+                if (
+                    row.gateKind == GateKind.HIT_ZERO_ALLOC ||
+                        row.gateKind == GateKind.HIT_COMPOSE_BOUNDED
+                ) {
                     "${formatSignedBytes(row.allocDeltaBytes)} B/op"
                 } else {
                     val pctSuffix = row.allocDeltaPct?.let { " (${formatSignedPct(it)})" }.orEmpty()
@@ -374,6 +454,20 @@ object BenchmarkRegressionEvaluator {
             violations.forEach { v -> appendLine("- $v") }
         }
     }
+
+    private fun isPctAllocRegressed(
+        baselineAllocBytes: Double,
+        allocDeltaBytes: Double,
+        allocDeltaPct: Double?,
+        maxAllocPct: Double,
+        minDeltaBytes: Double,
+    ): Boolean =
+        if (baselineAllocBytes >= 1.0) {
+            val pct = allocDeltaPct ?: 0.0
+            pct > maxAllocPct && allocDeltaBytes >= minDeltaBytes
+        } else {
+            allocDeltaBytes >= minDeltaBytes
+        }
 
     private fun toShortName(fullName: String): String {
         val parts = fullName.split('.')

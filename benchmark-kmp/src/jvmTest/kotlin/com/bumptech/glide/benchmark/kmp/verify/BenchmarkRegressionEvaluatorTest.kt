@@ -53,6 +53,30 @@ class BenchmarkRegressionEvaluatorTest {
             "mode": "avgt",
             "primaryMetric": { "score": 22000.0, "scoreUnit": "ns/op" },
             "secondaryMetrics": { "gc.alloc.rate.norm": { "score": 2960.0, "scoreUnit": "B/op" } }
+          },
+          {
+            "benchmark": "com.bumptech.glide.benchmark.kmp.GlideComposeMemoryHitBenchmark.inferredGlideSizeConstraintInference",
+            "mode": "avgt",
+            "primaryMetric": { "score": 10.0, "scoreUnit": "ns/op" },
+            "secondaryMetrics": { "gc.alloc.rate.norm": { "score": 96.0, "scoreUnit": "B/op" } }
+          },
+          {
+            "benchmark": "com.bumptech.glide.benchmark.kmp.GlideComposeMemoryHitBenchmark.inferredGlideSizeZeroConstraints",
+            "mode": "avgt",
+            "primaryMetric": { "score": 2.0, "scoreUnit": "ns/op" },
+            "secondaryMetrics": { "gc.alloc.rate.norm": { "score": 0.0, "scoreUnit": "B/op" } }
+          },
+          {
+            "benchmark": "com.bumptech.glide.benchmark.kmp.GlideComposeMemoryHitBenchmark.glidePainterMemoryCacheHit",
+            "mode": "avgt",
+            "primaryMetric": { "score": 8000.0, "scoreUnit": "ns/op" },
+            "secondaryMetrics": { "gc.alloc.rate.norm": { "score": 3672.0, "scoreUnit": "B/op" } }
+          },
+          {
+            "benchmark": "com.bumptech.glide.benchmark.kmp.PreloadWindowTrackerBenchmark.slidingWindowScrollStep1000Items",
+            "mode": "avgt",
+            "primaryMetric": { "score": 2000.0, "scoreUnit": "ns/op" },
+            "secondaryMetrics": { "gc.alloc.rate.norm": { "score": 2617.0, "scoreUnit": "B/op" } }
           }
         ]
         """
@@ -68,7 +92,7 @@ class BenchmarkRegressionEvaluatorTest {
             )
         assertThat(smokeResult.passed).isTrue()
         assertThat(smokeResult.violations).isEmpty()
-        assertThat(smokeResult.rows).hasSize(7)
+        assertThat(smokeResult.rows).hasSize(11)
         assertThat(smokeResult.markdownSummary).contains("PASSED")
 
         val fullResult =
@@ -177,6 +201,124 @@ class BenchmarkRegressionEvaluatorTest {
             )
         assertThat(gifFail.passed).isFalse()
         assertThat(gifFail.violations.single()).contains("parseHeader_multiFrame")
+    }
+
+    @Test
+    fun evaluate_enforcesStrictComposeHitPathAllocationGates() {
+        val sizeMutated =
+            mutateMetric(
+                sampleBaselineJson,
+                benchmarkSuffix =
+                    "GlideComposeMemoryHitBenchmark.inferredGlideSizeConstraintInference",
+                newAlloc = 112.0, // +16 B/op >= +1 B/op hit gate
+            )
+        val sizeFail =
+            BenchmarkRegressionEvaluator.evaluateJson(
+                sampleBaselineJson,
+                sizeMutated,
+                BenchmarkProfileMode.SMOKE,
+            )
+        assertThat(sizeFail.passed).isFalse()
+        assertThat(sizeFail.violations.single()).contains("inferredGlideSizeConstraintInference")
+
+        val painterNoiseOk =
+            mutateMetric(
+                sampleBaselineJson,
+                benchmarkSuffix = "GlideComposeMemoryHitBenchmark.glidePainterMemoryCacheHit",
+                newAlloc = 3880.0, // +208 B/op < +320 B/op Compose hit EA bound
+            )
+        assertThat(
+                BenchmarkRegressionEvaluator.evaluateJson(
+                        sampleBaselineJson,
+                        painterNoiseOk,
+                        BenchmarkProfileMode.SMOKE,
+                    )
+                    .passed
+            )
+            .isTrue()
+
+        val painterRegressed =
+            mutateMetric(
+                sampleBaselineJson,
+                benchmarkSuffix = "GlideComposeMemoryHitBenchmark.glidePainterMemoryCacheHit",
+                newAlloc = 3992.0, // +320 B/op >= +320 B/op Compose hit gate
+            )
+        val painterFail =
+            BenchmarkRegressionEvaluator.evaluateJson(
+                sampleBaselineJson,
+                painterRegressed,
+                BenchmarkProfileMode.SMOKE,
+            )
+        assertThat(painterFail.passed).isFalse()
+        assertThat(painterFail.violations.single()).contains("glidePainterMemoryCacheHit")
+    }
+
+    @Test
+    fun evaluate_appliesMeasurableSubNsLatencyFloor() {
+        val subNsJitterOk =
+            mutateMetric(
+                sampleBaselineJson,
+                benchmarkSuffix = "GlideComposeMemoryHitBenchmark.inferredGlideSizeZeroConstraints",
+                newLatency = 2.35, // +17.5% but +0.35 ns < +1.0 ns measurable timer floor
+            )
+        assertThat(
+                BenchmarkRegressionEvaluator.evaluateJson(
+                        sampleBaselineJson,
+                        subNsJitterOk,
+                        BenchmarkProfileMode.SMOKE,
+                    )
+                    .passed
+            )
+            .isTrue()
+
+        val zeroLatencyRegressed =
+            mutateMetric(
+                sampleBaselineJson,
+                benchmarkSuffix = "GlideComposeMemoryHitBenchmark.inferredGlideSizeZeroConstraints",
+                newLatency = 3.20, // +60.0% and +1.20 ns >= +1.0 ns floor
+            )
+        val zeroLatencyFail =
+            BenchmarkRegressionEvaluator.evaluateJson(
+                sampleBaselineJson,
+                zeroLatencyRegressed,
+                BenchmarkProfileMode.SMOKE,
+            )
+        assertThat(zeroLatencyFail.passed).isFalse()
+        assertThat(zeroLatencyFail.violations.single()).contains("inferredGlideSizeZeroConstraints")
+    }
+
+    @Test
+    fun evaluate_enforcesPreloadWindowAllocationGates() {
+        val preloadNoiseOk =
+            mutateMetric(
+                sampleBaselineJson,
+                benchmarkSuffix = "PreloadWindowTrackerBenchmark.slidingWindowScrollStep1000Items",
+                newAlloc = 2879.0, // +10.0% <= +12.0% preload lookahead EA bound
+            )
+        assertThat(
+                BenchmarkRegressionEvaluator.evaluateJson(
+                        sampleBaselineJson,
+                        preloadNoiseOk,
+                        BenchmarkProfileMode.SMOKE,
+                    )
+                    .passed
+            )
+            .isTrue()
+
+        val preloadRegressed =
+            mutateMetric(
+                sampleBaselineJson,
+                benchmarkSuffix = "PreloadWindowTrackerBenchmark.slidingWindowScrollStep1000Items",
+                newAlloc = 3000.0, // +14.6% > +12.0%
+            )
+        val preloadFail =
+            BenchmarkRegressionEvaluator.evaluateJson(
+                sampleBaselineJson,
+                preloadRegressed,
+                BenchmarkProfileMode.SMOKE,
+            )
+        assertThat(preloadFail.passed).isFalse()
+        assertThat(preloadFail.violations.single()).contains("slidingWindowScrollStep1000Items")
     }
 
     @Test

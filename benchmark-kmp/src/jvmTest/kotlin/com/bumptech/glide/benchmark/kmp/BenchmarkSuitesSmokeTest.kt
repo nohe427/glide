@@ -1,5 +1,9 @@
 package com.bumptech.glide.benchmark.kmp
 
+import com.bumptech.glide.compose.GlideSize
+import com.bumptech.glide.compose.RequestState
+import com.bumptech.glide.core.load.CoreDataSource
+import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.gifdecoder.GifDecoder
 import com.bumptech.glide.gifdecoder.GifHeaderParser
 import com.bumptech.glide.gifdecoder.StandardGifDecoder
@@ -86,6 +90,49 @@ class BenchmarkSuitesSmokeTest {
         benchmark.setUp()
         repeat(5) { benchmark.parseHeader_multiFrame(bh) }
         repeat(10) { benchmark.decodeFrames_lzwPipeline(bh) }
+    }
+
+    @Test
+    fun preloadWindowTrackerBenchmark_executes1000ItemScrollAndMutationCleanly() {
+        val benchmark = PreloadWindowTrackerBenchmark()
+        val bh = newTestBlackhole()
+        benchmark.setUp()
+        try {
+            assertThat(benchmark.activeScrollPreloadCount()).isEqualTo(10)
+            assertThat(benchmark.activeMutationPreloadCount()).isEqualTo(10)
+            repeat(1020) { benchmark.slidingWindowScrollStep1000Items(bh) }
+            assertThat(benchmark.activeScrollPreloadCount()).isGreaterThan(0)
+            repeat(20) {
+                benchmark.dataSetMutationReconcile1000Items(bh)
+                assertThat(benchmark.activeMutationPreloadCount()).isEqualTo(10)
+            }
+        } finally {
+            benchmark.tearDown()
+        }
+    }
+
+    @Test
+    fun glideComposeMemoryHitBenchmark_executesSizeInferenceAndPainterHitCleanly() {
+        val benchmark = GlideComposeMemoryHitBenchmark()
+        val bh = newTestBlackhole()
+        benchmark.setUp()
+        try {
+            assertThat(ComposeConstraintFixtures.bounded(320, 200))
+                .isNotEqualTo(ComposeConstraintFixtures.zeroWidth(200))
+            assertThat(GlideSize(320, CoreTarget.SIZE_ORIGINAL).height)
+                .isEqualTo(CoreTarget.SIZE_ORIGINAL)
+            repeat(8) { benchmark.inferredGlideSizeConstraintInference(bh) }
+            repeat(4) { benchmark.inferredGlideSizeZeroConstraints(bh) }
+            repeat(5) {
+                benchmark.glidePainterMemoryCacheHit(bh)
+                val state = benchmark.triggerPainterHitForSmokeTest()
+                assertThat(state).isInstanceOf(RequestState.Success::class.java)
+                val success = state as RequestState.Success
+                assertThat(success.dataSource).isEqualTo(CoreDataSource.MEMORY_CACHE)
+            }
+        } finally {
+            benchmark.tearDown()
+        }
     }
 
     @Test

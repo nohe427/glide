@@ -6,6 +6,7 @@ import kotlinx.benchmark.gradle.JvmBenchmarkTarget
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.artifacts.type.ArtifactTypeDefinition
+import org.gradle.api.attributes.Category
 import org.gradle.api.attributes.Usage
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
@@ -25,6 +26,8 @@ import org.gradle.api.tasks.TaskAction
 import org.gradle.jvm.tasks.Jar
 import org.gradle.process.CommandLineArgumentProvider
 import org.gradle.process.ExecOperations
+import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
+import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 plugins {
     id("glide.base")
@@ -249,12 +252,30 @@ val extractAndroidClasses =
         )
     }
 
+val glideComposeFriends =
+    configurations.create("benchmarkGlideComposeFriends").apply {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+        isTransitive = false
+        attributes {
+            attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_API))
+            attribute(KotlinPlatformType.attribute, KotlinPlatformType.jvm)
+        }
+    }
+
+dependencies { add(glideComposeFriends.name, project(":glide-compose")) }
+
 kotlin {
     jvmToolchain(21)
     jvm()
 
     sourceSets {
-        commonMain.dependencies { implementation(libs.kotlinx.benchmark.runtime) }
+        commonMain.dependencies {
+            implementation(libs.kotlinx.benchmark.runtime)
+            implementation(project(":glide-compose"))
+            implementation(project(":glide-core"))
+        }
         val jvmMain by getting {
             val isolatedRootDir = isolated.rootProject.projectDirectory
             resources.srcDir(isolatedRootDir.dir("library/test/src/test/resources").asFile)
@@ -270,7 +291,6 @@ kotlin {
                 "Landscape_6.jpg",
             )
             dependencies {
-                implementation(project(":glide-core"))
                 implementation(project(":annotation"))
                 implementation(libs.androidx.collection)
                 implementation(libs.androidx.annotation)
@@ -289,6 +309,8 @@ kotlin {
         }
     }
 }
+
+tasks.withType<KotlinJvmCompile>().configureEach { friendPaths.from(glideComposeFriends) }
 
 benchmark {
     targets {
