@@ -19,7 +19,6 @@ import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import okio.BufferedSource
 import okio.FileSystem
-import okio.IOException
 import okio.Path
 import platform.CoreFoundation.CFDataCreate
 import platform.CoreFoundation.CFDataRef
@@ -76,11 +75,7 @@ import platform.ImageIO.kCGImageSourceThumbnailMaxPixelSize
  */
 public class AppleImageIoDecoder : CoreResourceDecoder<BufferedSource, ApplePlatformImage> {
     override fun handles(source: BufferedSource, options: CoreOptions): Boolean =
-        try {
-            !source.peek().exhausted()
-        } catch (_: IOException) {
-            false
-        }
+        CoreMarkupSniffer.handlesNonMarkupSource(source)
 
     override fun decode(
         source: BufferedSource,
@@ -88,7 +83,7 @@ public class AppleImageIoDecoder : CoreResourceDecoder<BufferedSource, ApplePlat
         height: Int,
         options: CoreOptions,
     ): CoreResource<ApplePlatformImage>? {
-        val bytes = source.readByteArray()
+        val bytes = source.peek().readByteArray()
         return decodeBytes(bytes = bytes, width = width, height = height, options = options)
     }
 
@@ -292,7 +287,8 @@ public class AppleImageIoDecoder : CoreResourceDecoder<BufferedSource, ApplePlat
  * [CoreResourceDecoder] decoding [ByteArray] payloads into [ApplePlatformImage] via Apple ImageIO.
  */
 public class AppleImageIoByteArrayDecoder : CoreResourceDecoder<ByteArray, ApplePlatformImage> {
-    override fun handles(source: ByteArray, options: CoreOptions): Boolean = source.isNotEmpty()
+    override fun handles(source: ByteArray, options: CoreOptions): Boolean =
+        CoreMarkupSniffer.handlesNonMarkupBytes(source)
 
     override fun decode(
         source: ByteArray,
@@ -314,7 +310,7 @@ public class AppleImageIoByteArrayDecoder : CoreResourceDecoder<ByteArray, Apple
  */
 public class AppleImageIoPathDecoder : CoreResourceDecoder<Path, ApplePlatformImage> {
     override fun handles(source: Path, options: CoreOptions): Boolean =
-        FileSystem.SYSTEM.metadataOrNull(source)?.isRegularFile == true
+        CoreMarkupSniffer.handlesNonMarkupPath(source, FileSystem.SYSTEM)
 
     override fun decode(
         source: Path,

@@ -1,12 +1,17 @@
 package com.bumptech.glide.core
 
+import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
 import com.bumptech.glide.core.request.RequestConfig
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 import okio.FileSystem
@@ -109,6 +114,83 @@ class AppleGlideCoreDefaultsTest {
             core.shutdown()
             FileSystem.SYSTEM.deleteRecursively(tempDir, mustExist = false)
         }
+    }
+
+    @Test
+    fun withAppleDefaultsDecodesAnimatedGifAndByteArrayTarget() = runTest {
+        val tempDir = NSTemporaryDirectory().toPath() / "glide-apple-gif-${NSUUID().UUIDString}"
+        val gifBytes = loadGifFixture("transparent_disposal_background.gif")
+        val gifPath = tempDir / "anim.gif"
+        FileSystem.SYSTEM.createDirectories(tempDir)
+        FileSystem.SYSTEM.write(gifPath) { write(gifBytes) }
+
+        val core =
+            GlideCore.Builder()
+                .withAppleDefaults(
+                    cacheDirectory = tempDir / "cache",
+                    diskCacheMaxSize = DISK_CACHE_BYTES,
+                )
+                .build()
+        try {
+            val pathBytes =
+                assertIs<GlideResult.Success<ByteArray>>(
+                    core.execute(ImageRequest.Builder(gifPath, ByteArray::class).build())
+                )
+            assertContentEquals(gifBytes, pathBytes.value)
+            pathBytes.release()
+
+            val animResult =
+                assertIs<GlideResult.Success<PlatformImage>>(
+                    core.execute(ImageRequest.Builder(gifPath, PlatformImage::class).build())
+                )
+            val appleImage = assertIs<ApplePlatformImage>(animResult.value)
+            assertTrue(appleImage.isAnimated)
+            val decoder = assertNotNull(CoreGifDecoder.fromPlatformImage(appleImage))
+            assertTrue(decoder.frameCount > 1)
+            decoder.clear()
+            animResult.release()
+
+            verifyDisabledAnimationAndByteArrayDefaults(core, gifBytes)
+        } finally {
+            core.shutdown()
+            FileSystem.SYSTEM.deleteRecursively(tempDir, mustExist = false)
+        }
+    }
+
+    private suspend fun verifyDisabledAnimationAndByteArrayDefaults(
+        core: GlideCore,
+        gifBytes: ByteArray,
+    ) {
+        val disabledConfig =
+            RequestConfig.Builder()
+                .option(CoreGifDecoder.DISABLE_ANIMATION_OPTION, true)
+                .skipMemoryCache(true)
+                .build()
+        val staticResult =
+            assertIs<GlideResult.Success<PlatformImage>>(
+                core.execute(
+                    ImageRequest.Builder(gifBytes, PlatformImage::class)
+                        .config(disabledConfig)
+                        .build()
+                )
+            )
+        assertFalse(staticResult.value.isAnimated)
+        assertNull(CoreGifDecoder.fromPlatformImage(staticResult.value))
+        staticResult.release()
+
+        val direct1 =
+            assertIs<GlideResult.Success<PlatformImage>>(
+                core.execute(ImageRequest.Builder(gifBytes, PlatformImage::class).build())
+            )
+        assertEquals(CoreDataSource.LOCAL, direct1.dataSource)
+        direct1.release()
+
+        val direct2 =
+            assertIs<GlideResult.Success<PlatformImage>>(
+                core.execute(ImageRequest.Builder(gifBytes, PlatformImage::class).build())
+            )
+        assertEquals(CoreDataSource.LOCAL, direct2.dataSource)
+        direct2.release()
     }
 
     private companion object {

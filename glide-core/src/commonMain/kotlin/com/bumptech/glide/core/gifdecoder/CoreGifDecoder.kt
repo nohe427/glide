@@ -1,12 +1,15 @@
 package com.bumptech.glide.core.gifdecoder
 
+import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.gifdecoder.CoreGifFrame.Companion.DISPOSAL_BACKGROUND
 import com.bumptech.glide.core.gifdecoder.CoreGifFrame.Companion.DISPOSAL_NONE
 import com.bumptech.glide.core.gifdecoder.CoreGifFrame.Companion.DISPOSAL_PREVIOUS
 import com.bumptech.glide.core.gifdecoder.CoreGifFrame.Companion.DISPOSAL_UNSPECIFIED
+import com.bumptech.glide.core.load.CoreOption
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
+import com.bumptech.glide.core.platformAnimatedGifDecoder
 import com.bumptech.glide.core.util.CoreLogger
 import okio.BufferedSource
 import okio.IOException
@@ -619,6 +622,25 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
 
     public companion object {
         private const val TAG = "CoreGifDecoder"
+
+        /**
+         * Memory-only [CoreOption] matching legacy `GifOptions.DISABLE_ANIMATION`. When `true`,
+         * default `BUCKET_ANIMATION` GIF decoders decline to handle the input so bitmap decoders
+         * decode frame 0 as a static [PlatformImage].
+         */
+        public val DISABLE_ANIMATION_OPTION: CoreOption<Boolean> =
+            CoreOption.memory(
+                "com.bumptech.glide.load.resource.gif.GifOptions.DisableAnimation",
+                false,
+            )
+
+        /**
+         * Creates a fresh [CoreGifDecoder] positioned before frame 0 for an animated [image]
+         * produced by default `BUCKET_ANIMATION` GIF decoders, or returns `null` if [image] does
+         * not carry animated GIF data.
+         */
+        public fun fromPlatformImage(image: PlatformImage): CoreGifDecoder? =
+            platformAnimatedGifDecoder(image)
 
         /** File read status: No errors. */
         public const val STATUS_OK: Int = 0

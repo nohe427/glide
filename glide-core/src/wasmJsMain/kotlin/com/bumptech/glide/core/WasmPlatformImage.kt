@@ -3,6 +3,8 @@
 package com.bumptech.glide.core
 
 import com.bumptech.glide.core.concurrent.AtomicBoolean
+import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
+import com.bumptech.glide.core.gifdecoder.GifAnimationPayload
 import com.bumptech.glide.core.load.engine.CoreResource
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
@@ -28,10 +30,15 @@ private constructor(
     public val hasAlpha: Boolean,
     imageBitmap: JsAny?,
     pixels: IntArray?,
+    private val animatedGif: GifAnimationPayload? = null,
 ) : PlatformImage {
     private val storedWidth: Int = measuredWidth.coerceAtLeast(0)
     private val storedHeight: Int = measuredHeight.coerceAtLeast(0)
-    private val storedByteSize: Int = calculateRgbaByteSize(storedWidth, storedHeight)
+    private val storedByteSize: Int =
+        (calculateRgbaByteSize(storedWidth, storedHeight).toLong() +
+                (animatedGif?.bytes?.size?.toLong() ?: 0L))
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
     private val backedByImageBitmap: Boolean = imageBitmap != null
     private val recycled = AtomicBoolean(false)
     private var imageBitmapRef: JsAny? = imageBitmap
@@ -45,6 +52,11 @@ private constructor(
 
     override val byteSize: Int
         get() = storedByteSize
+
+    override val isAnimated: Boolean
+        get() = animatedGif != null
+
+    internal fun createGifDecoder(): CoreGifDecoder? = animatedGif?.createDecoder()
 
     /** Returns `true` if [recycle] has already released this image's backing resources. */
     public val isRecycled: Boolean
@@ -133,6 +145,36 @@ private constructor(
             height: Int,
             pixels: IntArray,
             hasAlpha: Boolean = true,
+        ): WasmPlatformImage =
+            createFromPixels(
+                width = width,
+                height = height,
+                pixels = pixels,
+                hasAlpha = hasAlpha,
+                animatedGif = null,
+            )
+
+        internal fun fromPixelsWithAnimation(
+            width: Int,
+            height: Int,
+            pixels: IntArray,
+            hasAlpha: Boolean = true,
+            animatedGif: GifAnimationPayload?,
+        ): WasmPlatformImage =
+            createFromPixels(
+                width = width,
+                height = height,
+                pixels = pixels,
+                hasAlpha = hasAlpha,
+                animatedGif = animatedGif,
+            )
+
+        private fun createFromPixels(
+            width: Int,
+            height: Int,
+            pixels: IntArray,
+            hasAlpha: Boolean,
+            animatedGif: GifAnimationPayload?,
         ): WasmPlatformImage {
             require(width > 0 && height > 0) {
                 "WasmPlatformImage dimensions must be positive: ${width}x$height"
@@ -147,6 +189,7 @@ private constructor(
                 hasAlpha = hasAlpha,
                 imageBitmap = null,
                 pixels = pixels.copyOf(expectedPixels.toInt()),
+                animatedGif = animatedGif,
             )
         }
 
@@ -172,6 +215,9 @@ private constructor(
         }
     }
 }
+
+internal actual fun platformAnimatedGifDecoder(image: PlatformImage): CoreGifDecoder? =
+    (image as? WasmPlatformImage)?.createGifDecoder()
 
 /**
  * [CoreResource] wrapping a [WasmPlatformImage] with idempotent [recycle] behavior.

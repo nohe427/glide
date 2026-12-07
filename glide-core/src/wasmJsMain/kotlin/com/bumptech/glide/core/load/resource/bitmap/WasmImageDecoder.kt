@@ -24,7 +24,6 @@ import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.math.ceil
 import kotlin.math.floor
 import okio.BufferedSource
-import okio.IOException
 
 /**
  * WebAssembly [CoreSuspendResourceDecoder] decoding [BufferedSource] payloads into GPU-backed
@@ -46,11 +45,7 @@ public class WasmImageDecoder(
     ) : this({ headerParsers }, arrayPool)
 
     override fun handles(source: BufferedSource, options: CoreOptions): Boolean =
-        try {
-            !source.peek().exhausted()
-        } catch (_: IOException) {
-            false
-        }
+        CoreMarkupSniffer.handlesNonMarkupSource(source)
 
     override suspend fun decodeSuspending(
         source: BufferedSource,
@@ -58,7 +53,7 @@ public class WasmImageDecoder(
         height: Int,
         options: CoreOptions,
     ): CoreResource<WasmPlatformImage>? {
-        val bytes = source.readByteArray()
+        val bytes = source.peek().readByteArray()
         return decodeBytes(
             bytes = bytes,
             width = width,
@@ -244,7 +239,8 @@ public class WasmByteArrayImageDecoder(
         arrayPool: CoreLruArrayPool = CoreLruArrayPool(),
     ) : this({ headerParsers }, arrayPool)
 
-    override fun handles(source: ByteArray, options: CoreOptions): Boolean = source.isNotEmpty()
+    override fun handles(source: ByteArray, options: CoreOptions): Boolean =
+        CoreMarkupSniffer.handlesNonMarkupBytes(source)
 
     override suspend fun decodeSuspending(
         source: ByteArray,

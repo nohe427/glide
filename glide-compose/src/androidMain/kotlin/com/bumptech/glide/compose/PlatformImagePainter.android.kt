@@ -50,8 +50,15 @@ internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality
             } else {
                 EmptyPlatformImagePainter(width, height)
             }
-        is AndroidPlatformImage.DrawableImage ->
-            drawable.toAndroidPainter(width, height, filterQuality)
+        is AndroidPlatformImage.DrawableImage -> {
+            val resolvedDrawable =
+                if (drawable is Animatable && drawable.callback != null) {
+                    drawable.constantState?.newDrawable() ?: drawable
+                } else {
+                    drawable
+                }
+            resolvedDrawable.toAndroidPainter(width, height, filterQuality)
+        }
         else -> EmptyPlatformImagePainter(width, height)
     }
 

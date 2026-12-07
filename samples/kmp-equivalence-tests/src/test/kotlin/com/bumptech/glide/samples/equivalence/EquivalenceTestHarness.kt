@@ -15,6 +15,8 @@ import com.bumptech.glide.compose.resources.installComposeResources
 import com.bumptech.glide.core.AndroidPlatformImage
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.PlatformImage
+import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
+import com.bumptech.glide.core.gifdecoder.toAndroidBitmap
 import com.bumptech.glide.core.withAndroidDefaults
 import com.bumptech.glide.ktor.installKtor
 import com.bumptech.glide.load.DataSource
@@ -389,7 +391,17 @@ object EquivalencePixels {
     fun PlatformImage.asAndroidBitmap(): Bitmap =
         when (val androidImage = assertIs<AndroidPlatformImage>(this)) {
             is AndroidPlatformImage.BitmapImage -> androidImage.bitmap
-            is AndroidPlatformImage.DrawableImage -> androidImage.drawable.renderToBitmap()
+            is AndroidPlatformImage.DrawableImage ->
+                CoreGifDecoder.fromPlatformImage(androidImage)?.let { decoder ->
+                    try {
+                        if (decoder.currentFrameIndex < 0) {
+                            decoder.advance()
+                        }
+                        decoder.getNextFrame()?.toAndroidBitmap()
+                    } finally {
+                        decoder.clear()
+                    }
+                } ?: androidImage.drawable.renderToBitmap()
         }
 
     /** Renders any Android [Drawable] (including `PictureDrawable` or `GifDrawable`) to ARGB. */

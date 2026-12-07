@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.bumptech.glide.compose.test.Constants
 import com.bumptech.glide.compose.test.FakeRequestBehavior
+import com.bumptech.glide.compose.test.GlideComposeTestScope
 import com.bumptech.glide.compose.test.TestPlatformImageFactory
 import com.bumptech.glide.compose.test.assertDataSource
 import com.bumptech.glide.compose.test.assertDisplaysImageSize
@@ -66,9 +67,11 @@ import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.CoreTransformation
 import com.bumptech.glide.core.load.KeyDigest
+import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.engine.CoreResource
 import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
 import com.bumptech.glide.core.request.target.CoreTarget
+import com.bumptech.glide.core.signature.CoreObjectKey
 import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -660,6 +663,96 @@ abstract class GlideImageBehaviorTest {
         parentJob.cancel()
     }
 
+    @Test
+    fun thumbnailModelAndFallbackModel_inheritContentScaleAndRequestOptionsInGlideImage() =
+        runGlideComposeTest {
+            val sig = CoreObjectKey("behavior-thumb-sig")
+            seedInheritedChildModels()
+
+            setContent { InheritedChildOptionsTestColumn(sig) }
+
+            advanceUntilRequestIdle()
+            onNodeWithContentDescription(DESC_THUMB_INHERIT)
+                .assertSuccessRequestState()
+                .assertDisplaysImageSize(IMG_W, IMG_H)
+            onNodeWithContentDescription(DESC_OPTIONS_THUMB_INHERIT)
+                .assertSuccessRequestState()
+                .assertDisplaysImageSize(IMG_W, IMG_H)
+            onNodeWithContentDescription(DESC_FALLBACK_INHERIT)
+                .assertSuccessRequestState()
+                .assertDisplaysImageSize(ALT_W, ALT_H)
+
+            assertChildModelsInheritedOptions(sig)
+        }
+
+    private fun GlideComposeTestScope.seedInheritedChildModels() {
+        val thumbImage = TestPlatformImageFactory.createSolid(SMALL_W, SMALL_H, COLOR_GREEN)
+        val fullImage = TestPlatformImageFactory.createSolid(IMG_W, IMG_H, COLOR_BLUE)
+        val fallbackImage = TestPlatformImageFactory.createSolid(ALT_W, ALT_H, COLOR_RED)
+        fakeRequestManager.succeed(MODEL_THUMB_CHILD, thumbImage, CoreDataSource.LOCAL)
+        fakeRequestManager.succeed(MODEL_FULL_PARENT, fullImage, CoreDataSource.REMOTE)
+        fakeRequestManager.succeed(MODEL_OPTIONS_THUMB_CHILD, thumbImage, CoreDataSource.LOCAL)
+        fakeRequestManager.succeed(MODEL_OPTIONS_FULL_PARENT, fullImage, CoreDataSource.REMOTE)
+        fakeRequestManager.succeed(MODEL_FALLBACK_CHILD, fallbackImage, CoreDataSource.LOCAL)
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun InheritedChildOptionsTestColumn(sig: CoreObjectKey) {
+        Column {
+            GlideImage(
+                model = MODEL_FULL_PARENT,
+                contentDescription = DESC_THUMB_INHERIT,
+                modifier = Modifier.size(VIEW_SIZE_DP.dp),
+                contentScale = ContentScale.Crop,
+                requestBuilderTransform = {
+                    it.diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                        .signature(sig)
+                        .skipMemoryCache(true)
+                        .thumbnail(MODEL_THUMB_CHILD)
+                },
+            )
+            GlideImage(
+                model = MODEL_OPTIONS_FULL_PARENT,
+                contentDescription = DESC_OPTIONS_THUMB_INHERIT,
+                modifier = Modifier.size(VIEW_SIZE_DP.dp),
+                contentScale = ContentScale.Crop,
+                options =
+                    glideRequestOptions {
+                        diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                        signature(sig)
+                        skipMemoryCache(true)
+                        thumbnail(MODEL_OPTIONS_THUMB_CHILD)
+                    },
+            )
+            GlideImage(
+                model = null,
+                contentDescription = DESC_FALLBACK_INHERIT,
+                modifier = Modifier.size(VIEW_SIZE_DP.dp),
+                contentScale = ContentScale.Crop,
+                requestBuilderTransform = {
+                    it.diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                        .signature(sig)
+                        .skipMemoryCache(true)
+                        .fallback(MODEL_FALLBACK_CHILD)
+                },
+            )
+        }
+    }
+
+    private fun GlideComposeTestScope.assertChildModelsInheritedOptions(sig: CoreObjectKey) {
+        for (childModel in
+            listOf(MODEL_THUMB_CHILD, MODEL_OPTIONS_THUMB_CHILD, MODEL_FALLBACK_CHILD)) {
+            val recorded = fakeRequestManager.requestsFor(childModel).single()
+            assertEquals(
+                CoreDownsampleStrategy.CENTER_OUTSIDE,
+                recorded.config.options.get(CoreDownsampleStrategy.OPTION),
+                "Expected ContentScale.Crop / CENTER_OUTSIDE on $childModel",
+            )
+            assertEquals(CoreDiskCacheStrategy.DATA, recorded.config.diskCacheStrategy)
+            assertEquals(sig, recorded.config.signature)
+        }
+    }
+
     private class UpscaleToRequestedSizeTransformation : CoreTransformation<PlatformImage> {
         override fun transform(
             resource: CoreResource<PlatformImage>,
@@ -820,6 +913,9 @@ abstract class GlideImageBehaviorTest {
         private const val DESC_PREVIEW_COLOR = "preview-color"
         private const val DESC_CLEAR_ON_STOP = "clear-on-stop"
         private const val DESC_RETAIN_ON_STOP = "retain-on-stop"
+        private const val DESC_THUMB_INHERIT = "thumb-inherit"
+        private const val DESC_OPTIONS_THUMB_INHERIT = "options-thumb-inherit"
+        private const val DESC_FALLBACK_INHERIT = "fallback-inherit"
 
         private const val MODEL_NO_MODIFIER = "behavior://no-modifier"
         private const val MODEL_NO_UPSCALE = "behavior://no-upscale"
@@ -841,6 +937,11 @@ abstract class GlideImageBehaviorTest {
         private const val MODEL_ANIMATED_LIFECYCLE = "behavior://animated-lifecycle"
         private const val MODEL_ON_FORGOTTEN = "behavior://on-forgotten"
         private const val MODEL_DIRECT_PAINTER_FORGOTTEN = "behavior://direct-painter-forgotten"
+        private const val MODEL_THUMB_CHILD = "behavior://thumb-child"
+        private const val MODEL_FULL_PARENT = "behavior://full-parent"
+        private const val MODEL_OPTIONS_THUMB_CHILD = "behavior://options-thumb-child"
+        private const val MODEL_OPTIONS_FULL_PARENT = "behavior://options-full-parent"
+        private const val MODEL_FALLBACK_CHILD = "behavior://fallback-child"
     }
 }
 

@@ -32,6 +32,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
+import org.jetbrains.skia.AnimationDisposalMode
 import org.jetbrains.skia.AnimationFrameInfo
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Canvas as SkiaCanvas
@@ -75,14 +76,15 @@ private const val SKIA_BACKED_CANVAS_CLASS = "androidx.compose.ui.graphics.SkiaB
 internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality): Painter =
     when (this) {
         is JvmPlatformImage ->
-            if (width > 0 && height > 0) {
-                BitmapPainter(
-                    JvmBufferedImageConverter.toImageBitmap(toBufferedImage()),
-                    filterQuality = filterQuality,
-                )
-            } else {
-                EmptyPlatformImagePainter(width, height)
-            }
+            toAnimatedGifPainterOrNull(filterQuality)
+                ?: if (width > 0 && height > 0) {
+                    BitmapPainter(
+                        JvmBufferedImageConverter.toImageBitmap(toBufferedImage()),
+                        filterQuality = filterQuality,
+                    )
+                } else {
+                    EmptyPlatformImagePainter(width, height)
+                }
         else -> EmptyPlatformImagePainter(width, height)
     }
 
@@ -806,12 +808,16 @@ internal constructor(private val codec: Codec, private val ownsCodec: Boolean = 
     private val cachedHeight: Int = codec.height.coerceAtLeast(0)
     private val cachedFrameCount: Int = codec.frameCount.coerceAtLeast(0)
     private val cachedTotalIterationCount: Int = resolveTotalIterationCount(codec.repetitionCount)
+    private val decodeInfo: ImageInfo =
+        resolveDecodeImageInfo(codec, framesInfo, cachedWidth, cachedHeight)
     private val frameTracker = JvmOwnedFrameBitmapTracker()
     private val disposedFlag = AtomicBoolean(false)
 
     private var frameIndex: Int = UNINITIALIZED_FRAME_INDEX
     private var lastDecodedFrameIndex: Int = UNINITIALIZED_FRAME_INDEX
     private var workBitmap: Bitmap? = null
+    private var priorBackupPixels: ByteArray? = null
+    private var priorBackupFrameIndex: Int = UNINITIALIZED_FRAME_INDEX
 
     internal val isDisposed: Boolean
         get() = disposedFlag.get()
@@ -853,48 +859,94 @@ internal constructor(private val codec: Codec, private val ownsCodec: Boolean = 
         val activeIndex = frameIndex
         val canDecode =
             !disposedFlag.get() && !codec.isClosed && activeIndex in 0 until cachedFrameCount
+        val buffer = if (canDecode) ensureWorkBitmap() else null
         var result: Bitmap? = null
-        if (canDecode) {
-            val buffer = ensureWorkBitmap()
-            if (buffer != null) {
-                val requiredFrame =
-                    framesInfo.getOrNull(activeIndex)?.requiredFrame ?: NO_PRIOR_FRAME
-                val priorFrame =
-                    if (requiredFrame >= 0 && lastDecodedFrameIndex == requiredFrame) {
-                        lastDecodedFrameIndex
-                    } else {
-                        NO_PRIOR_FRAME
-                    }
-                if (
-                    priorFrame == NO_PRIOR_FRAME &&
-                        lastDecodedFrameIndex != UNINITIALIZED_FRAME_INDEX
-                ) {
-                    buffer.erase(0)
+        if (buffer != null) {
+            val chain =
+                buildDependencyChain(
+                    targetIndex = activeIndex,
+                    frameCount = cachedFrameCount,
+                    framesInfo = framesInfo,
+                    lastDecodedFrameIndex = lastDecodedFrameIndex,
+                    priorBackupFrameIndex = priorBackupFrameIndex,
+                )
+            if (prepareWorkBufferForAnchor(buffer, chain.anchorFrame)) {
+                var decodedAll = true
+                var idx = chain.reverseSteps.lastIndex
+                while (idx >= 0 && decodedAll) {
+                    decodedAll = decodeStepIntoWorkBuffer(buffer, chain.reverseSteps[idx])
+                    idx--
                 }
-                if (runCatching { codec.readPixels(buffer, activeIndex, priorFrame) }.isSuccess) {
-                    lastDecodedFrameIndex = activeIndex
+                if (decodedAll) {
                     result = buffer
+                } else {
+                    resetWorkBufferState(eraseWorkBuffer = true)
                 }
             }
         }
         return result
     }
 
-    private fun createImmutableSnapshot(buffer: Bitmap): Bitmap? {
-        val info = buffer.imageInfo
-        val rowBytes = info.minRowBytes
-        val bytes = buffer.readPixels(info, rowBytes, 0, 0)
-        var snapshot: Bitmap? = null
-        if (bytes != null) {
-            val candidate = Bitmap()
-            if (candidate.installPixels(info, bytes, rowBytes)) {
-                candidate.setImmutable()
-                snapshot = candidate
-            } else {
-                closeSkiaManagedSafely(candidate)
+    private fun prepareWorkBufferForAnchor(buffer: Bitmap, anchorFrame: Int): Boolean =
+        when (anchorFrame) {
+            UNINITIALIZED_FRAME_INDEX -> {
+                buffer.erase(0)
+                lastDecodedFrameIndex = UNINITIALIZED_FRAME_INDEX
+                true
+            }
+            lastDecodedFrameIndex -> true
+            priorBackupFrameIndex -> {
+                val backup = priorBackupPixels
+                val restored =
+                    backup != null &&
+                        buffer.installPixels(decodeInfo, backup, decodeInfo.minRowBytes)
+                if (restored) {
+                    lastDecodedFrameIndex = priorBackupFrameIndex
+                } else {
+                    resetWorkBufferState(eraseWorkBuffer = true)
+                }
+                restored
+            }
+            else -> false
+        }
+
+    private fun decodeStepIntoWorkBuffer(buffer: Bitmap, stepIndex: Int): Boolean {
+        val stepInfo = framesInfo.getOrNull(stepIndex)
+        if (
+            stepInfo?.disposalMethod == AnimationDisposalMode.RESTORE_PREVIOUS &&
+                lastDecodedFrameIndex >= 0 &&
+                lastDecodedFrameIndex != priorBackupFrameIndex
+        ) {
+            val bytes = buffer.readPixels(decodeInfo, decodeInfo.minRowBytes, 0, 0)
+            if (bytes != null) {
+                priorBackupPixels = bytes
+                priorBackupFrameIndex = lastDecodedFrameIndex
             }
         }
-        return snapshot
+        val requiredFrame = stepInfo?.requiredFrame ?: NO_PRIOR_FRAME
+        val priorFrame =
+            if (requiredFrame in 0 until stepIndex && lastDecodedFrameIndex == requiredFrame) {
+                requiredFrame
+            } else {
+                NO_PRIOR_FRAME
+            }
+        val decoded = runCatching { codec.readPixels(buffer, stepIndex, priorFrame) }.isSuccess
+        if (decoded) {
+            lastDecodedFrameIndex = stepIndex
+        }
+        return decoded
+    }
+
+    private fun resetWorkBufferState(eraseWorkBuffer: Boolean) {
+        lastDecodedFrameIndex = UNINITIALIZED_FRAME_INDEX
+        priorBackupPixels = null
+        priorBackupFrameIndex = UNINITIALIZED_FRAME_INDEX
+        if (eraseWorkBuffer) {
+            val buffer = workBitmap
+            if (buffer != null && !buffer.isClosed) {
+                buffer.erase(0)
+            }
+        }
     }
 
     override fun reset() {
@@ -902,7 +954,7 @@ internal constructor(private val codec: Codec, private val ownsCodec: Boolean = 
             return
         }
         frameIndex = UNINITIALIZED_FRAME_INDEX
-        lastDecodedFrameIndex = UNINITIALIZED_FRAME_INDEX
+        resetWorkBufferState(eraseWorkBuffer = false)
         frameTracker.closeAll()
     }
 
@@ -911,7 +963,7 @@ internal constructor(private val codec: Codec, private val ownsCodec: Boolean = 
             return
         }
         frameIndex = UNINITIALIZED_FRAME_INDEX
-        lastDecodedFrameIndex = UNINITIALIZED_FRAME_INDEX
+        resetWorkBufferState(eraseWorkBuffer = false)
         frameTracker.closeAll()
         closeSkiaManagedSafely(workBitmap)
         workBitmap = null
@@ -927,8 +979,10 @@ internal constructor(private val codec: Codec, private val ownsCodec: Boolean = 
             resolved = existing
         } else if (cachedWidth > 0 && cachedHeight > 0 && !codec.isClosed) {
             val bitmap = Bitmap()
-            if (bitmap.allocPixels(codec.imageInfo)) {
+            if (bitmap.allocPixels(decodeInfo)) {
+                bitmap.erase(0)
                 workBitmap = bitmap
+                lastDecodedFrameIndex = UNINITIALIZED_FRAME_INDEX
                 resolved = bitmap
             } else {
                 closeSkiaManagedSafely(bitmap)
@@ -936,6 +990,8 @@ internal constructor(private val codec: Codec, private val ownsCodec: Boolean = 
         }
         return resolved
     }
+
+    private class DependencyChain(val anchorFrame: Int, val reverseSteps: List<Int>)
 
     companion object {
         fun fromBytes(bytes: ByteArray): SkikoCodecFrameSource? {
@@ -956,6 +1012,67 @@ internal constructor(private val codec: Codec, private val ownsCodec: Boolean = 
             }
             return source
         }
+
+        private fun buildDependencyChain(
+            targetIndex: Int,
+            frameCount: Int,
+            framesInfo: Array<AnimationFrameInfo>,
+            lastDecodedFrameIndex: Int,
+            priorBackupFrameIndex: Int,
+        ): DependencyChain {
+            val steps = ArrayList<Int>()
+            var cursor = targetIndex
+            var anchor = UNINITIALIZED_FRAME_INDEX
+            while (cursor in 0 until frameCount) {
+                if (cursor == lastDecodedFrameIndex || cursor == priorBackupFrameIndex) {
+                    anchor = cursor
+                    break
+                }
+                steps.add(cursor)
+                val requiredFrame = framesInfo.getOrNull(cursor)?.requiredFrame ?: NO_PRIOR_FRAME
+                cursor =
+                    if (requiredFrame in 0 until cursor) requiredFrame
+                    else UNINITIALIZED_FRAME_INDEX
+            }
+            return DependencyChain(anchorFrame = anchor, reverseSteps = steps)
+        }
+
+        private fun createImmutableSnapshot(buffer: Bitmap): Bitmap? {
+            val info = buffer.imageInfo
+            val rowBytes = info.minRowBytes
+            val bytes = buffer.readPixels(info, rowBytes, 0, 0)
+            var snapshot: Bitmap? = null
+            if (bytes != null) {
+                val candidate = Bitmap()
+                if (candidate.installPixels(info, bytes, rowBytes)) {
+                    candidate.setImmutable()
+                    snapshot = candidate
+                } else {
+                    closeSkiaManagedSafely(candidate)
+                }
+            }
+            return snapshot
+        }
+
+        private fun resolveDecodeImageInfo(
+            codec: Codec,
+            framesInfo: Array<AnimationFrameInfo>,
+            width: Int,
+            height: Int,
+        ): ImageInfo =
+            if (codec.isClosed || width <= 0 || height <= 0) {
+                ImageInfo.makeUnknown(width, height)
+            } else {
+                val baseInfo = codec.imageInfo
+                val hasAlpha =
+                    !codec.isOpaque || framesInfo.any { it.alphaType != ColorAlphaType.OPAQUE }
+                when {
+                    !hasAlpha -> baseInfo
+                    baseInfo.colorType.isAlwaysOpaque || baseInfo.colorType == ColorType.UNKNOWN ->
+                        ImageInfo.makeN32Premul(width, height, baseInfo.colorSpace)
+                    else -> baseInfo.withColorAlphaType(ColorAlphaType.PREMUL)
+                }
+            }
 
         private fun resolveTotalIterationCount(repetitionCount: Int): Int =
             if (repetitionCount < 0) {

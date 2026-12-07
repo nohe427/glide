@@ -1,5 +1,6 @@
 package com.bumptech.glide.core
 
+import com.bumptech.glide.core.gifdecoder.registerDefaultAnimatedGifDecoders
 import com.bumptech.glide.core.load.BufferedSourceEncoder
 import com.bumptech.glide.core.load.ByteArrayEncoder
 import com.bumptech.glide.core.load.engine.cache.DEFAULT_APPLE_DISK_CACHE_SIZE
@@ -10,12 +11,14 @@ import com.bumptech.glide.core.load.model.AppleUrlSessionModelLoader
 import com.bumptech.glide.core.load.model.CoreDataUrlModelLoader
 import com.bumptech.glide.core.load.model.CoreGlideUrl
 import com.bumptech.glide.core.load.model.HttpUrlStringModelLoader
+import com.bumptech.glide.core.load.registerDefaultByteArrayComponents
 import com.bumptech.glide.core.load.resource.bitmap.AppleImageIoByteArrayDecoder
 import com.bumptech.glide.core.load.resource.bitmap.AppleImageIoDecoder
 import com.bumptech.glide.core.load.resource.bitmap.AppleImageIoPathDecoder
 import com.bumptech.glide.core.load.resource.bitmap.CoreDefaultImageHeaderParser
 import com.bumptech.glide.core.registry.MutableTypeHierarchy
 import okio.BufferedSource
+import okio.FileSystem
 import okio.Path
 
 /**
@@ -62,6 +65,7 @@ private class AppleDefaultsGlideCoreModule(private val registerMemoryWarningObse
             ApplePlatformImage::class,
             PlatformImage::class,
         )
+        val headerParsersProvider = { registry.getImageHeaderParsers() }
         registry.register(CoreDefaultImageHeaderParser())
 
         registry.append(
@@ -75,6 +79,16 @@ private class AppleDefaultsGlideCoreModule(private val registerMemoryWarningObse
 
         registry.append(BufferedSource::class, BufferedSourceEncoder())
         registry.append(ByteArray::class, ByteArrayEncoder())
+
+        registry.registerDefaultByteArrayComponents(FileSystem.SYSTEM)
+        registry.registerDefaultAnimatedGifDecoders(
+            resourceClass = ApplePlatformImage::class,
+            headerParsersProvider = headerParsersProvider,
+            arrayPool = core.arrayPool,
+            fileSystem = FileSystem.SYSTEM,
+        ) { decoded ->
+            createAnimatedAppleGifResource(decoded)
+        }
 
         registry.append(
             CoreRegistry.BUCKET_BITMAP,

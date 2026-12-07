@@ -1,6 +1,8 @@
 package com.bumptech.glide.compose
 
+import android.content.ComponentCallbacks
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
@@ -10,7 +12,10 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.view.View
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.Composition
@@ -20,6 +25,7 @@ import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.ColorPainter
@@ -39,6 +45,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.bumptech.glide.core.GlideCore
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -165,6 +172,65 @@ class AndroidPlaceholderAndPreviewTest {
         assertTrue(composableRendered, "Expected composable loading placeholder to render")
         assertTrue(fallbackRendered, "Expected failure fallback composable to render")
         assertPreviewSemanticsNodes(semanticsNodes)
+    }
+
+    @Test
+    fun glideSubcompositionLocalInspectionModeRendersWithoutInitializingGlideCore() {
+        val strictContext = StrictNoGlideCoreContext(ApplicationProvider.getApplicationContext())
+        var observedState: RequestState? = null
+        var observedPainter: Painter? = null
+        var observedDirection: LayoutDirection? = null
+
+        val semanticsNodes = renderInComposeView {
+            CompositionLocalProvider(
+                LocalContext provides strictContext,
+                LocalInspectionMode provides true,
+                LocalLayoutDirection provides LayoutDirection.Rtl,
+                LocalGlideRequestManager provides null,
+            ) {
+                GlideSubcomposition(
+                    model = "https://example.invalid/never-fetched-subcomposition.png",
+                    modifier = Modifier.size(VIEW_SIZE_DP.dp).testTag(SUB_PREVIEW_CONTAINER_TAG),
+                    requestBuilderTransform = {
+                        error("requestBuilderTransform must not run in LocalInspectionMode")
+                    },
+                    onState = { error("onState must not run in LocalInspectionMode") },
+                    onSuccess = { error("onSuccess must not run in LocalInspectionMode") },
+                    onError = { error("onError must not run in LocalInspectionMode") },
+                ) {
+                    observedState = state
+                    observedPainter = painter
+                    observedDirection = LocalLayoutDirection.current
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Image(
+                            painter = painter,
+                            contentDescription = "Subcomposition preview image",
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (state is RequestState.Loading) {
+                            Box(modifier = Modifier.fillMaxSize().testTag(SUB_PREVIEW_LOADING_TAG))
+                        }
+                    }
+                }
+            }
+        }
+
+        assertEquals(RequestState.Loading, observedState)
+        assertEquals(LayoutDirection.Rtl, observedDirection)
+        val painter = assertNotNull(observedPainter)
+        assertFalse(painter is GlidePainter)
+        assertIs<EmptyPlatformImagePainter>(painter)
+        assertEquals(Size.Unspecified, painter.intrinsicSize)
+        assertNotNull(
+            semanticsNodes.firstOrNull {
+                it.config.getOrNull(SemanticsProperties.TestTag) == SUB_PREVIEW_CONTAINER_TAG
+            }
+        )
+        assertNotNull(
+            semanticsNodes.firstOrNull {
+                it.config.getOrNull(SemanticsProperties.TestTag) == SUB_PREVIEW_LOADING_TAG
+            }
+        )
     }
 
     private fun assertPreviewSemanticsNodes(semanticsNodes: List<SemanticsNode>) {
@@ -354,6 +420,19 @@ class AndroidPlaceholderAndPreviewTest {
         override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R = onFrame(0L)
     }
 
+    private class StrictNoGlideCoreContext(base: Context) : ContextWrapper(base) {
+        override fun getApplicationContext(): Context = this
+
+        override fun getCacheDir(): File =
+            throw AssertionError("GlideCore disk cache must not be created in LocalInspectionMode")
+
+        override fun registerComponentCallbacks(callback: ComponentCallbacks) {
+            throw AssertionError(
+                "GlideCore memory pressure bridge must not be registered in LocalInspectionMode"
+            )
+        }
+    }
+
     private companion object {
         private const val BMP_W = 24
         private const val BMP_H = 16
@@ -361,5 +440,7 @@ class AndroidPlaceholderAndPreviewTest {
         private const val CANVAS_DIM = 400
         private const val INVALID_RES_ID = 0x7f999999
         private const val EMPTY_PREVIEW_TAG = "empty-preview"
+        private const val SUB_PREVIEW_CONTAINER_TAG = "sub-preview-container"
+        private const val SUB_PREVIEW_LOADING_TAG = "sub-preview-loading"
     }
 }

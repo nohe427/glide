@@ -55,11 +55,7 @@ public class ImageIoResourceDecoder(
     ) : this({ headerParsers }, arrayPool)
 
     override fun handles(source: BufferedSource, options: CoreOptions): Boolean =
-        try {
-            !source.peek().exhausted()
-        } catch (_: IOException) {
-            false
-        }
+        CoreMarkupSniffer.handlesNonMarkupSource(source)
 
     override fun decode(
         source: BufferedSource,
@@ -67,7 +63,7 @@ public class ImageIoResourceDecoder(
         height: Int,
         options: CoreOptions,
     ): CoreResource<JvmPlatformImage>? {
-        val bytes = source.readByteArray()
+        val bytes = source.peek().readByteArray()
         return decodeBytes(
             bytes = bytes,
             width = width,
@@ -485,7 +481,8 @@ public class ImageIoByteArrayDecoder(
         arrayPool: CoreLruArrayPool,
     ) : this({ headerParsers }, arrayPool)
 
-    override fun handles(source: ByteArray, options: CoreOptions): Boolean = source.isNotEmpty()
+    override fun handles(source: ByteArray, options: CoreOptions): Boolean =
+        CoreMarkupSniffer.handlesNonMarkupBytes(source)
 
     override fun decode(
         source: ByteArray,
@@ -516,7 +513,8 @@ public class ImageIoPathDecoder(
         arrayPool: CoreLruArrayPool,
     ) : this({ headerParsers }, arrayPool)
 
-    override fun handles(source: Path, options: CoreOptions): Boolean = source.toFile().isFile
+    override fun handles(source: Path, options: CoreOptions): Boolean =
+        CoreMarkupSniffer.handlesNonMarkupPath(source, FileSystem.SYSTEM)
 
     override fun decode(
         source: Path,

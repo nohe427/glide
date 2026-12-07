@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.platform.LocalInspectionMode
 
 /**
  * Receiver scope passed to [GlideSubcomposition]'s `content` lambda, exposing the current
@@ -34,6 +35,12 @@ internal class GlideSubcompositionScopeImpl(override val painter: GlidePainter) 
         get() = painter.requestState
 }
 
+@Stable
+internal class PreviewGlideSubcompositionScope : GlideSubcompositionScope {
+    override val state: RequestState = RequestState.Loading
+    override val painter: Painter = EmptyPlatformImagePainter(0, 0)
+}
+
 /**
  * Loads [model] via `:glide-core` and invokes [content] with a [GlideSubcompositionScope] exposing
  * explicit [RequestState] (`Loading`, `Success(painter, dataSource)`, `Failure(throwable)`) and the
@@ -53,6 +60,10 @@ internal class GlideSubcompositionScopeImpl(override val painter: GlidePainter) 
  * [GlideAnimatablePainter]s automatically, releasing underlying engine resources cleanly when
  * disposed.
  *
+ * When [LocalInspectionMode] is `true`, [GlideSubcomposition] short-circuits before creating any
+ * [GlideRequestManager] or [GlidePainter], invoking [content] inside `Box(modifier)` with
+ * [RequestState.Loading] and an empty [Painter] without initializing `GlideCore`.
+ *
  * @sample com.bumptech.glide.compose.samples.glideSubcompositionSample
  */
 @Composable
@@ -67,6 +78,47 @@ public fun GlideSubcomposition(
     onState: ((RequestState) -> Unit)? = null,
     onSuccess: ((RequestState.Success) -> Unit)? = null,
     onError: ((RequestState.Failure) -> Unit)? = null,
+    content: @Composable GlideSubcompositionScope.() -> Unit,
+) {
+    if (LocalInspectionMode.current) {
+        PreviewGlideSubcomposition(modifier = modifier, content = content)
+    } else {
+        LiveGlideSubcomposition(
+            model = model,
+            modifier = modifier,
+            requestManager = requestManager,
+            options = options,
+            requestBuilderTransform = requestBuilderTransform,
+            transition = transition,
+            onState = onState,
+            onSuccess = onSuccess,
+            onError = onError,
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun PreviewGlideSubcomposition(
+    modifier: Modifier,
+    content: @Composable GlideSubcompositionScope.() -> Unit,
+) {
+    val scope = remember { PreviewGlideSubcompositionScope() }
+    Box(modifier = modifier) { scope.content() }
+}
+
+@Composable
+@Suppress("LongParameterList")
+private fun LiveGlideSubcomposition(
+    model: Any?,
+    modifier: Modifier,
+    requestManager: GlideRequestManager?,
+    options: GlideRequestOptions,
+    requestBuilderTransform: GlideRequestBuilderTransform,
+    transition: Transition.Factory,
+    onState: ((RequestState) -> Unit)?,
+    onSuccess: ((RequestState.Success) -> Unit)?,
+    onError: ((RequestState.Failure) -> Unit)?,
     content: @Composable GlideSubcompositionScope.() -> Unit,
 ) {
     val effectiveRequestManager = requestManager ?: rememberDefaultGlideRequestManager()

@@ -42,6 +42,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -620,6 +621,95 @@ class GlideRequestOptionsTest {
             fixture.close()
         }
     }
+
+    @Test
+    fun builderThumbnailErrorFallback_nonBuilderModelsCloneParentOptionsWithoutChains() {
+        val core = GlideCore.builder().build()
+        try {
+            val manager = GlideRequestManager(core)
+            val sig = CoreObjectKey("sig-parent")
+            val parent = createConfiguredParentBuilder(manager, sig)
+
+            verifyDirectChildModelCloning(parent, manager)
+            verifySpecChildOptionInheritance(parent, sig)
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    private fun createConfiguredParentBuilder(
+        manager: GlideRequestManager,
+        sig: CoreObjectKey,
+    ): GlideRequestBuilder =
+        manager
+            .load("full.png")
+            .override(OVERRIDE_W, OVERRIDE_H)
+            .centerCrop()
+            .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+            .priority(CorePriority.LOW)
+            .signature(sig)
+            .skipMemoryCache(true)
+            .onlyRetrieveFromCache(true)
+            .sizeMultiplier(SIZE_MULTIPLIER)
+            .timeout(TIMEOUT_MS)
+            .transform(String::class, TestTransformation("parent-tx"), isScaleOnly = false)
+            .option(CoreOption.memory("parent.opt", "unset"), "custom-value")
+            .clearOnStop(true)
+
+    private fun verifyDirectChildModelCloning(
+        parent: GlideRequestBuilder,
+        manager: GlideRequestManager,
+    ) {
+        val combined = parent.thumbnail("thumb.png").error("err.png").fallback("fallback.png")
+        val thumbBuilder = assertNotNull(combined.thumbnailBuilder)
+        val errorBuilder = assertNotNull(combined.errorBuilder)
+        val fallbackBuilder = assertNotNull(combined.fallbackBuilder)
+
+        assertEquals("thumb.png", thumbBuilder.model)
+        assertEquals("err.png", errorBuilder.model)
+        assertEquals("fallback.png", fallbackBuilder.model)
+        assertEquals(parent.config, thumbBuilder.config)
+        assertEquals(parent.config, errorBuilder.config)
+        assertEquals(parent.config, fallbackBuilder.config)
+        assertEquals(parent.hasExplicitOverride, thumbBuilder.hasExplicitOverride)
+        assertEquals(parent.hasExplicitPriority, thumbBuilder.hasExplicitPriority)
+        for (child in listOf(thumbBuilder, errorBuilder, fallbackBuilder)) {
+            assertNull(child.thumbnailBuilder)
+            assertNull(child.errorBuilder)
+            assertNull(child.fallbackBuilder)
+        }
+
+        val fitParent = manager.load("full.png").fitCenter()
+        assertNotEquals(parent.thumbnail("thumb.png"), fitParent.thumbnail("thumb.png"))
+        assertFalse(parent.thumbnail("thumb.png").isEquivalentTo(fitParent.thumbnail("thumb.png")))
+        assertNotEquals(
+            manager.load(null).centerCrop().fallback("fb.png"),
+            manager.load(null).fitCenter().fallback("fb.png"),
+        )
+    }
+
+    private fun verifySpecChildOptionInheritance(parent: GlideRequestBuilder, sig: CoreObjectKey) {
+        val fromSpec =
+            parent.apply(
+                glideRequestOptions {
+                    thumbnail("spec-thumb.png") { override(THUMB_DIM, THUMB_DIM) }
+                    error("spec-err.png")
+                    fallback("spec-fb.png")
+                }
+            )
+        val specThumb = assertNotNull(fromSpec.thumbnailBuilder)
+        assertEquals("spec-thumb.png", specThumb.model)
+        assertEquals(GlideSize(THUMB_DIM, THUMB_DIM), specThumb.overrideSize())
+        assertEquals(CoreDiskCacheStrategy.DATA, specThumb.config.diskCacheStrategy)
+        assertEquals(
+            CoreDownsampleStrategy.CENTER_OUTSIDE,
+            specThumb.config.options.get(CoreDownsampleStrategy.OPTION),
+        )
+        assertEquals(sig, specThumb.config.signature)
+        assertEquals(CorePriority.LOW, specThumb.config.priority)
+        assertEquals(parent.config, assertNotNull(fromSpec.errorBuilder).config)
+        assertEquals(parent.config, assertNotNull(fromSpec.fallbackBuilder).config)
+    }
 }
 
 class GlideThumbnailChainingTest {
@@ -925,6 +1015,104 @@ class GlideThumbnailChainingTest {
         } finally {
             fixture.close()
         }
+    }
+
+    @Test
+    fun thumbnailModelAndFallbackModel_propagateParentOptionsDuringExecution() = runTest {
+        val fixture = OptionsTestFixture(testScheduler)
+        try {
+            verifyThumbModelInheritsOptionsWithPromotedPriority(fixture)
+            verifyThumbModelInheritsExplicitLowPriority(fixture)
+            verifyFallbackModelInheritsOptions(fixture)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    private fun verifyThumbModelInheritsOptionsWithPromotedPriority(fixture: OptionsTestFixture) {
+        val thumbModel = TestImageModel(id = "child-thumb", width = THUMB_DIM, height = THUMB_DIM)
+        val fullModel = TestImageModel(id = "parent-full", width = OVERRIDE_W, height = OVERRIDE_H)
+        val painter =
+            fixture.createPainter(
+                builder =
+                    fixture.manager
+                        .load(fullModel)
+                        .override(OVERRIDE_W, OVERRIDE_H)
+                        .centerCrop()
+                        .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                        .signature(CoreObjectKey("exec-sig"))
+                        .skipMemoryCache(true)
+                        .thumbnail(thumbModel),
+                width = OVERRIDE_W,
+                height = OVERRIDE_H,
+            )
+        painter.onRemembered()
+        fixture.scheduler.advanceUntilIdle()
+        val thumbFetch = fixture.tracker.fetchesFor("child-thumb").single()
+        assertEquals(OVERRIDE_W to OVERRIDE_H, thumbFetch.width to thumbFetch.height)
+        assertEquals(CorePriority.HIGH, thumbFetch.priority)
+        assertEquals(
+            CoreDownsampleStrategy.CENTER_OUTSIDE,
+            thumbFetch.options.get(CoreDownsampleStrategy.OPTION),
+        )
+        painter.onForgotten()
+        fixture.scheduler.advanceUntilIdle()
+    }
+
+    private fun verifyThumbModelInheritsExplicitLowPriority(fixture: OptionsTestFixture) {
+        val lowThumb = TestImageModel(id = "low-thumb", width = THUMB_DIM, height = THUMB_DIM)
+        val lowFull = TestImageModel(id = "low-full", width = OVERRIDE_W, height = OVERRIDE_H)
+        val painter =
+            fixture.createPainter(
+                builder =
+                    fixture.manager
+                        .load(lowFull)
+                        .override(OVERRIDE_W, OVERRIDE_H)
+                        .centerCrop()
+                        .priority(CorePriority.LOW)
+                        .skipMemoryCache(true)
+                        .thumbnail(lowThumb),
+                width = OVERRIDE_W,
+                height = OVERRIDE_H,
+            )
+        painter.onRemembered()
+        fixture.scheduler.advanceUntilIdle()
+        val thumbFetch = fixture.tracker.fetchesFor("low-thumb").single()
+        assertEquals(CorePriority.LOW, thumbFetch.priority)
+        assertEquals(
+            CoreDownsampleStrategy.CENTER_OUTSIDE,
+            thumbFetch.options.get(CoreDownsampleStrategy.OPTION),
+        )
+        painter.onForgotten()
+        fixture.scheduler.advanceUntilIdle()
+    }
+
+    private fun verifyFallbackModelInheritsOptions(fixture: OptionsTestFixture) {
+        val fallbackModel = TestImageModel(id = "fb-model", width = SMALL_DIM, height = SMALL_DIM)
+        val painter =
+            fixture.createPainter(
+                builder =
+                    fixture.manager
+                        .load(null)
+                        .override(SMALL_DIM, SMALL_DIM)
+                        .fitCenter()
+                        .priority(CorePriority.HIGH)
+                        .skipMemoryCache(true)
+                        .fallback(fallbackModel),
+                width = SMALL_DIM,
+                height = SMALL_DIM,
+            )
+        painter.onRemembered()
+        fixture.scheduler.advanceUntilIdle()
+        val fallbackFetch = fixture.tracker.fetchesFor("fb-model").single()
+        assertEquals(SMALL_DIM to SMALL_DIM, fallbackFetch.width to fallbackFetch.height)
+        assertEquals(CorePriority.HIGH, fallbackFetch.priority)
+        assertEquals(
+            CoreDownsampleStrategy.FIT_CENTER,
+            fallbackFetch.options.get(CoreDownsampleStrategy.OPTION),
+        )
+        painter.onForgotten()
+        fixture.scheduler.advanceUntilIdle()
     }
 
     @Test
@@ -1586,6 +1774,14 @@ private data class FakePlatformImage(
     override val byteSize: Int = width * height * 4,
 ) : PlatformImage
 
+private data class RecordedFetch(
+    val modelId: String,
+    val width: Int,
+    val height: Int,
+    val priority: CorePriority,
+    val options: CoreOptions,
+)
+
 private class RequestTracker {
     var fetchCount: Int = 0
     var cancelCount: Int = 0
@@ -1593,6 +1789,10 @@ private class RequestTracker {
     var recycledCount: Int = 0
     val requestedSizes: MutableList<Pair<Int, Int>> = mutableListOf()
     val requestedPriorities: MutableList<CorePriority> = mutableListOf()
+    val recordedFetches: MutableList<RecordedFetch> = mutableListOf()
+
+    fun fetchesFor(modelId: String): List<RecordedFetch> =
+        recordedFetches.filter { it.modelId == modelId }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -1636,7 +1836,7 @@ private class TestModelLoaderFactory(private val tracker: RequestTracker) :
             ): CoreModelLoader.LoadData<TestImageModel> =
                 CoreModelLoader.LoadData(
                     sourceKey = CoreObjectKey(model.id),
-                    fetcher = TestModelFetcher(model, width, height, tracker),
+                    fetcher = TestModelFetcher(model, width, height, options, tracker),
                 )
         }
 
@@ -1647,6 +1847,7 @@ private class TestModelFetcher(
     private val model: TestImageModel,
     private val width: Int,
     private val height: Int,
+    private val options: CoreOptions,
     private val tracker: RequestTracker,
 ) : CoreDataFetcher<TestImageModel> {
     override val dataClass: KClass<TestImageModel> = TestImageModel::class
@@ -1660,6 +1861,7 @@ private class TestModelFetcher(
         tracker.fetchCount++
         tracker.requestedSizes.add(width to height)
         tracker.requestedPriorities.add(priority)
+        tracker.recordedFetches.add(RecordedFetch(model.id, width, height, priority, options))
         val deliver: () -> Unit = {
             if (!isCancelled) {
                 if (model.shouldFail) {

@@ -11,6 +11,7 @@ import android.os.Build
 import android.util.DisplayMetrics
 import com.bumptech.glide.core.AndroidPlatformImage
 import com.bumptech.glide.core.AndroidPlatformImageResource
+import com.bumptech.glide.core.gifdecoder.CoreGifDrawable
 import com.bumptech.glide.core.load.CoreDecodeFormat
 import com.bumptech.glide.core.load.CoreImageHeaderParser
 import com.bumptech.glide.core.load.CoreImageHeaderParserUtils
@@ -30,7 +31,6 @@ import kotlin.math.roundToInt
 import kotlin.reflect.KClass
 import okio.BufferedSource
 import okio.FileSystem
-import okio.IOException
 import okio.Path
 import okio.buffer
 import okio.use
@@ -817,11 +817,7 @@ public class AndroidBufferedSourceBitmapDecoder(
     ) : this({ headerParsers }, arrayPool)
 
     override fun handles(source: BufferedSource, options: CoreOptions): Boolean =
-        try {
-            !source.peek().exhausted()
-        } catch (_: IOException) {
-            false
-        }
+        CoreMarkupSniffer.handlesNonMarkupSource(source)
 
     override fun decode(
         source: BufferedSource,
@@ -829,7 +825,7 @@ public class AndroidBufferedSourceBitmapDecoder(
         height: Int,
         options: CoreOptions,
     ): CoreResource<AndroidPlatformImage>? {
-        val bytes = source.readByteArray()
+        val bytes = source.peek().readByteArray()
         return AndroidBitmapDecoder.decodeBytes(
             bytes = bytes,
             width = width,
@@ -851,7 +847,8 @@ public class AndroidByteArrayBitmapDecoder(
         arrayPool: CoreLruArrayPool,
     ) : this({ headerParsers }, arrayPool)
 
-    override fun handles(source: ByteArray, options: CoreOptions): Boolean = source.isNotEmpty()
+    override fun handles(source: ByteArray, options: CoreOptions): Boolean =
+        CoreMarkupSniffer.handlesNonMarkupBytes(source)
 
     override fun decode(
         source: ByteArray,
@@ -882,7 +879,8 @@ public class AndroidPathBitmapDecoder(
         arrayPool: CoreLruArrayPool,
     ) : this({ headerParsers }, arrayPool)
 
-    override fun handles(source: Path, options: CoreOptions): Boolean = source.toFile().isFile
+    override fun handles(source: Path, options: CoreOptions): Boolean =
+        CoreMarkupSniffer.handlesNonMarkupPath(source, FileSystem.SYSTEM)
 
     override fun decode(
         source: Path,
@@ -914,7 +912,9 @@ public class AndroidPlatformImageToBitmapTranscoder :
         val bitmap =
             when (val image = toTranscode.get()) {
                 is AndroidPlatformImage.BitmapImage -> image.bitmap
-                is AndroidPlatformImage.DrawableImage -> (image.drawable as? BitmapDrawable)?.bitmap
+                is AndroidPlatformImage.DrawableImage ->
+                    (image.drawable as? BitmapDrawable)?.bitmap
+                        ?: (image.drawable as? CoreGifDrawable)?.firstFrame
             } ?: return null
         return DelegatingBitmapResource(bitmap = bitmap, delegate = toTranscode)
     }

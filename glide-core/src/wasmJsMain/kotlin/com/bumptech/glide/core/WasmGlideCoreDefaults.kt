@@ -1,5 +1,7 @@
 package com.bumptech.glide.core
 
+import com.bumptech.glide.core.gifdecoder.GifAnimationPayload
+import com.bumptech.glide.core.gifdecoder.registerDefaultAnimatedGifDecoders
 import com.bumptech.glide.core.load.BufferedSourceEncoder
 import com.bumptech.glide.core.load.ByteArrayEncoder
 import com.bumptech.glide.core.load.engine.cache.DEFAULT_WASM_DISK_CACHE_NAME
@@ -8,6 +10,7 @@ import com.bumptech.glide.core.load.model.CoreDataUrlModelLoader
 import com.bumptech.glide.core.load.model.CoreGlideUrl
 import com.bumptech.glide.core.load.model.HttpUrlStringModelLoader
 import com.bumptech.glide.core.load.model.WasmFetchModelLoader
+import com.bumptech.glide.core.load.registerDefaultByteArrayComponents
 import com.bumptech.glide.core.load.resource.bitmap.CoreDefaultImageHeaderParser
 import com.bumptech.glide.core.load.resource.bitmap.WasmByteArrayImageDecoder
 import com.bumptech.glide.core.load.resource.bitmap.WasmImageDecoder
@@ -56,6 +59,31 @@ private object WasmDefaultsGlideCoreModule : GlideCoreModule {
 
         registry.append(BufferedSource::class, BufferedSourceEncoder())
         registry.append(ByteArray::class, ByteArrayEncoder())
+
+        registry.registerDefaultByteArrayComponents()
+        registry.registerDefaultAnimatedGifDecoders(
+            resourceClass = WasmPlatformImage::class,
+            headerParsersProvider = headerParsersProvider,
+            arrayPool = core.arrayPool,
+        ) { decoded ->
+            val first = decoded.firstFrame
+            decoded.decoder.clear()
+            val payload =
+                if (decoded.header.frameCount > 1) {
+                    GifAnimationPayload(decoded.bytes, decoded.sampleSize)
+                } else {
+                    null
+                }
+            val image =
+                WasmPlatformImage.fromPixelsWithAnimation(
+                    width = first.width,
+                    height = first.height,
+                    pixels = first.pixels,
+                    hasAlpha = first.hasAlpha,
+                    animatedGif = payload,
+                )
+            WasmPlatformImageResource(image)
+        }
 
         registry.append(
             CoreRegistry.BUCKET_BITMAP,

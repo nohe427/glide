@@ -56,6 +56,8 @@ private constructor(
     public val fallbackToken: Any?,
     internal val internalRequestListeners: List<CoreRequestListener<*>>,
     internal val hasExplicitOverride: Boolean,
+    internal val hasExplicitDiskCacheStrategy: Boolean = false,
+    internal val hasExplicitMemoryCacheable: Boolean = false,
 ) {
     /**
      * Returns a defensive copy of the [CoreOptions] snapshot so callers cannot mutate this
@@ -176,8 +178,15 @@ private constructor(
                 field = value
             }
 
+        private var explicitDiskCacheStrategy: Boolean = false
+        private var explicitMemoryCacheable: Boolean = false
+
         /** Strategy controlling disk caching. */
         public var diskCacheStrategy: CoreDiskCacheStrategy = CoreDiskCacheStrategy.AUTOMATIC
+            set(value) {
+                field = value
+                explicitDiskCacheStrategy = true
+            }
 
         /** Request scheduling priority. */
         public var priority: CorePriority = CorePriority.NORMAL
@@ -187,6 +196,10 @@ private constructor(
 
         /** Whether memory caching is enabled. */
         public var isMemoryCacheable: Boolean = true
+            set(value) {
+                field = value
+                explicitMemoryCacheable = true
+            }
 
         /** Whether to skip source fetches and only read from caches. */
         public var onlyRetrieveFromCache: Boolean = false
@@ -230,11 +243,13 @@ private constructor(
             explicitOverride = source.hasExplicitOverride
             sizeMultiplier = source.sizeMultiplier
             diskCacheStrategy = source.diskCacheStrategy
+            explicitDiskCacheStrategy = source.hasExplicitDiskCacheStrategy
             priority = source.priority
             signature = source.signature
             optionsBuilder.putAll(source.internalOptions)
             transformationsBuilder.putAll(source.internalTransformations)
             isMemoryCacheable = source.isMemoryCacheable
+            explicitMemoryCacheable = source.hasExplicitMemoryCacheable
             onlyRetrieveFromCache = source.onlyRetrieveFromCache
             useUnlimitedSourceExecutorPool = source.useUnlimitedSourceExecutorPool
             useAnimationPool = source.useAnimationPool
@@ -420,6 +435,8 @@ private constructor(
                 fallbackToken = fallbackToken,
                 internalRequestListeners = effectiveListeners,
                 hasExplicitOverride = explicitOverride,
+                hasExplicitDiskCacheStrategy = explicitDiskCacheStrategy,
+                hasExplicitMemoryCacheable = explicitMemoryCacheable,
             )
         }
     }

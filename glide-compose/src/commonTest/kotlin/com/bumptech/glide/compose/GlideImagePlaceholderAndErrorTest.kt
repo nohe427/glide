@@ -3,10 +3,14 @@
 
 package com.bumptech.glide.compose
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.RememberObserver
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -37,23 +41,34 @@ import androidx.compose.ui.unit.dp
 import com.bumptech.glide.compose.test.ControlledLoadGate
 import com.bumptech.glide.compose.test.FakeRequestBehavior
 import com.bumptech.glide.compose.test.GlideComposeTestScope
+import com.bumptech.glide.compose.test.PixelColors
 import com.bumptech.glide.compose.test.TestPlatformImageFactory
+import com.bumptech.glide.compose.test.assertColorNear
 import com.bumptech.glide.compose.test.assertDataSource
 import com.bumptech.glide.compose.test.assertDisplaysImageSize
 import com.bumptech.glide.compose.test.assertFailureRequestState
 import com.bumptech.glide.compose.test.assertLoadingRequestState
 import com.bumptech.glide.compose.test.assertNoImage
 import com.bumptech.glide.compose.test.assertSuccessRequestState
+import com.bumptech.glide.compose.test.captureNodeToImage
+import com.bumptech.glide.compose.test.isBrowserOrNativePixelEnvironmentAvailable
 import com.bumptech.glide.compose.test.onNodeWithDefaultContentDescription
+import com.bumptech.glide.compose.test.readAllPixels
 import com.bumptech.glide.compose.test.runGlideComposeTest
+import com.bumptech.glide.compose.test.sampleNormalized
 import com.bumptech.glide.core.load.CoreDataSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.yield
 
 abstract class GlideImagePlaceholderAndErrorTest {
+    protected open val supportsLiveNodePixelCapture: Boolean
+        get() = isBrowserOrNativePixelEnvironmentAvailable()
+
     // --- 10 Loading / Placeholder Assertions ---
 
     @Test
@@ -465,6 +480,191 @@ abstract class GlideImagePlaceholderAndErrorTest {
                 .assertNoImage()
             onNodeWithTag(FAILURE_COMPOSABLE_TAG).assertIsDisplayed()
         }
+
+    @Test
+    fun loadingParameter_withDisposablePainterAndCrossFade_retainsPlaceholderThroughFade() =
+        runGlideComposeTest(autoAdvanceClock = false) {
+            val gate = fakeRequestManager.gate(MODEL_PLACEHOLDER_XFADE, CoreDataSource.REMOTE)
+            val loadingPainter =
+                DisposableObserverLoadingPainter(Size(PLACEHOLDER_DIM, PLACEHOLDER_DIM))
+            val transition =
+                CrossFade(
+                    durationMillis = XFADE_DURATION_MS,
+                    animationSpec = tween(XFADE_DURATION_MS, easing = LinearEasing),
+                )
+
+            setContentWithDescription { description ->
+                GlideImage(
+                    model = MODEL_PLACEHOLDER_XFADE,
+                    contentDescription = description,
+                    modifier = Modifier.size(VIEW_SIZE_DP.dp),
+                    loading = placeholder(loadingPainter),
+                    transition = transition,
+                )
+            }
+
+            advanceUntilRequestIdle()
+            gate.awaitStarted()
+            assertEquals(1, loadingPainter.rememberedCount)
+            assertFalse(loadingPainter.isDisposed)
+            assertTrue(loadingPainter.isAnimationRunning)
+            val drawsAtLoading = loadingPainter.drawCount
+
+            gate.complete(
+                TestPlatformImageFactory.createSolid(FULL_W, FULL_H, COLOR_BLUE),
+                CoreDataSource.REMOTE,
+            )
+            pumpWithoutAdvancingClock()
+
+            // Frame 0 of cross-fade: disposable loadingPainter must remain alive and active.
+            assertFalse(loadingPainter.isDisposed)
+            assertEquals(0, loadingPainter.forgottenCount)
+            assertTrue(loadingPainter.isAnimationRunning)
+
+            val drawsBeforeMidFade = loadingPainter.drawCount
+            mainClock.advanceTimeByFrame()
+            awaitIdle()
+            mainClock.advanceTimeBy(XFADE_HALF_MS)
+            awaitIdle()
+
+            assertFalse(loadingPainter.isDisposed)
+            assertEquals(0, loadingPainter.forgottenCount)
+            if (drawsAtLoading > 0) {
+                assertTrue(loadingPainter.drawCount > drawsBeforeMidFade)
+            }
+
+            mainClock.advanceTimeBy(XFADE_SETTLE_MS)
+            awaitIdle()
+            assertTrue(loadingPainter.isDisposed)
+            assertEquals(1, loadingPainter.forgottenCount)
+            assertFalse(loadingPainter.isAnimationRunning)
+            onNodeWithDefaultContentDescription()
+                .assertSuccessRequestState()
+                .assertDisplaysImageSize(FULL_W, FULL_H)
+        }
+
+    @Test
+    fun loadingParameter_withAnimatedPainterAndCrossFade_retainsThroughFadeThenDisposes() =
+        runGlideComposeTest(autoAdvanceClock = false) {
+            val gate = fakeRequestManager.gate(MODEL_ANIM_LOADING_XFADE, CoreDataSource.REMOTE)
+            lateinit var animLoading: AnimatedImagePainter
+            val transition =
+                CrossFade(
+                    durationMillis = XFADE_DURATION_MS,
+                    animationSpec = tween(XFADE_DURATION_MS, easing = LinearEasing),
+                )
+
+            setContentWithDescription { description ->
+                val animScope = rememberCoroutineScope()
+                animLoading = remember {
+                    AnimatedImagePainter(
+                        frameSource =
+                            TestPlatformImageFactory.createAnimatedFrameSource(
+                                width = FULL_W,
+                                height = FULL_H,
+                                frameColorsArgb = listOf(COLOR_RED, COLOR_GREEN),
+                            ),
+                        scope = animScope,
+                    )
+                }
+                GlideImage(
+                    model = MODEL_ANIM_LOADING_XFADE,
+                    contentDescription = description,
+                    modifier = Modifier.size(VIEW_SIZE_DP.dp),
+                    loading = placeholder(animLoading),
+                    transition = transition,
+                )
+            }
+
+            advanceUntilRequestIdle()
+            gate.awaitStarted()
+            assertFalse(animLoading.isDisposed)
+
+            gate.complete(
+                TestPlatformImageFactory.createSolid(FULL_W, FULL_H, COLOR_BLUE),
+                CoreDataSource.REMOTE,
+            )
+            pumpWithoutAdvancingClock()
+            assertFalse(animLoading.isDisposed)
+
+            mainClock.advanceTimeByFrame()
+            awaitIdle()
+            mainClock.advanceTimeBy(XFADE_HALF_MS)
+            awaitIdle()
+            assertFalse(animLoading.isDisposed)
+
+            mainClock.advanceTimeBy(XFADE_SETTLE_MS)
+            awaitIdle()
+            assertTrue(animLoading.isDisposed)
+            onNodeWithDefaultContentDescription()
+                .assertSuccessRequestState()
+                .assertDisplaysImageSize(FULL_W, FULL_H)
+        }
+
+    @Test
+    fun loadingParameter_withPlatformPainterAndCrossFade_rendersFrameZeroBeforeDisposing() =
+        runGlideComposeTest(autoAdvanceClock = false) {
+            val gate = fakeRequestManager.gate(MODEL_PLATFORM_LOADING_XFADE, CoreDataSource.REMOTE)
+            val platformLoading =
+                TestPlatformImageFactory.createSolid(FULL_W, FULL_H, PixelColors.RED).toPainter()
+            val transition =
+                CrossFade(
+                    durationMillis = XFADE_DURATION_MS,
+                    animationSpec = tween(XFADE_DURATION_MS, easing = LinearEasing),
+                )
+
+            setContentWithDescription { description ->
+                GlideImage(
+                    model = MODEL_PLATFORM_LOADING_XFADE,
+                    contentDescription = description,
+                    modifier = Modifier.size(VIEW_SIZE_DP.dp),
+                    loading = placeholder(platformLoading),
+                    transition = transition,
+                )
+            }
+
+            advanceUntilRequestIdle()
+            gate.awaitStarted()
+
+            gate.complete(
+                TestPlatformImageFactory.createSolid(FULL_W, FULL_H, PixelColors.BLUE),
+                CoreDataSource.REMOTE,
+            )
+            pumpWithoutAdvancingClock()
+            mainClock.advanceTimeByFrame()
+            awaitIdle()
+
+            // Frame 0 of cross-fade (baseline start frame, progress == 0f) must still render RED
+            // from platformLoading instead of blank/transparent from premature disposal.
+            if (supportsLiveNodePixelCapture) {
+                val frameZeroBitmap = onNodeWithDefaultContentDescription().captureNodeToImage()
+                val frameZeroCenter =
+                    frameZeroBitmap.readAllPixels().sampleNormalized(frameZeroBitmap, 0.5f, 0.5f)
+                assertColorNear(
+                    expectedArgb = PixelColors.RED,
+                    actualArgb = frameZeroCenter,
+                    tolerance = PIXEL_TOLERANCE,
+                    label = "CrossFade frame 0 platform loading placeholder",
+                )
+            }
+
+            mainClock.advanceTimeBy(XFADE_SETTLE_MS)
+            awaitIdle()
+            onNodeWithDefaultContentDescription()
+                .assertSuccessRequestState()
+                .assertDisplaysImageSize(FULL_W, FULL_H)
+            if (supportsLiveNodePixelCapture) {
+                val settledBitmap = onNodeWithDefaultContentDescription().captureNodeToImage()
+                val settledCenter =
+                    settledBitmap.readAllPixels().sampleNormalized(settledBitmap, 0.5f, 0.5f)
+                assertColorNear(
+                    expectedArgb = PixelColors.BLUE,
+                    actualArgb = settledCenter,
+                    tolerance = PIXEL_TOLERANCE,
+                    label = "CrossFade settled primary image",
+                )
+            }
+        }
 }
 
 // --- Shared Test Helpers ---
@@ -866,6 +1066,57 @@ private class TrackingPainter(override val intrinsicSize: Size) : Painter(), Rem
     }
 }
 
+private class DisposableObserverLoadingPainter(override val intrinsicSize: Size) :
+    Painter(), RememberObserver, GlideAnimatablePainter {
+    var rememberedCount: Int = 0
+    var forgottenCount: Int = 0
+    var abandonedCount: Int = 0
+    var drawCount: Int = 0
+    var isDisposed: Boolean = false
+    override var isAnimationRunning: Boolean = false
+        private set
+
+    override fun DrawScope.onDraw() {
+        assertFalse(isDisposed, "Disposed loading painter must not be drawn")
+        drawCount++
+    }
+
+    override fun onRemembered() {
+        assertFalse(isDisposed, "Disposed loading painter must not be re-remembered")
+        rememberedCount++
+        startAnimation()
+    }
+
+    override fun onForgotten() {
+        isDisposed = true
+        forgottenCount++
+        stopAnimation()
+    }
+
+    override fun onAbandoned() {
+        isDisposed = true
+        abandonedCount++
+        stopAnimation()
+    }
+
+    override fun startAnimation() {
+        assertFalse(isDisposed, "Disposed loading painter must not startAnimation()")
+        isAnimationRunning = true
+    }
+
+    override fun stopAnimation() {
+        isAnimationRunning = false
+    }
+}
+
+private suspend fun GlideComposeTestScope.pumpWithoutAdvancingClock() {
+    repeat(PUMP_PASSES) {
+        fakeRequestManager.awaitIdle()
+        yield()
+        awaitIdle()
+    }
+}
+
 private const val VIEW_SIZE_DP = 40
 private const val OFFSCREEN_PX = 4
 private const val PLACEHOLDER_DIM = 16f
@@ -873,6 +1124,11 @@ private const val THUMB_W = 20
 private const val THUMB_H = 15
 private const val FULL_W = 80
 private const val FULL_H = 60
+private const val XFADE_DURATION_MS = 200
+private const val XFADE_HALF_MS = 100L
+private const val XFADE_SETTLE_MS = 300L
+private const val PUMP_PASSES = 3
+private const val PIXEL_TOLERANCE = 4
 
 private const val COLOR_RED = 0xFFFF0000.toInt()
 private const val COLOR_GREEN = 0xFF00FF00.toInt()
@@ -894,6 +1150,9 @@ private const val MODEL_PLACEHOLDER_7 = "ph://7"
 private const val MODEL_PLACEHOLDER_8 = "ph://8"
 private const val MODEL_PLACEHOLDER_9 = "ph://9"
 private const val MODEL_PLACEHOLDER_10 = "ph://10"
+private const val MODEL_PLACEHOLDER_XFADE = "ph://xfade"
+private const val MODEL_ANIM_LOADING_XFADE = "ph://anim-xfade"
+private const val MODEL_PLATFORM_LOADING_XFADE = "ph://platform-xfade"
 
 private const val MODEL_ERROR_1 = "err://1"
 private const val MODEL_ERROR_1_DIRECT = "err://1-direct"

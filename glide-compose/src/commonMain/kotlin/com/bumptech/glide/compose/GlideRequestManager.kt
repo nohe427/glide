@@ -36,18 +36,32 @@ public class GlideRequestManager(
     public val defaultConfig: RequestConfig = RequestConfig.DEFAULT,
 ) {
     /** Starts a new immutable [GlideRequestBuilder] for loading [model]. */
-    public fun load(model: Any?): GlideRequestBuilder =
-        GlideRequestBuilder(
+    public fun load(model: Any?): GlideRequestBuilder {
+        val hasExplicitDiskCache =
+            defaultConfig.diskCacheStrategy != RequestConfig.DEFAULT.diskCacheStrategy
+        val hasExplicitMemoryCache =
+            defaultConfig.isMemoryCacheable != RequestConfig.DEFAULT.isMemoryCacheable
+        return GlideRequestBuilder(
             glideCore = glideCore,
             model = model,
-            config = defaultConfig,
+            config =
+                resolveModelCacheDefaults(
+                    config = defaultConfig,
+                    defaultConfig = defaultConfig,
+                    model = model,
+                    hasExplicitDiskCacheStrategy = hasExplicitDiskCache,
+                    hasExplicitMemoryCacheable = hasExplicitMemoryCache,
+                ),
             clearOnStop = false,
             hasExplicitOverride =
                 defaultConfig.overrideWidth != CoreTarget.SIZE_ORIGINAL ||
                     defaultConfig.overrideHeight != CoreTarget.SIZE_ORIGINAL,
             hasExplicitPriority = defaultConfig.priority != RequestConfig.DEFAULT.priority,
             defaultConfig = defaultConfig,
+            hasExplicitDiskCacheStrategy = hasExplicitDiskCache,
+            hasExplicitMemoryCacheable = hasExplicitMemoryCache,
         )
+    }
 
     override fun equals(other: Any?): Boolean =
         this === other ||
@@ -108,9 +122,22 @@ internal constructor(
     internal val hasExplicitOverride: Boolean = false,
     internal val hasExplicitPriority: Boolean = false,
     internal val defaultConfig: RequestConfig = RequestConfig.DEFAULT,
+    internal val hasExplicitDiskCacheStrategy: Boolean = false,
+    internal val hasExplicitMemoryCacheable: Boolean = false,
 ) {
     /** Returns a copy of this builder targeting [model]. */
-    public fun load(model: Any?): GlideRequestBuilder = copyWith(model = model)
+    public fun load(model: Any?): GlideRequestBuilder =
+        copyWith(
+            model = model,
+            config =
+                resolveModelCacheDefaults(
+                    config = config,
+                    defaultConfig = defaultConfig,
+                    model = model,
+                    hasExplicitDiskCacheStrategy = hasExplicitDiskCacheStrategy,
+                    hasExplicitMemoryCacheable = hasExplicitMemoryCacheable,
+                ),
+        )
 
     /** Applies all settings from [options] on top of this builder. */
     public fun apply(options: GlideRequestOptions): GlideRequestBuilder = options.applyTo(this)
@@ -138,7 +165,10 @@ internal constructor(
 
     /** Sets the [CoreDiskCacheStrategy] for this request. */
     public fun diskCacheStrategy(strategy: CoreDiskCacheStrategy): GlideRequestBuilder =
-        copyWith(config = config.copy { diskCacheStrategy(strategy) })
+        copyWith(
+            config = config.copy { diskCacheStrategy(strategy) },
+            hasExplicitDiskCacheStrategy = true,
+        )
 
     /** Sets the scheduling [CorePriority] for this request. */
     public fun priority(priority: CorePriority): GlideRequestBuilder =
@@ -150,7 +180,7 @@ internal constructor(
 
     /** Controls whether memory caching is skipped for this request. */
     public fun skipMemoryCache(skip: Boolean): GlideRequestBuilder =
-        copyWith(config = config.copy { skipMemoryCache(skip) })
+        copyWith(config = config.copy { skipMemoryCache(skip) }, hasExplicitMemoryCacheable = true)
 
     /** When `true`, skips source fetches and only loads from memory or disk caches. */
     public fun onlyRetrieveFromCache(flag: Boolean): GlideRequestBuilder =
@@ -233,10 +263,14 @@ internal constructor(
                 updated.overrideWidth > 0 ||
                 updated.overrideHeight > 0
         val priorityChanged = updated.priority != config.priority
+        val diskCacheChanged = updated.diskCacheStrategy != config.diskCacheStrategy
+        val memoryCacheChanged = updated.isMemoryCacheable != config.isMemoryCacheable
         return copyWith(
             config = updated,
             hasExplicitOverride = hasExplicitOverride || overrideChanged,
             hasExplicitPriority = hasExplicitPriority || priorityChanged,
+            hasExplicitDiskCacheStrategy = hasExplicitDiskCacheStrategy || diskCacheChanged,
+            hasExplicitMemoryCacheable = hasExplicitMemoryCacheable || memoryCacheChanged,
         )
     }
 
@@ -259,15 +293,16 @@ internal constructor(
     }
 
     /**
-     * Configures a progressive thumbnail loading [model] (or applies a [GlideRequestBuilder] /
-     * [GlideThumbnail], or clears any thumbnail when `null`).
+     * Configures a progressive thumbnail loading [model] (cloning this builder's options without
+     * thumbnail/error/fallback chains), applies a [GlideRequestBuilder] / [GlideThumbnail], or
+     * clears any thumbnail when `null`.
      */
     public fun thumbnail(model: Any?): GlideRequestBuilder =
         when (model) {
             null -> copyWith(thumbnailBuilder = null, thumbnailSizeMultiplier = null)
             is GlideRequestBuilder -> thumbnail(model)
             is GlideThumbnail -> applyThumbnailSpec(model)
-            else -> thumbnail(createChildRequestBuilder(childModel = model, childOptions = null))
+            else -> thumbnail(copyWithoutErrorThumbnailFallback().load(model))
         }
 
     /** Chains [thumbnails] recursively in priority order (index `0` highest priority). */
@@ -323,14 +358,15 @@ internal constructor(
         copyWith(fallbackBuilder = fallbackBuilder)
 
     /**
-     * Configures a `null`-model fallback request loading [model], applies a [GlideRequestBuilder],
-     * or clears any configured fallback request when `null`.
+     * Configures a `null`-model fallback request loading [model] (cloning this builder's options
+     * without thumbnail/error/fallback chains), applies a [GlideRequestBuilder], or clears any
+     * configured fallback request when `null`.
      */
     public fun fallback(model: Any?): GlideRequestBuilder =
         when (model) {
             null -> copyWith(fallbackBuilder = null)
             is GlideRequestBuilder -> fallback(model)
-            else -> fallback(createChildRequestBuilder(childModel = model, childOptions = null))
+            else -> fallback(copyWithoutErrorThumbnailFallback().load(model))
         }
 
     /**
@@ -371,18 +407,7 @@ internal constructor(
         childModel: Any?,
         childOptions: GlideRequestOptions?,
     ): GlideRequestBuilder {
-        val base =
-            GlideRequestBuilder(
-                glideCore = glideCore,
-                model = childModel,
-                config = defaultConfig,
-                clearOnStop = false,
-                hasExplicitOverride =
-                    defaultConfig.overrideWidth != CoreTarget.SIZE_ORIGINAL ||
-                        defaultConfig.overrideHeight != CoreTarget.SIZE_ORIGINAL,
-                hasExplicitPriority = defaultConfig.priority != RequestConfig.DEFAULT.priority,
-                defaultConfig = defaultConfig,
-            )
+        val base = copyWithoutErrorThumbnailFallback().load(childModel)
         return if (childOptions != null) childOptions.applyTo(base) else base
     }
 
@@ -413,6 +438,8 @@ internal constructor(
         fallbackBuilder: GlideRequestBuilder? = this.fallbackBuilder,
         hasExplicitOverride: Boolean = this.hasExplicitOverride,
         hasExplicitPriority: Boolean = this.hasExplicitPriority,
+        hasExplicitDiskCacheStrategy: Boolean = this.hasExplicitDiskCacheStrategy,
+        hasExplicitMemoryCacheable: Boolean = this.hasExplicitMemoryCacheable,
     ): GlideRequestBuilder =
         copyWith(
             model = model,
@@ -424,6 +451,8 @@ internal constructor(
             fallbackBuilder = fallbackBuilder,
             hasExplicitOverride = hasExplicitOverride,
             hasExplicitPriority = hasExplicitPriority,
+            hasExplicitDiskCacheStrategy = hasExplicitDiskCacheStrategy,
+            hasExplicitMemoryCacheable = hasExplicitMemoryCacheable,
         )
 
     private fun buildThumbnailChainBuilder(chain: GlideThumbnail.Chain): GlideRequestBuilder? {
@@ -463,6 +492,8 @@ internal constructor(
         fallbackBuilder: GlideRequestBuilder? = this.fallbackBuilder,
         hasExplicitOverride: Boolean = this.hasExplicitOverride,
         hasExplicitPriority: Boolean = this.hasExplicitPriority,
+        hasExplicitDiskCacheStrategy: Boolean = this.hasExplicitDiskCacheStrategy,
+        hasExplicitMemoryCacheable: Boolean = this.hasExplicitMemoryCacheable,
     ): GlideRequestBuilder =
         GlideRequestBuilder(
             glideCore = glideCore,
@@ -476,6 +507,8 @@ internal constructor(
             hasExplicitOverride = hasExplicitOverride,
             hasExplicitPriority = hasExplicitPriority,
             defaultConfig = defaultConfig,
+            hasExplicitDiskCacheStrategy = hasExplicitDiskCacheStrategy,
+            hasExplicitMemoryCacheable = hasExplicitMemoryCacheable,
         )
 
     private fun hasSamePrimaryEquivalence(other: GlideRequestBuilder): Boolean =
@@ -532,5 +565,41 @@ internal constructor(
             a: GlideRequestBuilder?,
             b: GlideRequestBuilder?,
         ): Boolean = if (a == null) b == null else a.isEquivalentTo(b)
+    }
+}
+
+private fun resolveModelCacheDefaults(
+    config: RequestConfig,
+    defaultConfig: RequestConfig,
+    model: Any?,
+    hasExplicitDiskCacheStrategy: Boolean,
+    hasExplicitMemoryCacheable: Boolean,
+): RequestConfig {
+    val targetDiskCacheStrategy =
+        if (!hasExplicitDiskCacheStrategy) {
+            if (model is ByteArray) CoreDiskCacheStrategy.NONE else defaultConfig.diskCacheStrategy
+        } else {
+            config.diskCacheStrategy
+        }
+    val targetMemoryCacheable =
+        if (!hasExplicitMemoryCacheable) {
+            if (model is ByteArray) false else defaultConfig.isMemoryCacheable
+        } else {
+            config.isMemoryCacheable
+        }
+    return if (
+        config.diskCacheStrategy == targetDiskCacheStrategy &&
+            config.isMemoryCacheable == targetMemoryCacheable
+    ) {
+        config
+    } else {
+        config.copy {
+            if (!hasExplicitDiskCacheStrategy) {
+                diskCacheStrategy(targetDiskCacheStrategy)
+            }
+            if (!hasExplicitMemoryCacheable) {
+                skipMemoryCache(!targetMemoryCacheable)
+            }
+        }
     }
 }

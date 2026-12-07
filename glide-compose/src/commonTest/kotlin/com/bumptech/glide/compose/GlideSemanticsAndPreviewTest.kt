@@ -1,32 +1,55 @@
+@file:OptIn(ExperimentalTestApi::class)
+
 package com.bumptech.glide.compose
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.SemanticsModifierNode
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsConfiguration
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import com.bumptech.glide.compose.test.TestPlatformImageFactory
+import com.bumptech.glide.compose.test.runGlideComposeTest
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
-class GlideSemanticsAndPreviewTest {
+abstract class GlideSemanticsAndPreviewTest {
     @Test
     fun glideSemantics_attachesRoleImageContentDescriptionAndMutableStateHolders() {
         val imageState = mutableStateOf<PlatformImage?>(null)
@@ -153,6 +176,119 @@ class GlideSemanticsAndPreviewTest {
         assertEquals(IntOffset(0, 0), rtlEnd)
     }
 
+    @Test
+    fun glideSubcompositionLocalInspectionMode_rendersLoadingScopeWithoutRequestsOrCallbacks() =
+        runGlideComposeTest {
+            var recomposeTick by mutableIntStateOf(0)
+            val observedStates = mutableListOf<RequestState>()
+            val observedPainters = mutableListOf<Painter>()
+
+            setContentWithLocals(inspectionMode = true) {
+                Column {
+                    BasicText(
+                        text = "tick=$recomposeTick",
+                        modifier = Modifier.testTag(PREVIEW_SUB_TICK_TAG),
+                    )
+                    GlideSubcomposition(
+                        model = MODEL_PREVIEW_SUB,
+                        modifier = Modifier.size(PREVIEW_BOX_DP.dp).testTag(PREVIEW_SUB_BOX_TAG),
+                        requestBuilderTransform = {
+                            error("requestBuilderTransform must not run in LocalInspectionMode")
+                        },
+                        onState = { error("onState must not run in LocalInspectionMode") },
+                        onSuccess = { error("onSuccess must not run in LocalInspectionMode") },
+                        onError = { error("onError must not run in LocalInspectionMode") },
+                    ) {
+                        observedStates.add(state)
+                        observedPainters.add(painter)
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Image(
+                                painter = painter,
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize().testTag(PREVIEW_SUB_IMAGE_TAG),
+                            )
+                            if (state is RequestState.Loading) {
+                                BasicText(
+                                    text = "preview-loading",
+                                    modifier = Modifier.testTag(PREVIEW_SUB_LOADING_TAG),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            awaitIdle()
+            assertTrue(fakeRequestManager.recordedRequests.isEmpty())
+            assertEquals(listOf<RequestState>(RequestState.Loading), observedStates)
+            val firstPainter = observedPainters.single()
+            assertFalse(firstPainter is GlidePainter)
+            assertIs<EmptyPlatformImagePainter>(firstPainter)
+            assertEquals(Size.Unspecified, firstPainter.intrinsicSize)
+            onNodeWithTag(PREVIEW_SUB_BOX_TAG).assertIsDisplayed()
+            onNodeWithTag(PREVIEW_SUB_IMAGE_TAG).assertIsDisplayed()
+            onNodeWithTag(PREVIEW_SUB_LOADING_TAG).assertIsDisplayed()
+
+            recomposeTick++
+            awaitIdle()
+            onNodeWithTag(PREVIEW_SUB_TICK_TAG).assertTextEquals("tick=1")
+            assertSame(firstPainter, observedPainters.last())
+            assertTrue(fakeRequestManager.recordedRequests.isEmpty())
+        }
+
+    @Test
+    fun glideSubcomposition_transitionsCleanlyFromInspectionModeToLiveLoad() = runGlideComposeTest {
+        val gate = fakeRequestManager.gate(MODEL_PREVIEW_TO_LIVE, CoreDataSource.REMOTE)
+        val loaded = TestPlatformImageFactory.createSolid(IMAGE_DIM, IMAGE_DIM, COLOR_GREEN)
+        var inspectionMode by mutableStateOf(true)
+        var latestState: RequestState? = null
+
+        setContentWithLocals(inspectionMode = false) {
+            CompositionLocalProvider(LocalInspectionMode provides inspectionMode) {
+                GlideSubcomposition(
+                    model = MODEL_PREVIEW_TO_LIVE,
+                    modifier = Modifier.size(PREVIEW_BOX_DP.dp).testTag(PREVIEW_SUB_BOX_TAG),
+                    requestBuilderTransform = { builder ->
+                        if (inspectionMode) {
+                            error("requestBuilderTransform must not run in LocalInspectionMode")
+                        }
+                        builder
+                    },
+                ) {
+                    latestState = state
+                    when (state) {
+                        RequestState.Loading ->
+                            Box(modifier = Modifier.fillMaxSize().testTag(PREVIEW_SUB_LOADING_TAG))
+                        is RequestState.Success ->
+                            Image(
+                                painter = painter,
+                                contentDescription = PREVIEW_TO_LIVE_DESC,
+                                modifier = Modifier.fillMaxSize().testTag(PREVIEW_SUB_SUCCESS_TAG),
+                            )
+                        is RequestState.Failure ->
+                            Box(modifier = Modifier.fillMaxSize().testTag(PREVIEW_SUB_FAILURE_TAG))
+                    }
+                }
+            }
+        }
+
+        advanceUntilRequestIdle()
+        assertTrue(fakeRequestManager.recordedRequests.isEmpty())
+        assertEquals(RequestState.Loading, latestState)
+        onNodeWithTag(PREVIEW_SUB_LOADING_TAG).assertIsDisplayed()
+
+        inspectionMode = false
+        advanceUntilRequestIdle()
+        gate.awaitStarted()
+        assertEquals(1, fakeRequestManager.requestsFor(MODEL_PREVIEW_TO_LIVE).size)
+
+        gate.complete(loaded, CoreDataSource.REMOTE)
+        advanceUntilRequestIdle()
+        val success = assertIs<RequestState.Success>(latestState)
+        assertEquals(CoreDataSource.REMOTE, success.dataSource)
+        onNodeWithTag(PREVIEW_SUB_SUCCESS_TAG).assertIsDisplayed()
+    }
+
     private fun collectSemantics(modifier: Modifier): SemanticsConfiguration {
         val config = SemanticsConfiguration()
         modifier.foldIn(Unit) { _, element ->
@@ -181,5 +317,17 @@ class GlideSemanticsAndPreviewTest {
         private const val CONTAINER_HEIGHT = 100
         private const val EXPECTED_CENTER_Y = 40
         private const val EXPECTED_RIGHT_X = 80
+        private const val PREVIEW_BOX_DP = 48
+        private const val IMAGE_DIM = 32
+        private const val COLOR_GREEN = 0xFF00FF00.toInt()
+        private const val MODEL_PREVIEW_SUB = "preview://subcomposition-never-loaded"
+        private const val MODEL_PREVIEW_TO_LIVE = "preview://subcomposition-to-live"
+        private const val PREVIEW_SUB_TICK_TAG = "preview_sub_tick"
+        private const val PREVIEW_SUB_BOX_TAG = "preview_sub_box"
+        private const val PREVIEW_SUB_IMAGE_TAG = "preview_sub_image"
+        private const val PREVIEW_SUB_LOADING_TAG = "preview_sub_loading"
+        private const val PREVIEW_SUB_SUCCESS_TAG = "preview_sub_success"
+        private const val PREVIEW_SUB_FAILURE_TAG = "preview_sub_failure"
+        private const val PREVIEW_TO_LIVE_DESC = "preview_to_live_image"
     }
 }

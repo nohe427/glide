@@ -3,6 +3,7 @@
 
 package com.bumptech.glide.core
 
+import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.engine.cache.CoreDiskCacheWriteLocker
@@ -16,9 +17,12 @@ import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
 import kotlin.js.js
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -330,6 +334,127 @@ public class WasmGlideCoreEndToEndTest {
                 assertEquals(CoreDataSource.DATA_DISK_CACHE, allSecond.dataSource)
                 assertEquals(2, e2eFetchCount(state))
                 allSecond.release()
+            } finally {
+                core.shutdown()
+            }
+        } finally {
+            restoreAllBrowserMocks(saved)
+        }
+    }
+
+    @Test
+    public fun withWasmDefaultsSupportsAnimatedGifAndByteArrayTarget() = runTest {
+        val saved = saveAllBrowserMocks()
+        try {
+            val animatedGifBytes = loadGifFixture("transparent_disposal_background.gif")
+            val state = installEndToEndBrowserEnvironment(animatedGifBytes.toJsUint8Array())
+            val core = GlideCore.Builder().withWasmDefaults("glide-e2e-gif-v1").build()
+            try {
+                val rawResult =
+                    assertIs<GlideResult.Success<ByteArray>>(
+                        core.execute(
+                            ImageRequest.Builder(
+                                    "https://cdn.example.com/raw.gif",
+                                    ByteArray::class,
+                                )
+                                .build()
+                        )
+                    )
+                assertContentEquals(animatedGifBytes, rawResult.value)
+                assertEquals(1, e2eFetchCount(state))
+                rawResult.release()
+
+                val remoteAnim =
+                    assertIs<GlideResult.Success<PlatformImage>>(
+                        core.execute(
+                            ImageRequest.Builder(
+                                    "https://cdn.example.com/anim.gif",
+                                    PlatformImage::class,
+                                )
+                                .build()
+                        )
+                    )
+                assertEquals(CoreDataSource.REMOTE, remoteAnim.dataSource)
+                val wasmImage = assertIs<WasmPlatformImage>(remoteAnim.value)
+                assertTrue(wasmImage.isAnimated)
+                val decoder = assertNotNull(CoreGifDecoder.fromPlatformImage(wasmImage))
+                assertTrue(decoder.frameCount > 1)
+                decoder.clear()
+                remoteAnim.release()
+
+                val staticConfig =
+                    RequestConfig.Builder()
+                        .option(CoreGifDecoder.DISABLE_ANIMATION_OPTION, true)
+                        .skipMemoryCache(true)
+                        .build()
+                val staticResult =
+                    assertIs<GlideResult.Success<PlatformImage>>(
+                        core.execute(
+                            ImageRequest.Builder(animatedGifBytes, PlatformImage::class)
+                                .config(staticConfig)
+                                .build()
+                        )
+                    )
+                assertFalse(staticResult.value.isAnimated)
+                assertNull(CoreGifDecoder.fromPlatformImage(staticResult.value))
+                staticResult.release()
+            } finally {
+                core.shutdown()
+            }
+        } finally {
+            restoreAllBrowserMocks(saved)
+        }
+    }
+
+    @Test
+    public fun withWasmDefaultsEnforcesByteArrayCacheDefaultsUnlessOverridden() = runTest {
+        val saved = saveAllBrowserMocks()
+        try {
+            val animatedGifBytes = loadGifFixture("transparent_disposal_background.gif")
+            installEndToEndBrowserEnvironment(animatedGifBytes.toJsUint8Array())
+            val core = GlideCore.Builder().withWasmDefaults("glide-e2e-bytes-v1").build()
+            try {
+                val direct1 =
+                    assertIs<GlideResult.Success<PlatformImage>>(
+                        core.execute(
+                            ImageRequest.Builder(animatedGifBytes, PlatformImage::class).build()
+                        )
+                    )
+                assertEquals(CoreDataSource.LOCAL, direct1.dataSource)
+                assertTrue(direct1.value.isAnimated)
+                direct1.release()
+
+                val direct2 =
+                    assertIs<GlideResult.Success<PlatformImage>>(
+                        core.execute(
+                            ImageRequest.Builder(animatedGifBytes, PlatformImage::class).build()
+                        )
+                    )
+                assertEquals(CoreDataSource.LOCAL, direct2.dataSource)
+                direct2.release()
+
+                val memConfig = RequestConfig.Builder().skipMemoryCache(false).build()
+                val memFirst =
+                    assertIs<GlideResult.Success<PlatformImage>>(
+                        core.execute(
+                            ImageRequest.Builder(animatedGifBytes, PlatformImage::class)
+                                .config(memConfig)
+                                .build()
+                        )
+                    )
+                assertEquals(CoreDataSource.LOCAL, memFirst.dataSource)
+                memFirst.release()
+
+                val memHit =
+                    assertIs<GlideResult.Success<PlatformImage>>(
+                        core.execute(
+                            ImageRequest.Builder(animatedGifBytes, PlatformImage::class)
+                                .config(memConfig)
+                                .build()
+                        )
+                    )
+                assertEquals(CoreDataSource.MEMORY_CACHE, memHit.dataSource)
+                memHit.release()
             } finally {
                 core.shutdown()
             }

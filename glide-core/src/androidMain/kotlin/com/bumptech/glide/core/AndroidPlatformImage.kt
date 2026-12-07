@@ -1,10 +1,14 @@
 package com.bumptech.glide.core
 
 import android.graphics.Bitmap
+import android.graphics.drawable.Animatable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
 import com.bumptech.glide.core.concurrent.AtomicBoolean
+import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
+import com.bumptech.glide.core.gifdecoder.CoreGifDrawable
+import com.bumptech.glide.core.gifdecoder.GifAnimationPayload
 import com.bumptech.glide.core.load.engine.CoreResource
 import kotlin.reflect.KClass
 
@@ -69,6 +73,9 @@ public sealed class AndroidPlatformImage : PlatformImage {
 
         override val byteSize: Int
             get() = measuredMetrics.byteSize
+
+        override val isAnimated: Boolean
+            get() = (drawable as? CoreGifDrawable)?.isAnimated ?: (drawable is Animatable)
 
         override fun equals(other: Any?): Boolean =
             other is DrawableImage && drawable == other.drawable
@@ -194,9 +201,24 @@ private fun measureDrawableMetricsSafe(drawable: Drawable): BitmapMetrics {
     val bytes =
         if (width > 0 && height > 0) {
             val product = width.toLong() * height.toLong() * BYTES_PER_PIXEL_32_BIT.toLong()
-            product.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+            val extraGifBytes =
+                if (drawable is CoreGifDrawable && drawable.isAnimated) {
+                    drawable.gifBytes.size.toLong()
+                } else {
+                    0L
+                }
+            (product + extraGifBytes).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
         } else {
             DEFAULT_FALLBACK_DRAWABLE_BYTE_SIZE
         }
     return BitmapMetrics(width = width, height = height, byteSize = bytes)
+}
+
+internal actual fun platformAnimatedGifDecoder(image: PlatformImage): CoreGifDecoder? {
+    val drawable = (image as? AndroidPlatformImage.DrawableImage)?.drawable as? CoreGifDrawable
+    return if (drawable != null && drawable.isAnimated) {
+        GifAnimationPayload(drawable.gifBytes, drawable.gifSampleSize).createDecoder()
+    } else {
+        null
+    }
 }

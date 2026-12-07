@@ -4,6 +4,7 @@ import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.engine.CoreCallbackExecutor
+import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.engine.CoreEngine
 import com.bumptech.glide.core.load.engine.CoreEngineKey
 import com.bumptech.glide.core.load.engine.CoreGlideException
@@ -121,8 +122,8 @@ internal constructor(
     @Suppress("LongMethod")
     public suspend fun <R : Any> execute(request: ImageRequest<R>): GlideResult<R> {
         currentCoroutineContext().ensureActive()
-        val config = resolveConfig(request.config)
         val model = request.model
+        val config = resolveConfig(request.config, model)
         if (model == null) {
             val exception = CoreGlideException("Received null model")
             notifyListenersLoadFailed<R>(config, exception, null)
@@ -345,7 +346,7 @@ internal constructor(
      * any in-flight load and releases any held resource cleanly.
      */
     public fun <R : Any> loadFlow(request: ImageRequest<R>): Flow<LoadState<R>> = callbackFlow {
-        val config = resolveConfig(request.config)
+        val config = resolveConfig(request.config, request.model)
         val loadScope = request.scope ?: engineScope
 
         trySend(LoadState.Loading(config.placeholderToken))
@@ -510,7 +511,7 @@ internal constructor(
     }
 
     private fun <R : Any> enqueuePreloadTyped(request: ImageRequest<R>): CoreRequest {
-        val config = resolveConfig(request.config)
+        val config = resolveConfig(request.config, request.model)
         val loadScope = request.scope ?: engineScope
         val target =
             PreloadCoreTarget<R>(
@@ -575,8 +576,24 @@ internal constructor(
         )
     }
 
-    private fun resolveConfig(config: RequestConfig): RequestConfig =
-        if (config === RequestConfig.DEFAULT) defaultRequestConfig else config
+    private fun resolveConfig(config: RequestConfig, model: Any? = null): RequestConfig {
+        val base = if (config === RequestConfig.DEFAULT) defaultRequestConfig else config
+        val needsByteArrayDefaults =
+            model is ByteArray &&
+                (!base.hasExplicitDiskCacheStrategy || !base.hasExplicitMemoryCacheable)
+        return if (!needsByteArrayDefaults) {
+            base
+        } else {
+            base.copy {
+                if (!base.hasExplicitDiskCacheStrategy) {
+                    diskCacheStrategy = CoreDiskCacheStrategy.NONE
+                }
+                if (!base.hasExplicitMemoryCacheable) {
+                    isMemoryCacheable = false
+                }
+            }
+        }
+    }
 
     private fun resolveErrorToken(model: Any?, config: RequestConfig): Any? {
         var token: Any? = if (model == null) config.fallbackToken else null

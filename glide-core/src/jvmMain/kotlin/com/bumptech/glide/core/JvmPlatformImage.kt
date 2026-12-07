@@ -1,6 +1,8 @@
 package com.bumptech.glide.core
 
 import com.bumptech.glide.core.concurrent.AtomicBoolean
+import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
+import com.bumptech.glide.core.gifdecoder.GifAnimationPayload
 import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.engine.CoreResource
 import com.bumptech.glide.core.load.resource.transcode.CoreResourceTranscoder
@@ -14,6 +16,7 @@ private const val BYTES_PER_INT_OR_FLOAT_ELEMENT = 4
 private const val BYTES_PER_DOUBLE_ELEMENT = 8
 private const val BITS_PER_BYTE = 8
 private const val DEFAULT_ELEMENT_BYTES = 4
+private const val HASH_MULTIPLIER = 31
 
 /**
  * JVM implementation of [PlatformImage] wrapping a [BufferedImage].
@@ -22,10 +25,19 @@ private const val DEFAULT_ELEMENT_BYTES = 4
  * [DataBuffer] so [com.bumptech.glide.core.load.engine.cache.LruCoreMemoryCache] accounts for pixel
  * storage accurately without drifting if [BufferedImage.flush] is later called.
  */
-public class JvmPlatformImage(public val image: BufferedImage) : PlatformImage {
+public class JvmPlatformImage
+internal constructor(
+    public val image: BufferedImage,
+    private val animatedGif: GifAnimationPayload?,
+) : PlatformImage {
+    public constructor(image: BufferedImage) : this(image = image, animatedGif = null)
+
     private val measuredWidth: Int = image.width.coerceAtLeast(0)
     private val measuredHeight: Int = image.height.coerceAtLeast(0)
-    private val measuredByteSize: Int = getBufferedImageByteSize(image)
+    private val measuredByteSize: Int =
+        (getBufferedImageByteSize(image).toLong() + (animatedGif?.bytes?.size?.toLong() ?: 0L))
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
 
     override val width: Int
         get() = measuredWidth
@@ -36,6 +48,11 @@ public class JvmPlatformImage(public val image: BufferedImage) : PlatformImage {
     override val byteSize: Int
         get() = measuredByteSize
 
+    override val isAnimated: Boolean
+        get() = animatedGif != null
+
+    internal fun createGifDecoder(): CoreGifDecoder? = animatedGif?.createDecoder()
+
     /** Returns the underlying [BufferedImage] wrapped by this [JvmPlatformImage]. */
     public fun toBufferedImage(): BufferedImage = image
 
@@ -45,13 +62,22 @@ public class JvmPlatformImage(public val image: BufferedImage) : PlatformImage {
      */
     public fun <T : Any> convertWith(converter: JvmImageConverter<T>): T = converter.convert(this)
 
-    override fun equals(other: Any?): Boolean = other is JvmPlatformImage && image == other.image
+    override fun equals(other: Any?): Boolean =
+        other is JvmPlatformImage && image == other.image && animatedGif == other.animatedGif
 
-    override fun hashCode(): Int = image.hashCode()
+    override fun hashCode(): Int {
+        var result = image.hashCode()
+        result = HASH_MULTIPLIER * result + (animatedGif?.hashCode() ?: 0)
+        return result
+    }
 
     override fun toString(): String =
-        "JvmPlatformImage(width=$width, height=$height, byteSize=$byteSize)"
+        "JvmPlatformImage(width=$width, height=$height, byteSize=$byteSize, " +
+            "animated=$isAnimated)"
 }
+
+internal actual fun platformAnimatedGifDecoder(image: PlatformImage): CoreGifDecoder? =
+    (image as? JvmPlatformImage)?.createGifDecoder()
 
 /**
  * [CoreResource] wrapping a [JvmPlatformImage] with idempotent [recycle] behavior.

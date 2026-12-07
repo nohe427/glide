@@ -260,6 +260,32 @@ class SizesTest {
         firstDeferred.cancel()
     }
 
+    @Test
+    fun sizeObservingModifierElement_updateWithSameObserverPreservesLatchedSize() = runTest {
+        val observer = SizeObserver()
+        val node = SizeObservingModifierElement(observer).create()
+        val scope = FakeMeasureScope()
+
+        with(node) {
+            scope.measure(
+                FakeMeasurable(width = INITIAL_WIDTH, height = INITIAL_HEIGHT),
+                Constraints(maxWidth = INITIAL_WIDTH, maxHeight = INITIAL_HEIGHT),
+            )
+        }
+        assertEquals(GlideSize(INITIAL_WIDTH, INITIAL_HEIGHT), observer.getSize())
+
+        SizeObservingModifierElement(observer).update(node)
+
+        with(node) {
+            scope.measure(
+                FakeMeasurable(width = UPDATED_WIDTH, height = UPDATED_HEIGHT),
+                Constraints(maxWidth = UPDATED_WIDTH, maxHeight = UPDATED_HEIGHT),
+            )
+        }
+        assertEquals(observer, node.sizeObserver)
+        assertEquals(GlideSize(INITIAL_WIDTH, INITIAL_HEIGHT), observer.getSize())
+    }
+
     private class FakeMeasureScope(
         override val density: Float = 1f,
         override val fontScale: Float = 1f,
@@ -300,5 +326,9 @@ class SizesTest {
 
     private companion object {
         private const val VALID_LARGE_DIMENSION = 512
+        private const val INITIAL_WIDTH = 80
+        private const val INITIAL_HEIGHT = 60
+        private const val UPDATED_WIDTH = 200
+        private const val UPDATED_HEIGHT = 150
     }
 }

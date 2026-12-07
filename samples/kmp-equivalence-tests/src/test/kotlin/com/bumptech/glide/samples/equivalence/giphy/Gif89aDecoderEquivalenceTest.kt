@@ -2,9 +2,13 @@ package com.bumptech.glide.samples.equivalence.giphy
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.BitmapDrawable
 import androidx.test.core.app.ApplicationProvider
 import com.bumptech.glide.Glide
 import com.bumptech.glide.compose.CoreGifFrameSource
+import com.bumptech.glide.core.AndroidPlatformImage
+import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
 import com.bumptech.glide.core.PlatformImage
@@ -13,6 +17,8 @@ import com.bumptech.glide.core.gifdecoder.CoreGifFrame
 import com.bumptech.glide.core.gifdecoder.CoreGifHeaderParser
 import com.bumptech.glide.core.gifdecoder.toAndroidBitmap
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
+import com.bumptech.glide.core.request.RequestConfig
+import com.bumptech.glide.core.withAndroidDefaults
 import com.bumptech.glide.gifdecoder.GifDecoder
 import com.bumptech.glide.gifdecoder.GifHeaderParser
 import com.bumptech.glide.gifdecoder.StandardGifDecoder
@@ -22,6 +28,7 @@ import com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool
 import com.bumptech.glide.load.resource.gif.ByteBufferGifDecoder
 import com.bumptech.glide.load.resource.gif.GifBitmapProvider
 import com.bumptech.glide.load.resource.gif.GifDrawable
+import com.bumptech.glide.load.resource.gif.GifOptions
 import com.bumptech.glide.samples.equivalence.EquivalenceColors
 import com.bumptech.glide.samples.equivalence.EquivalenceFixtures
 import com.bumptech.glide.samples.equivalence.EquivalenceGlide
@@ -30,16 +37,19 @@ import com.bumptech.glide.samples.equivalence.EquivalencePixels.asAndroidBitmap
 import com.bumptech.glide.samples.equivalence.EquivalencePixels.toPixelBuffer
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyApi
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyGifBytes
+import java.io.File
 import java.nio.ByteBuffer
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import okio.Buffer
+import okio.Path.Companion.toOkioPath
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -222,17 +232,24 @@ class Gif89aDecoderEquivalenceTest {
     }
 
     @Test
-    fun asDrawable_documentsStaticVsAnimatedGapWithMatchingFirstFrame() = runBlocking {
-        // Documented gap #142: Glide.asDrawable() returns animated GifDrawable while
-        // GlideCore.withAndroidDefaults() returns static BitmapImage of frame 0.
+    fun asDrawable_matchesLegacyAnimatedGifDrawableAndFrameParity() = runBlocking {
+        // Strict #142 & #145 parity: GlideCore.withAndroidDefaults() supports ByteArray natively
+        // (without installComposeResources) and returns an animated DrawableImage matching
+        // legacy GifDrawable in frame count, Animatable contract, first frame, and frame advance.
         val neonBytes =
             assertNotNull(GiphyGifBytes.payloadForUrlPath("/gifs/neon-pulse/original.gif")).first
         val legacyDrawableOutcome =
             EquivalenceGlide.awaitLegacyLoad(Glide.with(context).asDrawable().load(neonBytes))
         val legacyAnimated = assertIs<GifDrawable>(legacyDrawableOutcome.value)
 
-        val kmpClient = EquivalenceGlide.createKmpHttpClient(emptyMap())
-        val kmpCore = EquivalenceGlide.createKmpGlideCore(context, kmpClient)
+        val kmpCore =
+            GlideCore.Builder()
+                .withAndroidDefaults(
+                    context = context,
+                    diskCacheDirectoryName = "equiv_gif_parity_${System.nanoTime()}",
+                    registerMemoryPressureBridge = false,
+                )
+                .build()
         try {
             val kmpResult =
                 kmpCore.execute(
@@ -240,12 +257,76 @@ class Gif89aDecoderEquivalenceTest {
                 )
             val kmpSuccess = assertIs<GlideResult.Success<PlatformImage>>(kmpResult)
             kmpSuccess.use { success ->
-                val legacyFirst =
-                    legacyAnimated.firstFrame.copy(Bitmap.Config.ARGB_8888, false).toPixelBuffer()
+                val drawableImage = assertIs<AndroidPlatformImage.DrawableImage>(success.value)
+                assertTrue(drawableImage.isAnimated)
+                assertIs<Animatable>(drawableImage.drawable)
+                val kmpDecoder = assertNotNull(CoreGifDecoder.fromPlatformImage(drawableImage))
+                try {
+                    assertEquals(legacyAnimated.frameCount, kmpDecoder.frameCount)
+                    kmpDecoder.advance()
+                    val kmpFrame0 = assertNotNull(kmpDecoder.getNextFrame()).toAndroidBitmap()
+                    val legacyFirst =
+                        legacyAnimated.firstFrame
+                            .copy(Bitmap.Config.ARGB_8888, false)
+                            .toPixelBuffer()
+                    EquivalencePixels.assertBitmapParity(
+                        expected = legacyFirst,
+                        actual = kmpFrame0.toPixelBuffer(),
+                        label = "asDrawable vs GlideCore animated frame 0",
+                    )
+                    EquivalencePixels.assertBitmapParity(
+                        expected = legacyFirst,
+                        actual = drawableImage.asAndroidBitmap().toPixelBuffer(),
+                        label = "asDrawable vs asAndroidBitmap frame 0",
+                    )
+                } finally {
+                    kmpDecoder.clear()
+                }
+            }
+        } finally {
+            kmpCore.clearDiskCache()
+            kmpCore.shutdown()
+        }
+    }
+
+    @Test
+    fun asDrawable_disableAnimation_matchesLegacyStaticBitmapDrawableParity() = runBlocking {
+        val neonBytes =
+            assertNotNull(GiphyGifBytes.payloadForUrlPath("/gifs/neon-pulse/original.gif")).first
+        val kmpCore = createDefaultAndroidCore("equiv_gif_disable")
+        try {
+            val legacyStaticOutcome =
+                EquivalenceGlide.awaitLegacyLoad(
+                    Glide.with(context)
+                        .asDrawable()
+                        .set(GifOptions.DISABLE_ANIMATION, true)
+                        .load(neonBytes)
+                )
+            assertFalse(legacyStaticOutcome.value is Animatable)
+            val legacyStaticDrawable = assertIs<BitmapDrawable>(legacyStaticOutcome.value)
+            val kmpStatic =
+                assertIs<GlideResult.Success<PlatformImage>>(
+                    kmpCore.execute(
+                        ImageRequest(
+                            model = neonBytes,
+                            transcodeClass = PlatformImage::class,
+                            config =
+                                RequestConfig.builder()
+                                    .option(CoreGifDecoder.DISABLE_ANIMATION_OPTION, true)
+                                    .build(),
+                        )
+                    )
+                )
+            kmpStatic.use { staticSuccess ->
+                assertFalse(staticSuccess.value.isAnimated)
+                assertIs<AndroidPlatformImage.BitmapImage>(staticSuccess.value)
                 EquivalencePixels.assertBitmapParity(
-                    expected = legacyFirst,
-                    actual = success.value.asAndroidBitmap().toPixelBuffer(),
-                    label = "asDrawable vs GlideCore static frame 0",
+                    expected =
+                        legacyStaticDrawable.bitmap
+                            .copy(Bitmap.Config.ARGB_8888, false)
+                            .toPixelBuffer(),
+                    actual = staticSuccess.value.asAndroidBitmap().toPixelBuffer(),
+                    label = "DISABLE_ANIMATION parity",
                 )
             }
         } finally {
@@ -253,6 +334,83 @@ class Gif89aDecoderEquivalenceTest {
             kmpCore.shutdown()
         }
     }
+
+    @Test
+    fun asDrawable_okioPathGif_matchesLegacyFileParity() = runBlocking {
+        val neonBytes =
+            assertNotNull(GiphyGifBytes.payloadForUrlPath("/gifs/neon-pulse/original.gif")).first
+        val tempGifFile = File.createTempFile("equiv_gif_path_", ".gif", context.cacheDir)
+        tempGifFile.writeBytes(neonBytes)
+        val kmpCore = createDefaultAndroidCore("equiv_gif_path")
+        try {
+            val legacyPathOutcome =
+                EquivalenceGlide.awaitLegacyLoad(Glide.with(context).asDrawable().load(tempGifFile))
+            val legacyPathGif = assertIs<GifDrawable>(legacyPathOutcome.value)
+            val kmpPath =
+                assertIs<GlideResult.Success<PlatformImage>>(
+                    kmpCore.execute(
+                        ImageRequest(
+                            model = tempGifFile.toOkioPath(),
+                            transcodeClass = PlatformImage::class,
+                        )
+                    )
+                )
+            kmpPath.use { pathSuccess ->
+                assertTrue(pathSuccess.value.isAnimated)
+                assertIs<AndroidPlatformImage.DrawableImage>(pathSuccess.value)
+                EquivalencePixels.assertBitmapParity(
+                    expected =
+                        legacyPathGif.firstFrame
+                            .copy(Bitmap.Config.ARGB_8888, false)
+                            .toPixelBuffer(),
+                    actual = pathSuccess.value.asAndroidBitmap().toPixelBuffer(),
+                    label = "okio.Path GIF parity",
+                )
+            }
+        } finally {
+            tempGifFile.delete()
+            kmpCore.clearDiskCache()
+            kmpCore.shutdown()
+        }
+    }
+
+    @Test
+    fun asBitmap_gifBytes_matchesLegacyBitmapTranscodeParity() = runBlocking {
+        val neonBytes =
+            assertNotNull(GiphyGifBytes.payloadForUrlPath("/gifs/neon-pulse/original.gif")).first
+        val kmpCore = createDefaultAndroidCore("equiv_gif_bmp")
+        try {
+            val legacyBitmap =
+                assertIs<Bitmap>(
+                    EquivalenceGlide.awaitLegacyLoad(Glide.with(context).asBitmap().load(neonBytes))
+                        .value
+                )
+            val kmpBitmap =
+                assertIs<GlideResult.Success<Bitmap>>(
+                    kmpCore.execute(ImageRequest(model = neonBytes, transcodeClass = Bitmap::class))
+                )
+            kmpBitmap.use { bitmapSuccess ->
+                EquivalencePixels.assertBitmapParity(
+                    expected = legacyBitmap.copy(Bitmap.Config.ARGB_8888, false).toPixelBuffer(),
+                    actual =
+                        bitmapSuccess.value.copy(Bitmap.Config.ARGB_8888, false).toPixelBuffer(),
+                    label = "asBitmap vs Bitmap::class GIF transcode parity",
+                )
+            }
+        } finally {
+            kmpCore.clearDiskCache()
+            kmpCore.shutdown()
+        }
+    }
+
+    private fun createDefaultAndroidCore(prefix: String): GlideCore =
+        GlideCore.Builder()
+            .withAndroidDefaults(
+                context = context,
+                diskCacheDirectoryName = "${prefix}_${System.nanoTime()}",
+                registerMemoryPressureBridge = false,
+            )
+            .build()
 
     @Test
     fun corruptGif_failsCleanlyInHeadersAndDecodersWithParity() {

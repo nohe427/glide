@@ -1,5 +1,8 @@
 package com.bumptech.glide.core
 
+import com.bumptech.glide.core.gifdecoder.GifAnimationPayload
+import com.bumptech.glide.core.gifdecoder.JvmGifImageAdapter
+import com.bumptech.glide.core.gifdecoder.registerDefaultAnimatedGifDecoders
 import com.bumptech.glide.core.load.BufferedSourceEncoder
 import com.bumptech.glide.core.load.ByteArrayEncoder
 import com.bumptech.glide.core.load.engine.JvmMainFrameScheduler
@@ -15,6 +18,7 @@ import com.bumptech.glide.core.load.model.CoreGlideUrl
 import com.bumptech.glide.core.load.model.ExistingFilePathModelLoader
 import com.bumptech.glide.core.load.model.HttpUrlConnectionModelLoader
 import com.bumptech.glide.core.load.model.HttpUrlStringModelLoader
+import com.bumptech.glide.core.load.registerDefaultByteArrayComponents
 import com.bumptech.glide.core.load.resource.bitmap.CoreDefaultImageHeaderParser
 import com.bumptech.glide.core.load.resource.bitmap.ImageIoByteArrayDecoder
 import com.bumptech.glide.core.load.resource.bitmap.ImageIoPathDecoder
@@ -22,6 +26,7 @@ import com.bumptech.glide.core.load.resource.bitmap.ImageIoResourceDecoder
 import com.bumptech.glide.core.load.resource.bitmap.JvmPlatformImageEncoder
 import java.awt.image.BufferedImage
 import okio.BufferedSource
+import okio.FileSystem
 import okio.Path
 
 /**
@@ -80,6 +85,24 @@ private object JvmDefaultsGlideCoreModule : GlideCoreModule {
         registry.append(BufferedSource::class, BufferedSourceEncoder())
         registry.append(ByteArray::class, ByteArrayEncoder())
         registry.append(JvmPlatformImage::class, JvmPlatformImageEncoder())
+
+        registry.registerDefaultByteArrayComponents(FileSystem.SYSTEM)
+        registry.registerDefaultAnimatedGifDecoders(
+            resourceClass = JvmPlatformImage::class,
+            headerParsersProvider = headerParsersProvider,
+            arrayPool = core.arrayPool,
+            fileSystem = FileSystem.SYSTEM,
+        ) { decoded ->
+            val buffered = JvmGifImageAdapter.toBufferedImage(decoded.firstFrame)
+            decoded.decoder.clear()
+            val payload =
+                if (decoded.header.frameCount > 1) {
+                    GifAnimationPayload(decoded.bytes, decoded.sampleSize)
+                } else {
+                    null
+                }
+            JvmPlatformImageResource(JvmPlatformImage(buffered, payload))
+        }
 
         registry.append(
             CoreRegistry.BUCKET_BITMAP,

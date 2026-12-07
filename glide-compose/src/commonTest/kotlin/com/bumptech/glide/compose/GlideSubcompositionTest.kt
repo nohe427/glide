@@ -21,6 +21,7 @@ import com.bumptech.glide.core.signature.CoreObjectKey
 import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -259,6 +260,15 @@ class GlideSubcompositionTest {
             scope.coroutineContext[Job]?.cancel()
             core.shutdown()
         }
+    }
+
+    @Test
+    fun previewSubcompositionScope_exposesLoadingStateAndEmptyUnspecifiedPainter() {
+        val previewScope: GlideSubcompositionScope = PreviewGlideSubcompositionScope()
+        assertEquals(RequestState.Loading, previewScope.state)
+        assertFalse(previewScope.painter is GlidePainter)
+        assertIs<EmptyPlatformImagePainter>(previewScope.painter)
+        assertEquals(Size.Unspecified, previewScope.painter.intrinsicSize)
     }
 
     private data class FakeModel(

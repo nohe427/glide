@@ -406,12 +406,18 @@ public data class GlideRequestOptions(
             builder.config.copy {
                 applyFieldsToConfigBuilder(this, overrideDefaultIfMatchingDefault = false)
             }
+        val explicitDiskCache =
+            builder.hasExplicitDiskCacheStrategy || diskCacheStrategy != DEFAULT.diskCacheStrategy
+        val explicitMemoryCache =
+            builder.hasExplicitMemoryCacheable || skipMemoryCache != DEFAULT.skipMemoryCache
         var updated =
             builder.copyInternal(
                 config = updatedConfig,
                 clearOnStop = builder.clearOnStop || clearOnStop,
                 hasExplicitOverride = builder.hasExplicitOverride || overrideSize != null,
                 hasExplicitPriority = builder.hasExplicitPriority || priority != DEFAULT.priority,
+                hasExplicitDiskCacheStrategy = explicitDiskCache,
+                hasExplicitMemoryCacheable = explicitMemoryCache,
             )
         if (thumbnail != null) {
             updated = updated.applyThumbnailSpec(thumbnail)

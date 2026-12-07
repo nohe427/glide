@@ -6,14 +6,17 @@ import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
+import com.bumptech.glide.core.load.CoreEncoder
 import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.CoreResourceDecoder
 import com.bumptech.glide.core.load.data.CoreDataFetcher
+import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.engine.CoreResource
 import com.bumptech.glide.core.load.engine.executor.GlideDispatchers
 import com.bumptech.glide.core.load.model.CoreModelLoader
 import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
 import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
+import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
 import com.bumptech.glide.core.registry.MutableTypeHierarchy
 import com.bumptech.glide.core.request.CoreRequest
 import com.bumptech.glide.core.signature.CoreObjectKey
@@ -24,6 +27,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -33,6 +37,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import okio.BufferedSink
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PreloadWindowTrackerTest {
@@ -347,7 +352,8 @@ class PreloadWindowTrackerTest {
             try {
                 val manager = GlideRequestManager(core)
                 val size = GlideSize(64, 64)
-                val dynamicItems = mutableListOf(FakeModel("p0"), FakeModel("p1"), FakeModel("p2"))
+                val dynamicItems =
+                    mutableListOf(PreloadModel("p0"), PreloadModel("p1"), PreloadModel("p2"))
                 val tracker =
                     PreloadWindowTracker(
                         requestManager = manager,
@@ -362,7 +368,7 @@ class PreloadWindowTrackerTest {
 
                 // Accessing index 0 triggers preload of index 1 ("p1").
                 val (item0, request0) = preloadData.buildEntry(0)
-                assertEquals(FakeModel("p0"), item0)
+                assertEquals(PreloadModel("p0"), item0)
                 assertEquals(size, request0.overrideSize())
                 preloadData.notifyAccessed(0)
                 advanceUntilIdle()
@@ -370,7 +376,7 @@ class PreloadWindowTrackerTest {
                 assertLoadedFromMemoryCache(core, preloadData.buildEntry(1).second)
 
                 // Mutate dataset dynamically by inserting "p-new" at index 2 and advancing to 1.
-                dynamicItems.add(2, FakeModel("p-new"))
+                dynamicItems.add(2, PreloadModel("p-new"))
                 tracker.onDataSetChanged(dynamicItems)
                 val updatedPreloadData = createPreloadData(manager, dynamicItems, size, tracker)
                 updatedPreloadData.notifyAccessed(1)
@@ -388,10 +394,10 @@ class PreloadWindowTrackerTest {
 
     private fun createPreloadData(
         manager: GlideRequestManager,
-        items: List<FakeModel>,
+        items: List<PreloadModel>,
         size: GlideSize,
-        tracker: PreloadWindowTracker<FakeModel>,
-    ): PreloadDataImpl<FakeModel> =
+        tracker: PreloadWindowTracker<PreloadModel>,
+    ): PreloadDataImpl<PreloadModel> =
         PreloadDataImpl(
             size = items.size,
             dataGetter = items::get,
@@ -401,13 +407,6 @@ class PreloadWindowTrackerTest {
             tracker = tracker,
             requestBuilderTransform = { item, builder -> builder.load(item) },
         )
-
-    private suspend fun assertLoadedFromMemoryCache(core: GlideCore, builder: GlideRequestBuilder) {
-        val result = core.execute(builder.buildImageRequest())
-        val success = assertIs<GlideResult.Success<PlatformImage>>(result)
-        assertEquals(CoreDataSource.MEMORY_CACHE, success.dataSource)
-        success.release()
-    }
 
     private fun key(item: Any, width: Int = 100, height: Int = 100): PreloadKey =
         PreloadKey(itemKey = item, width = width, height = height)
@@ -468,103 +467,519 @@ class PreloadWindowTrackerTest {
             }
         }
     }
+}
 
-    private data class FakeModel(val id: String)
+@OptIn(ExperimentalCoroutinesApi::class)
+class PreloadWindowTrackerCoordinatedPreloadTest {
+    @Test
+    fun thumbnailChain_waitsForFullThenWarmsAllTiersAndCancelsSlowThumbOnFastFull() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val mainFrameScope = CoroutineScope(dispatcher + SupervisorJob())
+        val fetchTracker = PreloadFetchTracker()
+        val core = createPreloadTestGlideCore(dispatcher, mainFrameScope, fetchTracker)
+        val gates = ThumbnailTestGates()
+        try {
+            val manager = GlideRequestManager(core)
+            val sig = CoreObjectKey("preload-thumb-sig")
+            val tracker = createChainedThumbnailTracker(manager, sig, gates)
 
-    private data class FakePlatformImage(
-        override val width: Int = 64,
-        override val height: Int = 64,
-        override val byteSize: Int = width * height * 4,
-    ) : PlatformImage
+            tracker.onVisibleRangeChanged(0, 0)
+            testScheduler.runCurrent()
 
-    private fun createPreloadTestGlideCore(
-        dispatcher: TestDispatcher,
-        mainFrameScope: CoroutineScope,
-    ): GlideCore =
-        GlideCore.builder()
-            .dispatchers(
-                GlideDispatchers(
-                    diskDispatcher = dispatcher,
-                    sourceDispatcher = dispatcher,
-                    sourceUnlimitedDispatcher = dispatcher,
-                    animationDispatcher = dispatcher,
+            gates.low.complete(Unit)
+            advanceUntilIdle()
+            assertFalse("full-chained" in fetchTracker.cancelledModels)
+            gates.high.complete(Unit)
+            advanceUntilIdle()
+            assertFalse("full-chained" in fetchTracker.cancelledModels)
+
+            gates.full.complete(Unit)
+            advanceUntilIdle()
+            assertChainedTiersCached(core, manager, sig, gates)
+
+            gates.fastFull.complete(Unit)
+            advanceUntilIdle()
+            assertTrue("slow-thumb" in fetchTracker.cancelledModels)
+            assertLoadedFromMemoryCache(
+                core,
+                manager.load(PreloadModel("fast-full", gate = gates.fastFull)).override(64, 64),
+                expectedWidth = 64,
+            )
+            tracker.clear()
+        } finally {
+            gates.completeAll()
+            mainFrameScope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun thumbnailSizeMultiplierAndRawModel_propagateOptionsAndWarmMemoryCache() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val mainFrameScope = CoroutineScope(dispatcher + SupervisorJob())
+        val fetchTracker = PreloadFetchTracker()
+        val core = createPreloadTestGlideCore(dispatcher, mainFrameScope, fetchTracker)
+        try {
+            val manager = GlideRequestManager(core)
+            val sig = CoreObjectKey("mult-and-model-sig")
+            val tracker = createMultiplierAndRawTracker(manager, sig)
+
+            tracker.onVisibleRangeChanged(0, 0)
+            advanceUntilIdle()
+
+            assertMultiplierAndRawModelsCached(core, manager, sig, fetchTracker)
+            tracker.clear()
+        } finally {
+            mainFrameScope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun errorFallbackAndCancellation_warmMemoryCacheAndClearInFlightChildren() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val mainFrameScope = CoroutineScope(dispatcher + SupervisorJob())
+        val fetchTracker = PreloadFetchTracker()
+        val core = createPreloadTestGlideCore(dispatcher, mainFrameScope, fetchTracker)
+        val cancelThumbGate = CompletableDeferred<Unit>()
+        val cancelFullGate = CompletableDeferred<Unit>()
+        try {
+            val manager = GlideRequestManager(core)
+            val tracker =
+                createErrorFallbackAndCancelTracker(manager, cancelThumbGate, cancelFullGate)
+
+            tracker.onVisibleRangeChanged(0, 0)
+            advanceUntilIdle()
+            assertErrorAndFallbackBranchesCached(core, manager, tracker, fetchTracker)
+
+            tracker.onVisibleRangeChanged(1, 1)
+            testScheduler.runCurrent()
+            assertTrue(fetchTracker.fetchesFor("gated-thumb").isNotEmpty())
+            assertTrue(fetchTracker.fetchesFor("gated-full").isNotEmpty())
+
+            tracker.onVisibleRangeChanged(5, 5)
+            assertTrue("gated-thumb" in fetchTracker.cancelledModels)
+            assertTrue("gated-full" in fetchTracker.cancelledModels)
+            tracker.clear()
+        } finally {
+            cancelThumbGate.complete(Unit)
+            cancelFullGate.complete(Unit)
+            mainFrameScope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    private fun createChainedThumbnailTracker(
+        manager: GlideRequestManager,
+        sig: CoreObjectKey,
+        gates: ThumbnailTestGates,
+    ): PreloadWindowTracker<String> {
+        val items = listOf("anchor", "chained", "fast")
+        return PreloadWindowTracker(
+            requestManager = manager,
+            maxPreload = 2,
+            dataSize = items.size,
+            dataGetter = items::get,
+            preloadSizeProvider = { _, _ -> GlideSize(64, 64) },
+            requestBuilderTransform = { item, builder ->
+                when (item) {
+                    "chained" -> buildChainedBuilder(manager, builder, sig, gates)
+                    "fast" ->
+                        builder
+                            .load(PreloadModel("fast-full", gate = gates.fastFull))
+                            .thumbnail(PreloadModel("slow-thumb", gate = gates.slowThumb))
+                    else -> builder
+                }
+            },
+        )
+    }
+
+    private fun buildChainedBuilder(
+        manager: GlideRequestManager,
+        builder: GlideRequestBuilder,
+        sig: CoreObjectKey,
+        gates: ThumbnailTestGates,
+    ): GlideRequestBuilder =
+        builder
+            .load(PreloadModel("full-chained", gate = gates.full))
+            .centerCrop()
+            .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+            .signature(sig)
+            .thumbnail(
+                listOf(
+                    manager
+                        .load(PreloadModel("high-thumb", gate = gates.high))
+                        .override(32, 32)
+                        .centerCrop()
+                        .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                        .signature(sig),
+                    manager
+                        .load(PreloadModel("low-thumb", gate = gates.low))
+                        .override(16, 16)
+                        .centerCrop()
+                        .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                        .signature(sig),
                 )
             )
-            .mainFrameScheduler { action -> mainFrameScope.launch { action() } }
-            .components {
-                (typeHierarchy as? MutableTypeHierarchy)?.registerSubtype(
-                    FakePlatformImage::class,
-                    PlatformImage::class,
-                )
-                append(
-                    FakeModel::class,
-                    FakeModel::class,
-                    object : CoreModelLoaderFactory<FakeModel, FakeModel> {
-                        override fun build(
-                            multiFactory: CoreMultiModelLoaderFactory
-                        ): CoreModelLoader<FakeModel, FakeModel> =
-                            object : CoreModelLoader<FakeModel, FakeModel> {
-                                override fun handles(model: FakeModel): Boolean = true
 
-                                override fun buildLoadData(
-                                    model: FakeModel,
-                                    width: Int,
-                                    height: Int,
-                                    options: CoreOptions,
-                                ): CoreModelLoader.LoadData<FakeModel> =
-                                    CoreModelLoader.LoadData(
-                                        sourceKey = CoreObjectKey(model.id),
-                                        fetcher =
-                                            object : CoreDataFetcher<FakeModel> {
-                                                override val dataClass: KClass<FakeModel> =
-                                                    FakeModel::class
-                                                override val dataSource: CoreDataSource =
-                                                    CoreDataSource.LOCAL
+    private suspend fun assertChainedTiersCached(
+        core: GlideCore,
+        manager: GlideRequestManager,
+        sig: CoreObjectKey,
+        gates: ThumbnailTestGates,
+    ) {
+        val tiers =
+            listOf(
+                Triple(PreloadModel("full-chained", gate = gates.full), 64, 64),
+                Triple(PreloadModel("high-thumb", gate = gates.high), 32, 32),
+                Triple(PreloadModel("low-thumb", gate = gates.low), 16, 16),
+            )
+        for ((model, dim, expectedWidth) in tiers) {
+            assertLoadedFromMemoryCache(
+                core,
+                manager
+                    .load(model)
+                    .override(dim, dim)
+                    .centerCrop()
+                    .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                    .signature(sig),
+                expectedWidth = expectedWidth,
+            )
+        }
+    }
 
-                                                override fun loadData(
-                                                    priority: CorePriority,
-                                                    callback:
-                                                        CoreDataFetcher.DataCallback<in FakeModel>,
-                                                ) {
-                                                    callback.onDataReady(model)
-                                                }
+    private fun createMultiplierAndRawTracker(
+        manager: GlideRequestManager,
+        sig: CoreObjectKey,
+    ): PreloadWindowTracker<String> {
+        val items = listOf("anchor", "mult", "raw")
+        return PreloadWindowTracker(
+            requestManager = manager,
+            maxPreload = 2,
+            dataSize = items.size,
+            dataGetter = items::get,
+            preloadSizeProvider = { _, _ -> GlideSize(64, 64) },
+            requestBuilderTransform = { item, builder ->
+                when (item) {
+                    "mult" ->
+                        builder
+                            .load(PreloadModel("mult-item"))
+                            .centerCrop()
+                            .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                            .signature(sig)
+                            .thumbnail(0.25f)
+                    "raw" ->
+                        builder
+                            .load(PreloadModel("raw-full"))
+                            .centerCrop()
+                            .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                            .signature(sig)
+                            .thumbnail(PreloadModel("raw-thumb"))
+                    else -> builder
+                }
+            },
+        )
+    }
 
-                                                override fun cleanup() = Unit
+    private suspend fun assertMultiplierAndRawModelsCached(
+        core: GlideCore,
+        manager: GlideRequestManager,
+        sig: CoreObjectKey,
+        fetchTracker: PreloadFetchTracker,
+    ) {
+        val multModel = PreloadModel("mult-item")
+        assertLoadedFromMemoryCache(
+            core,
+            manager
+                .load(multModel)
+                .override(64, 64)
+                .centerCrop()
+                .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                .signature(sig)
+                .sizeMultiplier(0.25f),
+            expectedWidth = 16,
+        )
+        assertLoadedFromMemoryCache(
+            core,
+            manager
+                .load(multModel)
+                .override(64, 64)
+                .centerCrop()
+                .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                .signature(sig),
+            expectedWidth = 64,
+        )
+        val rawThumbFetch = fetchTracker.fetchesFor("raw-thumb").single()
+        assertEquals(
+            CoreDownsampleStrategy.CENTER_OUTSIDE,
+            rawThumbFetch.options.get(CoreDownsampleStrategy.OPTION),
+        )
+        for (modelId in listOf("raw-thumb", "raw-full")) {
+            assertLoadedFromMemoryCache(
+                core,
+                manager
+                    .load(PreloadModel(modelId))
+                    .override(64, 64)
+                    .centerCrop()
+                    .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                    .signature(sig),
+                expectedWidth = 64,
+            )
+        }
+    }
 
-                                                override fun cancel() = Unit
-                                            },
-                                    )
-                            }
+    private fun createErrorFallbackAndCancelTracker(
+        manager: GlideRequestManager,
+        cancelThumbGate: CompletableDeferred<Unit>,
+        cancelFullGate: CompletableDeferred<Unit>,
+    ): PreloadWindowTracker<String> {
+        val items = listOf("anchor", "err-case", "ok-case", "null-fb", "null-skip", "cancel")
+        return PreloadWindowTracker(
+            requestManager = manager,
+            maxPreload = 4,
+            dataSize = items.size,
+            dataGetter = items::get,
+            preloadSizeProvider = { _, _ -> GlideSize(64, 64) },
+            requestBuilderTransform = { item, builder ->
+                when (item) {
+                    "err-case" ->
+                        builder
+                            .load(PreloadModel("failing-primary", shouldFail = true))
+                            .error(manager.load(PreloadModel("recovered-error")).override(32, 32))
+                    "ok-case" ->
+                        builder
+                            .load(PreloadModel("ok-primary"))
+                            .error(manager.load(PreloadModel("unused-error")))
+                    "null-fb" ->
+                        builder.load(null).centerCrop().fallback(PreloadModel("null-fallback"))
+                    "null-skip" -> builder
+                    "cancel" ->
+                        builder
+                            .load(PreloadModel("gated-full", gate = cancelFullGate))
+                            .thumbnail(PreloadModel("gated-thumb", gate = cancelThumbGate))
+                    else -> builder
+                }
+            },
+        )
+    }
 
-                        override fun teardown() = Unit
-                    },
-                )
-                append(
-                    FakeModel::class,
-                    FakePlatformImage::class,
-                    object : CoreResourceDecoder<FakeModel, FakePlatformImage> {
-                        override fun handles(source: FakeModel, options: CoreOptions): Boolean =
-                            true
+    private suspend fun assertErrorAndFallbackBranchesCached(
+        core: GlideCore,
+        manager: GlideRequestManager,
+        tracker: PreloadWindowTracker<String>,
+        fetchTracker: PreloadFetchTracker,
+    ) {
+        assertLoadedFromMemoryCache(
+            core,
+            manager.load(PreloadModel("recovered-error")).override(32, 32),
+            expectedWidth = 32,
+        )
+        assertLoadedFromMemoryCache(
+            core,
+            manager.load(PreloadModel("ok-primary")).override(64, 64),
+            expectedWidth = 64,
+        )
+        assertTrue(fetchTracker.fetchesFor("unused-error").isEmpty())
+        assertLoadedFromMemoryCache(
+            core,
+            manager.load(PreloadModel("null-fallback")).override(64, 64).centerCrop(),
+            expectedWidth = 64,
+        )
+        assertFalse(tracker.activePreloadKeys.any { it.itemKey == "null-skip" })
+    }
 
-                        override fun decode(
-                            source: FakeModel,
-                            width: Int,
-                            height: Int,
-                            options: CoreOptions,
-                        ): CoreResource<FakePlatformImage> {
-                            val image = FakePlatformImage(width, height)
-                            return object : CoreResource<FakePlatformImage> {
-                                override val resourceClass: KClass<FakePlatformImage> =
-                                    FakePlatformImage::class
-                                override val size: Int = image.byteSize
+    private class ThumbnailTestGates {
+        val low = CompletableDeferred<Unit>()
+        val high = CompletableDeferred<Unit>()
+        val full = CompletableDeferred<Unit>()
+        val fastFull = CompletableDeferred<Unit>()
+        val slowThumb = CompletableDeferred<Unit>()
 
-                                override fun get(): FakePlatformImage = image
+        fun completeAll() {
+            low.complete(Unit)
+            high.complete(Unit)
+            full.complete(Unit)
+            fastFull.complete(Unit)
+            slowThumb.complete(Unit)
+        }
+    }
+}
 
-                                override fun recycle() = Unit
-                            }
-                        }
-                    },
-                )
+private suspend fun assertLoadedFromMemoryCache(
+    core: GlideCore,
+    builder: GlideRequestBuilder,
+    expectedWidth: Int? = null,
+) {
+    val result = core.execute(builder.buildImageRequest())
+    val success = assertIs<GlideResult.Success<PlatformImage>>(result, "Unexpected result: $result")
+    assertEquals(CoreDataSource.MEMORY_CACHE, success.dataSource)
+    if (expectedWidth != null) {
+        assertEquals(expectedWidth, success.value.width)
+    }
+    success.release()
+}
+
+private data class PreloadModel(
+    val id: String,
+    val shouldFail: Boolean = false,
+    val gate: CompletableDeferred<Unit>? = null,
+)
+
+private data class PreloadRecordedFetch(
+    val modelId: String,
+    val width: Int,
+    val height: Int,
+    val priority: CorePriority,
+    val options: CoreOptions,
+)
+
+private class PreloadFetchTracker {
+    val fetches = mutableListOf<PreloadRecordedFetch>()
+    val cancelledModels = mutableListOf<String>()
+
+    fun fetchesFor(modelId: String): List<PreloadRecordedFetch> =
+        fetches.filter { it.modelId == modelId }
+}
+
+private data class PreloadTestPlatformImage(
+    override val width: Int = 64,
+    override val height: Int = 64,
+    override val byteSize: Int = width * height * 4,
+) : PlatformImage
+
+private class PreloadFakeFetcher(
+    private val model: PreloadModel,
+    private val width: Int,
+    private val height: Int,
+    private val options: CoreOptions,
+    private val fetchTracker: PreloadFetchTracker,
+) : CoreDataFetcher<PreloadModel> {
+    override val dataClass: KClass<PreloadModel> = PreloadModel::class
+    override val dataSource: CoreDataSource = CoreDataSource.LOCAL
+    private var isCancelled: Boolean = false
+
+    override fun loadData(
+        priority: CorePriority,
+        callback: CoreDataFetcher.DataCallback<in PreloadModel>,
+    ) {
+        fetchTracker.fetches.add(
+            PreloadRecordedFetch(
+                modelId = model.id,
+                width = width,
+                height = height,
+                priority = priority,
+                options = options,
+            )
+        )
+        val deliver: () -> Unit = {
+            if (!isCancelled) {
+                if (model.shouldFail) {
+                    callback.onLoadFailed(IllegalStateException("Failed ${model.id}"))
+                } else {
+                    callback.onDataReady(model)
+                }
             }
-            .build()
+        }
+        val gate = model.gate
+        if (gate == null) {
+            deliver()
+        } else {
+            gate.invokeOnCompletion { deliver() }
+        }
+    }
+
+    override fun cleanup() = Unit
+
+    override fun cancel() {
+        isCancelled = true
+        fetchTracker.cancelledModels.add(model.id)
+    }
+}
+
+private fun createPreloadTestGlideCore(
+    dispatcher: TestDispatcher,
+    mainFrameScope: CoroutineScope,
+    fetchTracker: PreloadFetchTracker = PreloadFetchTracker(),
+): GlideCore =
+    GlideCore.builder()
+        .dispatchers(
+            GlideDispatchers(
+                diskDispatcher = dispatcher,
+                sourceDispatcher = dispatcher,
+                sourceUnlimitedDispatcher = dispatcher,
+                animationDispatcher = dispatcher,
+            )
+        )
+        .mainFrameScheduler { action -> mainFrameScope.launch { action() } }
+        .components {
+            (typeHierarchy as? MutableTypeHierarchy)?.registerSubtype(
+                PreloadTestPlatformImage::class,
+                PlatformImage::class,
+            )
+            append(
+                PreloadModel::class,
+                PreloadModel::class,
+                object : CoreModelLoaderFactory<PreloadModel, PreloadModel> {
+                    override fun build(
+                        multiFactory: CoreMultiModelLoaderFactory
+                    ): CoreModelLoader<PreloadModel, PreloadModel> =
+                        object : CoreModelLoader<PreloadModel, PreloadModel> {
+                            override fun handles(model: PreloadModel): Boolean = true
+
+                            override fun buildLoadData(
+                                model: PreloadModel,
+                                width: Int,
+                                height: Int,
+                                options: CoreOptions,
+                            ): CoreModelLoader.LoadData<PreloadModel> =
+                                CoreModelLoader.LoadData(
+                                    sourceKey = CoreObjectKey(model.id),
+                                    fetcher =
+                                        PreloadFakeFetcher(
+                                            model = model,
+                                            width = width,
+                                            height = height,
+                                            options = options,
+                                            fetchTracker = fetchTracker,
+                                        ),
+                                )
+                        }
+
+                    override fun teardown() = Unit
+                },
+            )
+            append(PreloadModel::class, PreloadModelEncoder)
+            append(
+                PreloadModel::class,
+                PreloadTestPlatformImage::class,
+                object : CoreResourceDecoder<PreloadModel, PreloadTestPlatformImage> {
+                    override fun handles(source: PreloadModel, options: CoreOptions): Boolean = true
+
+                    override fun decode(
+                        source: PreloadModel,
+                        width: Int,
+                        height: Int,
+                        options: CoreOptions,
+                    ): CoreResource<PreloadTestPlatformImage> {
+                        val image = PreloadTestPlatformImage(width, height)
+                        return object : CoreResource<PreloadTestPlatformImage> {
+                            override val resourceClass: KClass<PreloadTestPlatformImage> =
+                                PreloadTestPlatformImage::class
+                            override val size: Int = image.byteSize
+
+                            override fun get(): PreloadTestPlatformImage = image
+
+                            override fun recycle() = Unit
+                        }
+                    }
+                },
+            )
+        }
+        .build()
+
+private object PreloadModelEncoder : CoreEncoder<PreloadModel> {
+    override fun encode(data: PreloadModel, sink: BufferedSink, options: CoreOptions): Boolean {
+        sink.writeUtf8(data.id)
+        return true
+    }
 }

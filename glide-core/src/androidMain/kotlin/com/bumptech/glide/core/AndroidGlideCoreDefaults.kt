@@ -3,6 +3,9 @@ package com.bumptech.glide.core
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
+import com.bumptech.glide.core.gifdecoder.AndroidGifBitmapBridge
+import com.bumptech.glide.core.gifdecoder.CoreGifDrawable
+import com.bumptech.glide.core.gifdecoder.registerDefaultAnimatedGifDecoders
 import com.bumptech.glide.core.load.BufferedSourceEncoder
 import com.bumptech.glide.core.load.ByteArrayEncoder
 import com.bumptech.glide.core.load.engine.AndroidDecodePolicyHook
@@ -14,6 +17,7 @@ import com.bumptech.glide.core.load.model.CoreGlideUrl
 import com.bumptech.glide.core.load.model.ExistingFilePathModelLoader
 import com.bumptech.glide.core.load.model.HttpUrlConnectionModelLoader
 import com.bumptech.glide.core.load.model.HttpUrlStringModelLoader
+import com.bumptech.glide.core.load.registerDefaultByteArrayComponents
 import com.bumptech.glide.core.load.resource.bitmap.AndroidBufferedSourceBitmapDecoder
 import com.bumptech.glide.core.load.resource.bitmap.AndroidByteArrayBitmapDecoder
 import com.bumptech.glide.core.load.resource.bitmap.AndroidPathBitmapDecoder
@@ -22,6 +26,7 @@ import com.bumptech.glide.core.load.resource.bitmap.AndroidPlatformImageToBitmap
 import com.bumptech.glide.core.load.resource.bitmap.AndroidPlatformImageToDrawableTranscoder
 import com.bumptech.glide.core.load.resource.bitmap.CoreDefaultImageHeaderParser
 import okio.BufferedSource
+import okio.FileSystem
 import okio.Path
 
 /**
@@ -89,6 +94,15 @@ private class AndroidDefaultsGlideCoreModule(
         registry.append(ByteArray::class, ByteArrayEncoder())
         registry.append(AndroidPlatformImage::class, AndroidPlatformImageEncoder())
 
+        registry.registerDefaultByteArrayComponents(FileSystem.SYSTEM)
+        registry.registerDefaultAnimatedGifDecoders(
+            resourceClass = AndroidPlatformImage::class,
+            headerParsersProvider = headerParsersProvider,
+            arrayPool = core.arrayPool,
+            fileSystem = FileSystem.SYSTEM,
+            resourceBuilder = ::createAnimatedAndroidGifResource,
+        )
+
         registry.append(
             CoreRegistry.BUCKET_BITMAP,
             Path::class,
@@ -122,6 +136,17 @@ private class AndroidDefaultsGlideCoreModule(
         if (registerMemoryPressureBridge) {
             val bridge = AndroidMemoryPressureBridge.attach(appContext, core)
             core.registerShutdownHook { bridge.unregister(appContext) }
+        }
+    }
+
+    private fun createAnimatedAndroidGifResource(
+        decoded: com.bumptech.glide.core.gifdecoder.DecodedGifFirstFrame
+    ): AndroidPlatformImageResource {
+        val firstFrame = AndroidGifBitmapBridge.toBitmap(decoded.firstFrame)
+        val drawable = CoreGifDrawable(decoded, firstFrame)
+        return AndroidPlatformImageResource(AndroidPlatformImage.DrawableImage(drawable)) { image ->
+            ((image as? AndroidPlatformImage.DrawableImage)?.drawable as? CoreGifDrawable)
+                ?.recycle()
         }
     }
 }

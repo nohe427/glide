@@ -391,6 +391,93 @@ class CrossFadeTest {
         }
     }
 
+    @Test
+    fun glidePainter_crossFadeFromDisposableLoadingObserver_drawsFrameZeroBeforeDisposing() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val frameClock = TestMonotonicFrameClock(testScheduler::currentTime)
+            val scope = CoroutineScope(dispatcher + SupervisorJob() + frameClock)
+            val core = createRemoteTestGlideCore(dispatcher)
+            try {
+                val manager = GlideRequestManager(core)
+                val loadingObserver = DisposableLoadingObserverPainter(Size(40f, 40f))
+                val transition =
+                    CrossFade(
+                        durationMillis = 200,
+                        animationSpec = tween(durationMillis = 200, easing = LinearEasing),
+                    )
+                val painter =
+                    GlidePainter(
+                        requestBuilder =
+                            manager
+                                .load(FakeRemoteModel("disposable-loading", 40, 40))
+                                .diskCacheStrategy(CoreDiskCacheStrategy.NONE),
+                        size = ImmediateGlideSize(GlideSize(40, 40)),
+                        scope = scope,
+                        lifecycleState = GlideLifecycleState(GlideLifecycleStatus.STARTED),
+                        loadingPainter = loadingObserver,
+                        transitionFactory = transition,
+                        imageToPainter = { DisposableLoadingObserverPainter(Size(40f, 40f)) },
+                    )
+
+                painter.onRemembered()
+                testScheduler.runCurrent()
+                assertEquals(1, loadingObserver.rememberedCount)
+                assertFalse(loadingObserver.isDisposed)
+
+                drawPainter(painter, Size(40f, 40f), alpha = 1f)
+                assertEquals(1, loadingObserver.drawCount)
+                assertEquals(1f, loadingObserver.lastAlpha)
+
+                // Run the remote load without advancing the frame clock past fade duration so
+                // frame 0 of the cross-fade draws with progress == 0f.
+                testScheduler.runCurrent()
+                assertDisposableLoadingCrossFade(painter, loadingObserver, testScheduler)
+            } finally {
+                scope.coroutineContext[Job]?.cancel()
+                core.shutdown()
+            }
+        }
+
+    private fun assertDisposableLoadingCrossFade(
+        painter: GlidePainter,
+        loadingObserver: DisposableLoadingObserverPainter,
+        scheduler: kotlinx.coroutines.test.TestCoroutineScheduler,
+    ) {
+        val crossFade = assertIs<CrossFadePainter>(painter.activeDelegatePainter)
+        assertEquals(0f, crossFade.progress)
+        assertTrue(crossFade.isRunning)
+        assertFalse(loadingObserver.isDisposed)
+        assertEquals(0, loadingObserver.forgottenCount)
+
+        drawPainter(painter, Size(40f, 40f), alpha = 1f)
+        assertEquals(2, loadingObserver.drawCount)
+        assertEquals(1f, loadingObserver.lastAlpha)
+
+        scheduler.advanceTimeBy(116L)
+        scheduler.runCurrent()
+        assertTrue(crossFade.progress > 0.1f && crossFade.progress < 0.9f)
+        assertFalse(loadingObserver.isDisposed)
+        drawPainter(painter, Size(40f, 40f), alpha = 1f)
+        assertEquals(3, loadingObserver.drawCount)
+        assertTrue(abs(loadingObserver.lastAlpha - (1f - crossFade.progress)) < 1e-4f)
+
+        scheduler.advanceTimeBy(300L)
+        scheduler.advanceUntilIdle()
+        assertEquals(1f, crossFade.progress)
+        assertFalse(crossFade.isRunning)
+        assertTrue(loadingObserver.isDisposed)
+        assertEquals(1, loadingObserver.forgottenCount)
+
+        val drawsAtEnd = loadingObserver.drawCount
+        drawPainter(painter, Size(40f, 40f), alpha = 1f)
+        assertEquals(drawsAtEnd, loadingObserver.drawCount)
+
+        painter.onForgotten()
+        scheduler.advanceUntilIdle()
+        assertEquals(1, loadingObserver.forgottenCount)
+    }
+
     private fun drawPainter(
         painter: Painter,
         size: Size,
@@ -467,6 +554,62 @@ class CrossFadeTest {
 
         override fun stopAnimation() {
             animRunning = false
+        }
+    }
+
+    private class DisposableLoadingObserverPainter(override val intrinsicSize: Size) :
+        Painter(), RememberObserver, GlideAnimatablePainter {
+        var drawCount: Int = 0
+        var lastAlpha: Float = DefaultAlpha
+        var rememberedCount: Int = 0
+        var forgottenCount: Int = 0
+        var abandonedCount: Int = 0
+        var isDisposed: Boolean = false
+        override var isAnimationRunning: Boolean = false
+            private set
+
+        private var currentAlpha: Float = DefaultAlpha
+
+        override fun DrawScope.onDraw() {
+            assertFalse(isDisposed, "Disposed loading painter must not be drawn")
+            drawCount++
+            lastAlpha = currentAlpha
+        }
+
+        override fun applyAlpha(alpha: Float): Boolean {
+            currentAlpha = alpha
+            return true
+        }
+
+        override fun applyColorFilter(colorFilter: ColorFilter?): Boolean = true
+
+        override fun applyLayoutDirection(layoutDirection: LayoutDirection): Boolean = true
+
+        override fun onRemembered() {
+            assertFalse(isDisposed, "Disposed loading painter must not be re-remembered")
+            rememberedCount++
+            startAnimation()
+        }
+
+        override fun onForgotten() {
+            isDisposed = true
+            forgottenCount++
+            stopAnimation()
+        }
+
+        override fun onAbandoned() {
+            isDisposed = true
+            abandonedCount++
+            stopAnimation()
+        }
+
+        override fun startAnimation() {
+            assertFalse(isDisposed, "Disposed loading painter must not startAnimation()")
+            isAnimationRunning = true
+        }
+
+        override fun stopAnimation() {
+            isAnimationRunning = false
         }
     }
 

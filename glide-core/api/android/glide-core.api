@@ -22,6 +22,7 @@ public final class com/bumptech/glide/core/AndroidMemoryPressureBridge$Companion
 }
 
 public abstract class com/bumptech/glide/core/AndroidPlatformImage : com/bumptech/glide/core/PlatformImage {
+	public fun isAnimated ()Z
 }
 
 public final class com/bumptech/glide/core/AndroidPlatformImage$BitmapImage : com/bumptech/glide/core/AndroidPlatformImage {
@@ -43,6 +44,7 @@ public final class com/bumptech/glide/core/AndroidPlatformImage$DrawableImage : 
 	public fun getHeight ()I
 	public fun getWidth ()I
 	public fun hashCode ()I
+	public fun isAnimated ()Z
 	public fun toString ()Ljava/lang/String;
 }
 
@@ -359,6 +361,11 @@ public abstract interface class com/bumptech/glide/core/PlatformImage {
 	public abstract fun getByteSize ()I
 	public abstract fun getHeight ()I
 	public abstract fun getWidth ()I
+	public fun isAnimated ()Z
+}
+
+public final class com/bumptech/glide/core/PlatformImage$DefaultImpls {
+	public static fun isAnimated (Lcom/bumptech/glide/core/PlatformImage;)Z
 }
 
 public final class com/bumptech/glide/core/ResourceReleaseHandle : java/lang/AutoCloseable {
@@ -493,6 +500,8 @@ public final class com/bumptech/glide/core/gifdecoder/CoreGifDecoder {
 }
 
 public final class com/bumptech/glide/core/gifdecoder/CoreGifDecoder$Companion {
+	public final fun fromPlatformImage (Lcom/bumptech/glide/core/PlatformImage;)Lcom/bumptech/glide/core/gifdecoder/CoreGifDecoder;
+	public final fun getDISABLE_ANIMATION_OPTION ()Lcom/bumptech/glide/core/load/CoreOption;
 }
 
 public final class com/bumptech/glide/core/gifdecoder/CoreGifFrame {

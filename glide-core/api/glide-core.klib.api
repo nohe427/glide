@@ -512,6 +512,8 @@ abstract interface com.bumptech.glide.core/PlatformImage { // com.bumptech.glide
         abstract fun <get-height>(): kotlin/Int // com.bumptech.glide.core/PlatformImage.height.<get-height>|<get-height>(){}[0]
     abstract val width // com.bumptech.glide.core/PlatformImage.width|{}width[0]
         abstract fun <get-width>(): kotlin/Int // com.bumptech.glide.core/PlatformImage.width.<get-width>|<get-width>(){}[0]
+    open val isAnimated // com.bumptech.glide.core/PlatformImage.isAnimated|{}isAnimated[0]
+        open fun <get-isAnimated>(): kotlin/Boolean // com.bumptech.glide.core/PlatformImage.isAnimated.<get-isAnimated>|<get-isAnimated>(){}[0]
 }
 
 sealed interface <#A: out kotlin/Any> com.bumptech.glide.core/GlideResult { // com.bumptech.glide.core/GlideResult|null[0]
@@ -1095,6 +1097,11 @@ final class com.bumptech.glide.core.gifdecoder/CoreGifDecoder { // com.bumptech.
             final fun <get-STATUS_PARTIAL_DECODE>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.STATUS_PARTIAL_DECODE.<get-STATUS_PARTIAL_DECODE>|<get-STATUS_PARTIAL_DECODE>(){}[0]
         final const val TOTAL_ITERATION_COUNT_FOREVER // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.TOTAL_ITERATION_COUNT_FOREVER|{}TOTAL_ITERATION_COUNT_FOREVER[0]
             final fun <get-TOTAL_ITERATION_COUNT_FOREVER>(): kotlin/Int // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.TOTAL_ITERATION_COUNT_FOREVER.<get-TOTAL_ITERATION_COUNT_FOREVER>|<get-TOTAL_ITERATION_COUNT_FOREVER>(){}[0]
+
+        final val DISABLE_ANIMATION_OPTION // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.DISABLE_ANIMATION_OPTION|{}DISABLE_ANIMATION_OPTION[0]
+            final fun <get-DISABLE_ANIMATION_OPTION>(): com.bumptech.glide.core.load/CoreOption<kotlin/Boolean> // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.DISABLE_ANIMATION_OPTION.<get-DISABLE_ANIMATION_OPTION>|<get-DISABLE_ANIMATION_OPTION>(){}[0]
+
+        final fun fromPlatformImage(com.bumptech.glide.core/PlatformImage): com.bumptech.glide.core.gifdecoder/CoreGifDecoder? // com.bumptech.glide.core.gifdecoder/CoreGifDecoder.Companion.fromPlatformImage|fromPlatformImage(com.bumptech.glide.core.PlatformImage){}[0]
     }
 }
 
@@ -2471,6 +2478,8 @@ final class com.bumptech.glide.core/ApplePlatformImage : com.bumptech.glide.core
         final fun <get-cgImage>(): kotlinx.cinterop/CPointer<cnames.structs/CGImage> // com.bumptech.glide.core/ApplePlatformImage.cgImage.<get-cgImage>|<get-cgImage>(){}[0]
     final val height // com.bumptech.glide.core/ApplePlatformImage.height|{}height[0]
         final fun <get-height>(): kotlin/Int // com.bumptech.glide.core/ApplePlatformImage.height.<get-height>|<get-height>(){}[0]
+    final val isAnimated // com.bumptech.glide.core/ApplePlatformImage.isAnimated|{}isAnimated[0]
+        final fun <get-isAnimated>(): kotlin/Boolean // com.bumptech.glide.core/ApplePlatformImage.isAnimated.<get-isAnimated>|<get-isAnimated>(){}[0]
     final val isRecycled // com.bumptech.glide.core/ApplePlatformImage.isRecycled|{}isRecycled[0]
         final fun <get-isRecycled>(): kotlin/Boolean // com.bumptech.glide.core/ApplePlatformImage.isRecycled.<get-isRecycled>|<get-isRecycled>(){}[0]
     final val width // com.bumptech.glide.core/ApplePlatformImage.width|{}width[0]
@@ -2651,6 +2660,8 @@ final class com.bumptech.glide.core/WasmPlatformImage : com.bumptech.glide.core/
         final fun <get-height>(): kotlin/Int // com.bumptech.glide.core/WasmPlatformImage.height.<get-height>|<get-height>(){}[0]
     final val imageBitmap // com.bumptech.glide.core/WasmPlatformImage.imageBitmap|{}imageBitmap[0]
         final fun <get-imageBitmap>(): kotlin.js/JsAny? // com.bumptech.glide.core/WasmPlatformImage.imageBitmap.<get-imageBitmap>|<get-imageBitmap>(){}[0]
+    final val isAnimated // com.bumptech.glide.core/WasmPlatformImage.isAnimated|{}isAnimated[0]
+        final fun <get-isAnimated>(): kotlin/Boolean // com.bumptech.glide.core/WasmPlatformImage.isAnimated.<get-isAnimated>|<get-isAnimated>(){}[0]
     final val isImageBitmapBacked // com.bumptech.glide.core/WasmPlatformImage.isImageBitmapBacked|{}isImageBitmapBacked[0]
         final fun <get-isImageBitmapBacked>(): kotlin/Boolean // com.bumptech.glide.core/WasmPlatformImage.isImageBitmapBacked.<get-isImageBitmapBacked>|<get-isImageBitmapBacked>(){}[0]
     final val isRecycled // com.bumptech.glide.core/WasmPlatformImage.isRecycled|{}isRecycled[0]

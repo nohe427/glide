@@ -3,6 +3,10 @@
 package com.bumptech.glide.core
 
 import com.bumptech.glide.core.concurrent.AtomicBoolean
+import com.bumptech.glide.core.gifdecoder.AppleGifImageAdapter
+import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
+import com.bumptech.glide.core.gifdecoder.DecodedGifFirstFrame
+import com.bumptech.glide.core.gifdecoder.GifAnimationPayload
 import com.bumptech.glide.core.load.engine.CoreResource
 import kotlin.reflect.KClass
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -13,6 +17,8 @@ import platform.CoreGraphics.CGImageRef
 import platform.CoreGraphics.CGImageRelease
 import platform.CoreGraphics.CGImageRetain
 
+private const val APPLE_HASH_MULTIPLIER = 31
+
 /**
  * Apple implementation of [PlatformImage] owning a CoreGraphics [CGImageRef] (+1 retain count).
  *
@@ -20,11 +26,18 @@ import platform.CoreGraphics.CGImageRetain
  * [com.bumptech.glide.core.load.engine.cache.LruCoreMemoryCache] accounts for pixel storage
  * deterministically even after [recycle] releases the underlying [CGImageRef].
  */
-public class ApplePlatformImage(cgImage: CGImageRef) : PlatformImage {
+public class ApplePlatformImage
+internal constructor(cgImage: CGImageRef, private val animatedGif: GifAnimationPayload?) :
+    PlatformImage {
+    public constructor(cgImage: CGImageRef) : this(cgImage = cgImage, animatedGif = null)
+
     private val imageRef: CGImageRef = cgImage
     private val measuredWidth: Int = CGImageGetWidth(cgImage).toInt().coerceAtLeast(0)
     private val measuredHeight: Int = CGImageGetHeight(cgImage).toInt().coerceAtLeast(0)
-    private val measuredByteSize: Int = getCgImageByteSize(cgImage)
+    private val measuredByteSize: Int =
+        (getCgImageByteSize(cgImage).toLong() + (animatedGif?.bytes?.size?.toLong() ?: 0L))
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
     private val recycled = AtomicBoolean(false)
 
     override val width: Int
@@ -35,6 +48,11 @@ public class ApplePlatformImage(cgImage: CGImageRef) : PlatformImage {
 
     override val byteSize: Int
         get() = measuredByteSize
+
+    override val isAnimated: Boolean
+        get() = animatedGif != null
+
+    internal fun createGifDecoder(): CoreGifDecoder? = animatedGif?.createDecoder()
 
     /** Returns `true` if [recycle] has already released the underlying [CGImageRef]. */
     public val isRecycled: Boolean
@@ -63,13 +81,19 @@ public class ApplePlatformImage(cgImage: CGImageRef) : PlatformImage {
     }
 
     override fun equals(other: Any?): Boolean =
-        other is ApplePlatformImage && imageRef == other.imageRef
+        other is ApplePlatformImage &&
+            imageRef == other.imageRef &&
+            animatedGif == other.animatedGif
 
-    override fun hashCode(): Int = imageRef.hashCode()
+    override fun hashCode(): Int {
+        var result = imageRef.hashCode()
+        result = APPLE_HASH_MULTIPLIER * result + (animatedGif?.hashCode() ?: 0)
+        return result
+    }
 
     override fun toString(): String =
         "ApplePlatformImage(width=$width, height=$height, byteSize=$byteSize, " +
-            "recycled=$isRecycled)"
+            "animated=$isAnimated, recycled=$isRecycled)"
 
     public companion object {
         /**
@@ -82,6 +106,23 @@ public class ApplePlatformImage(cgImage: CGImageRef) : PlatformImage {
             return ApplePlatformImage(retained)
         }
     }
+}
+
+internal actual fun platformAnimatedGifDecoder(image: PlatformImage): CoreGifDecoder? =
+    (image as? ApplePlatformImage)?.createGifDecoder()
+
+internal fun createAnimatedAppleGifResource(
+    decoded: DecodedGifFirstFrame
+): ApplePlatformImageResource {
+    val cgImage = AppleGifImageAdapter.toCGImage(decoded.firstFrame)
+    decoded.decoder.clear()
+    val payload =
+        if (decoded.header.frameCount > 1) {
+            GifAnimationPayload(decoded.bytes, decoded.sampleSize)
+        } else {
+            null
+        }
+    return ApplePlatformImageResource(ApplePlatformImage(cgImage, payload))
 }
 
 /**

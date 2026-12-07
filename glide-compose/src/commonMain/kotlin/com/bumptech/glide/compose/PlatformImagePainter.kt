@@ -1,5 +1,6 @@
 package com.bumptech.glide.compose
 
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -7,6 +8,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.DefaultAlpha
@@ -14,10 +16,17 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.unit.IntSize
 import com.bumptech.glide.core.PlatformImage
+import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
 import com.bumptech.glide.core.gifdecoder.GifFrameBuffer
+import kotlin.math.roundToInt
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -237,4 +246,198 @@ internal class EmptyPlatformImagePainter(width: Int, height: Int) : Painter() {
         }
 
     override fun DrawScope.onDraw() = Unit
+}
+
+private const val DEFAULT_ANIMATION_TICK_MS = 16L
+
+internal fun PlatformImage.toAnimatedGifPainterOrNull(filterQuality: FilterQuality): Painter? {
+    val canAnimate =
+        isAnimated && CoreGifDecoder.fromPlatformImage(this)?.also { it.clear() } != null
+    return if (!canAnimate) {
+        null
+    } else {
+        ManagedAnimatedImagePainter(
+            intrinsicWidth = width,
+            intrinsicHeight = height,
+            filterQuality = filterQuality,
+            frameSourceFactory = {
+                CoreGifDecoder.fromPlatformImage(this)?.let { decoder ->
+                    CoreGifFrameSource(decoder = decoder, ownsDecoder = true)
+                }
+            },
+        )
+    }
+}
+
+/**
+ * Self-contained [RememberObserver] + [GlideAnimatablePainter] driving [AnimatedImagePainter] when
+ * [PlatformImage.toPainter] is invoked without an explicit Compose coroutine scope.
+ */
+@Suppress("TooManyFunctions")
+internal class ManagedAnimatedImagePainter(
+    private val intrinsicWidth: Int,
+    private val intrinsicHeight: Int,
+    private val filterQuality: FilterQuality = DrawScope.DefaultFilterQuality,
+    private val scopeFactory: (() -> CoroutineScope)? = null,
+    private val frameDrawer: AnimatedFrameDrawer = DefaultAnimatedFrameDrawer,
+    private val frameSourceFactory: () -> AnimatedImageFrameSource?,
+) : Painter(), RememberObserver, GlideAnimatablePainter {
+    private var delegate: AnimatedImagePainter? by mutableStateOf(null)
+    private var ownedScope: CoroutineScope? = null
+    private var ownsCreatedScope: Boolean = false
+    private var previewSource: AnimatedImageFrameSource? = null
+    private var previewBitmap: ImageBitmap? = null
+    private var desiredRunning: Boolean = true
+    private var currentAlpha: Float = DefaultAlpha
+    private var currentColorFilter: ColorFilter? = null
+
+    internal val isDisposed: Boolean
+        get() = delegate == null && ownedScope == null && previewSource == null
+
+    override val intrinsicSize: Size =
+        if (intrinsicWidth > 0 && intrinsicHeight > 0) {
+            Size(intrinsicWidth.toFloat(), intrinsicHeight.toFloat())
+        } else {
+            Size.Unspecified
+        }
+
+    override val isAnimationRunning: Boolean
+        get() = delegate?.isAnimationRunning == true
+
+    override fun startAnimation() {
+        desiredRunning = true
+        delegate?.startAnimation()
+    }
+
+    override fun stopAnimation() {
+        desiredRunning = false
+        delegate?.stopAnimation()
+    }
+
+    override fun onRemembered() {
+        if (delegate == null) {
+            val source = frameSourceFactory()
+            if (source != null) {
+                previewSource?.dispose()
+                previewSource = null
+                previewBitmap = null
+                val customScope = scopeFactory?.invoke()
+                val scope =
+                    customScope
+                        ?: CoroutineScope(
+                            SupervisorJob() + Dispatchers.Default + PacingMonotonicFrameClock()
+                        )
+                ownedScope = scope
+                ownsCreatedScope = customScope == null
+                val created =
+                    AnimatedImagePainter(
+                        frameSource = source,
+                        scope = scope,
+                        lifecycleState = null,
+                        filterQuality = filterQuality,
+                        onAnimationEnd = null,
+                        frameDrawer = frameDrawer,
+                    )
+                delegate = created
+                created.onRemembered()
+                if (!desiredRunning) {
+                    created.stopAnimation()
+                }
+            }
+        }
+    }
+
+    override fun onForgotten() {
+        releaseResources(abandoned = false)
+    }
+
+    override fun onAbandoned() {
+        releaseResources(abandoned = true)
+    }
+
+    override fun applyAlpha(alpha: Float): Boolean {
+        currentAlpha = alpha
+        return true
+    }
+
+    override fun applyColorFilter(colorFilter: ColorFilter?): Boolean {
+        currentColorFilter = colorFilter
+        return true
+    }
+
+    override fun DrawScope.onDraw() {
+        val activeDelegate = delegate
+        if (activeDelegate != null) {
+            with(activeDelegate) { draw(size, currentAlpha, currentColorFilter) }
+        } else {
+            val bitmap = ensurePreviewBitmap()
+            val targetWidth = size.width.roundToInt()
+            val targetHeight = size.height.roundToInt()
+            if (bitmap != null && targetWidth > 0 && targetHeight > 0) {
+                with(frameDrawer) {
+                    drawFrame(
+                        image = bitmap,
+                        dstSize = IntSize(targetWidth, targetHeight),
+                        alpha = currentAlpha,
+                        colorFilter = currentColorFilter,
+                        filterQuality = filterQuality,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun ensurePreviewBitmap(): ImageBitmap? {
+        var bitmap = previewBitmap
+        if (bitmap == null) {
+            val source =
+                previewSource ?: frameSourceFactory()?.also { created -> previewSource = created }
+            if (source != null) {
+                if (source.currentFrameIndex < 0) {
+                    source.advance()
+                }
+                bitmap = source.decodeCurrentFrameBitmap()
+                previewBitmap = bitmap
+            }
+        }
+        return bitmap
+    }
+
+    private fun releaseResources(abandoned: Boolean) {
+        val active = delegate
+        delegate = null
+        if (active != null) {
+            if (abandoned) {
+                active.onAbandoned()
+            } else {
+                active.onForgotten()
+            }
+        }
+        previewSource?.dispose()
+        previewSource = null
+        previewBitmap = null
+        if (ownsCreatedScope) {
+            ownedScope?.cancel()
+        }
+        ownedScope = null
+        ownsCreatedScope = false
+    }
+}
+
+private class PacingMonotonicFrameClock(
+    private val tickDelayMillis: Long = DEFAULT_ANIMATION_TICK_MS
+) : MonotonicFrameClock {
+    private val startMark = TimeSource.Monotonic.markNow()
+    private var hasEmittedBaseline = false
+
+    override suspend fun <R> withFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R {
+        if (!hasEmittedBaseline) {
+            hasEmittedBaseline = true
+        } else {
+            delay(tickDelayMillis)
+        }
+        val result = onFrame(startMark.elapsedNow().inWholeNanoseconds)
+        Snapshot.sendApplyNotifications()
+        return result
+    }
 }

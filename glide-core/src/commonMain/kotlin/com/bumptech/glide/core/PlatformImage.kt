@@ -1,5 +1,7 @@
 package com.bumptech.glide.core
 
+import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
+
 /**
  * Platform-independent contract for a decoded image across Glide KMP targets (Android `Bitmap` /
  * `Drawable`, JVM `BufferedImage`, Apple `CGImage` / `UIImage`, WasmJs `ImageBitmap` /
@@ -20,4 +22,10 @@ public interface PlatformImage {
      * storage is later recycled or released.
      */
     public val byteSize: Int
+
+    /** Whether this decoded image carries multi-frame animation data. */
+    public val isAnimated: Boolean
+        get() = false
 }
+
+internal expect fun platformAnimatedGifDecoder(image: PlatformImage): CoreGifDecoder?

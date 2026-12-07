@@ -6,9 +6,12 @@ package com.bumptech.glide.compose
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -16,6 +19,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -29,10 +33,12 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
 import com.bumptech.glide.compose.test.Constants
+import com.bumptech.glide.compose.test.GlideComposeTestScope
 import com.bumptech.glide.compose.test.TestPlatformImageFactory
 import com.bumptech.glide.compose.test.expectDataSource
 import com.bumptech.glide.compose.test.expectDisplayedImageSize
@@ -48,6 +54,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -218,10 +225,142 @@ abstract class RecompositionStabilityTest {
             assertEquals(settledCounts, state.snapshotCounts())
         }
 
+    @Test
+    fun rememberSizeAndModifier_preservesAsyncAndImmediateSizesAcrossModifierChanges() =
+        runGlideComposeTest {
+            var overrideSizeState by mutableStateOf<GlideSize?>(null)
+            var modifierState by mutableStateOf<Modifier>(Modifier.size(VIEW_SIZE_DP.dp))
+            lateinit var observedSize: ResolvableGlideSize
+            lateinit var observedModifier: Modifier
+
+            setContent {
+                val (size, finalModifier) =
+                    rememberSizeAndModifier(
+                        overrideSize = overrideSizeState,
+                        modifier = modifierState,
+                    )
+                observedSize = size
+                observedModifier = finalModifier
+                Box(modifier = finalModifier)
+            }
+
+            awaitIdle()
+            val firstAsync = assertIs<AsyncGlideSize>(observedSize)
+            val firstElement = assertNotNull(findSizeObservingElement(observedModifier))
+
+            modifierState =
+                Modifier.size((VIEW_SIZE_DP + MODIFIER_STEP_DP).dp).background(Color.Blue)
+            awaitIdle()
+            assertSame(firstAsync, observedSize)
+            assertEquals(firstElement, findSizeObservingElement(observedModifier))
+
+            modifierState =
+                Modifier.size((VIEW_SIZE_DP + MODIFIER_STEP_DP * 2).dp)
+                    .padding(MODIFIER_PADDING_DP.dp)
+                    .testTag(MODIFIER_SIZE_PROBE_TAG)
+            awaitIdle()
+            assertSame(firstAsync, observedSize)
+            assertEquals(firstElement, findSizeObservingElement(observedModifier))
+
+            overrideSizeState = GlideSize(OVERRIDE_SIZE_W, OVERRIDE_SIZE_H)
+            awaitIdle()
+            val firstImmediate = assertIs<ImmediateGlideSize>(observedSize)
+            assertEquals(GlideSize(OVERRIDE_SIZE_W, OVERRIDE_SIZE_H), firstImmediate.size)
+            assertNull(findSizeObservingElement(observedModifier))
+
+            modifierState = Modifier.size(VIEW_SIZE_DP.dp).background(Color.Gray)
+            awaitIdle()
+            assertSame(firstImmediate, observedSize)
+            assertNull(findSizeObservingElement(observedModifier))
+
+            overrideSizeState = null
+            awaitIdle()
+            val secondAsync = assertIs<AsyncGlideSize>(observedSize)
+            assertNotSame(firstAsync, secondAsync)
+            assertNotNull(findSizeObservingElement(observedModifier))
+        }
+
+    @Test
+    fun modifierChangesWithoutOverrideSize_neverRestartLoadOrClearDisplayedImage() =
+        runGlideComposeTest {
+            val imageGate = fakeRequestManager.gate(MODEL_MODIFIER_IMAGE, CoreDataSource.REMOTE)
+            val subGate = fakeRequestManager.gate(MODEL_MODIFIER_SUB, CoreDataSource.REMOTE)
+            val state = ModifierMutationTestState()
+
+            setContent { ModifierMutationScene(state) }
+
+            advanceUntilRequestIdle()
+            imageGate.awaitStarted()
+            subGate.awaitStarted()
+            val initialSubPainter = assertNotNull(state.subPainter)
+            onNodeWithTag(MODIFIER_IMAGE_LOADING_TAG, useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(MODIFIER_SUB_LOADING_TAG, useUnmergedTree = true).assertIsDisplayed()
+            state.assertSingleInFlightRequests(
+                imageCount = fakeRequestManager.requestsFor(MODEL_MODIFIER_IMAGE).size,
+                subCount = fakeRequestManager.requestsFor(MODEL_MODIFIER_SUB).size,
+                imageCancelled = imageGate.isCancelled,
+                subCancelled = subGate.isCancelled,
+                initialSubPainter = initialSubPainter,
+            )
+
+            repeat(MODIFIER_MUTATION_STEPS) {
+                state.modifierEpoch++
+                advanceUntilRequestIdle()
+                onNodeWithTag(MODIFIER_IMAGE_LOADING_TAG, useUnmergedTree = true)
+                    .assertIsDisplayed()
+                onNodeWithTag(MODIFIER_SUB_LOADING_TAG, useUnmergedTree = true).assertIsDisplayed()
+                state.assertSingleInFlightRequests(
+                    imageCount = fakeRequestManager.requestsFor(MODEL_MODIFIER_IMAGE).size,
+                    subCount = fakeRequestManager.requestsFor(MODEL_MODIFIER_SUB).size,
+                    imageCancelled = imageGate.isCancelled,
+                    subCancelled = subGate.isCancelled,
+                    initialSubPainter = initialSubPainter,
+                )
+            }
+
+            val loadedImage = TestPlatformImageFactory.createSolid(IMG_W, IMG_H, COLOR_BLUE)
+            imageGate.complete(loadedImage, CoreDataSource.REMOTE)
+            subGate.complete(loadedImage, CoreDataSource.REMOTE)
+            advanceUntilRequestIdle()
+
+            assertModifierMutationSuccessRendered(state, initialSubPainter)
+
+            repeat(MODIFIER_MUTATION_STEPS) {
+                state.modifierEpoch++
+                advanceUntilRequestIdle()
+                assertModifierMutationSuccessRendered(state, initialSubPainter)
+            }
+        }
+
+    private fun GlideComposeTestScope.assertModifierMutationSuccessRendered(
+        state: ModifierMutationTestState,
+        initialSubPainter: GlidePainter,
+    ) {
+        onNodeWithTag(MODIFIER_IMAGE_TAG)
+            .assert(expectSuccessRequestState())
+            .assert(expectDisplayedImageSize(IMG_W, IMG_H))
+        onNodeWithTag(MODIFIER_IMAGE_LOADING_TAG, useUnmergedTree = true).assertDoesNotExist()
+        onNodeWithTag(MODIFIER_SUB_SUCCESS_TAG, useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag(MODIFIER_SUB_LOADING_TAG, useUnmergedTree = true).assertDoesNotExist()
+        assertIs<RequestState.Success>(state.latestSubState)
+        assertSame(initialSubPainter, state.subPainter)
+        assertEquals(1, fakeRequestManager.requestsFor(MODEL_MODIFIER_IMAGE).size)
+        assertEquals(1, fakeRequestManager.requestsFor(MODEL_MODIFIER_SUB).size)
+        assertEquals(1, state.imageLoadingCallbacks)
+        assertEquals(1, state.imageSuccessCallbacks)
+        assertEquals(1, state.subLoadingCallbacks)
+        assertEquals(1, state.subSuccessCallbacks)
+    }
+
     internal companion object {
         const val VIEW_SIZE_DP = 48
         const val IMG_W = 64
         const val IMG_H = 64
+        const val OVERRIDE_SIZE_W = 128
+        const val OVERRIDE_SIZE_H = 128
+        const val MODIFIER_STEP_DP = 4
+        const val MODIFIER_PADDING_DP = 4
+        const val MODIFIER_MUTATION_STEPS = 3
         const val SIBLING_TICK_COUNT = 10
         const val LAMBDA_TICK_COUNT = 5
         const val EXPECTED_ACTIVE_LAMBDA_REQUEST_COUNT = 4
@@ -240,6 +379,8 @@ abstract class RecompositionStabilityTest {
         const val MODEL_LAMBDA_FAILURE = "stability://lambda-failure"
         const val MODEL_CROSSFADE_IMAGE = "stability://crossfade-image"
         const val MODEL_CROSSFADE_SUB = "stability://crossfade-sub"
+        const val MODEL_MODIFIER_IMAGE = "stability://modifier-image"
+        const val MODEL_MODIFIER_SUB = "stability://modifier-sub"
 
         const val SIBLING_TEXT_TAG = "sibling_tick_text"
         const val LAMBDA_TEXT_TAG = "lambda_tick_text"
@@ -247,11 +388,19 @@ abstract class RecompositionStabilityTest {
         const val SUB_LOADING_TAG = "sub_loading_box"
         const val SUB_SUCCESS_TAG = "sub_success_image"
         const val SUB_ERROR_TAG = "sub_error_box"
+        const val MODIFIER_SIZE_PROBE_TAG = "modifier_size_probe"
+        const val MODIFIER_IMAGE_TAG = "modifier_image"
+        const val MODIFIER_IMAGE_LOADING_TAG = "modifier_image_loading"
+        const val MODIFIER_SUB_LOADING_TAG = "modifier_sub_loading"
+        const val MODIFIER_SUB_SUCCESS_TAG = "modifier_sub_success"
+        const val MODIFIER_SUB_ERROR_TAG = "modifier_sub_error"
 
         const val DIRECT_IMAGE_DESC = "direct_glide_image"
         const val STRONG_SKIP_IMAGE_DESC = "strong_skip_glide_image"
         const val SUB_IMAGE_DESC = "subcomposition_image"
         const val PAINTER_HOST_DESC = "remembered_painter_image"
+        const val MODIFIER_IMAGE_DESC = "modifier_mutation_image"
+        const val MODIFIER_SUB_IMAGE_DESC = "modifier_mutation_sub_image"
     }
 }
 
@@ -746,5 +895,118 @@ private class CountingDrawPainter(color: Color) : Painter() {
     override fun applyColorFilter(colorFilter: ColorFilter?): Boolean {
         lastColorFilter = colorFilter
         return true
+    }
+}
+
+private fun findSizeObservingElement(modifier: Modifier): SizeObservingModifierElement? =
+    modifier.foldIn<SizeObservingModifierElement?>(null) { found, element ->
+        found ?: (element as? SizeObservingModifierElement)
+    }
+
+@Stable
+private class ModifierMutationTestState {
+    var modifierEpoch by mutableIntStateOf(0)
+    var clickedEpoch = -1
+    var imageLoadingCallbacks = 0
+    var imageSuccessCallbacks = 0
+    var subLoadingCallbacks = 0
+    var subSuccessCallbacks = 0
+    var subPainter: GlidePainter? = null
+    var latestSubState: RequestState? = null
+
+    fun assertSingleInFlightRequests(
+        imageCount: Int,
+        subCount: Int,
+        imageCancelled: Boolean,
+        subCancelled: Boolean,
+        initialSubPainter: GlidePainter,
+    ) {
+        assertFalse(imageCancelled)
+        assertFalse(subCancelled)
+        assertEquals(1, imageCount)
+        assertEquals(1, subCount)
+        assertSame(initialSubPainter, subPainter)
+        assertEquals(1, imageLoadingCallbacks)
+        assertEquals(0, imageSuccessCallbacks)
+        assertEquals(1, subLoadingCallbacks)
+        assertEquals(0, subSuccessCallbacks)
+    }
+}
+
+@Composable
+private fun ModifierMutationScene(state: ModifierMutationTestState) {
+    val epoch = state.modifierEpoch
+    val dynamicColor = if (epoch % 2 == 0) Color.DarkGray else Color.LightGray
+    val dynamicSize =
+        (RecompositionStabilityTest.VIEW_SIZE_DP +
+                epoch * RecompositionStabilityTest.MODIFIER_STEP_DP)
+            .dp
+    val imageModifier =
+        Modifier.size(dynamicSize)
+            .background(dynamicColor)
+            .clickable { state.clickedEpoch = epoch }
+            .testTag(RecompositionStabilityTest.MODIFIER_IMAGE_TAG)
+    val subModifier =
+        Modifier.size(dynamicSize).background(dynamicColor).clickable { state.clickedEpoch = epoch }
+    Column {
+        GlideImage(
+            model = RecompositionStabilityTest.MODEL_MODIFIER_IMAGE,
+            contentDescription = RecompositionStabilityTest.MODIFIER_IMAGE_DESC,
+            modifier = imageModifier,
+            loading =
+                placeholder {
+                    Box(
+                        modifier =
+                            Modifier.fillMaxSize()
+                                .testTag(RecompositionStabilityTest.MODIFIER_IMAGE_LOADING_TAG)
+                    )
+                },
+            onState = { reqState ->
+                if (reqState is RequestState.Loading) {
+                    state.imageLoadingCallbacks++
+                }
+            },
+            onSuccess = { state.imageSuccessCallbacks++ },
+        )
+        GlideSubcomposition(
+            model = RecompositionStabilityTest.MODEL_MODIFIER_SUB,
+            modifier = subModifier,
+            onState = { reqState ->
+                if (reqState is RequestState.Loading) {
+                    state.subLoadingCallbacks++
+                }
+            },
+            onSuccess = { state.subSuccessCallbacks++ },
+        ) {
+            state.subPainter = assertIs<GlidePainter>(painter)
+            state.latestSubState = this.state
+            ModifierMutationSubcompositionContent(state = this.state, painter = painter)
+        }
+    }
+}
+
+@Composable
+private fun ModifierMutationSubcompositionContent(state: RequestState, painter: Painter) {
+    when (state) {
+        is RequestState.Loading ->
+            Box(
+                modifier =
+                    Modifier.fillMaxSize()
+                        .testTag(RecompositionStabilityTest.MODIFIER_SUB_LOADING_TAG)
+            )
+        is RequestState.Success ->
+            Image(
+                painter = painter,
+                contentDescription = RecompositionStabilityTest.MODIFIER_SUB_IMAGE_DESC,
+                modifier =
+                    Modifier.fillMaxSize()
+                        .testTag(RecompositionStabilityTest.MODIFIER_SUB_SUCCESS_TAG),
+            )
+        is RequestState.Failure ->
+            Box(
+                modifier =
+                    Modifier.fillMaxSize()
+                        .testTag(RecompositionStabilityTest.MODIFIER_SUB_ERROR_TAG)
+            )
     }
 }

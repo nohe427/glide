@@ -35,7 +35,8 @@ private val GIF89A_HEADER = "GIF89a".encodeToByteArray()
 
 internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality): Painter =
     when (this) {
-        is WasmPlatformImage -> wasmImageToPainter(this, filterQuality)
+        is WasmPlatformImage ->
+            toAnimatedGifPainterOrNull(filterQuality) ?: wasmImageToPainter(this, filterQuality)
         else -> EmptyPlatformImagePainter(width, height)
     }
 

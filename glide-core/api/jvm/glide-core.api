@@ -275,6 +275,7 @@ public final class com/bumptech/glide/core/JvmPlatformImage : com/bumptech/glide
 	public final fun getImage ()Ljava/awt/image/BufferedImage;
 	public fun getWidth ()I
 	public fun hashCode ()I
+	public fun isAnimated ()Z
 	public final fun toBufferedImage ()Ljava/awt/image/BufferedImage;
 	public fun toString ()Ljava/lang/String;
 }
@@ -359,6 +360,11 @@ public abstract interface class com/bumptech/glide/core/PlatformImage {
 	public abstract fun getByteSize ()I
 	public abstract fun getHeight ()I
 	public abstract fun getWidth ()I
+	public fun isAnimated ()Z
+}
+
+public final class com/bumptech/glide/core/PlatformImage$DefaultImpls {
+	public static fun isAnimated (Lcom/bumptech/glide/core/PlatformImage;)Z
 }
 
 public final class com/bumptech/glide/core/ResourceReleaseHandle : java/lang/AutoCloseable {
@@ -476,6 +482,8 @@ public final class com/bumptech/glide/core/gifdecoder/CoreGifDecoder {
 }
 
 public final class com/bumptech/glide/core/gifdecoder/CoreGifDecoder$Companion {
+	public final fun fromPlatformImage (Lcom/bumptech/glide/core/PlatformImage;)Lcom/bumptech/glide/core/gifdecoder/CoreGifDecoder;
+	public final fun getDISABLE_ANIMATION_OPTION ()Lcom/bumptech/glide/core/load/CoreOption;
 }
 
 public final class com/bumptech/glide/core/gifdecoder/CoreGifFrame {

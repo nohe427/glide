@@ -2,15 +2,20 @@
 
 package com.bumptech.glide.samples.kmpflickr.ui
 
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.v2.runComposeUiTest
+import com.bumptech.glide.compose.GlideRequestStateKey
+import com.bumptech.glide.compose.RequestState
 import com.bumptech.glide.samples.kmpflickr.KmpFlickrApp
 import com.bumptech.glide.samples.kmpflickr.api.FlickrFixtures
 import com.bumptech.glide.samples.kmpflickr.api.FlickrRequestKind
@@ -42,14 +47,11 @@ abstract class KmpFlickrProgressiveAndFullscreenUiTestBase : FlickrUiTestDriver 
             val primaryId = singleCatalog.first().photo.id
             awaitTagPresent(KmpFlickrTestTags.photoItem(primaryId))
 
-            // Wait for initial grid load, then reset disk cache & tracker before opening
-            // fullscreen so both 75px thumbnail (0ms) and full-res _b (450ms) execute via
-            // MockEngine and progressive preview displays before full-res completes.
-            waitUntil(timeoutMillis = DEFAULT_UI_WAIT_TIMEOUT_MS) {
-                scenario.tracker.imageRequests > 0
-            }
-            scenario.client.clearDiskCache()
-            scenario.tracker.reset()
+            // Wait for the initial grid request and its DATA disk-cache write to settle
+            // (RequestState.Success) before clearing disk cache & resetting tracker so both 75px
+            // thumbnail (0ms) and full-res _b (400ms) execute via MockEngine rather than racing
+            // with SmallPhotoGrid's in-flight CoreSourceGenerator cache write.
+            awaitInitialGridLoadAndClearCache(primaryId = primaryId, scenario = scenario)
 
             onNodeWithTag(KmpFlickrTestTags.photoItem(primaryId)).performClick()
             onNodeWithTag(KmpFlickrTestTags.FULLSCREEN_VIEW).assertIsDisplayed()
@@ -97,11 +99,7 @@ abstract class KmpFlickrProgressiveAndFullscreenUiTestBase : FlickrUiTestDriver 
             val primaryId = singleCatalog.first().photo.id
             awaitTagPresent(KmpFlickrTestTags.photoItem(primaryId))
 
-            waitUntil(timeoutMillis = DEFAULT_UI_WAIT_TIMEOUT_MS) {
-                scenario.tracker.imageRequests > 0
-            }
-            scenario.client.clearDiskCache()
-            scenario.tracker.reset()
+            awaitInitialGridLoadAndClearCache(primaryId = primaryId, scenario = scenario)
 
             onNodeWithTag(KmpFlickrTestTags.TAB_LIST).performClick()
             awaitTagPresent(KmpFlickrTestTags.LIST)
@@ -234,6 +232,25 @@ abstract class KmpFlickrProgressiveAndFullscreenUiTestBase : FlickrUiTestDriver 
         } finally {
             scenario.dispose()
         }
+    }
+
+    private suspend fun ComposeUiTest.awaitInitialGridLoadAndClearCache(
+        primaryId: String,
+        scenario: FlickrUiScenario,
+    ) {
+        val itemTag = KmpFlickrTestTags.photoItem(primaryId)
+        waitUntil(timeoutMillis = DEFAULT_UI_WAIT_TIMEOUT_MS) {
+            val itemState =
+                onAllNodesWithTag(itemTag)
+                    .fetchSemanticsNodes()
+                    .firstOrNull()
+                    ?.config
+                    ?.getOrNull(GlideRequestStateKey)
+                    ?.value
+            scenario.tracker.imageRequests > 0 && itemState is RequestState.Success
+        }
+        scenario.client.clearDiskCache()
+        scenario.tracker.reset()
     }
 
     private companion object {

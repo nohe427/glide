@@ -36,7 +36,14 @@ internal class JvmPlatformImageEncoder : CoreResourceEncoder<JvmPlatformImage> {
         sink: BufferedSink,
         options: CoreOptions,
     ): Boolean {
-        val source = data.get().toBufferedImage()
+        val image = data.get()
+        if (image.isAnimated) {
+            if (CoreLogger.isLoggable(TAG, CoreLogger.DEBUG)) {
+                CoreLogger.d(TAG, "Skipping JvmPlatformImageEncoder for animated GIF image")
+            }
+            return false
+        }
+        val source = image.toBufferedImage()
         if (source.width <= 0 || source.height <= 0) {
             return false
         }

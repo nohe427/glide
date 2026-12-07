@@ -1,5 +1,8 @@
 package com.bumptech.glide.compose
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -51,8 +54,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 
@@ -658,3 +664,723 @@ class GlidePainterTest {
         private const val HALF_ALPHA = 0.5f
     }
 }
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class GlidePainterCrossFadeLoadingTest {
+    @Test
+    fun crossFade_directFromRememberObserverLoadingPainter_retainsUntilFadeCompletes() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(dispatcher + SupervisorJob() + CrossFadeLoadingSteppingClock())
+        val core = createCrossFadeLoadingCore(dispatcher)
+        val gate = CompletableDeferred<Unit>()
+        try {
+            val loadingPainter =
+                CrossFadeDisposableObserverPainter(Size(XFADE_LOADING_DIM, XFADE_LOADING_DIM))
+            val loadedPainter =
+                CrossFadeDisposableObserverPainter(Size(XFADE_LOADED_W, XFADE_LOADED_H))
+            val painter =
+                GlidePainter(
+                    requestBuilder =
+                        GlideRequestManager(core)
+                            .load(CrossFadeLoadingGatedModel("xfade-direct-loading", gate))
+                            .skipMemoryCache(true),
+                    size =
+                        ImmediateGlideSize(
+                            GlideSize(XFADE_LOADED_W.toInt(), XFADE_LOADED_H.toInt())
+                        ),
+                    scope = scope,
+                    lifecycleState = GlideLifecycleState(GlideLifecycleStatus.STARTED),
+                    loadingPainter = loadingPainter,
+                    transitionFactory = linearCrossFade(),
+                    imageToPainter = { loadedPainter },
+                )
+
+            painter.onRemembered()
+            testScheduler.runCurrent()
+            assertEquals(1, loadingPainter.rememberedCount)
+            assertFalse(loadingPainter.isDisposed)
+            assertTrue(loadingPainter.isAnimationRunning)
+            drawCrossFadePainter(painter, Size(XFADE_DRAW_SIZE, XFADE_DRAW_SIZE))
+            assertEquals(1, loadingPainter.drawCount)
+
+            gate.complete(Unit)
+            testScheduler.runCurrent()
+            assertDirectCrossFadeLifecycle(
+                painter = painter,
+                loadingPainter = loadingPainter,
+                loadedPainter = loadedPainter,
+                scheduler = testScheduler,
+            )
+        } finally {
+            gate.complete(Unit)
+            scope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun crossFade_loadingToFirstThumbnailToPrimary_retainsEachObserverThroughFade() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(dispatcher + SupervisorJob() + CrossFadeLoadingSteppingClock())
+        val core = createCrossFadeLoadingCore(dispatcher)
+        val thumbGate = CompletableDeferred<Unit>()
+        val primaryGate = CompletableDeferred<Unit>()
+        try {
+            val loadingPainter =
+                CrossFadeDisposableObserverPainter(Size(XFADE_LOADING_DIM, XFADE_LOADING_DIM))
+            val observers = linkedMapOf<Int, CrossFadeDisposableObserverPainter>()
+            val painter =
+                createThumbAndPrimaryPainter(
+                    core = core,
+                    scope = scope,
+                    thumbGate = thumbGate,
+                    primaryGate = primaryGate,
+                    loadingPainter = loadingPainter,
+                    observers = observers,
+                )
+
+            painter.onRemembered()
+            testScheduler.runCurrent()
+            assertFalse(loadingPainter.isDisposed)
+
+            thumbGate.complete(Unit)
+            testScheduler.runCurrent()
+            assertThumbFadeLifecycle(
+                painter = painter,
+                loadingPainter = loadingPainter,
+                thumbObserver = assertNotNull(observers[XFADE_THUMB_W]),
+                scheduler = testScheduler,
+            )
+
+            primaryGate.complete(Unit)
+            testScheduler.runCurrent()
+            assertPrimaryFadeLifecycle(
+                painter = painter,
+                thumbObserver = assertNotNull(observers[XFADE_THUMB_W]),
+                fullObserver = assertNotNull(observers[XFADE_LOADED_W.toInt()]),
+                scheduler = testScheduler,
+            )
+        } finally {
+            thumbGate.complete(Unit)
+            primaryGate.complete(Unit)
+            scope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun crossFade_loadingObserver_handlesAbandonFailureReuseAndAsyncMemoryCache() = runTest {
+        verifyAbandonedMidCrossFadeFromLoading(testScheduler)
+        verifyFailureReusesActiveLoadingObserver(testScheduler)
+        verifyAsyncMemoryCacheDisposesLoadingObserverImmediately(testScheduler)
+    }
+
+    private fun linearCrossFade(): Transition.Factory =
+        CrossFade(
+            durationMillis = CROSSFADE_DURATION_MS,
+            animationSpec = tween(CROSSFADE_DURATION_MS, easing = LinearEasing),
+        )
+
+    private fun assertDirectCrossFadeLifecycle(
+        painter: GlidePainter,
+        loadingPainter: CrossFadeDisposableObserverPainter,
+        loadedPainter: CrossFadeDisposableObserverPainter,
+        scheduler: TestCoroutineScheduler,
+    ) {
+        val crossFade = assertIs<CrossFadePainter>(painter.activeDelegatePainter)
+        assertEquals(0f, crossFade.progress)
+        assertTrue(crossFade.isRunning)
+        assertFalse(loadingPainter.isDisposed)
+        assertEquals(0, loadingPainter.forgottenCount)
+        assertTrue(loadingPainter.isAnimationRunning)
+        drawCrossFadePainter(painter, Size(XFADE_DRAW_SIZE, XFADE_DRAW_SIZE))
+        assertEquals(2, loadingPainter.drawCount)
+
+        scheduler.advanceTimeBy(CROSSFADE_MID_MS)
+        scheduler.runCurrent()
+        assertTrue(crossFade.progress in MID_PROGRESS_MIN..MID_PROGRESS_MAX)
+        assertFalse(loadingPainter.isDisposed)
+        assertEquals(0, loadingPainter.forgottenCount)
+        assertTrue(loadingPainter.isAnimationRunning)
+        drawCrossFadePainter(painter, Size(XFADE_DRAW_SIZE, XFADE_DRAW_SIZE))
+        assertEquals(3, loadingPainter.drawCount)
+        assertEquals(1, loadedPainter.drawCount)
+
+        scheduler.advanceTimeBy(CROSSFADE_SETTLE_MS)
+        scheduler.advanceUntilIdle()
+        assertEquals(1f, crossFade.progress)
+        assertFalse(crossFade.isRunning)
+        assertTrue(loadingPainter.isDisposed)
+        assertEquals(1, loadingPainter.forgottenCount)
+        assertFalse(loadingPainter.isAnimationRunning)
+        assertFalse(loadedPainter.isDisposed)
+
+        painter.onForgotten()
+        scheduler.advanceUntilIdle()
+        assertEquals(1, loadingPainter.forgottenCount)
+        assertTrue(loadedPainter.isDisposed)
+        assertEquals(1, loadedPainter.forgottenCount)
+    }
+
+    @Suppress("LongParameterList")
+    private fun createThumbAndPrimaryPainter(
+        core: GlideCore,
+        scope: CoroutineScope,
+        thumbGate: CompletableDeferred<Unit>,
+        primaryGate: CompletableDeferred<Unit>,
+        loadingPainter: CrossFadeDisposableObserverPainter,
+        observers: MutableMap<Int, CrossFadeDisposableObserverPainter>,
+    ): GlidePainter {
+        val manager = GlideRequestManager(core)
+        val primaryModel =
+            CrossFadeLoadingGatedModel(
+                "xfade-thumb-primary",
+                primaryGate,
+                width = XFADE_LOADED_W.toInt(),
+                height = XFADE_LOADED_H.toInt(),
+            )
+        val thumbModel =
+            CrossFadeLoadingGatedModel(
+                "xfade-thumb",
+                thumbGate,
+                width = XFADE_THUMB_W,
+                height = XFADE_THUMB_H,
+            )
+        return GlidePainter(
+            requestBuilder =
+                manager
+                    .load(primaryModel)
+                    .skipMemoryCache(true)
+                    .thumbnail(manager.load(thumbModel).skipMemoryCache(true)),
+            size = ImmediateGlideSize(GlideSize(XFADE_LOADED_W.toInt(), XFADE_LOADED_H.toInt())),
+            scope = scope,
+            lifecycleState = GlideLifecycleState(GlideLifecycleStatus.STARTED),
+            loadingPainter = loadingPainter,
+            transitionFactory = linearCrossFade(),
+            imageToPainter = { img ->
+                CrossFadeDisposableObserverPainter(Size(img.width.toFloat(), img.height.toFloat()))
+                    .also { observers[img.width] = it }
+            },
+        )
+    }
+
+    private fun assertThumbFadeLifecycle(
+        painter: GlidePainter,
+        loadingPainter: CrossFadeDisposableObserverPainter,
+        thumbObserver: CrossFadeDisposableObserverPainter,
+        scheduler: TestCoroutineScheduler,
+    ) {
+        val thumbFade = assertIs<CrossFadePainter>(painter.activeDelegatePainter)
+        assertFalse(loadingPainter.isDisposed)
+        assertFalse(thumbObserver.isDisposed)
+        drawCrossFadePainter(painter, Size(XFADE_DRAW_SIZE, XFADE_DRAW_SIZE))
+        assertEquals(1, loadingPainter.drawCount)
+
+        scheduler.advanceTimeBy(CROSSFADE_MID_MS)
+        scheduler.runCurrent()
+        assertTrue(thumbFade.progress in MID_PROGRESS_MIN..MID_PROGRESS_MAX)
+        assertFalse(loadingPainter.isDisposed)
+        drawCrossFadePainter(painter, Size(XFADE_DRAW_SIZE, XFADE_DRAW_SIZE))
+        assertEquals(2, loadingPainter.drawCount)
+
+        scheduler.advanceTimeBy(CROSSFADE_SETTLE_MS)
+        scheduler.runCurrent()
+        assertTrue(loadingPainter.isDisposed)
+        assertEquals(1, loadingPainter.forgottenCount)
+        assertFalse(thumbObserver.isDisposed)
+    }
+
+    private fun assertPrimaryFadeLifecycle(
+        painter: GlidePainter,
+        thumbObserver: CrossFadeDisposableObserverPainter,
+        fullObserver: CrossFadeDisposableObserverPainter,
+        scheduler: TestCoroutineScheduler,
+    ) {
+        val primaryFade = assertIs<CrossFadePainter>(painter.activeDelegatePainter)
+        assertFalse(thumbObserver.isDisposed)
+        assertFalse(fullObserver.isDisposed)
+        assertTrue(primaryFade.isRunning)
+
+        scheduler.advanceTimeBy(CROSSFADE_SETTLE_MS)
+        scheduler.advanceUntilIdle()
+        assertTrue(thumbObserver.isDisposed)
+        assertEquals(1, thumbObserver.forgottenCount)
+        assertFalse(fullObserver.isDisposed)
+
+        painter.onForgotten()
+        scheduler.advanceUntilIdle()
+        assertTrue(fullObserver.isDisposed)
+        assertEquals(1, fullObserver.forgottenCount)
+    }
+
+    private fun verifyAbandonedMidCrossFadeFromLoading(scheduler: TestCoroutineScheduler) {
+        val dispatcher = StandardTestDispatcher(scheduler)
+        val scope = CoroutineScope(dispatcher + SupervisorJob() + CrossFadeLoadingSteppingClock())
+        val core = createCrossFadeLoadingCore(dispatcher)
+        val gate = CompletableDeferred<Unit>()
+        try {
+            val loadingPainter =
+                CrossFadeDisposableObserverPainter(Size(XFADE_LOADING_DIM, XFADE_LOADING_DIM))
+            val loadedPainter =
+                CrossFadeDisposableObserverPainter(Size(XFADE_LOADED_W, XFADE_LOADED_H))
+            val painter =
+                GlidePainter(
+                    requestBuilder =
+                        GlideRequestManager(core)
+                            .load(CrossFadeLoadingGatedModel("xfade-abandon", gate))
+                            .skipMemoryCache(true),
+                    size =
+                        ImmediateGlideSize(
+                            GlideSize(XFADE_LOADED_W.toInt(), XFADE_LOADED_H.toInt())
+                        ),
+                    scope = scope,
+                    lifecycleState = GlideLifecycleState(GlideLifecycleStatus.STARTED),
+                    loadingPainter = loadingPainter,
+                    transitionFactory = CrossFade(durationMillis = CROSSFADE_DURATION_MS),
+                    imageToPainter = { loadedPainter },
+                )
+
+            painter.onRemembered()
+            scheduler.runCurrent()
+            gate.complete(Unit)
+            scheduler.runCurrent()
+            assertFalse(loadingPainter.isDisposed)
+
+            painter.onAbandoned()
+            scheduler.advanceUntilIdle()
+            assertTrue(loadingPainter.isDisposed)
+            assertEquals(1, loadingPainter.abandonedCount)
+            assertEquals(0, loadingPainter.forgottenCount)
+            assertTrue(loadedPainter.isDisposed)
+            assertEquals(1, loadedPainter.abandonedCount)
+        } finally {
+            gate.complete(Unit)
+            scope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    private fun verifyFailureReusesActiveLoadingObserver(scheduler: TestCoroutineScheduler) {
+        val dispatcher = StandardTestDispatcher(scheduler)
+        val scope = CoroutineScope(dispatcher + SupervisorJob())
+        val core = createCrossFadeLoadingCore(dispatcher)
+        val gate = CompletableDeferred<Unit>()
+        try {
+            val loadingPainter =
+                CrossFadeDisposableObserverPainter(Size(XFADE_LOADING_DIM, XFADE_LOADING_DIM))
+            val painter =
+                GlidePainter(
+                    requestBuilder =
+                        GlideRequestManager(core)
+                            .load(
+                                CrossFadeLoadingGatedModel(
+                                    "xfade-fail-reuse",
+                                    gate,
+                                    shouldFail = true,
+                                )
+                            )
+                            .skipMemoryCache(true),
+                    size = ImmediateGlideSize(GlideSize(XFADE_INT_SIZE, XFADE_INT_SIZE)),
+                    scope = scope,
+                    lifecycleState = GlideLifecycleState(GlideLifecycleStatus.STARTED),
+                    loadingPainter = loadingPainter,
+                    failurePainter = loadingPainter,
+                    transitionFactory = CrossFade(durationMillis = CROSSFADE_DURATION_MS),
+                    hasExplicitFailurePlaceholder = false,
+                )
+
+            painter.onRemembered()
+            scheduler.runCurrent()
+            assertEquals(1, loadingPainter.rememberedCount)
+            assertFalse(loadingPainter.isDisposed)
+
+            gate.complete(Unit)
+            scheduler.advanceUntilIdle()
+            assertEquals(GlidePainterStatus.FAILED, painter.status)
+            assertFalse(loadingPainter.isDisposed)
+            assertEquals(0, loadingPainter.forgottenCount)
+            assertEquals(1, loadingPainter.rememberedCount)
+            drawCrossFadePainter(painter, Size(XFADE_DRAW_SIZE, XFADE_DRAW_SIZE))
+            assertEquals(1, loadingPainter.drawCount)
+
+            painter.onForgotten()
+            scheduler.advanceUntilIdle()
+            assertTrue(loadingPainter.isDisposed)
+            assertEquals(1, loadingPainter.forgottenCount)
+        } finally {
+            gate.complete(Unit)
+            scope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    private fun verifyAsyncMemoryCacheDisposesLoadingObserverImmediately(
+        scheduler: TestCoroutineScheduler
+    ) {
+        val dispatcher = StandardTestDispatcher(scheduler)
+        val scope = CoroutineScope(dispatcher + SupervisorJob() + CrossFadeLoadingSteppingClock())
+        val core = createCrossFadeLoadingCore(dispatcher)
+        val seedGate = CompletableDeferred<Unit>()
+        val sizeDeferred = CompletableDeferred<GlideSize>()
+        try {
+            val manager = GlideRequestManager(core)
+            val model =
+                CrossFadeLoadingGatedModel(
+                    "xfade-async-mem",
+                    seedGate,
+                    width = XFADE_INT_SIZE,
+                    height = XFADE_INT_SIZE,
+                )
+            seedMemoryCacheForModel(manager, model, seedGate, scope, scheduler)
+
+            val loadingPainter =
+                CrossFadeDisposableObserverPainter(Size(XFADE_LOADING_DIM, XFADE_LOADING_DIM))
+            val loadedPainter =
+                CrossFadeDisposableObserverPainter(Size(XFADE_LOADED_W, XFADE_LOADED_H))
+            val painter =
+                GlidePainter(
+                    requestBuilder = manager.load(model),
+                    size = AsyncGlideSize { sizeDeferred.await() },
+                    scope = scope,
+                    lifecycleState = GlideLifecycleState(GlideLifecycleStatus.STARTED),
+                    loadingPainter = loadingPainter,
+                    transitionFactory = CrossFade(durationMillis = CROSSFADE_DURATION_MS),
+                    imageToPainter = { loadedPainter },
+                )
+
+            painter.onRemembered()
+            scheduler.runCurrent()
+            assertEquals(1, loadingPainter.rememberedCount)
+            assertFalse(loadingPainter.isDisposed)
+
+            sizeDeferred.complete(GlideSize(XFADE_INT_SIZE, XFADE_INT_SIZE))
+            scheduler.advanceUntilIdle()
+
+            val delegate = assertIs<CrossFadePainter>(painter.activeDelegatePainter)
+            assertEquals(CoreDataSource.MEMORY_CACHE, delegate.dataSource)
+            assertEquals(1f, delegate.progress)
+            assertTrue(loadingPainter.isDisposed)
+            assertEquals(1, loadingPainter.forgottenCount)
+            assertFalse(loadedPainter.isDisposed)
+
+            painter.onForgotten()
+            scheduler.advanceUntilIdle()
+            assertTrue(loadedPainter.isDisposed)
+        } finally {
+            seedGate.complete(Unit)
+            scope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    private fun seedMemoryCacheForModel(
+        manager: GlideRequestManager,
+        model: CrossFadeLoadingGatedModel,
+        seedGate: CompletableDeferred<Unit>,
+        scope: CoroutineScope,
+        scheduler: TestCoroutineScheduler,
+    ) {
+        val seedPainter =
+            GlidePainter(
+                requestBuilder = manager.load(model),
+                size = ImmediateGlideSize(GlideSize(XFADE_INT_SIZE, XFADE_INT_SIZE)),
+                scope = scope,
+                lifecycleState = GlideLifecycleState(GlideLifecycleStatus.STARTED),
+            )
+        seedPainter.onRemembered()
+        seedGate.complete(Unit)
+        scheduler.advanceUntilIdle()
+        seedPainter.onForgotten()
+        scheduler.advanceUntilIdle()
+    }
+}
+
+private fun drawCrossFadePainter(
+    painter: Painter,
+    size: Size,
+    alpha: Float = DefaultAlpha,
+    colorFilter: ColorFilter? = null,
+    layoutDirection: LayoutDirection = LayoutDirection.Ltr,
+) {
+    CanvasDrawScope().draw(
+        density = Density(1f),
+        layoutDirection = layoutDirection,
+        canvas = CrossFadeLoadingNoOpCanvas,
+        size = size,
+    ) {
+        with(painter) { draw(size = size, alpha = alpha, colorFilter = colorFilter) }
+    }
+}
+
+private class CrossFadeDisposableObserverPainter(override val intrinsicSize: Size) :
+    Painter(), RememberObserver, GlideAnimatablePainter {
+    var rememberedCount: Int = 0
+    var forgottenCount: Int = 0
+    var abandonedCount: Int = 0
+    var drawCount: Int = 0
+    var isDisposed: Boolean = false
+    override var isAnimationRunning: Boolean = false
+        private set
+
+    override fun DrawScope.onDraw() {
+        assertFalse(isDisposed, "Disposed loading painter must not be drawn")
+        drawCount++
+    }
+
+    override fun applyAlpha(alpha: Float): Boolean = true
+
+    override fun applyColorFilter(colorFilter: ColorFilter?): Boolean = true
+
+    override fun applyLayoutDirection(layoutDirection: LayoutDirection): Boolean = true
+
+    override fun onRemembered() {
+        assertFalse(isDisposed, "Disposed painter must not be re-remembered")
+        rememberedCount++
+        startAnimation()
+    }
+
+    override fun onForgotten() {
+        isDisposed = true
+        forgottenCount++
+        stopAnimation()
+    }
+
+    override fun onAbandoned() {
+        isDisposed = true
+        abandonedCount++
+        stopAnimation()
+    }
+
+    override fun startAnimation() {
+        assertFalse(isDisposed, "Disposed painter must not startAnimation()")
+        isAnimationRunning = true
+    }
+
+    override fun stopAnimation() {
+        isAnimationRunning = false
+    }
+}
+
+private class CrossFadeLoadingSteppingClock : MonotonicFrameClock {
+    private var nowNanos: Long = 0L
+
+    override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+        delay(FRAME_STEP_MS)
+        nowNanos += FRAME_STEP_MS * NANOS_PER_MILLI
+        return onFrame(nowNanos)
+    }
+}
+
+private object CrossFadeLoadingNoOpCanvas : Canvas {
+    override fun save() = Unit
+
+    override fun restore() = Unit
+
+    override fun saveLayer(bounds: Rect, paint: Paint) = Unit
+
+    override fun translate(dx: Float, dy: Float) = Unit
+
+    override fun scale(sx: Float, sy: Float) = Unit
+
+    override fun rotate(degrees: Float) = Unit
+
+    override fun skew(sx: Float, sy: Float) = Unit
+
+    override fun concat(matrix: Matrix) = Unit
+
+    override fun clipRect(left: Float, top: Float, right: Float, bottom: Float, clipOp: ClipOp) =
+        Unit
+
+    override fun clipPath(path: Path, clipOp: ClipOp) = Unit
+
+    override fun drawLine(p1: Offset, p2: Offset, paint: Paint) = Unit
+
+    override fun drawRect(left: Float, top: Float, right: Float, bottom: Float, paint: Paint) = Unit
+
+    override fun drawRoundRect(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        radiusX: Float,
+        radiusY: Float,
+        paint: Paint,
+    ) = Unit
+
+    override fun drawOval(left: Float, top: Float, right: Float, bottom: Float, paint: Paint) = Unit
+
+    override fun drawCircle(center: Offset, radius: Float, paint: Paint) = Unit
+
+    override fun drawArc(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        startAngle: Float,
+        sweepAngle: Float,
+        useCenter: Boolean,
+        paint: Paint,
+    ) = Unit
+
+    override fun drawPath(path: Path, paint: Paint) = Unit
+
+    override fun drawImage(image: ImageBitmap, topLeftOffset: Offset, paint: Paint) = Unit
+
+    override fun drawImageRect(
+        image: ImageBitmap,
+        srcOffset: IntOffset,
+        srcSize: IntSize,
+        dstOffset: IntOffset,
+        dstSize: IntSize,
+        paint: Paint,
+    ) = Unit
+
+    override fun drawPoints(pointMode: PointMode, points: List<Offset>, paint: Paint) = Unit
+
+    override fun drawRawPoints(pointMode: PointMode, points: FloatArray, paint: Paint) = Unit
+
+    override fun drawVertices(vertices: Vertices, blendMode: BlendMode, paint: Paint) = Unit
+
+    override fun enableZ() = Unit
+
+    override fun disableZ() = Unit
+}
+
+private data class CrossFadeLoadingGatedModel(
+    val id: String,
+    val gate: CompletableDeferred<Unit>,
+    val width: Int = 32,
+    val height: Int = 32,
+    val shouldFail: Boolean = false,
+)
+
+private data class CrossFadeLoadingPlatformImage(
+    override val width: Int,
+    override val height: Int,
+    override val byteSize: Int = width * height * 4,
+) : PlatformImage
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private fun createCrossFadeLoadingCore(dispatcher: TestDispatcher): GlideCore =
+    GlideCore.builder()
+        .dispatchers(
+            GlideDispatchers(
+                diskDispatcher = dispatcher,
+                sourceDispatcher = dispatcher,
+                sourceUnlimitedDispatcher = dispatcher,
+                animationDispatcher = dispatcher,
+            )
+        )
+        .mainFrameScheduler { action -> action() }
+        .components {
+            (typeHierarchy as? MutableTypeHierarchy)?.registerSubtype(
+                CrossFadeLoadingPlatformImage::class,
+                PlatformImage::class,
+            )
+            append(
+                CrossFadeLoadingGatedModel::class,
+                CrossFadeLoadingGatedModel::class,
+                object :
+                    CoreModelLoaderFactory<CrossFadeLoadingGatedModel, CrossFadeLoadingGatedModel> {
+                    override fun build(
+                        multiFactory: CoreMultiModelLoaderFactory
+                    ): CoreModelLoader<CrossFadeLoadingGatedModel, CrossFadeLoadingGatedModel> =
+                        object :
+                            CoreModelLoader<
+                                CrossFadeLoadingGatedModel,
+                                CrossFadeLoadingGatedModel,
+                            > {
+                            override fun handles(model: CrossFadeLoadingGatedModel): Boolean = true
+
+                            override fun buildLoadData(
+                                model: CrossFadeLoadingGatedModel,
+                                width: Int,
+                                height: Int,
+                                options: CoreOptions,
+                            ): CoreModelLoader.LoadData<CrossFadeLoadingGatedModel> =
+                                CoreModelLoader.LoadData(
+                                    sourceKey = CoreObjectKey(model.id),
+                                    fetcher =
+                                        object : CoreDataFetcher<CrossFadeLoadingGatedModel> {
+                                            override val dataClass:
+                                                KClass<CrossFadeLoadingGatedModel> =
+                                                CrossFadeLoadingGatedModel::class
+                                            override val dataSource: CoreDataSource =
+                                                CoreDataSource.LOCAL
+
+                                            override fun loadData(
+                                                priority: CorePriority,
+                                                callback:
+                                                    CoreDataFetcher.DataCallback<
+                                                        in CrossFadeLoadingGatedModel
+                                                    >,
+                                            ) {
+                                                model.gate.invokeOnCompletion {
+                                                    if (model.shouldFail) {
+                                                        callback.onLoadFailed(
+                                                            IllegalStateException(
+                                                                "Failed ${model.id}"
+                                                            )
+                                                        )
+                                                    } else {
+                                                        callback.onDataReady(model)
+                                                    }
+                                                }
+                                            }
+
+                                            override fun cleanup() = Unit
+
+                                            override fun cancel() = Unit
+                                        },
+                                )
+                        }
+
+                    override fun teardown() = Unit
+                },
+            )
+            append(
+                CrossFadeLoadingGatedModel::class,
+                CrossFadeLoadingPlatformImage::class,
+                object :
+                    CoreResourceDecoder<CrossFadeLoadingGatedModel, CrossFadeLoadingPlatformImage> {
+                    override fun handles(
+                        source: CrossFadeLoadingGatedModel,
+                        options: CoreOptions,
+                    ): Boolean = true
+
+                    override fun decode(
+                        source: CrossFadeLoadingGatedModel,
+                        width: Int,
+                        height: Int,
+                        options: CoreOptions,
+                    ): CoreResource<CrossFadeLoadingPlatformImage> {
+                        val image = CrossFadeLoadingPlatformImage(source.width, source.height)
+                        return object : CoreResource<CrossFadeLoadingPlatformImage> {
+                            override val resourceClass: KClass<CrossFadeLoadingPlatformImage> =
+                                CrossFadeLoadingPlatformImage::class
+                            override val size: Int = image.byteSize
+
+                            override fun get(): CrossFadeLoadingPlatformImage = image
+
+                            override fun recycle() = Unit
+                        }
+                    }
+                },
+            )
+        }
+        .build()
+
+private const val XFADE_LOADING_DIM = 18f
+private const val XFADE_LOADED_W = 80f
+private const val XFADE_LOADED_H = 40f
+private const val XFADE_THUMB_W = 24
+private const val XFADE_THUMB_H = 16
+private const val XFADE_DRAW_SIZE = 64f
+private const val XFADE_INT_SIZE = 32
+private const val CROSSFADE_DURATION_MS = 200
+private const val CROSSFADE_MID_MS = 120L
+private const val CROSSFADE_SETTLE_MS = 350L
+private const val FRAME_STEP_MS = 16L
+private const val NANOS_PER_MILLI = 1_000_000L
+private const val MID_PROGRESS_MIN = 0.1f
+private const val MID_PROGRESS_MAX = 0.9f

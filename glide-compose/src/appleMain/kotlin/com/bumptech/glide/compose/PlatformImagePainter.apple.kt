@@ -155,16 +155,21 @@ internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality
     ensurePlatformPainterMemoryWarningRegistered()
     return when (this) {
         is ApplePlatformImage -> {
-            val bitmap =
-                if (!isRecycled && width > 0 && height > 0) {
-                    cgImageToComposeImageBitmap(cgImage)
-                } else {
-                    null
-                }
-            if (bitmap != null) {
-                AppleBitmapPainter(bitmap, filterQuality = filterQuality)
+            val animated = toAnimatedGifPainterOrNull(filterQuality)
+            if (animated != null) {
+                animated
             } else {
-                EmptyPlatformImagePainter(width, height)
+                val bitmap =
+                    if (!isRecycled && width > 0 && height > 0) {
+                        cgImageToComposeImageBitmap(cgImage)
+                    } else {
+                        null
+                    }
+                if (bitmap != null) {
+                    AppleBitmapPainter(bitmap, filterQuality = filterQuality)
+                } else {
+                    EmptyPlatformImagePainter(width, height)
+                }
             }
         }
         else -> EmptyPlatformImagePainter(width, height)
