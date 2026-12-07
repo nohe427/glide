@@ -1,0 +1,51 @@
+package com.bumptech.glide.samples.kmpflickr.api
+
+/**
+ * Pure multiplatform model representing a single photo returned by Flickr's REST API, matching the
+ * fields and stable equality semantics of legacy `:samples:flickr`'s `Photo`.
+ */
+data class FlickrPhoto(
+    val id: String,
+    val owner: String,
+    val title: String = "",
+    val server: String,
+    val farm: String,
+    val secret: String,
+) {
+    /**
+     * Size-independent partial Flickr static photo URL prefix (e.g.
+     * `https://farm66.staticflickr.com/65535/12345_abcde_`), excluding the size key and extension.
+     */
+    val partialUrl: String by
+        lazy(LazyThreadSafetyMode.PUBLICATION) { FlickrApi.getCacheableUrl(this) }
+
+    /**
+     * Small square thumbnail URL (`_s`, 75px) suitable for progressive thumbnails and preloading.
+     */
+    val thumbnailUrl: String
+        get() = urlForSize(FlickrApi.SQUARE_THUMB_SIZE, FlickrApi.SQUARE_THUMB_SIZE)
+
+    /** Medium preview URL (`_n`, 320px) suitable for list/grid previews. */
+    val mediumUrl: String
+        get() = urlForSize(FlickrApi.MEDIUM_PREVIEW_SIZE, FlickrApi.MEDIUM_PREVIEW_SIZE)
+
+    /** Full-resolution URL (`_b`, 1024px) suitable for fullscreen detail inspection. */
+    val fullUrl: String
+        get() = urlForSize(FlickrApi.FULL_RES_SIZE, FlickrApi.FULL_RES_SIZE)
+
+    /** Returns the Flickr photo URL matching target [width] x [height] dimensions. */
+    fun urlForSize(width: Int, height: Int): String = FlickrApi.getPhotoUrl(this, width, height)
+
+    /** Returns the Flickr photo URL for an explicit Flickr [sizeKey] (e.g. `"s"`, `"m"`, `"b"`). */
+    fun urlForSizeKey(sizeKey: String): String = FlickrApi.getPhotoUrl(this, sizeKey)
+
+    /** Returns larger alternate Flickr URLs after the best match for [width] x [height]. */
+    fun alternateUrls(width: Int, height: Int): List<String> =
+        FlickrApi.getAlternateUrls(this, width, height)
+}
+
+/**
+ * Composite LRU cache key pairing a [FlickrPhoto] with a Flickr size suffix key (such as `"s"` or
+ * `"b"`), matching `Api.UrlCacheKey` in legacy `:samples:flickr`.
+ */
+data class UrlCacheKey(val photo: FlickrPhoto, val sizeKey: String)
