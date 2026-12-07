@@ -3,7 +3,13 @@ package com.bumptech.glide.compose
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateMeasurement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Constraints
 import com.bumptech.glide.core.request.target.CoreTarget
 import kotlinx.coroutines.CompletableDeferred
@@ -106,11 +112,48 @@ internal fun Constraints.inferredGlideSize(): GlideSize? {
 }
 
 internal fun Modifier.sizeObservingModifier(sizeObserver: SizeObserver): Modifier =
-    this.layout { measurable, constraints ->
+    this.then(SizeObservingModifierElement(sizeObserver))
+
+internal class SizeObservingModifierElement(private val sizeObserver: SizeObserver) :
+    ModifierNodeElement<SizeObservingModifierNode>() {
+    override fun create(): SizeObservingModifierNode = SizeObservingModifierNode(sizeObserver)
+
+    override fun update(node: SizeObservingModifierNode) {
+        if (node.sizeObserver !== sizeObserver) {
+            node.sizeObserver = sizeObserver
+            if (node.isAttached) {
+                node.invalidateMeasurement()
+            }
+        }
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "sizeObservingModifier"
+        properties["sizeObserver"] = sizeObserver
+    }
+
+    override fun equals(other: Any?): Boolean =
+        this === other ||
+            (other is SizeObservingModifierElement && sizeObserver == other.sizeObserver)
+
+    override fun hashCode(): Int = sizeObserver.hashCode()
+}
+
+internal class SizeObservingModifierNode(internal var sizeObserver: SizeObserver) :
+    Modifier.Node(), LayoutModifierNode {
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        observeConstraints(constraints)
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
+
+    internal fun observeConstraints(constraints: Constraints) {
         val inferredSize = constraints.inferredGlideSize()
         if (inferredSize != null) {
             sizeObserver.setSize(inferredSize)
         }
-        val placeable = measurable.measure(constraints)
-        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
     }
+}

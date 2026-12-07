@@ -1,12 +1,22 @@
 package com.bumptech.glide.compose
 
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.layout.AlignmentLine
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.request.target.CoreTarget
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.async
@@ -16,7 +26,7 @@ class SizesTest {
     @Test
     fun isValidGlideDimension_acceptsPositiveAndSizeOriginal() {
         assertTrue(1.isValidGlideDimension())
-        assertTrue(512.isValidGlideDimension())
+        assertTrue(VALID_LARGE_DIMENSION.isValidGlideDimension())
         assertTrue(CoreTarget.SIZE_ORIGINAL.isValidGlideDimension())
     }
 
@@ -95,7 +105,7 @@ class SizesTest {
     }
 
     @Test
-    fun requestBuilderOverrideSize_onlyReturnsExplicitOverrides() {
+    fun requestBuilderOverrideSize_onlyReturnsExplicitOverridesAndRejectsInvalidDimensions() {
         val core = GlideCore.builder().build()
         try {
             val manager = GlideRequestManager(core)
@@ -117,8 +127,178 @@ class SizesTest {
 
             val configOverride = defaultBuilder.requestConfig { override(300, 150) }
             assertEquals(GlideSize(300, 150), configOverride.overrideSize())
+
+            assertNull(defaultBuilder.override(0, 100).overrideSize())
+            assertNull(defaultBuilder.override(-10, 100).overrideSize())
+            assertNull(defaultBuilder.override(100, -1).overrideSize())
         } finally {
             core.shutdown()
         }
+    }
+
+    @Test
+    fun sizeObservingModifierElement_structuralEqualityAndHashCode() {
+        val observerA = SizeObserver()
+        val observerB = SizeObserver()
+
+        val elementA1 = SizeObservingModifierElement(observerA)
+        val elementA2 = SizeObservingModifierElement(observerA)
+        val elementB = SizeObservingModifierElement(observerB)
+
+        assertEquals(elementA1, elementA2)
+        assertEquals(elementA1.hashCode(), elementA2.hashCode())
+        assertNotEquals(elementA1, elementB)
+
+        assertEquals(
+            Modifier.sizeObservingModifier(observerA),
+            Modifier.sizeObservingModifier(observerA),
+        )
+        assertNotEquals(
+            Modifier.sizeObservingModifier(observerA),
+            Modifier.sizeObservingModifier(observerB),
+        )
+    }
+
+    @Test
+    fun sizeObservingModifierNode_zeroInfinityAndLatchingTransitions() = runTest {
+        val observer = SizeObserver()
+        val deferred = async { observer.getSize() }
+        val node = SizeObservingModifierElement(observer).create()
+        val scope = FakeMeasureScope()
+
+        val zeroWidthResult =
+            with(node) {
+                scope.measure(
+                    FakeMeasurable(width = 0, height = 100),
+                    Constraints(maxWidth = 0, maxHeight = 100),
+                )
+            }
+        assertEquals(0, zeroWidthResult.width)
+        assertEquals(100, zeroWidthResult.height)
+        testScheduler.runCurrent()
+        assertFalse(deferred.isCompleted)
+
+        val zeroHeightResult =
+            with(node) {
+                scope.measure(
+                    FakeMeasurable(width = 100, height = 0),
+                    Constraints(maxWidth = 100, maxHeight = 0),
+                )
+            }
+        assertEquals(100, zeroHeightResult.width)
+        assertEquals(0, zeroHeightResult.height)
+        testScheduler.runCurrent()
+        assertFalse(deferred.isCompleted)
+
+        val validResult =
+            with(node) {
+                scope.measure(
+                    FakeMeasurable(width = 80, height = 60),
+                    Constraints(maxWidth = 80, maxHeight = 60),
+                )
+            }
+        assertEquals(80, validResult.width)
+        assertEquals(60, validResult.height)
+        assertEquals(GlideSize(80, 60), deferred.await())
+
+        // Subsequent valid measurements do not overwrite the latched first valid size.
+        with(node) {
+            scope.measure(
+                FakeMeasurable(width = 200, height = 150),
+                Constraints(maxWidth = 200, maxHeight = 150),
+            )
+        }
+        assertEquals(GlideSize(80, 60), observer.getSize())
+    }
+
+    @Test
+    fun sizeObservingModifierNode_unboundedConstraintsMapToSizeOriginal() = runTest {
+        val observer = SizeObserver()
+        val node = SizeObservingModifierElement(observer).create()
+        val scope = FakeMeasureScope()
+
+        with(node) {
+            scope.measure(
+                FakeMeasurable(width = 50, height = 240),
+                Constraints(maxWidth = Constraints.Infinity, maxHeight = 240),
+            )
+        }
+        assertEquals(GlideSize(CoreTarget.SIZE_ORIGINAL, 240), observer.getSize())
+    }
+
+    @Test
+    fun sizeObservingModifierElement_updateSwitchesObserver() = runTest {
+        val firstObserver = SizeObserver()
+        val secondObserver = SizeObserver()
+        val firstDeferred = async { firstObserver.getSize() }
+        val secondDeferred = async { secondObserver.getSize() }
+
+        val node = SizeObservingModifierElement(firstObserver).create()
+        val scope = FakeMeasureScope()
+
+        // Measure zero-width first so firstObserver remains unresolved.
+        with(node) {
+            scope.measure(
+                FakeMeasurable(width = 0, height = 50),
+                Constraints(maxWidth = 0, maxHeight = 50),
+            )
+        }
+        testScheduler.runCurrent()
+        assertFalse(firstDeferred.isCompleted)
+
+        SizeObservingModifierElement(secondObserver).update(node)
+
+        with(node) {
+            scope.measure(
+                FakeMeasurable(width = 160, height = 90),
+                Constraints(maxWidth = 160, maxHeight = 90),
+            )
+        }
+        assertEquals(GlideSize(160, 90), secondDeferred.await())
+        testScheduler.runCurrent()
+        assertFalse(firstDeferred.isCompleted)
+        firstDeferred.cancel()
+    }
+
+    private class FakeMeasureScope(
+        override val density: Float = 1f,
+        override val fontScale: Float = 1f,
+        override val layoutDirection: LayoutDirection = LayoutDirection.Ltr,
+    ) : MeasureScope
+
+    private class FakeMeasurable(private val width: Int, private val height: Int) : Measurable {
+        override val parentData: Any? = null
+
+        override fun minIntrinsicWidth(height: Int): Int = width
+
+        override fun maxIntrinsicWidth(height: Int): Int = width
+
+        override fun minIntrinsicHeight(width: Int): Int = height
+
+        override fun maxIntrinsicHeight(width: Int): Int = height
+
+        override fun measure(constraints: Constraints): Placeable =
+            FakePlaceable(
+                width.coerceIn(constraints.minWidth, constraints.maxWidth),
+                height.coerceIn(constraints.minHeight, constraints.maxHeight),
+            )
+    }
+
+    private class FakePlaceable(width: Int, height: Int) : Placeable() {
+        init {
+            measuredSize = IntSize(width, height)
+        }
+
+        override fun get(alignmentLine: AlignmentLine): Int = AlignmentLine.Unspecified
+
+        override fun placeAt(
+            position: IntOffset,
+            zIndex: Float,
+            layerBlock: (GraphicsLayerScope.() -> Unit)?,
+        ) = Unit
+    }
+
+    private companion object {
+        private const val VALID_LARGE_DIMENSION = 512
     }
 }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -16,6 +17,7 @@ import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
+import com.bumptech.glide.core.PlatformImage
 
 /**
  * Content to display during a particular state of a [GlideImage] request, such as while loading or
@@ -33,18 +35,38 @@ public sealed class Placeholder {
         override fun hashCode(): Int = painter?.hashCode() ?: 0
     }
 
+    internal class OfComposablePainter(
+        private val key: Any? = null,
+        internal val resolvePainter: @Composable () -> Painter?,
+    ) : Placeholder() {
+        override fun equals(other: Any?): Boolean =
+            this === other || (key != null && other is OfComposablePainter && key == other.key)
+
+        override fun hashCode(): Int = key?.hashCode() ?: super.hashCode()
+    }
+
     internal class OfComposable(internal val composable: @Composable () -> Unit) : Placeholder()
 
     internal fun maybePainter(): Painter? =
         when (this) {
             is OfPainter -> painter
+            is OfComposablePainter,
+            is OfComposable -> null
+        }
+
+    @Composable
+    internal fun resolvePainter(): Painter? =
+        when (this) {
+            is OfPainter -> painter
+            is OfComposablePainter -> resolvePainter.invoke()
             is OfComposable -> null
         }
 
     internal fun maybeComposable(): (@Composable () -> Unit)? =
         when (this) {
             is OfComposable -> composable
-            is OfPainter -> null
+            is OfPainter,
+            is OfComposablePainter -> null
         }
 }
 
@@ -73,6 +95,10 @@ public fun placeholder(composable: @Composable () -> Unit): Placeholder =
  * If [requestBuilderTransform] does not set an explicit `override(width, height)`, [GlideImage]
  * observes layout [androidx.compose.ui.unit.Constraints] safely (ignoring invalid zero-width or
  * zero-height constraints without crashing).
+ *
+ * When [LocalInspectionMode.current] is `true`, [GlideImage] short-circuits before creating any
+ * [GlideRequestManager] or [GlidePainter], rendering [loading] (or [failure], or an empty sized
+ * container) cleanly without initializing `GlideCore`.
  */
 @Composable
 @Suppress("LongParameterList")
@@ -90,16 +116,16 @@ public fun GlideImage(
     requestManager: GlideRequestManager? = LocalGlideRequestManager.current,
     requestBuilderTransform: GlideRequestBuilderTransform = { it },
 ) {
-    if (LocalInspectionMode.current && loading is Placeholder.OfPainter) {
-        val previewPainter = loading.painter ?: EmptyPlatformImagePainter(0, 0)
-        Image(
-            painter = previewPainter,
+    if (LocalInspectionMode.current) {
+        PreviewGlideImage(
             contentDescription = contentDescription,
             modifier = modifier,
             alignment = alignment,
             contentScale = contentScale,
             alpha = alpha,
             colorFilter = colorFilter,
+            loading = loading,
+            failure = failure,
         )
         return
     }
@@ -115,13 +141,8 @@ public fun GlideImage(
     val overrideSize = requestBuilder.overrideSize()
     val (size, finalModifier) = rememberSizeAndModifier(overrideSize, modifier)
 
-    val loadingPainter = loading?.maybePainter()
-    val failurePainter =
-        when (failure) {
-            null -> loadingPainter
-            is Placeholder.OfPainter -> failure.painter
-            is Placeholder.OfComposable -> null
-        }
+    val loadingPainter = loading?.resolvePainter()
+    val failurePainter = resolveFailurePainter(failure, loadingPainter)
 
     val painter =
         rememberGlidePainterInternal(
@@ -132,18 +153,25 @@ public fun GlideImage(
             transitionFactory = transition,
         )
 
+    val semanticModifier =
+        finalModifier.glideSemantics(
+            contentDescription = contentDescription,
+            displayedImageState = painter.currentImageHolder,
+            requestState = painter.requestStateHolder,
+        )
+
     val loadingComposable = loading?.maybeComposable()
     val failureComposable = failure?.maybeComposable()
 
     if (loadingComposable != null && painter.status.showPlaceholder()) {
-        Box(modifier = finalModifier) { loadingComposable() }
+        Box(modifier = semanticModifier, contentAlignment = alignment) { loadingComposable() }
     } else if (failureComposable != null && painter.status == GlidePainterStatus.FAILED) {
-        Box(modifier = finalModifier) { failureComposable() }
+        Box(modifier = semanticModifier, contentAlignment = alignment) { failureComposable() }
     } else {
         Image(
             painter = painter,
             contentDescription = contentDescription,
-            modifier = finalModifier,
+            modifier = semanticModifier,
             alignment = alignment,
             contentScale = contentScale,
             alpha = alpha,
@@ -151,6 +179,70 @@ public fun GlideImage(
         )
     }
 }
+
+@Composable
+private fun resolveFailurePainter(
+    failure: Placeholder?,
+    fallbackLoadingPainter: Painter?,
+): Painter? =
+    when (failure) {
+        null -> fallbackLoadingPainter
+        is Placeholder.OfPainter,
+        is Placeholder.OfComposablePainter -> failure.resolvePainter()
+        is Placeholder.OfComposable -> null
+    }
+
+@Composable
+@Suppress("LongParameterList")
+private fun PreviewGlideImage(
+    contentDescription: String?,
+    modifier: Modifier,
+    alignment: Alignment,
+    contentScale: ContentScale,
+    alpha: Float,
+    colorFilter: ColorFilter?,
+    loading: Placeholder?,
+    failure: Placeholder?,
+) {
+    val previewImageState = remember { mutableStateOf<PlatformImage?>(null) }
+    val previewRequestState = remember { mutableStateOf<RequestState>(RequestState.Loading) }
+    val semanticModifier =
+        modifier.glideSemantics(
+            contentDescription = contentDescription,
+            displayedImageState = previewImageState,
+            requestState = previewRequestState,
+        )
+    when (val previewPlaceholder = resolvePreviewPlaceholder(loading, failure)) {
+        is Placeholder.OfComposable ->
+            Box(modifier = semanticModifier, contentAlignment = alignment) {
+                previewPlaceholder.composable()
+            }
+        is Placeholder.OfPainter,
+        is Placeholder.OfComposablePainter ->
+            Image(
+                painter = previewPlaceholder.resolvePainter() ?: EmptyPlatformImagePainter(0, 0),
+                contentDescription = contentDescription,
+                modifier = semanticModifier,
+                alignment = alignment,
+                contentScale = contentScale,
+                alpha = alpha,
+                colorFilter = colorFilter,
+            )
+        null ->
+            Image(
+                painter = EmptyPlatformImagePainter(0, 0),
+                contentDescription = contentDescription,
+                modifier = semanticModifier,
+                alignment = alignment,
+                contentScale = contentScale,
+                alpha = alpha,
+                colorFilter = colorFilter,
+            )
+    }
+}
+
+internal fun resolvePreviewPlaceholder(loading: Placeholder?, failure: Placeholder?): Placeholder? =
+    loading ?: failure
 
 internal fun GlideRequestBuilder.applyContentScale(
     contentScale: ContentScale

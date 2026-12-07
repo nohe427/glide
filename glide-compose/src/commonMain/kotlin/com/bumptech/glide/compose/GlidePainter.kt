@@ -1,6 +1,7 @@
 package com.bumptech.glide.compose
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -15,6 +16,7 @@ import androidx.compose.ui.graphics.DefaultAlpha
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.LayoutDirection
 import com.bumptech.glide.core.LoadState
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.coroutines.flow
@@ -50,7 +52,7 @@ public enum class GlidePainterStatus {
  * underlying engine resources cleanly on [onForgotten] and [onAbandoned].
  */
 @Stable
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 public class GlidePainter
 internal constructor(
     private val requestBuilder: GlideRequestBuilder,
@@ -65,10 +67,12 @@ internal constructor(
     private val parentScope: CoroutineScope = scope
 
     private var statusState by mutableStateOf(GlidePainterStatus.CLEARED)
-    private var requestStateState by mutableStateOf<RequestState>(RequestState.Loading)
-    private var currentImageState by mutableStateOf<PlatformImage?>(null)
+    internal val requestStateHolder: MutableState<RequestState> =
+        mutableStateOf(RequestState.Loading)
+    internal val currentImageHolder: MutableState<PlatformImage?> = mutableStateOf(null)
     private var alpha by mutableFloatStateOf(DefaultAlpha)
     private var colorFilter by mutableStateOf<ColorFilter?>(null)
+    private var layoutDirection by mutableStateOf(LayoutDirection.Ltr)
     private var delegate by mutableStateOf<Painter?>(null)
 
     private var painterJob: CompletableJob? = null
@@ -82,20 +86,39 @@ internal constructor(
 
     /** Current [RequestState] (`Loading`, `Success`, or `Failure`) of this painter's load. */
     public val requestState: RequestState
-        get() = requestStateState
+        get() = requestStateHolder.value
 
     /** The most recently loaded [PlatformImage], or `null` when loading, failed, or cleared. */
     public val currentImage: PlatformImage?
-        get() = currentImageState
+        get() = currentImageHolder.value
 
     internal val activeDelegatePainter: Painter?
         get() = delegate
+
+    internal val activeLayoutDirection: LayoutDirection
+        get() = layoutDirection
+
+    internal fun drawForTest(scope: DrawScope) {
+        with(scope) { onDraw() }
+    }
 
     override val intrinsicSize: Size
         get() = delegate?.intrinsicSize ?: Size.Unspecified
 
     override fun DrawScope.onDraw() {
-        delegate?.apply { draw(size, alpha, colorFilter) }
+        val activeDelegate = delegate ?: return
+        val targetLayoutDirection = this@GlidePainter.layoutDirection
+        val previousLayoutDirection = drawContext.layoutDirection
+        if (previousLayoutDirection != targetLayoutDirection) {
+            drawContext.layoutDirection = targetLayoutDirection
+            try {
+                with(activeDelegate) { draw(size, alpha, colorFilter) }
+            } finally {
+                drawContext.layoutDirection = previousLayoutDirection
+            }
+        } else {
+            with(activeDelegate) { draw(size, alpha, colorFilter) }
+        }
     }
 
     override fun applyAlpha(alpha: Float): Boolean {
@@ -105,6 +128,11 @@ internal constructor(
 
     override fun applyColorFilter(colorFilter: ColorFilter?): Boolean {
         this.colorFilter = colorFilter
+        return true
+    }
+
+    override fun applyLayoutDirection(layoutDirection: LayoutDirection): Boolean {
+        this.layoutDirection = layoutDirection
         return true
     }
 
@@ -180,12 +208,12 @@ internal constructor(
         setAnimatableRunning(false)
         updateDelegate(newDelegate = null, image = null, abandoned = abandoned)
         statusState = GlidePainterStatus.CLEARED
-        requestStateState = RequestState.Loading
+        requestStateHolder.value = RequestState.Loading
     }
 
     private suspend fun collectRequest() {
         statusState = GlidePainterStatus.RUNNING
-        requestStateState = RequestState.Loading
+        requestStateHolder.value = RequestState.Loading
         updateDelegate(newDelegate = loadingPainter, image = null, abandoned = false)
 
         val resolvedSize =
@@ -199,7 +227,7 @@ internal constructor(
             when (state) {
                 is LoadState.Loading -> {
                     statusState = GlidePainterStatus.RUNNING
-                    requestStateState = RequestState.Loading
+                    requestStateHolder.value = RequestState.Loading
                     updateDelegate(newDelegate = loadingPainter, image = null, abandoned = false)
                 }
                 is LoadState.Success -> {
@@ -216,7 +244,7 @@ internal constructor(
                                 scope = activeScope,
                             )
                     statusState = GlidePainterStatus.SUCCEEDED
-                    requestStateState =
+                    requestStateHolder.value =
                         RequestState.Success(painter = loadedPainter, dataSource = state.dataSource)
                     updateDelegate(
                         newDelegate = transitionedPainter,
@@ -226,7 +254,7 @@ internal constructor(
                 }
                 is LoadState.Failure -> {
                     statusState = GlidePainterStatus.FAILED
-                    requestStateState = RequestState.Failure(state.exception)
+                    requestStateHolder.value = RequestState.Failure(state.exception)
                     updateDelegate(newDelegate = failurePainter, image = null, abandoned = false)
                 }
             }
@@ -242,7 +270,7 @@ internal constructor(
             } else {
                 (oldDelegate as? RememberObserver)?.onForgotten()
             }
-            currentImageState = image
+            currentImageHolder.value = image
             delegate = newDelegate
             (newDelegate as? RememberObserver)?.onRemembered()
             if (lifecycleState.isStarted) {
@@ -251,7 +279,7 @@ internal constructor(
                 (newDelegate as? GlideAnimatablePainter)?.stopAnimation()
             }
         } else {
-            currentImageState = image
+            currentImageHolder.value = image
         }
     }
 
