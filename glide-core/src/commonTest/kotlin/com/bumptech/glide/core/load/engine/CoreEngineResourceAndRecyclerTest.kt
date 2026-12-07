@@ -1,6 +1,8 @@
 package com.bumptech.glide.core.load.engine
 
 import com.bumptech.glide.core.concurrent.AtomicBoolean
+import com.bumptech.glide.core.concurrent.ReentrantLock
+import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.load.CoreKey
 import com.bumptech.glide.core.load.CoreOption
 import com.bumptech.glide.core.load.CoreOptions
@@ -195,19 +197,36 @@ public class CoreEngineResourceAndRecyclerTest {
     @Test
     public fun defaultMainFrameSchedulerAlwaysPostsAsynchronouslyNeverInline() = runTest {
         val scheduler = createDefaultMainFrameScheduler()
+        val callerLock = ReentrantLock()
+        val inScheduleCall = AtomicBoolean(false)
+        val ranInline = AtomicBoolean(false)
         val executed = AtomicBoolean(false)
         val completed = CompletableDeferred<Unit>()
-        var ranInline = false
 
-        scheduler.scheduleNextFrame {
-            executed.value = true
-            completed.complete(Unit)
+        callerLock.withLock {
+            inScheduleCall.value = true
+            try {
+                scheduler.scheduleNextFrame {
+                    // If scheduleNextFrame invoked this action inline on the calling stack,
+                    // ReentrantLock is re-entered on the same thread while inScheduleCall is true.
+                    // If posted asynchronously to another thread, callerLock blocks until the
+                    // caller exits scheduleNextFrame and clears inScheduleCall. If posted to the
+                    // same thread's event loop, it executes on a later turn after this block.
+                    callerLock.withLock {
+                        if (inScheduleCall.value) {
+                            ranInline.value = true
+                        }
+                    }
+                    executed.value = true
+                    completed.complete(Unit)
+                }
+            } finally {
+                inScheduleCall.value = false
+            }
         }
-        // Immediately after scheduleNextFrame returns, the action must NOT have executed inline.
-        ranInline = executed.value
 
         withContext(Dispatchers.Default) { withTimeout(5_000L) { completed.await() } }
-        assertFalse(ranInline, "MainFrameScheduler.scheduleNextFrame must NEVER run inline")
+        assertFalse(ranInline.value, "MainFrameScheduler.scheduleNextFrame must NEVER run inline")
         assertTrue(executed.value)
     }
 

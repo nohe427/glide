@@ -17,7 +17,7 @@ public fun interface MainFrameScheduler {
  * - Android: `Handler(Looper.getMainLooper()).post` (with an asynchronous daemon fallback when
  *   running in unmocked JVM host unit tests).
  * - JVM: dedicated single-thread daemon executor.
- * - Apple: `dispatch_async(dispatch_get_main_queue())`.
+ * - Apple: dedicated serial GCD queue (`dispatch_queue_create`).
  * - WasmJs: `setTimeout(action, 0)`.
  */
 public expect fun createDefaultMainFrameScheduler(): MainFrameScheduler

@@ -2,6 +2,7 @@ package com.bumptech.glide.core
 
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
+import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
 import com.bumptech.glide.core.request.RequestConfig
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -45,15 +46,24 @@ class AppleGlideCoreDefaultsTest {
             }
 
             // 2. Decode local filesystem Path with zero-copy ImageIO and verify memory cache hit.
-            val fileRequest =
-                ImageRequest.Builder(filePath, ApplePlatformImage::class)
-                    .config(RequestConfig.Builder().override(TARGET_DIM, TARGET_DIM).build())
+            // Use FIT_CENTER explicitly (DEFAULT is CENTER_OUTSIDE, which fits the short edge to
+            // TARGET_DIM and produces 171x128 for EXIF-normalized 320x240 Landscape_6.jpg).
+            val fileConfig =
+                RequestConfig.Builder()
+                    .override(TARGET_DIM, TARGET_DIM)
+                    .option(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.FIT_CENTER)
                     .build()
+            val fileRequest =
+                ImageRequest.Builder(filePath, ApplePlatformImage::class).config(fileConfig).build()
             val firstLoad =
                 assertIs<GlideResult.Success<ApplePlatformImage>>(core.execute(fileRequest))
             firstLoad.use { success ->
-                assertTrue(success.value.width > success.value.height)
-                assertTrue(maxOf(success.value.width, success.value.height) <= TARGET_DIM)
+                val dims = "${success.value.width}x${success.value.height}"
+                assertTrue(success.value.width > success.value.height, "Expected landscape: $dims")
+                assertTrue(
+                    maxOf(success.value.width, success.value.height) <= TARGET_DIM,
+                    "Expected max dim <= $TARGET_DIM under FIT_CENTER, got $dims",
+                )
             }
 
             // Second load hits memory cache synchronously.

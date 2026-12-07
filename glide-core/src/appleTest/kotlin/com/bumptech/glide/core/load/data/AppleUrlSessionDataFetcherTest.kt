@@ -51,9 +51,13 @@ class AppleUrlSessionDataFetcherTest {
         sameOriginReq.setValue("Bearer secret", forHTTPHeaderField = "Authorization")
         val sameOriginResult = assertNotNull(delegate.evaluateRedirectRequest(sameOriginReq))
         val sameOriginFields = assertNotNull(sameOriginResult.allHTTPHeaderFields)
-        assertEquals("Bearer secret", sameOriginFields["Authorization"])
-        assertEquals("sid=1", sameOriginFields["Cookie"])
-        assertEquals("keep-me", sameOriginFields["X-Custom"])
+        assertEquals(
+            "Bearer secret",
+            sameOriginFields["Authorization"],
+            "sameOriginFields=$sameOriginFields",
+        )
+        assertEquals("sid=1", sameOriginFields["Cookie"], "sameOriginFields=$sameOriginFields")
+        assertEquals("keep-me", sameOriginFields["X-Custom"], "sameOriginFields=$sameOriginFields")
         assertNull(delegate.consumeRedirectError())
 
         // Cross-origin redirect strips Authorization, Proxy-Authorization, Cookie, Cookie2 even if
@@ -69,11 +73,15 @@ class AppleUrlSessionDataFetcherTest {
 
         val crossOriginResult = assertNotNull(delegate.evaluateRedirectRequest(crossOriginReq))
         val crossOriginFields = assertNotNull(crossOriginResult.allHTTPHeaderFields)
-        assertNull(crossOriginFields["Authorization"])
-        assertNull(crossOriginFields["Proxy-Authorization"])
-        assertNull(crossOriginFields["Cookie"])
-        assertNull(crossOriginFields["Cookie2"])
-        assertEquals("keep-me", crossOriginFields["X-Custom"])
+        assertNull(crossOriginFields["Authorization"], "crossOriginFields=$crossOriginFields")
+        assertNull(crossOriginFields["Proxy-Authorization"], "crossOriginFields=$crossOriginFields")
+        assertNull(crossOriginFields["Cookie"], "crossOriginFields=$crossOriginFields")
+        assertNull(crossOriginFields["Cookie2"], "crossOriginFields=$crossOriginFields")
+        assertEquals(
+            "keep-me",
+            crossOriginFields["X-Custom"],
+            "crossOriginFields=$crossOriginFields",
+        )
         assertNull(delegate.consumeRedirectError())
     }
 

@@ -37,6 +37,18 @@ tasks.withType<Javadoc>().configureEach {
 
 private val isGithubActionsProvider =
   providers.environmentVariable("GITHUB_ACTIONS").map { it == "true" }.orElse(false)
+private val robolectricRepoUrlProvider =
+  providers
+    .systemProperty("robolectric.dependency.repo.url")
+    .orElse(
+      isGithubActionsProvider.map { isGha ->
+        if (isGha) {
+          "https://maven-central.storage-download.googleapis.com/maven2"
+        } else {
+          ""
+        }
+      }
+    )
 private val testHeapSizeProvider = glideTestJvmMemorySize()
 
 tasks.withType<Test>().configureEach {
@@ -47,6 +59,10 @@ tasks.withType<Test>().configureEach {
   // concurrent memory starvations alongside compiling daemons.
   if (isGithubActionsProvider.get()) {
     maxParallelForks = 1
+  }
+  val robolectricRepoUrl = robolectricRepoUrlProvider.get()
+  if (robolectricRepoUrl.isNotEmpty()) {
+    systemProperty("robolectric.dependency.repo.url", robolectricRepoUrl)
   }
   maxHeapSize = testHeapSizeProvider.get()
   testLogging {

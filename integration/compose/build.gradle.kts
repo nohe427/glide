@@ -45,7 +45,7 @@ android {
         create("pixel2Api26") {
           device = "Pixel 2"
           apiLevel = 26
-          systemImageSource = "aosp-atd"
+          systemImageSource = "aosp"
         }
         create("pixel6Api34") {
           device = "Pixel 6"

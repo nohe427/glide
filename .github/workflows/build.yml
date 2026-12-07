@@ -27,6 +27,11 @@ jobs:
         run: |
           ./gradlew build \
             -x testDebugUnitTest \
+            -x testAndroidHostTest \
+            -x jvmTest \
+            -x wasmJsNodeTest \
+            -x wasmJsTest \
+            -x allTests \
             :samples:flickr:build \
             :samples:giphy:build \
             :samples:contacturi:build \

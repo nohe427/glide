@@ -328,21 +328,21 @@ class StableReportArgumentProvider(@get:OutputFile val stableReportFile: Regular
         listOf("-Dglide.benchmark.stableReport=${stableReportFile.get().asFile.absolutePath}")
 }
 
-tasks.withType<JavaExec>().configureEach {
-    val profileDir =
-        when (name) {
-            "jvmSmokeBenchmark" -> "smoke"
-            "jvmFullBenchmark" -> "full"
-            else -> null
+// kotlinx.benchmark registers jvmSmokeBenchmark and jvmFullBenchmark inside its own afterEvaluate
+// hook with mainClass = kotlinx.benchmark.jvm.JvmBenchmarkRunnerKt. Configuring them in a
+// subsequent afterEvaluate via tasks.named<JavaExec> ensures our GcProfilerJmhRunnerKt mainClass
+// and stable report path override wins at configuration time (Configuration Cache safe).
+afterEvaluate {
+    mapOf("jvmSmokeBenchmark" to "smoke", "jvmFullBenchmark" to "full").forEach {
+        (taskName, profileDir) ->
+        tasks.named<JavaExec>(taskName).configure {
+            mainClass.set("com.bumptech.glide.benchmark.kmp.GcProfilerJmhRunnerKt")
+            val stableOut =
+                objects.fileProperty().apply {
+                    set(layout.buildDirectory.file("reports/benchmarks/$profileDir/jvm/jvm.json"))
+                }
+            jvmArgumentProviders.add(StableReportArgumentProvider(stableOut))
         }
-    if (profileDir != null) {
-        mainClass.set("com.bumptech.glide.benchmark.kmp.GcProfilerJmhRunnerKt")
-        doFirst { mainClass.set("com.bumptech.glide.benchmark.kmp.GcProfilerJmhRunnerKt") }
-        val stableOut =
-            objects.fileProperty().apply {
-                set(layout.buildDirectory.file("reports/benchmarks/$profileDir/jvm/jvm.json"))
-            }
-        jvmArgumentProviders.add(StableReportArgumentProvider(stableOut))
     }
 }
 

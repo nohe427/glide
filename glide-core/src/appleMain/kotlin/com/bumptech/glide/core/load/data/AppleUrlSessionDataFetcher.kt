@@ -37,7 +37,6 @@ import platform.Foundation.NSURLSessionTaskPriorityHigh
 import platform.Foundation.NSURLSessionTaskPriorityLow
 import platform.Foundation.allHTTPHeaderFields
 import platform.Foundation.dataTaskWithRequest
-import platform.Foundation.setAllHTTPHeaderFields
 import platform.Foundation.setHTTPShouldHandleCookies
 import platform.Foundation.setValue
 import platform.darwin.NSObject
@@ -375,6 +374,8 @@ public class AppleUrlSessionDataFetcher(
         private const val HTTP_OK_CLASS = 2
         private const val HTTP_STATUS_CLASS_DIVISOR = 100
         private const val PRIORITY_HIGH = 0.75f
+        private val SENSITIVE_HEADERS: List<String> =
+            listOf("Authorization", "Proxy-Authorization", "Cookie", "Cookie2")
 
         /** Default request and resource timeout in milliseconds, matching `HttpGlideUrlLoader`. */
         public const val DEFAULT_TIMEOUT_MS: Int = 2500
@@ -433,28 +434,71 @@ public class AppleUrlSessionDataFetcher(
             val mutable =
                 (newRequest.mutableCopy() as? NSMutableURLRequest)
                     ?: NSMutableURLRequest.requestWithURL(checkNotNull(newRequest.URL))
-            val merged = LinkedHashMap<Any?, Any?>()
-            val existingFields = mutable.allHTTPHeaderFields
-            if (existingFields != null) {
-                for ((rawKey, rawValue) in existingFields) {
-                    val key = rawKey as? String
+            val existingKeys = ArrayList<String>()
+            val merged =
+                mergeRedirectHeaders(
+                    existingFields = newRequest.allHTTPHeaderFields,
+                    sanitizedHeaders = sanitizedHeaders,
+                    stripSensitiveFromNewRequest = stripSensitiveFromNewRequest,
+                    existingKeysOut = existingKeys,
+                )
+            // Clear and repopulate fields individually via setValue(_:forHTTPHeaderField:) rather
+            // than setAllHTTPHeaderFields(kotlinMap) so Darwin CFNetwork deterministically removes
+            // pre-populated sensitive headers and applies all string headers without NSDictionary
+            // bridging quirks.
+            for (key in existingKeys) {
+                mutable.setValue(null, forHTTPHeaderField = key)
+            }
+            if (stripSensitiveFromNewRequest) {
+                for (header in SENSITIVE_HEADERS) {
+                    mutable.setValue(null, forHTTPHeaderField = header)
+                }
+            }
+            for ((key, value) in merged) {
+                mutable.setValue(value, forHTTPHeaderField = key)
+            }
+            mutable.setHTTPShouldHandleCookies(false)
+            return mutable
+        }
+
+        private fun mergeRedirectHeaders(
+            existingFields: Map<Any?, *>?,
+            sanitizedHeaders: Map<String, String>,
+            stripSensitiveFromNewRequest: Boolean,
+            existingKeysOut: MutableList<String>,
+        ): Map<String, String> {
+            val merged = LinkedHashMap<String, String>()
+            val keyByLowercase = HashMap<String, String>()
+            existingFields?.forEach { (rawKey, rawValue) ->
+                val key = rawKey as? String
+                if (key != null) {
+                    existingKeysOut.add(key)
                     val value = rawValue as? String
                     val keepHeader =
-                        key != null &&
-                            value != null &&
+                        value != null &&
                             (!stripSensitiveFromNewRequest ||
                                 !HttpRedirectPolicy.isSensitiveHeader(key))
                     if (keepHeader) {
-                        merged[key] = value
+                        putCaseInsensitiveHeader(merged, keyByLowercase, key, value)
                     }
                 }
             }
-            for ((key, value) in sanitizedHeaders) {
-                merged[key] = value
+            sanitizedHeaders.forEach { (key, value) ->
+                putCaseInsensitiveHeader(merged, keyByLowercase, key, value)
             }
-            mutable.setAllHTTPHeaderFields(merged)
-            mutable.setHTTPShouldHandleCookies(false)
-            return mutable
+            return merged
+        }
+
+        private fun putCaseInsensitiveHeader(
+            merged: MutableMap<String, String>,
+            keyByLowercase: MutableMap<String, String>,
+            key: String,
+            value: String,
+        ) {
+            val lower = key.lowercase()
+            keyByLowercase[lower]?.let { merged.remove(it) }
+            keyByLowercase[lower] = key
+            merged[key] = value
         }
 
         internal fun NSData.toByteArray(): ByteArray {
