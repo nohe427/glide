@@ -46,7 +46,12 @@ public sealed class Placeholder {
         override fun hashCode(): Int = key?.hashCode() ?: super.hashCode()
     }
 
-    internal class OfComposable(internal val composable: @Composable () -> Unit) : Placeholder()
+    internal class OfComposable(internal val composable: @Composable () -> Unit) : Placeholder() {
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is OfComposable && composable == other.composable)
+
+        override fun hashCode(): Int = composable.hashCode()
+    }
 
     internal fun maybePainter(): Painter? =
         when (this) {

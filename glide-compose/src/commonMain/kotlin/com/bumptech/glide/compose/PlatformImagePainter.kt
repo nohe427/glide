@@ -1,6 +1,7 @@
 package com.bumptech.glide.compose
 
 import androidx.compose.runtime.RememberObserver
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,6 +42,7 @@ public interface GlideAnimatablePainter {
  * Single frame entry for [AnimatedFramesPainter], pairing a [painter] with its display
  * [durationMillis].
  */
+@Stable
 public data class AnimatedImageFrame(
     /** The [Painter] rendered for this animation frame. */
     public val painter: Painter,
@@ -58,6 +60,7 @@ public data class AnimatedImageFrame(
  * Pure multiplatform tick-driven animated [Painter] that cycles through [frames] on [scope],
  * supporting [RememberObserver] cleanup and [GlideAnimatablePainter] pause/resume control.
  */
+@Stable
 public class AnimatedFramesPainter(
     private val frames: List<AnimatedImageFrame>,
     private val scope: CoroutineScope,
@@ -67,7 +70,7 @@ public class AnimatedFramesPainter(
     private var alpha by mutableFloatStateOf(DefaultAlpha)
     private var colorFilter by mutableStateOf<ColorFilter?>(null)
     private var animationJob: Job? = null
-    private var running: Boolean = false
+    private var running: Boolean by mutableStateOf(false)
 
     override val isAnimationRunning: Boolean
         get() = running

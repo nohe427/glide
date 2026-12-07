@@ -1,6 +1,7 @@
 package com.bumptech.glide.compose
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Measurable
@@ -20,6 +21,7 @@ import kotlinx.coroutines.CompletableDeferred
  * Both [width] and [height] must satisfy [isValidGlideDimension] (either strictly positive or
  * [CoreTarget.SIZE_ORIGINAL]).
  */
+@Immutable
 public data class GlideSize(public val width: Int, public val height: Int) {
     init {
         require(width.isValidGlideDimension()) {
@@ -41,14 +43,15 @@ public fun Int.isValidGlideDimension(): Boolean = CoreTarget.isValidDimension(th
  * Represents a [GlideSize] that is either already known synchronously ([ImmediateGlideSize]) or
  * resolved asynchronously during Compose layout ([AsyncGlideSize]).
  */
-public sealed class ResolvableGlideSize
+@Immutable public sealed class ResolvableGlideSize
 
 /**
  * A [ResolvableGlideSize] whose pixel dimensions are known immediately without waiting for layout.
  */
-public data class ImmediateGlideSize(public val size: GlideSize) : ResolvableGlideSize()
+@Immutable public data class ImmediateGlideSize(public val size: GlideSize) : ResolvableGlideSize()
 
 /** A [ResolvableGlideSize] whose pixel dimensions are resolved asynchronously during layout. */
+@Immutable
 public class AsyncGlideSize(private val getSizeAsync: suspend () -> GlideSize) :
     ResolvableGlideSize() {
     /** Suspends until the layout phase supplies a valid [GlideSize]. */

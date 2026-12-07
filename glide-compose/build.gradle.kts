@@ -7,8 +7,11 @@ import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.gradle.api.artifacts.result.ResolvedComponentResult
 import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.Directory
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.MapProperty
+import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.OutputDirectory
@@ -19,7 +22,11 @@ import org.gradle.api.tasks.testing.Test
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
+import org.jetbrains.kotlin.gradle.plugin.FilesSubpluginOption
+import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.targets.js.ir.DefaultIncrementalSyncTask
+import org.jetbrains.kotlin.gradle.tasks.AbstractKotlinCompile
+import org.jetbrains.kotlin.gradle.tasks.CompilerPluginOptions
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 import org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile
 
@@ -102,6 +109,52 @@ kotlin {
             implementation(libs.junit)
             implementation(libs.kotlin.junit)
             implementation(libs.compose.ui.testmanifest)
+        }
+    }
+}
+
+val composeCompilerBaseDir = layout.buildDirectory.dir("compose_compiler")
+
+composeCompiler {
+    metricsDestination.set(composeCompilerBaseDir)
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+}
+
+// Compose Compiler Gradle plugin 2.4.20 isolates metricsDestination per target/compilation,
+// but forwards reportsDestination verbatim; pass per-compilation report directories explicitly
+// so parallel KMP compilations never overwrite *-classes.txt / *-composables.txt.
+val mainComposeReportDirs = mutableListOf<Provider<Directory>>()
+val mainComposeCompileTasks = mutableListOf<TaskProvider<*>>()
+val expectedStabilityTargets = mutableListOf<String>()
+
+kotlin.targets.configureEach {
+    val targetSubdir = disambiguationClassifier ?: targetName
+    compilations.configureEach {
+        if (platformType != KotlinPlatformType.common) {
+            val compilationOutputDir =
+                composeCompilerBaseDir.map { it.dir(targetSubdir).dir(compilationName) }
+            val reportOptions =
+                compilationOutputDir.map { dir ->
+                    CompilerPluginOptions().apply {
+                        addPluginArgument(
+                            "androidx.compose.compiler.plugins.kotlin",
+                            FilesSubpluginOption("reportsDestination", listOf(dir.asFile)),
+                        )
+                    }
+                }
+            compileTaskProvider.configure {
+                outputs.dir(compilationOutputDir)
+                when (this) {
+                    is AbstractKotlinCompile<*> -> pluginOptions.add(reportOptions)
+                    is KotlinNativeCompile ->
+                        compilerPluginOptions.addPluginArgument(reportOptions.get())
+                }
+            }
+            if (compilationName == "main") {
+                mainComposeReportDirs.add(compilationOutputDir)
+                mainComposeCompileTasks.add(compileTaskProvider)
+                expectedStabilityTargets.add(targetSubdir)
+            }
         }
     }
 }
@@ -411,7 +464,660 @@ val verifyGlideComposeClasspathIsolation =
         dependsOn(verifyKmpClasspath)
     }
 
+abstract class VerifyComposeStabilityTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val reportDirectories: ConfigurableFileCollection
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val mainKotlinSources: ConfigurableFileCollection
+
+    @get:Input abstract val expectedTargets: ListProperty<String>
+
+    @TaskAction
+    fun verify() {
+        val expected = expectedTargets.get().sorted()
+        val dirs = reportDirectories.files.sortedBy { it.path }
+        if (dirs.isEmpty()) {
+            throw GradleException(
+                "verifyComposeStability found no Compose compiler report directories."
+            )
+        }
+        val visibility =
+            collectKotlinVisibility(
+                mainKotlinSources.files.filter { it.isFile && it.extension == "kt" }
+            )
+        val violations = mutableListOf<String>()
+        val targetSummaries = mutableListOf<String>()
+
+        for (dir in dirs) {
+            val targetName = dir.parentFile?.name ?: dir.name
+            val files = dir.listFiles()?.sortedBy { it.name }.orEmpty()
+            val classesFile = files.firstOrNull { it.name.endsWith("-classes.txt") }
+            val composablesFile = files.firstOrNull { it.name.endsWith("-composables.txt") }
+            if (classesFile == null || composablesFile == null) {
+                violations.add(
+                    "[$targetName] Missing Compose compiler report files in ${dir.path} " +
+                        "(found: ${files.map { it.name }})"
+                )
+                continue
+            }
+            val classCount = verifyClassesReport(targetName, classesFile, visibility, violations)
+            val composableCount =
+                verifyComposablesReport(targetName, composablesFile, visibility, violations)
+            if (classCount == 0 || composableCount == 0) {
+                violations.add(
+                    "[$targetName] Empty stability report (classes=$classCount, " +
+                        "composables=$composableCount)"
+                )
+            }
+            targetSummaries.add("$targetName(classes=$classCount, composables=$composableCount)")
+        }
+
+        val observedTargets = dirs.map { it.parentFile?.name ?: it.name }.toSet()
+        val missingTargets = expected.filter { it !in observedTargets }
+        if (missingTargets.isNotEmpty()) {
+            violations.add("Missing stability reports for expected targets: $missingTargets")
+        }
+
+        if (violations.isNotEmpty()) {
+            val formatted = violations.joinToString(separator = "\n  - ", prefix = "  - ")
+            throw GradleException(
+                "Compose stability verification failed (${violations.size} violation(s)):\n" +
+                    formatted
+            )
+        }
+        logger.lifecycle(
+            "verifyComposeStability passed across ${targetSummaries.size} targets: " +
+                targetSummaries.joinToString(", ")
+        )
+    }
+
+    private sealed interface ComposeScopeFrame {
+        data class TypeFrame(val fqn: String, val isNonPublic: Boolean) : ComposeScopeFrame
+
+        data object OtherFrame : ComposeScopeFrame
+    }
+
+    private data class ComposeVisibilityIndex(
+        val nonPublicTypes: Set<String>,
+        val nonPublicFunctions: Set<String>,
+    )
+
+    private fun verifyClassesReport(
+        targetName: String,
+        classesFile: File,
+        visibility: ComposeVisibilityIndex,
+        violations: MutableList<String>,
+    ): Int {
+        val headerRegex =
+            Regex(
+                """^(unstable|runtime|stable)\s+(?:class|interface|object|enum class)\s+([^\s{]+)\s*\{$"""
+            )
+        val lines = classesFile.readLines(StandardCharsets.UTF_8)
+        var classCount = 0
+        for (line in lines) {
+            val match = headerRegex.matchEntire(line.trim()) ?: continue
+            classCount++
+            val stability = match.groupValues[1]
+            val fqName = match.groupValues[2]
+            if (!fqName.startsWith(GLIDE_COMPOSE_PACKAGE_PREFIX)) {
+                continue
+            }
+            if (fqName in visibility.nonPublicTypes) {
+                continue
+            }
+            if (fqName in INTENTIONAL_MUTABLE_PUBLIC_CLASSES) {
+                continue
+            }
+            if (stability != "stable") {
+                violations.add(
+                    "[$targetName] Public type '$fqName' has stability '$stability' " +
+                        "(expected 'stable'; add @Immutable/@Stable or move immutable value " +
+                        "types to compose-stability.conf)"
+                )
+            }
+        }
+        return classCount
+    }
+
+    private fun verifyComposablesReport(
+        targetName: String,
+        composablesFile: File,
+        visibility: ComposeVisibilityIndex,
+        violations: MutableList<String>,
+    ): Int {
+        val startRegex = Regex("""^(.*?\bfun\s+)([^\s(]+)\((.*)$""")
+        val closeRegex = Regex("""^\)(?::\s*(.+))?$""")
+        val paramRegex = Regex("""^(?:(stable|unstable)\s+)?([^\s:]+):\s*(.+?)(?:\s*=.*)?$""")
+        val lines = composablesFile.readLines(StandardCharsets.UTF_8)
+        var composableCount = 0
+        var i = 0
+
+        while (i < lines.size) {
+            val line = lines[i]
+            val startMatch = startRegex.matchEntire(line)
+            if (startMatch == null) {
+                i++
+                continue
+            }
+            composableCount++
+            val modifierPrefix = startMatch.groupValues[1]
+            val fqName = startMatch.groupValues[2]
+            val remainder = startMatch.groupValues[3]
+            val paramLines = mutableListOf<String>()
+            var returnTypeSuffix = ""
+            if (remainder.trim() == ")") {
+                i++
+            } else {
+                var j = i + 1
+                while (j < lines.size) {
+                    val closeMatch = closeRegex.matchEntire(lines[j].trim())
+                    if (closeMatch != null) {
+                        returnTypeSuffix = closeMatch.groupValues[1].trim()
+                        j++
+                        break
+                    }
+                    paramLines.add(lines[j])
+                    j++
+                }
+                i = j
+            }
+
+            if (!fqName.startsWith(GLIDE_COMPOSE_PACKAGE_PREFIX)) {
+                continue
+            }
+            val enclosingType = fqName.substringBeforeLast('.')
+            if (
+                fqName in visibility.nonPublicFunctions ||
+                    enclosingType in visibility.nonPublicTypes
+            ) {
+                continue
+            }
+
+            val modifiers = modifierPrefix.trim().split(Regex("""\s+""")).toSet()
+            val isInline = "inline" in modifiers
+            val isRestartable = "restartable" in modifiers
+            val isSkippable = "skippable" in modifiers
+            val isValueReturning =
+                returnTypeSuffix.isNotEmpty() || fqName in KNOWN_VALUE_RETURNING_COMPOSABLES
+
+            if (!isInline && !isValueReturning && (!isRestartable || !isSkippable)) {
+                violations.add(
+                    "[$targetName] Public @Composable '$fqName' must be restartable " +
+                        "skippable (header: '${line.trim()}')"
+                )
+            }
+
+            for (rawParam in paramLines) {
+                val trimmedParam = rawParam.trim()
+                if (trimmedParam.isEmpty()) continue
+                val paramMatch = paramRegex.matchEntire(trimmedParam)
+                if (paramMatch == null) {
+                    violations.add(
+                        "[$targetName] Could not parse parameter '$trimmedParam' in '$fqName'"
+                    )
+                    continue
+                }
+                val stabilityTag = paramMatch.groupValues[1]
+                val paramName = paramMatch.groupValues[2]
+                val paramType = paramMatch.groupValues[3].trim()
+                val paramKey = fqName to paramName
+
+                when (stabilityTag) {
+                    "stable" -> Unit
+                    "unstable" -> {
+                        if (paramKey !in ALLOWED_UNSTABLE_COMPOSABLE_PARAMS) {
+                            violations.add(
+                                "[$targetName] Public @Composable '$fqName' has unstable " +
+                                    "parameter '$paramName: $paramType'"
+                            )
+                        }
+                    }
+                    else -> {
+                        if (paramType !in ALLOWED_RUNTIME_PARAM_TYPES) {
+                            violations.add(
+                                "[$targetName] Public @Composable '$fqName' parameter " +
+                                    "'$paramName: $paramType' is missing 'stable' stability " +
+                                    "classification"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return composableCount
+    }
+
+    private fun stripKotlinCommentsAndStrings(source: String): String {
+        val out = StringBuilder(source.length)
+        var i = 0
+        val n = source.length
+        while (i < n) {
+            val c = source[i]
+            val next = if (i + 1 < n) source[i + 1] else '\u0000'
+            when {
+                c == '/' && next == '/' -> {
+                    i += 2
+                    while (i < n && source[i] != '\n') {
+                        out.append(' ')
+                        i++
+                    }
+                }
+                c == '/' && next == '*' -> {
+                    var depth = 1
+                    out.append("  ")
+                    i += 2
+                    while (i < n && depth > 0) {
+                        val cur = source[i]
+                        val nxt = if (i + 1 < n) source[i + 1] else '\u0000'
+                        if (cur == '/' && nxt == '*') {
+                            depth++
+                            out.append("  ")
+                            i += 2
+                        } else if (cur == '*' && nxt == '/') {
+                            depth--
+                            out.append("  ")
+                            i += 2
+                        } else {
+                            out.append(if (cur == '\n') '\n' else ' ')
+                            i++
+                        }
+                    }
+                }
+                c == '"' && source.startsWith("\"\"\"", i) -> {
+                    out.append("   ")
+                    i += 3
+                    while (i < n && !source.startsWith("\"\"\"", i)) {
+                        out.append(if (source[i] == '\n') '\n' else ' ')
+                        i++
+                    }
+                    if (i < n) {
+                        out.append("   ")
+                        i += 3
+                    }
+                }
+                c == '"' -> {
+                    out.append(' ')
+                    i++
+                    while (i < n && source[i] != '"') {
+                        if (source[i] == '\\' && i + 1 < n) {
+                            out.append("  ")
+                            i += 2
+                        } else {
+                            out.append(if (source[i] == '\n') '\n' else ' ')
+                            i++
+                        }
+                    }
+                    if (i < n) {
+                        out.append(' ')
+                        i++
+                    }
+                }
+                c == '\'' -> {
+                    out.append(' ')
+                    i++
+                    while (i < n && source[i] != '\'') {
+                        if (source[i] == '\\' && i + 1 < n) {
+                            out.append("  ")
+                            i += 2
+                        } else {
+                            out.append(' ')
+                            i++
+                        }
+                    }
+                    if (i < n) {
+                        out.append(' ')
+                        i++
+                    }
+                }
+                else -> {
+                    out.append(c)
+                    i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    private fun tokenizeKotlin(cleanSource: String): List<String> {
+        val tokens = ArrayList<String>(cleanSource.length / 4)
+        var i = 0
+        val n = cleanSource.length
+        val singleCharTokens =
+            setOf('@', '(', ')', '{', '}', '[', ']', '<', '>', ':', ';', '.', '=')
+        while (i < n) {
+            val c = cleanSource[i]
+            when {
+                c.isWhitespace() -> i++
+                c == '_' || c.isLetter() -> {
+                    val start = i
+                    i++
+                    while (i < n && (cleanSource[i] == '_' || cleanSource[i].isLetterOrDigit())) {
+                        i++
+                    }
+                    tokens.add(cleanSource.substring(start, i))
+                }
+                c in singleCharTokens -> {
+                    tokens.add(c.toString())
+                    i++
+                }
+                else -> i++
+            }
+        }
+        return tokens
+    }
+
+    private fun skipAngleBrackets(tokens: List<String>, startIndex: Int): Int {
+        if (startIndex >= tokens.size || tokens[startIndex] != "<") {
+            return startIndex
+        }
+        var depth = 0
+        var i = startIndex
+        while (i < tokens.size) {
+            when (tokens[i]) {
+                "<" -> depth++
+                ">" -> {
+                    depth--
+                    if (depth == 0) {
+                        return i + 1
+                    }
+                }
+            }
+            i++
+        }
+        return i
+    }
+
+    private fun isIdentifierToken(token: String): Boolean =
+        token.isNotEmpty() && (token[0] == '_' || token[0].isLetter())
+
+    private fun collectKotlinVisibility(sourceFiles: Collection<File>): ComposeVisibilityIndex {
+        val nonPublicTypes = linkedSetOf<String>()
+        val nonPublicFunctions = linkedSetOf<String>()
+
+        for (file in sourceFiles) {
+            val tokens =
+                tokenizeKotlin(stripKotlinCommentsAndStrings(file.readText(StandardCharsets.UTF_8)))
+            var packageName = ""
+            val braceStack = ArrayDeque<ComposeScopeFrame>()
+            var parenDepth = 0
+            var bracketDepth = 0
+            val modifiers = mutableSetOf<String>()
+            var pendingTypeFrame: ComposeScopeFrame.TypeFrame? = null
+            var i = 0
+
+            while (i < tokens.size) {
+                val token = tokens[i]
+                val atMemberOrTopLevel =
+                    parenDepth == 0 &&
+                        bracketDepth == 0 &&
+                        braceStack.all { it is ComposeScopeFrame.TypeFrame }
+                val currentTypeFrame = braceStack.lastOrNull() as? ComposeScopeFrame.TypeFrame
+                val enclosingNonPublic = currentTypeFrame?.isNonPublic == true
+
+                if (token == "package" && braceStack.isEmpty() && parenDepth == 0) {
+                    val parts = mutableListOf<String>()
+                    var j = i + 1
+                    while (j < tokens.size && isIdentifierToken(tokens[j])) {
+                        parts.add(tokens[j])
+                        j++
+                        if (j < tokens.size && tokens[j] == ".") {
+                            j++
+                        } else {
+                            break
+                        }
+                    }
+                    packageName = parts.joinToString(".")
+                    i = j
+                    continue
+                }
+
+                if (atMemberOrTopLevel) {
+                    when {
+                        token == "@" -> {
+                            pendingTypeFrame = null
+                            i++
+                            while (i < tokens.size && isIdentifierToken(tokens[i])) {
+                                i++
+                                if (i < tokens.size && tokens[i] == ".") {
+                                    i++
+                                } else {
+                                    break
+                                }
+                            }
+                            if (i < tokens.size && tokens[i] == "(") {
+                                var localDepth = 0
+                                while (i < tokens.size) {
+                                    if (tokens[i] == "(") localDepth++
+                                    else if (tokens[i] == ")") {
+                                        localDepth--
+                                        if (localDepth == 0) {
+                                            i++
+                                            break
+                                        }
+                                    }
+                                    i++
+                                }
+                            }
+                            continue
+                        }
+                        token in STABILITY_MODIFIER_KEYWORDS -> {
+                            val nextToken = tokens.getOrNull(i + 1)
+                            val isCtorModifier =
+                                pendingTypeFrame != null &&
+                                    token in VISIBILITY_ONLY_MODIFIERS &&
+                                    nextToken == "constructor"
+                            if (!isCtorModifier) {
+                                pendingTypeFrame = null
+                                modifiers.add(token)
+                            }
+                            i++
+                            continue
+                        }
+                        token in setOf("val", "var", "typealias", "init") -> {
+                            pendingTypeFrame = null
+                            modifiers.clear()
+                            i++
+                            continue
+                        }
+                        token in setOf("class", "interface", "object") -> {
+                            val next = tokens.getOrNull(i + 1)
+                            val isAnonymousObject =
+                                token == "object" && (next == ":" || next == "{")
+                            val isCompanion = token == "object" && "companion" in modifiers
+                            val name =
+                                when {
+                                    isCompanion && (next == null || !isIdentifierToken(next)) ->
+                                        "Companion"
+                                    next != null && isIdentifierToken(next) -> next
+                                    else -> null
+                                }
+                            if (!isAnonymousObject && name != null) {
+                                val prefix = currentTypeFrame?.fqn ?: packageName
+                                val fqn = if (prefix.isEmpty()) name else "$prefix.$name"
+                                val declNonPublic =
+                                    enclosingNonPublic ||
+                                        "internal" in modifiers ||
+                                        "private" in modifiers ||
+                                        "protected" in modifiers
+                                if (declNonPublic) {
+                                    nonPublicTypes.add(fqn)
+                                }
+                                pendingTypeFrame = ComposeScopeFrame.TypeFrame(fqn, declNonPublic)
+                            } else {
+                                pendingTypeFrame = null
+                            }
+                            modifiers.clear()
+                            i += if (!isAnonymousObject && name != null && next == name) 2 else 1
+                            continue
+                        }
+                        token == "fun" -> {
+                            pendingTypeFrame = null
+                            var j = skipAngleBrackets(tokens, i + 1)
+                            val segments = mutableListOf<String>()
+                            while (j < tokens.size && isIdentifierToken(tokens[j])) {
+                                segments.add(tokens[j])
+                                j = skipAngleBrackets(tokens, j + 1)
+                                if (j < tokens.size && tokens[j] == ".") {
+                                    j++
+                                } else {
+                                    break
+                                }
+                            }
+                            if (segments.isNotEmpty() && j < tokens.size && tokens[j] == "(") {
+                                val fnPath = segments.joinToString(".")
+                                val prefix = currentTypeFrame?.fqn ?: packageName
+                                val fqn = if (prefix.isEmpty()) fnPath else "$prefix.$fnPath"
+                                val declNonPublic =
+                                    enclosingNonPublic ||
+                                        "internal" in modifiers ||
+                                        "private" in modifiers ||
+                                        "protected" in modifiers
+                                if (declNonPublic) {
+                                    nonPublicFunctions.add(fqn)
+                                }
+                            }
+                            modifiers.clear()
+                            i = j
+                            continue
+                        }
+                    }
+                }
+
+                when (token) {
+                    "(" -> parenDepth++
+                    ")" -> if (parenDepth > 0) parenDepth--
+                    "[" -> bracketDepth++
+                    "]" -> if (bracketDepth > 0) bracketDepth--
+                    ";" -> {
+                        if (parenDepth == 0 && bracketDepth == 0) {
+                            pendingTypeFrame = null
+                            modifiers.clear()
+                        }
+                    }
+                    "{" -> {
+                        val pushType =
+                            if (atMemberOrTopLevel && pendingTypeFrame != null) {
+                                pendingTypeFrame
+                            } else {
+                                ComposeScopeFrame.OtherFrame
+                            }
+                        braceStack.addLast(pushType)
+                        pendingTypeFrame = null
+                        modifiers.clear()
+                    }
+                    "}" -> {
+                        if (braceStack.isNotEmpty()) {
+                            braceStack.removeLast()
+                        }
+                        pendingTypeFrame = null
+                        modifiers.clear()
+                    }
+                }
+                i++
+            }
+        }
+        return ComposeVisibilityIndex(nonPublicTypes, nonPublicFunctions)
+    }
+
+    private companion object {
+        const val GLIDE_COMPOSE_PACKAGE_PREFIX = "com.bumptech.glide.compose."
+
+        val STABILITY_MODIFIER_KEYWORDS =
+            setOf(
+                "public",
+                "internal",
+                "private",
+                "protected",
+                "sealed",
+                "open",
+                "abstract",
+                "data",
+                "enum",
+                "value",
+                "annotation",
+                "companion",
+                "expect",
+                "actual",
+                "inline",
+                "noinline",
+                "crossinline",
+                "operator",
+                "infix",
+                "override",
+                "suspend",
+                "tailrec",
+                "external",
+                "inner",
+                "final",
+                "vararg",
+            )
+
+        val VISIBILITY_ONLY_MODIFIERS = setOf("public", "internal", "private", "protected")
+
+        val INTENTIONAL_MUTABLE_PUBLIC_CLASSES =
+            setOf(
+                // Mutable @GlideRequestDsl-style builder; never passed to @Composables.
+                "com.bumptech.glide.compose.GlideRequestOptionsBuilder",
+                // Imperative CoreGifDecoder frame cursor wrapped inside @Stable
+                // AnimatedImagePainter.
+                "com.bumptech.glide.compose.CoreGifFrameSource",
+            )
+
+        // Compose Compiler only marks Unit-returning composables restartable/skippable; factory
+        // remember* helpers return values directly and cannot skip.
+        val KNOWN_VALUE_RETURNING_COMPOSABLES =
+            setOf(
+                "com.bumptech.glide.compose.rememberGlidePainter",
+                "com.bumptech.glide.compose.rememberGlideLifecycleState",
+                "com.bumptech.glide.compose.rememberGlideRequestManager",
+                "com.bumptech.glide.compose.rememberGlideLazyListPreloader",
+                "com.bumptech.glide.compose.rememberGlideLazyGridPreloader",
+                "com.bumptech.glide.compose.rememberGlidePreloadingData",
+                "com.bumptech.glide.compose.GlidePreloadingData.get",
+            )
+
+        val ALLOWED_UNSTABLE_COMPOSABLE_PARAMS =
+            setOf(
+                // Arbitrary user model type (Strong Skipping checks instance identity).
+                "com.bumptech.glide.compose.GlideImage" to "model",
+                "com.bumptech.glide.compose.GlideSubcomposition" to "model",
+                "com.bumptech.glide.compose.rememberGlidePainter" to "model",
+                // Intentionally mutable engine/cache/pool holder; excluded from stability.conf.
+                "com.bumptech.glide.compose.rememberGlideRequestManager" to "glideCore",
+            )
+
+        val ALLOWED_RUNTIME_PARAM_TYPES =
+            setOf(
+                // Compose UI Painter lacks @Stable upstream; runtime-checked by Compose.
+                "Painter?",
+                // Unconstrained Kotlin collection + generic element type in preloader factories.
+                "List<DataT>",
+            )
+    }
+}
+
+val verifyComposeStability =
+    tasks.register<VerifyComposeStabilityTask>("verifyComposeStability") {
+        group = "verification"
+        description =
+            "Verifies Compose compiler class and composable stability reports across all targets."
+        dependsOn(mainComposeCompileTasks)
+        reportDirectories.from(mainComposeReportDirs)
+        expectedTargets.set(expectedStabilityTargets)
+        kotlin.sourceSets
+            .matching { it.name.endsWith("Main") }
+            .configureEach {
+                mainKotlinSources.from(
+                    kotlin.sourceDirectories.asFileTree.matching { include("**/*.kt") }
+                )
+            }
+    }
+
 tasks.named("check").configure {
     dependsOn(verifyKmpClasspath)
     dependsOn(verifyGlideComposeClasspathIsolation)
+    dependsOn(verifyComposeStability)
 }
