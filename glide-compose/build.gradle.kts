@@ -252,23 +252,27 @@ kotlin {
                 "org.jetbrains.skiko:skiko-awt-runtime-$skikoOs-$skikoArch:${libs.versions.skiko.get()}"
             )
         }
-        getByName("androidHostTest").dependencies {
-            implementation(libs.robolectric)
-            implementation(libs.androidx.test.core)
-            implementation(libs.androidx.lifecycle.runtime.testing)
-            implementation(libs.junit)
-            implementation(libs.kotlin.junit)
-            implementation(libs.compose.ui.testmanifest)
+        val androidCommonTest by creating {
+            dependsOn(commonTest.get())
+            dependencies {
+                implementation(libs.androidx.test.core)
+                implementation(libs.androidx.lifecycle.runtime.testing)
+                implementation(libs.junit)
+                implementation(libs.kotlin.junit)
+                implementation(libs.compose.ui.testmanifest)
+            }
         }
-        getByName("androidDeviceTest").dependencies {
-            implementation(libs.androidx.test.core)
-            implementation(libs.androidx.junit)
-            implementation(libs.androidx.lifecycle.runtime.testing)
-            implementation(libs.junit)
-            implementation(libs.kotlin.junit)
-            implementation(libs.compose.ui.testmanifest)
-            implementation(libs.androidx.test.runner)
-            implementation(libs.androidx.espresso)
+        getByName("androidHostTest") {
+            dependsOn(androidCommonTest)
+            dependencies { implementation(libs.robolectric) }
+        }
+        getByName("androidDeviceTest") {
+            dependsOn(androidCommonTest)
+            dependencies {
+                implementation(libs.androidx.junit)
+                implementation(libs.androidx.test.runner)
+                implementation(libs.androidx.espresso)
+            }
         }
     }
 }
@@ -1310,6 +1314,12 @@ tasks
     .matching { it.name.startsWith("dokkaGenerate") }
     .configureEach { dependsOn(samplesCompilation.compileTaskProvider) }
 
-detekt { source.from(glideComposeSamplesDir, "src/androidDeviceTest/kotlin") }
+detekt {
+    source.from(
+        glideComposeSamplesDir,
+        "src/androidCommonTest/kotlin",
+        "src/androidDeviceTest/kotlin",
+    )
+}
 
 dokka { dokkaSourceSets.named("commonMain") { samples.from(glideComposeSamplesDir) } }
