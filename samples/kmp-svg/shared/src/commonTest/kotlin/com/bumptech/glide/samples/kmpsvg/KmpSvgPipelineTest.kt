@@ -52,19 +52,14 @@ abstract class KmpSvgPipelineTest {
                 )
             )
             assertNotNull(
-                core.registry.getLoadPath(
-                    Path::class,
-                    SvgDocument::class,
-                    PlatformImage::class,
-                )
+                core.registry.getLoadPath(Path::class, SvgDocument::class, PlatformImage::class)
             )
 
             val toyRequest =
                 ImageRequest.Builder(SvgFixtures.LOCAL_ANDROID_TOY_MODEL, PlatformImage::class)
                     .config { override(CoreTarget.SIZE_ORIGINAL) }
                     .build()
-            val toyResult =
-                assertIs<GlideResult.Success<PlatformImage>>(core.execute(toyRequest))
+            val toyResult = assertIs<GlideResult.Success<PlatformImage>>(core.execute(toyRequest))
             toyResult.use { success ->
                 assertEquals(CoreDataSource.LOCAL, success.dataSource)
                 assertEquals(TOY_INTRINSIC_WIDTH, success.value.width)
@@ -247,8 +242,7 @@ abstract class KmpSvgPipelineTest {
         tracker: SvgRequestTracker,
         remoteRequest: ImageRequest<PlatformImage>,
     ) {
-        val firstRemote =
-            assertIs<GlideResult.Success<PlatformImage>>(core.execute(remoteRequest))
+        val firstRemote = assertIs<GlideResult.Success<PlatformImage>>(core.execute(remoteRequest))
         firstRemote.use { success ->
             assertEquals(CoreDataSource.REMOTE, success.dataSource)
             assertEquals(EXPECTED_SQUARE_FIT_WIDTH, success.value.width)
@@ -279,8 +273,7 @@ abstract class KmpSvgPipelineTest {
         tracker: SvgRequestTracker,
         remoteRequest: ImageRequest<PlatformImage>,
     ) {
-        val memoryHit =
-            assertIs<GlideResult.Success<PlatformImage>>(core.execute(remoteRequest))
+        val memoryHit = assertIs<GlideResult.Success<PlatformImage>>(core.execute(remoteRequest))
         memoryHit.use { success ->
             assertEquals(CoreDataSource.MEMORY_CACHE, success.dataSource)
             assertEquals(EXPECTED_SQUARE_FIT_WIDTH, success.value.width)
@@ -289,8 +282,7 @@ abstract class KmpSvgPipelineTest {
         assertEquals(1, tracker.totalRequests)
 
         core.clearMemory()
-        val diskHit =
-            assertIs<GlideResult.Success<PlatformImage>>(core.execute(remoteRequest))
+        val diskHit = assertIs<GlideResult.Success<PlatformImage>>(core.execute(remoteRequest))
         diskHit.use { success ->
             assertEquals(CoreDataSource.DATA_DISK_CACHE, success.dataSource)
             assertEquals(EXPECTED_SQUARE_FIT_WIDTH, success.value.width)

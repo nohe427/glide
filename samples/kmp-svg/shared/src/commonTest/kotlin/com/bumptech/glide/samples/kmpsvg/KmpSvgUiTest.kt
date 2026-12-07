@@ -226,13 +226,9 @@ abstract class KmpSvgUiTest {
     }
 
     protected fun ComposeUiTest.hasBadgeText(tag: String, expectedText: String): Boolean =
-        onAllNodesWithTag(tag, useUnmergedTree = true)
-            .fetchSemanticsNodes()
-            .any { node ->
-                node.config.getOrNull(SemanticsProperties.Text)?.any {
-                    it.text == expectedText
-                } == true
-            }
+        onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().any { node ->
+            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == expectedText } == true
+        }
 
     private companion object {
         private const val DATA_SOURCE_LOCAL = "LOCAL"

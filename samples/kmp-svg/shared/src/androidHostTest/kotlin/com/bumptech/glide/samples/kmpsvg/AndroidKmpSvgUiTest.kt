@@ -37,8 +37,8 @@ class AndroidKmpSvgPipelineTest : KmpSvgPipelineTest()
 
 /**
  * Executes the shared offline Compose UI test suite under Robolectric SDK 34 and validates Android
- * `BitmapImage` pixel output, `TestTagsAsResourceId`, `AccessibilityNodeProvider` resource IDs,
- * and `ComponentActivity` hosting.
+ * `BitmapImage` pixel output, `TestTagsAsResourceId`, `AccessibilityNodeProvider` resource IDs, and
+ * `ComponentActivity` hosting.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [ANDROID_ROBOLECTRIC_SDK])
@@ -113,8 +113,8 @@ class AndroidKmpSvgUiTest : KmpSvgUiTest() {
     fun componentActivityLaunchesAndRendersKmpSvgAppUnderRobolectric() =
         runAndroidComposeUiTest<ComponentActivity> {
             withSvgUiHarness { manager, tracker ->
-                assertNotNull(activity)
-                assertFalse(activity.isFinishing)
+                val hostActivity = assertNotNull(activity)
+                assertFalse(hostActivity.isFinishing)
                 setContent { KmpSvgApp(requestManager = manager, requestTracker = tracker) }
 
                 onNodeWithTag(KmpSvgTestTags.ROOT).assertIsDisplayed()
