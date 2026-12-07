@@ -121,6 +121,10 @@ include(":samples:kmp-giphy:shared")
 
 include(":samples:kmp-giphy:androidApp")
 
+include(":samples:kmp-flickr:shared")
+
+include(":samples:kmp-flickr:androidApp")
+
 include(":integration")
 
 include(":integration:avif")
