@@ -239,6 +239,7 @@ abstract class ImageSemanticsMatchersTest {
     fun expectRequestState_matchesLoadingAndSuccessStates() = runComposeUiTest {
         val painter = ColorPainter(Color.Green)
         val otherPainter = ColorPainter(Color.Yellow)
+        val imageState = mutableStateOf<PlatformImage?>(null)
         val requestState = mutableStateOf<RequestState>(RequestState.Loading)
 
         setContent {
@@ -247,7 +248,7 @@ abstract class ImageSemanticsMatchersTest {
                 modifier =
                     Modifier.glideSemantics(
                         contentDescription = Constants.DEFAULT_DESCRIPTION,
-                        displayedImageState = mutableStateOf(null),
+                        displayedImageState = imageState,
                         requestState = requestState,
                     )
             )
@@ -293,6 +294,7 @@ abstract class ImageSemanticsMatchersTest {
     fun expectRequestState_matchesFailureAndCustomPredicate() = runComposeUiTest {
         val failureCause = IllegalStateException("boom")
         val otherCause = IllegalStateException("other")
+        val imageState = mutableStateOf<PlatformImage?>(null)
         val requestState = mutableStateOf<RequestState>(RequestState.Failure(failureCause))
 
         setContent {
@@ -300,7 +302,7 @@ abstract class ImageSemanticsMatchersTest {
                 modifier =
                     Modifier.glideSemantics(
                         contentDescription = Constants.DEFAULT_DESCRIPTION,
-                        displayedImageState = mutableStateOf(null),
+                        displayedImageState = imageState,
                         requestState = requestState,
                     )
             )
@@ -341,6 +343,7 @@ abstract class ImageSemanticsMatchersTest {
 
     @Test
     fun expectDataSource_verifiesSuccessAndDataSourceMatch() = runComposeUiTest {
+        val imageState = mutableStateOf<PlatformImage?>(null)
         val requestState = mutableStateOf<RequestState>(RequestState.Loading)
 
         setContent {
@@ -349,7 +352,7 @@ abstract class ImageSemanticsMatchersTest {
                 modifier =
                     Modifier.glideSemantics(
                         contentDescription = Constants.DEFAULT_DESCRIPTION,
-                        displayedImageState = mutableStateOf(null),
+                        displayedImageState = imageState,
                         requestState = requestState,
                     )
             )
@@ -397,6 +400,7 @@ abstract class ImageSemanticsMatchersTest {
         assertEquals(painterA, painterB)
         assertNotSame(painterA, painterB)
 
+        val imageState = mutableStateOf<PlatformImage?>(null)
         val requestState = mutableStateOf<RequestState>(RequestState.Loading)
 
         setContent {
@@ -405,7 +409,7 @@ abstract class ImageSemanticsMatchersTest {
                 modifier =
                     Modifier.glideSemantics(
                         contentDescription = Constants.DEFAULT_DESCRIPTION,
-                        displayedImageState = mutableStateOf(null),
+                        displayedImageState = imageState,
                         requestState = requestState,
                     )
             )
@@ -437,6 +441,9 @@ abstract class ImageSemanticsMatchersTest {
 
     @Test
     fun assertHasImageRole_passesForImageRoleAndFailsOtherwise() = runComposeUiTest {
+        val imageState = mutableStateOf<PlatformImage?>(null)
+        val requestState = mutableStateOf<RequestState>(RequestState.Loading)
+
         setContent {
             Box(modifier = Modifier.testTag(MISSING_KEY_TAG))
             Box(modifier = Modifier.testTag(BUTTON_ROLE_TAG).semantics { role = Role.Button })
@@ -444,8 +451,8 @@ abstract class ImageSemanticsMatchersTest {
                 modifier =
                     Modifier.glideSemantics(
                         contentDescription = Constants.DEFAULT_DESCRIPTION,
-                        displayedImageState = mutableStateOf(null),
-                        requestState = mutableStateOf(RequestState.Loading),
+                        displayedImageState = imageState,
+                        requestState = requestState,
                     )
             )
         }
