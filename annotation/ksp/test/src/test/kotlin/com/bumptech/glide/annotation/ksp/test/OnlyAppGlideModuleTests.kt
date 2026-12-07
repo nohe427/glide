@@ -316,6 +316,88 @@ class OnlyAppGlideModuleTests(override val sourceType: SourceType) : PerSourceTy
         )
     }
   }
+
+  @Test
+  fun compile_withMultipleAppGlideModulesInReversedOrder_failsWithSortedNames() {
+    val firstKtModule = kotlinAppModuleSource("Module1")
+    val secondKtModule = kotlinAppModuleSource("Module2")
+    val firstJavaModule = javaAppModuleSource("Module1")
+    val secondJavaModule = javaAppModuleSource("Module2")
+
+    compileCurrentSourceType(secondKtModule, firstKtModule, secondJavaModule, firstJavaModule) {
+      assertThat(it.exitCode).isEqualTo(KotlinCompilation.ExitCode.COMPILATION_ERROR)
+      assertThat(it.messages)
+        .contains(
+          GlideSymbolProcessorConstants.SINGLE_APP_MODULE_ERROR.format("[Module1, Module2]")
+        )
+    }
+  }
+
+  @Test
+  fun compile_withMultipleInvalidGlideModulesInReversedOrder_failsWithSortedLocations() {
+    val firstKtInvalid = kotlinInvalidModuleSource("Something1")
+    val secondKtInvalid = kotlinInvalidModuleSource("Something2")
+    val firstJavaInvalid = javaInvalidModuleSource("Something1")
+    val secondJavaInvalid = javaInvalidModuleSource("Something2")
+
+    compileCurrentSourceType(
+      secondKtInvalid,
+      firstKtInvalid,
+      secondJavaInvalid,
+      firstJavaInvalid,
+    ) {
+      assertThat(it.exitCode).isEqualTo(KotlinCompilation.ExitCode.COMPILATION_ERROR)
+      val expectedPattern =
+        GlideSymbolProcessorConstants.INVALID_ANNOTATED_CLASS.format(
+          "\\[.*Something1.*, .*Something2.*\\]"
+        )
+      assertThat(it.messages).containsMatch(expectedPattern)
+    }
+  }
+
+  private fun kotlinInvalidModuleSource(name: String) =
+    KotlinSourceFile(
+      "$name.kt",
+      """
+      import com.bumptech.glide.annotation.GlideModule
+
+      @GlideModule class $name
+      """,
+    )
+
+  private fun javaInvalidModuleSource(name: String) =
+    JavaSourceFile(
+      "$name.java",
+      """
+      import com.bumptech.glide.annotation.GlideModule;
+
+      @GlideModule public class $name {}
+      """,
+    )
+
+  private fun kotlinAppModuleSource(name: String) =
+    KotlinSourceFile(
+      "$name.kt",
+      """
+      import com.bumptech.glide.annotation.GlideModule
+      import com.bumptech.glide.module.AppGlideModule
+
+      @GlideModule class $name : AppGlideModule()
+      """,
+    )
+
+  private fun javaAppModuleSource(name: String) =
+    JavaSourceFile(
+      "$name.java",
+      """
+      import com.bumptech.glide.annotation.GlideModule;
+      import com.bumptech.glide.module.AppGlideModule;
+
+      @GlideModule public class $name extends AppGlideModule {
+        public $name() {}
+      }
+      """,
+    )
 }
 
 @Language("kotlin")

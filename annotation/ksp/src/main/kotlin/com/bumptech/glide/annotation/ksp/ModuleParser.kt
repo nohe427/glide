@@ -1,6 +1,8 @@
 package com.bumptech.glide.annotation.ksp
 
+import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSClassDeclaration
+import com.google.devtools.ksp.symbol.KSDeclaration
 import com.google.devtools.ksp.symbol.KSNode
 
 object ModuleParser {
@@ -19,7 +21,9 @@ object ModuleParser {
             }
 
         val (appModules, libraryModules) =
-            appAndLibraryModuleNames.map { modulesBySuperType[it] ?: emptyList() }
+            appAndLibraryModuleNames.map {
+                (modulesBySuperType[it] ?: emptyList()).sortedDeterministically()
+            }
         return GlideModules(appModules, libraryModules)
     }
 
@@ -55,3 +59,21 @@ object ModuleParser {
     private const val APP_MODULE_QUALIFIED_NAME = "com.bumptech.glide.module.AppGlideModule"
     private const val LIBRARY_MODULE_QUALIFIED_NAME = "com.bumptech.glide.module.LibraryGlideModule"
 }
+
+private val KS_ANNOTATED_COMPARATOR: Comparator<KSAnnotated> =
+    compareBy(
+        {
+            val declaration = it as? KSDeclaration
+            declaration?.qualifiedName?.asString() ?: declaration?.simpleName?.asString() ?: ""
+        },
+        { (it as? KSDeclaration)?.simpleName?.asString() ?: "" },
+        { (it as? KSDeclaration)?.containingFile?.filePath ?: "" },
+        { it.location.toString() },
+    )
+
+/**
+ * Returns elements sorted deterministically by qualified name (falling back to simple name), file
+ * path, and source location so KSP symbol iteration order cannot cause nondeterminism.
+ */
+internal fun <T : KSAnnotated> Iterable<T>.sortedDeterministically(): List<T> =
+    sortedWith(KS_ANNOTATED_COMPARATOR)

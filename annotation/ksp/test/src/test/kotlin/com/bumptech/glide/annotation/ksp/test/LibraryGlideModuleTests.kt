@@ -733,6 +733,64 @@ class LibraryGlideModuleTests(override val sourceType: SourceType) : PerSourceTy
         .hasSourceEqualTo(appGlideModuleWithLibraryModule)
     }
   }
+
+  @Test
+  fun compile_withMultipleLibraryGlideModulesInReversedOrder_sortsDeterministically() {
+    val kotlinLib1 = kotlinLibraryModuleSource("LibraryModule1")
+    val kotlinLib2 = kotlinLibraryModuleSource("LibraryModule2")
+    val kotlinApp =
+      KotlinSourceFile(
+        "AppModule.kt",
+        """
+        import com.bumptech.glide.annotation.GlideModule
+        import com.bumptech.glide.module.AppGlideModule
+
+        @GlideModule class AppModule : AppGlideModule()
+        """,
+      )
+    val javaLib1 = javaLibraryModuleSource("LibraryModule1")
+    val javaLib2 = javaLibraryModuleSource("LibraryModule2")
+    val javaApp =
+      JavaSourceFile(
+        "AppModule.java",
+        """
+        import com.bumptech.glide.annotation.GlideModule;
+        import com.bumptech.glide.module.AppGlideModule;
+
+        @GlideModule public class AppModule extends AppGlideModule {
+          public AppModule() {}
+        }
+        """,
+      )
+
+    compileCurrentSourceType(kotlinApp, kotlinLib2, kotlinLib1, javaApp, javaLib2, javaLib1) {
+      assertThat(it.exitCode).isEqualTo(ExitCode.OK)
+      assertThat(it.generatedAppGlideModuleContents())
+        .hasSourceEqualTo(appGlideModuleWithMultipleLibraryModules)
+    }
+  }
+
+  private fun kotlinLibraryModuleSource(name: String) =
+    KotlinSourceFile(
+      "$name.kt",
+      """
+      import com.bumptech.glide.annotation.GlideModule
+      import com.bumptech.glide.module.LibraryGlideModule
+
+      @GlideModule class $name : LibraryGlideModule()
+      """,
+    )
+
+  private fun javaLibraryModuleSource(name: String) =
+    JavaSourceFile(
+      "$name.java",
+      """
+      import com.bumptech.glide.annotation.GlideModule;
+      import com.bumptech.glide.module.LibraryGlideModule;
+
+      @GlideModule public class $name extends LibraryGlideModule {}
+      """,
+    )
 }
 
 // generated code always includes public and Unit

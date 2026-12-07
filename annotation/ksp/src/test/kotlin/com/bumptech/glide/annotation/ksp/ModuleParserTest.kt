@@ -207,4 +207,45 @@ class ModuleParserTest {
         assertThat(result.appModules).isEmpty()
         assertThat(result.libraryModules).isEmpty()
     }
+
+    @Test
+    fun extractGlideModules_withReversedOrderAppAndLibraryModules_sortsDeterministically() {
+        val app1 = KspFixtures.appGlideModuleDeclaration("com.example.Module1")
+        val app2 = KspFixtures.appGlideModuleDeclaration("com.example.Module2")
+        val lib1 = KspFixtures.libraryGlideModuleDeclaration("com.example.Lib1")
+        val lib2 = KspFixtures.libraryGlideModuleDeclaration("com.example.Lib2")
+
+        val result = ModuleParser.extractGlideModules(listOf(app2, lib2, app1, lib1))
+
+        assertThat(result.appModules).containsExactly(app1, app2).inOrder()
+        assertThat(result.libraryModules).containsExactly(lib1, lib2).inOrder()
+    }
+
+    @Test
+    fun extractGlideModules_withNullQualifiedNameAndDuplicateModules_sortsDeterministically() {
+        val unnamedZ =
+            KspFixtures.appGlideModuleDeclaration(qualifiedName = null, simpleName = "Zeta")
+        val unnamedA =
+            KspFixtures.appGlideModuleDeclaration(qualifiedName = null, simpleName = "Alpha")
+        val namedApp = KspFixtures.appGlideModuleDeclaration("com.example.AppModule")
+        val dupFileB = FakeKSFile("DupB.kt")
+        val dupFileA = FakeKSFile("DupA.kt")
+        val dupLibB =
+            KspFixtures.libraryGlideModuleDeclaration(
+                "com.example.DupLib",
+                containingFile = dupFileB,
+            )
+        val dupLibA =
+            KspFixtures.libraryGlideModuleDeclaration(
+                "com.example.DupLib",
+                containingFile = dupFileA,
+            )
+
+        val result =
+            ModuleParser.extractGlideModules(listOf(namedApp, unnamedZ, unnamedA, dupLibB, dupLibA))
+
+        // 'A' (Alpha) < 'Z' (Zeta) < 'c' (com.example.AppModule) in ASCII order.
+        assertThat(result.appModules).containsExactly(unnamedA, unnamedZ, namedApp).inOrder()
+        assertThat(result.libraryModules).containsExactly(dupLibA, dupLibB).inOrder()
+    }
 }

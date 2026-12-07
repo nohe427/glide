@@ -349,6 +349,111 @@ class GlideSymbolProcessorTest {
         assertThat(indexer.fileName).isEqualTo("GlideIndexer_GlideModule_com_example_DupLib")
     }
 
+    @Test
+    fun process_multipleAppGlideModulesInReversedOrder_logsSortedSingleAppModuleError() {
+        val app1 = KspFixtures.appGlideModuleDeclaration("com.example.Module1")
+        val app2 = KspFixtures.appGlideModuleDeclaration("com.example.Module2")
+        val reversedLogger = FakeKSPLogger()
+        val forwardLogger = FakeKSPLogger()
+        val reversedCodeGen = FakeCodeGenerator()
+        val forwardCodeGen = FakeCodeGenerator()
+
+        val reversedDeferred =
+            GlideSymbolProcessor(KspFixtures.createEnvironment(reversedCodeGen, reversedLogger))
+                .process(FakeResolver(symbolsProvider = { sequenceOf(app2, app1) }))
+        val forwardDeferred =
+            GlideSymbolProcessor(KspFixtures.createEnvironment(forwardCodeGen, forwardLogger))
+                .process(FakeResolver(symbolsProvider = { sequenceOf(app1, app2) }))
+
+        assertThat(reversedDeferred).isEmpty()
+        assertThat(forwardDeferred).isEmpty()
+        assertThat(reversedCodeGen.files).isEmpty()
+        assertThat(reversedLogger.errorMessages).hasSize(1)
+        assertThat(reversedLogger.errorMessages).isEqualTo(forwardLogger.errorMessages)
+        assertThat(reversedLogger.errorMessages.single())
+            .isEqualTo(
+                GlideSymbolProcessorConstants.SINGLE_APP_MODULE_ERROR.format(
+                    "[com.example.Module1, com.example.Module2]"
+                )
+            )
+    }
+
+    @Test
+    fun process_multipleInvalidAnnotatedClassesInReversedOrder_logsSortedError() {
+        val invalid1 =
+            FakeKSClassDeclaration(
+                simpleName = "Invalid1",
+                qualifiedName = "com.example.Invalid1",
+                containingFile = FakeKSFile("Invalid1.kt"),
+            )
+        val invalid2 =
+            FakeKSClassDeclaration(
+                simpleName = "Invalid2",
+                qualifiedName = "com.example.Invalid2",
+                containingFile = FakeKSFile("Invalid2.kt"),
+            )
+        val logger = FakeKSPLogger()
+        val processor =
+            GlideSymbolProcessor(KspFixtures.createEnvironment(FakeCodeGenerator(), logger))
+        val resolver = FakeResolver(symbolsProvider = { sequenceOf(invalid2, invalid1) })
+
+        val deferred = processor.process(resolver)
+
+        assertThat(deferred).isEmpty()
+        assertThat(logger.errorMessages)
+            .containsExactly(
+                GlideSymbolProcessorConstants.INVALID_ANNOTATED_CLASS.format(
+                    listOf(invalid1.location.toString(), invalid2.location.toString())
+                )
+            )
+    }
+
+    @Test
+    fun process_lateLibraryModulesAfterAppModuleInReversedOrder_logsSortedLibraryModules() {
+        val codeGenerator = FakeCodeGenerator()
+        val logger = FakeKSPLogger()
+        val appModule = KspFixtures.appGlideModuleDeclaration("com.example.AppModule")
+        val lateLib1 = KspFixtures.libraryGlideModuleDeclaration("com.example.LateLib1")
+        val lateLib2 = KspFixtures.libraryGlideModuleDeclaration("com.example.LateLib2")
+        val processor = GlideSymbolProcessor(KspFixtures.createEnvironment(codeGenerator, logger))
+
+        processor.process(FakeResolver(symbolsProvider = { sequenceOf(appModule) }))
+        processor.process(FakeResolver(symbolsProvider = { sequenceOf(lateLib2, lateLib1) }))
+
+        assertThat(logger.errorMessages).hasSize(1)
+        assertThat(logger.errorMessages.single())
+            .contains(
+                "Found [com.example.LateLib1, com.example.LateLib2] " +
+                    "LibraryGlideModules after processing the AppGlideModule"
+            )
+    }
+
+    @Test
+    fun process_duplicateLibraryGlideModulesInReversedOrder_producesIdenticalOutputs() {
+        val file1 = FakeKSFile("Dup1.kt")
+        val file2 = FakeKSFile("Dup2.kt")
+        val dup1 =
+            KspFixtures.libraryGlideModuleDeclaration("com.example.DupLib", containingFile = file1)
+        val dup2 =
+            KspFixtures.libraryGlideModuleDeclaration("com.example.DupLib", containingFile = file2)
+        val reversedCodeGen = FakeCodeGenerator()
+        val forwardCodeGen = FakeCodeGenerator()
+        val reversedLogger = FakeKSPLogger()
+        val forwardLogger = FakeKSPLogger()
+
+        GlideSymbolProcessor(KspFixtures.createEnvironment(reversedCodeGen, reversedLogger))
+            .process(FakeResolver(symbolsProvider = { sequenceOf(dup2, dup1) }))
+        GlideSymbolProcessor(KspFixtures.createEnvironment(forwardCodeGen, forwardLogger))
+            .process(FakeResolver(symbolsProvider = { sequenceOf(dup1, dup2) }))
+
+        assertThat(reversedLogger.warnMessages).isEqualTo(forwardLogger.warnMessages)
+        assertThat(reversedCodeGen.files.single().dependencies.originatingFiles)
+            .containsExactlyElementsIn(forwardCodeGen.files.single().dependencies.originatingFiles)
+            .inOrder()
+        assertThat(reversedCodeGen.files.single().content)
+            .isEqualTo(forwardCodeGen.files.single().content)
+    }
+
     private fun <T> singlePassSequence(items: List<T>): Sequence<T> {
         var iterated = false
         return Sequence {

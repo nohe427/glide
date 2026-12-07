@@ -28,7 +28,9 @@ class GlideSymbolProcessor(private val environment: SymbolProcessorEnvironment) 
     @Suppress("DEPRECATION")
     override fun process(resolver: Resolver): List<KSAnnotated> {
         val symbols = resolver.getSymbolsWithAnnotation("com.bumptech.glide.annotation.GlideModule")
-        val (validSymbols, invalidSymbols) = symbols.partition { it.validate() }
+        val (rawValidSymbols, rawInvalidSymbols) = symbols.partition { it.validate() }
+        val validSymbols = rawValidSymbols.sortedDeterministically()
+        val invalidSymbols = rawInvalidSymbols.sortedDeterministically()
         return try {
             processChecked(resolver, validSymbols, invalidSymbols)
         } catch (e: InvalidGlideSourceException) {
@@ -51,6 +53,7 @@ class GlideSymbolProcessor(private val environment: SymbolProcessorEnvironment) 
                 validSymbols
                     .filter { !libraryGlideModules.contains(it) && !appGlideModules.contains(it) }
                     .map { it.location.toString() }
+                    .sorted()
 
             throw InvalidGlideSourceException(
                 GlideSymbolProcessorConstants.INVALID_ANNOTATED_CLASS.format(invalidModules)

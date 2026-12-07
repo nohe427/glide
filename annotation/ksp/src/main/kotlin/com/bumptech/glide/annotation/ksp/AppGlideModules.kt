@@ -223,15 +223,9 @@ internal class AppGlideModuleParser(
         // "com.bumptech.glide.integration.okhttp3.OkHttpLibraryGlideModule", 'c').
         return IndexFilesAndLibraryModuleNames(
             indexFiles =
-                allIndexFiles
-                    .distinctBy { it.qualifiedName?.asString() ?: it }
-                    .sortedWith(
-                        compareBy(
-                            { it.qualifiedName?.asString() ?: "" },
-                            { it.simpleName.asString() },
-                            { it.containingFile?.filePath ?: "" },
-                        )
-                    ),
+                allIndexFiles.sortedDeterministically().distinctBy {
+                    it.qualifiedName?.asString() ?: it
+                },
             libraryModuleNames = allLibraryGlideModuleNames.distinct().sorted(),
         )
     }
@@ -257,7 +251,9 @@ internal class AppGlideModuleParser(
         packageName: String,
         extractLibraryModuleNamesFromIndex: (KSDeclaration) -> List<String>,
     ) = buildList {
-        resolver.getDeclarationsFromPackage(packageName).forEach { index: KSDeclaration ->
+        val declarations =
+            resolver.getDeclarationsFromPackage(packageName).toList().sortedDeterministically()
+        declarations.forEach { index: KSDeclaration ->
             val libraryGlideModuleNames = extractLibraryModuleNamesFromIndex(index)
             if (libraryGlideModuleNames.isNotEmpty()) {
                 environment.logger.info(
