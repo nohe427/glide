@@ -6,8 +6,11 @@ import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.gradle.api.artifacts.result.ResolvedComponentResult
 import org.gradle.api.provider.MapProperty
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.JavaExec
 import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.testing.Test
+import org.gradle.jvm.toolchain.JavaLanguageVersion
+import org.gradle.jvm.toolchain.JavaToolchainService
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
@@ -118,10 +121,31 @@ tasks.withType<KotlinNativeCompile>().configureEach {
 
 tasks.named<Test>("desktopTest").configure { systemProperty("java.awt.headless", "true") }
 
+val runDesktop =
+    tasks.register<JavaExec>("runDesktop") {
+        group = "application"
+        description = "Runs the :samples:kmp-gallery:shared Desktop Compose application."
+        mainClass.set("com.bumptech.glide.samples.kmpgallery.MainKt")
+        val mainCompilation = kotlin.targets.getByName("desktop").compilations.getByName("main")
+        classpath(mainCompilation.output.allOutputs, mainCompilation.runtimeDependencyFiles)
+    }
+
+pluginManager.withPlugin("jvm-toolchains") {
+    val toolchains = extensions.getByType(JavaToolchainService::class.java)
+    val java21Launcher = toolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) }
+    runDesktop.configure { javaLauncher.set(java21Launcher) }
+}
+
 // Sample modules are not published libraries and do not maintain checked-in ABI dump files.
 tasks
     .matching { it.name == "checkKotlinAbi" || it.name == "checkAbi" }
     .configureEach { enabled = false }
+
+tasks.register("jvmMainClasses") {
+    group = "build"
+    description = "Lifecycle alias assembling desktopMainClasses on the Desktop JVM target."
+    dependsOn("desktopMainClasses")
+}
 
 tasks.register("jvmTest") {
     group = "verification"
