@@ -149,6 +149,8 @@ private const val SMALL_SCRATCH_THRESHOLD = 4096
 
 internal expect fun ensurePlatformPainterMemoryWarningRegistered()
 
+internal expect fun imageIoGifLoopCountIncludesInitialPlay(): Boolean
+
 internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality): Painter {
     ensurePlatformPainterMemoryWarningRegistered()
     return when (this) {
@@ -1062,7 +1064,7 @@ internal object ImageIoMetadataReader {
                 widthKey = kCGImagePropertyGIFCanvasPixelWidth,
                 heightKey = kCGImagePropertyGIFCanvasPixelHeight,
                 loopKey = kCGImagePropertyGIFLoopCount,
-                addInitialIteration = true,
+                addInitialIteration = !imageIoGifLoopCountIncludesInitialPlay(),
             )
         val webpKeys =
             FormatKeys(

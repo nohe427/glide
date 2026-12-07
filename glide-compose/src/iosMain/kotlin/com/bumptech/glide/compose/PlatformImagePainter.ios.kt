@@ -11,9 +11,13 @@ import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.concurrent.withLock
 import kotlin.math.roundToInt
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.cValue
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.useContents
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSNotificationName
+import platform.Foundation.NSOperatingSystemVersion
+import platform.Foundation.NSProcessInfo
 import platform.UIKit.UIApplicationDidReceiveMemoryWarningNotification
 import platform.UIKit.UIImage
 import platform.darwin.NSObjectProtocol
@@ -29,9 +33,20 @@ private object DefaultIosPainterMemoryWarningRegistry {
     }
 }
 
+private const val IOS_ACCURATE_GIF_LOOP_COUNT_MAJOR_VERSION = 14
+
 internal actual fun ensurePlatformPainterMemoryWarningRegistered() {
     DefaultIosPainterMemoryWarningRegistry.ensureRegistered()
 }
+
+internal actual fun imageIoGifLoopCountIncludesInitialPlay(): Boolean =
+    NSProcessInfo.processInfo.isOperatingSystemAtLeastVersion(
+        cValue<NSOperatingSystemVersion> {
+            majorVersion = IOS_ACCURATE_GIF_LOOP_COUNT_MAJOR_VERSION.convert()
+            minorVersion = 0.convert()
+            patchVersion = 0.convert()
+        }
+    )
 
 /**
  * Converts this UIKit [UIImage] into a Compose [Painter], preserving full pixel resolution in the

@@ -11,11 +11,26 @@ import kotlin.math.roundToInt
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.autoreleasepool
+import kotlinx.cinterop.cValue
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.useContents
 import platform.AppKit.NSImage
 import platform.CoreGraphics.CGImageGetWidth
+import platform.Foundation.NSOperatingSystemVersion
+import platform.Foundation.NSProcessInfo
+
+private const val MACOS_ACCURATE_GIF_LOOP_COUNT_MAJOR_VERSION = 11
 
 internal actual fun ensurePlatformPainterMemoryWarningRegistered() = Unit
+
+internal actual fun imageIoGifLoopCountIncludesInitialPlay(): Boolean =
+    NSProcessInfo.processInfo.isOperatingSystemAtLeastVersion(
+        cValue<NSOperatingSystemVersion> {
+            majorVersion = MACOS_ACCURATE_GIF_LOOP_COUNT_MAJOR_VERSION.convert()
+            minorVersion = 0.convert()
+            patchVersion = 0.convert()
+        }
+    )
 
 /**
  * Converts this AppKit [NSImage] into a Compose [Painter] by extracting its backing `CGImageRef`

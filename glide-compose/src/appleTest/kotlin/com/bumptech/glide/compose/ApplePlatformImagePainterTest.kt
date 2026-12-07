@@ -610,6 +610,45 @@ class AppleAnimatedImagePainterTest {
     }
 
     @Test
+    fun imageIoGifLoopCountNormalizesNetscapeModesAcrossOsVersions() {
+        val parse = ImageIoMetadataReader::parseLoopCount
+        assertEquals(1, parse(null, false))
+        assertEquals(1, parse(null, true))
+        assertEquals(AnimatedImagePainter.TOTAL_ITERATION_COUNT_FOREVER, parse(0, false))
+        assertEquals(AnimatedImagePainter.TOTAL_ITERATION_COUNT_FOREVER, parse(0, true))
+        assertEquals(2, parse(2, false))
+        assertEquals(2, parse(1, true))
+
+        val foreverGif =
+            loadAppleTestFixture(
+                "third_party/gif_decoder/src/test/resources/gif_netscape_iteration_0.gif"
+            )
+        val singleGif =
+            loadAppleTestFixture(
+                "third_party/gif_decoder/src/test/resources/gif_without_netscape_iteration.gif"
+            )
+        val foreverSource = assertNotNull(AppleImageIoAnimatedFrameSource.fromBytes(foreverGif))
+        val singleSource = assertNotNull(AppleImageIoAnimatedFrameSource.fromBytes(singleGif))
+        try {
+            assertEquals(
+                AnimatedImagePainter.TOTAL_ITERATION_COUNT_FOREVER,
+                foreverSource.totalIterationCount,
+                "Expected infinite iteration count for gif_netscape_iteration_0.gif, " +
+                    "was ${foreverSource.totalIterationCount}",
+            )
+            assertEquals(
+                1,
+                singleSource.totalIterationCount,
+                "Expected single iteration count for gif_without_netscape_iteration.gif, " +
+                    "was ${singleSource.totalIterationCount}",
+            )
+        } finally {
+            foreverSource.dispose()
+            singleSource.dispose()
+        }
+    }
+
+    @Test
     fun animatedImageBytesToPainterSelectsAnimatedPainterForGifAndWebpAndNullOnInvalid() = runTest {
         val gifBytes = loadAppleTestFixture("library/test/src/test/resources/test.gif")
         val webpBytes = loadAppleTestFixture("library/test/src/test/resources/animated_webp.webp")
