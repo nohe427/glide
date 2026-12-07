@@ -1,5 +1,7 @@
 package com.bumptech.glide.core
 
+import com.bumptech.glide.core.concurrent.ReentrantLock
+import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.load.CoreEncoder
 import com.bumptech.glide.core.load.CoreImageHeaderParser
 import com.bumptech.glide.core.load.CoreResourceDecoder
@@ -20,6 +22,7 @@ import com.bumptech.glide.core.provider.CoreLoadPathCache
 import com.bumptech.glide.core.provider.CoreModelToResourceClassCache
 import com.bumptech.glide.core.provider.CoreResourceDecoderRegistry
 import com.bumptech.glide.core.provider.CoreResourceEncoderRegistry
+import com.bumptech.glide.core.registry.MutableTypeHierarchy
 import com.bumptech.glide.core.registry.TypeHierarchy
 import com.bumptech.glide.core.registry.createDefaultTypeHierarchy
 import kotlin.reflect.KClass
@@ -43,6 +46,12 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
 
     private val modelToResourceClassCache = CoreModelToResourceClassCache()
     private val loadPathCache = CoreLoadPathCache()
+    private val sourceEncoderFallback = FallbackComponentList<CoreEncoder<*>>()
+    private val resourceEncoderFallback = FallbackComponentList<CoreResourceEncoder<*>>()
+    private val modelClassesLock = ReentrantLock()
+    private val registeredModelClasses = LinkedHashSet<KClass<*>>()
+    private val learnedModelClasses = HashSet<KClass<*>>()
+    private var modelRegistrationGeneration: Long = 0L
 
     init {
         setResourceDecoderBucketPriorityList(
@@ -56,6 +65,7 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
         encoder: CoreEncoder<Data>,
     ): CoreRegistry {
         encoderRegistry.append(dataClass, encoder)
+        sourceEncoderFallback.append(dataClass, encoder)
         return this
     }
 
@@ -65,6 +75,7 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
         encoder: CoreEncoder<Data>,
     ): CoreRegistry {
         encoderRegistry.prepend(dataClass, encoder)
+        sourceEncoderFallback.prepend(dataClass, encoder)
         return this
     }
 
@@ -129,6 +140,7 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
         encoder: CoreResourceEncoder<TResource>,
     ): CoreRegistry {
         resourceEncoderRegistry.append(resourceClass, encoder)
+        resourceEncoderFallback.append(resourceClass, encoder)
         return this
     }
 
@@ -138,6 +150,7 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
         encoder: CoreResourceEncoder<TResource>,
     ): CoreRegistry {
         resourceEncoderRegistry.prepend(resourceClass, encoder)
+        resourceEncoderFallback.prepend(resourceClass, encoder)
         return this
     }
 
@@ -170,6 +183,7 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
         factory: CoreModelLoaderFactory<Model, Data>,
     ): CoreRegistry {
         modelLoaderRegistry.append(modelClass, dataClass, factory)
+        recordRegisteredModelClass(modelClass)
         return this
     }
 
@@ -182,6 +196,7 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
         factory: CoreModelLoaderFactory<Model, Data>,
     ): CoreRegistry {
         modelLoaderRegistry.prepend(modelClass, dataClass, factory)
+        recordRegisteredModelClass(modelClass)
         return this
     }
 
@@ -192,6 +207,7 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
         factory: CoreModelLoaderFactory<out Model, out Data>,
     ): CoreRegistry {
         modelLoaderRegistry.replace(modelClass, dataClass, factory)
+        recordRegisteredModelClass(modelClass)
         return this
     }
 
@@ -292,7 +308,7 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
 
     /** Returns `true` if a [CoreResourceEncoder] is registered for [resource]'s class. */
     public fun isResourceEncoderAvailable(resource: CoreResource<*>): Boolean =
-        resourceEncoderRegistry.get(resource.resourceClass) != null
+        findResultEncoder(resource) != null
 
     /**
      * Returns the [CoreResourceEncoder] registered for [resource]'s class.
@@ -300,8 +316,27 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
      * @throws NoResultEncoderAvailableException if no matching encoder is registered.
      */
     public fun <X : Any> getResultEncoder(resource: CoreResource<X>): CoreResourceEncoder<X> =
-        resourceEncoderRegistry.get(resource.resourceClass)
+        findResultEncoder(resource)
             ?: throw NoResultEncoderAvailableException(resource.resourceClass)
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <X : Any> findResultEncoder(resource: CoreResource<X>): CoreResourceEncoder<X>? {
+        val byDeclaredClass = resourceEncoderRegistry.get(resource.resourceClass)
+        if (byDeclaredClass != null) {
+            return byDeclaredClass
+        }
+        val value = resource.get()
+        val valueClass = value::class
+        val byRuntimeClass =
+            if (valueClass != resource.resourceClass) {
+                resourceEncoderRegistry.get(valueClass) as CoreResourceEncoder<X>?
+            } else {
+                null
+            }
+        return byRuntimeClass
+            ?: (resourceEncoderFallback.findFirstInstanceEntry(value)?.component
+                as CoreResourceEncoder<X>?)
+    }
 
     /**
      * Returns the [CoreEncoder] registered for [data]'s runtime class.
@@ -311,8 +346,19 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
     @Suppress("UNCHECKED_CAST")
     public fun <X : Any> getSourceEncoder(data: X): CoreEncoder<X> {
         val dataClass = data::class as KClass<X>
-        return encoderRegistry.getEncoder(dataClass)
-            ?: throw NoSourceEncoderAvailableException(dataClass)
+        val encoder =
+            encoderRegistry.getEncoder(dataClass) ?: findFallbackSourceEncoder(data, dataClass)
+        return encoder ?: throw NoSourceEncoderAvailableException(dataClass)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <X : Any> findFallbackSourceEncoder(
+        data: X,
+        dataClass: KClass<X>,
+    ): CoreEncoder<X>? {
+        val matched = sourceEncoderFallback.findFirstInstanceEntry(data) ?: return null
+        learnRuntimeSubtype(subClass = dataClass, superClass = matched.typeClass)
+        return matched.component as CoreEncoder<X>
     }
 
     /** Builds a [CoreDataRewinder] for [data]. */
@@ -324,8 +370,64 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
      *
      * @throws NoModelLoaderAvailableException if none are registered or none handle [model].
      */
-    public fun <Model : Any> getModelLoaders(model: Model): List<CoreModelLoader<Model, *>> =
-        modelLoaderRegistry.getModelLoaders(model)
+    public fun <Model : Any> getModelLoaders(model: Model): List<CoreModelLoader<Model, *>> {
+        learnModelSubtypesIfMutable(model)
+        return modelLoaderRegistry.getModelLoaders(model)
+    }
+
+    private fun recordRegisteredModelClass(modelClass: KClass<*>) {
+        modelClassesLock.withLock {
+            registeredModelClasses.add(modelClass)
+            modelRegistrationGeneration++
+            learnedModelClasses.clear()
+        }
+    }
+
+    private fun learnModelSubtypesIfMutable(model: Any) {
+        val modelClass = model::class
+        val snapshot =
+            if (typeHierarchy is MutableTypeHierarchy && modelClass != Any::class) {
+                modelClassesLock.withLock {
+                    if (modelClass in learnedModelClasses || registeredModelClasses.isEmpty()) {
+                        null
+                    } else {
+                        modelRegistrationGeneration to registeredModelClasses.toList()
+                    }
+                }
+            } else {
+                null
+            } ?: return
+        val (generation, candidates) = snapshot
+        var learnedAnyEdge = false
+        for (i in candidates.indices) {
+            val candidate = candidates[i]
+            if (candidate.isInstance(model) && learnRuntimeSubtype(modelClass, candidate)) {
+                learnedAnyEdge = true
+            }
+        }
+        if (learnedAnyEdge) {
+            modelToResourceClassCache.clear()
+        }
+        modelClassesLock.withLock {
+            if (modelRegistrationGeneration == generation) {
+                learnedModelClasses.add(modelClass)
+            }
+        }
+    }
+
+    private fun learnRuntimeSubtype(subClass: KClass<*>, superClass: KClass<*>): Boolean {
+        val mutableHierarchy = typeHierarchy as? MutableTypeHierarchy ?: return false
+        val canRegister =
+            subClass != superClass &&
+                subClass != Any::class &&
+                superClass != Any::class &&
+                !mutableHierarchy.isAssignableFrom(superClass, subClass) &&
+                !mutableHierarchy.isAssignableFrom(subClass, superClass)
+        if (canRegister) {
+            mutableHierarchy.registerSubtype(subClass, superClass)
+        }
+        return canRegister
+    }
 
     /**
      * Returns all registered [CoreImageHeaderParser]s.
@@ -385,6 +487,34 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
     /** Thrown when no [CoreImageHeaderParser] has been registered. */
     public class NoImageHeaderParserException :
         MissingComponentException("Failed to find image header parser.")
+
+    private class FallbackComponentList<C : Any> {
+        private val lock = ReentrantLock()
+        private val entries = ArrayList<Entry<C>>()
+
+        fun append(typeClass: KClass<*>, component: C) {
+            lock.withLock { entries.add(Entry(typeClass, component)) }
+        }
+
+        fun prepend(typeClass: KClass<*>, component: C) {
+            lock.withLock { entries.add(0, Entry(typeClass, component)) }
+        }
+
+        fun findFirstInstanceEntry(instance: Any): Entry<C>? =
+            lock.withLock {
+                var matched: Entry<C>? = null
+                for (i in entries.indices) {
+                    val entry = entries[i]
+                    if (entry.typeClass.isInstance(instance)) {
+                        matched = entry
+                        break
+                    }
+                }
+                matched
+            }
+
+        class Entry<C : Any>(val typeClass: KClass<*>, val component: C)
+    }
 
     public companion object {
         /** Highest-priority default decoder bucket for animated formats (GIF, WebP, etc.). */

@@ -1,5 +1,6 @@
 package com.bumptech.glide.core
 
+import com.bumptech.glide.core.load.BufferedSourceEncoder
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.CoreEncodeStrategy
 import com.bumptech.glide.core.load.CoreEncoder
@@ -28,8 +29,12 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import okio.Buffer
 import okio.BufferedSink
 import okio.BufferedSource
+import okio.Sink
+import okio.Source
+import okio.buffer
 
 public class CoreRegistryTest {
     private open class ImageModel(val uri: String)
@@ -43,6 +48,22 @@ public class CoreRegistryTest {
     private class DisplayResult(val text: String)
 
     private class Unregistered
+
+    private interface CustomStreamPayload
+
+    private class RealCustomStreamPayload(val value: String) : CustomStreamPayload
+
+    private interface CustomResourceContract
+
+    private class RealCustomResource(val tag: String) : CustomResourceContract
+
+    private interface CustomModelContract {
+        val key: String
+    }
+
+    private class RealCustomModel(override val key: String) : CustomModelContract
+
+    private class DelegatingSource(private val delegate: Source) : Source by delegate
 
     private fun registryWithHierarchy(): CoreRegistry {
         val hierarchy =
@@ -367,6 +388,165 @@ public class CoreRegistryTest {
         val rewinder = registry.getRewinder(raw)
         assertSame(raw, rewinder.rewindAndGet())
         assertEquals(1, rewindCalls)
+    }
+
+    @Test
+    public fun dagHierarchyResolvesRealBufferedSourceAndSinkForDecodersAndEncoders() {
+        val registry = CoreRegistry(DagTypeHierarchy(seedBuiltins = true))
+        val sourceEncoder = BufferedSourceEncoder()
+        val sinkEncoder =
+            object : CoreEncoder<BufferedSink> {
+                override fun encode(
+                    data: BufferedSink,
+                    sink: BufferedSink,
+                    options: CoreOptions,
+                ): Boolean = true
+            }
+        val bufferedSourceDecoder =
+            object : CoreResourceDecoder<BufferedSource, DecodedImage> {
+                override fun handles(source: BufferedSource, options: CoreOptions): Boolean = true
+
+                override fun decode(
+                    source: BufferedSource,
+                    width: Int,
+                    height: Int,
+                    options: CoreOptions,
+                ): CoreResource<DecodedImage> =
+                    SimpleResource(DecodedImage::class, DecodedImage(source.readUtf8()))
+            }
+
+        registry
+            .append(BufferedSource::class, sourceEncoder)
+            .append(BufferedSink::class, sinkEncoder)
+            .append(BufferedSource::class, DecodedImage::class, bufferedSourceDecoder)
+            .register(DecodedImage::class, DisplayResult::class, displayTranscoder())
+
+        val streamingSource = (Buffer().writeUtf8("okio-stream") as Source).buffer()
+        val peekSource = (Buffer().writeUtf8("peek-stream") as BufferedSource).peek()
+        val streamingSink = (Buffer() as Sink).buffer()
+
+        assertSame<Any?>(sourceEncoder, registry.getSourceEncoder(streamingSource))
+        assertSame<Any?>(sourceEncoder, registry.getSourceEncoder(peekSource))
+        assertSame<Any?>(sinkEncoder, registry.getSourceEncoder(streamingSink))
+
+        val encodedSinkBuffer = Buffer()
+        assertTrue(
+            registry
+                .getSourceEncoder(streamingSource)
+                .encode(streamingSource, encodedSinkBuffer, CoreOptions())
+        )
+        assertEquals("okio-stream", encodedSinkBuffer.readUtf8())
+
+        @Suppress("UNCHECKED_CAST")
+        val streamingSourceClass = streamingSource::class as KClass<BufferedSource>
+        val loadPath = registry.getLoadPath(streamingSourceClass, Any::class, DisplayResult::class)
+        assertNotNull(loadPath)
+        val decoded =
+            loadPath.load(
+                rewinder = registry.getRewinder(streamingSource),
+                options = CoreOptions(),
+                width = 16,
+                height = 16,
+                decodeCallback = identityDecodeCallback(),
+            )
+        assertEquals("transcoded:okio-stream", decoded.get().text)
+    }
+
+    @Test
+    public fun dagHierarchyFallsBackToKClassIsInstanceForUnregisteredInterfaceSubtypes() {
+        val registry = CoreRegistry(DagTypeHierarchy(seedBuiltins = true))
+        val rawSourceEncoder =
+            object : CoreEncoder<Source> {
+                override fun encode(
+                    data: Source,
+                    sink: BufferedSink,
+                    options: CoreOptions,
+                ): Boolean = true
+            }
+        val payloadEncoder =
+            object : CoreEncoder<CustomStreamPayload> {
+                override fun encode(
+                    data: CustomStreamPayload,
+                    sink: BufferedSink,
+                    options: CoreOptions,
+                ): Boolean = true
+            }
+        val resourceEncoder = stubDecodedEncoder()
+        val customResourceEncoder =
+            object : CoreResourceEncoder<CustomResourceContract> {
+                override fun getEncodeStrategy(options: CoreOptions): CoreEncodeStrategy =
+                    CoreEncodeStrategy.TRANSFORMED
+
+                override fun encode(
+                    data: CoreResource<CustomResourceContract>,
+                    sink: BufferedSink,
+                    options: CoreOptions,
+                ): Boolean = true
+            }
+        val customModelLoaderFactory =
+            object : CoreModelLoaderFactory<CustomModelContract, RawBytes> {
+                override fun build(
+                    multiFactory: CoreMultiModelLoaderFactory
+                ): CoreModelLoader<CustomModelContract, RawBytes> =
+                    object : CoreModelLoader<CustomModelContract, RawBytes> {
+                        override fun buildLoadData(
+                            model: CustomModelContract,
+                            width: Int,
+                            height: Int,
+                            options: CoreOptions,
+                        ): CoreModelLoader.LoadData<RawBytes> =
+                            CoreModelLoader.LoadData(
+                                CoreObjectKey(model.key),
+                                object : CoreDataFetcher<RawBytes> {
+                                    override fun loadData(
+                                        priority: CorePriority,
+                                        callback: CoreDataFetcher.DataCallback<in RawBytes>,
+                                    ) = callback.onDataReady(RawBytes(model.key))
+
+                                    override fun cleanup() = Unit
+
+                                    override fun cancel() = Unit
+
+                                    override val dataClass: KClass<RawBytes> = RawBytes::class
+
+                                    override val dataSource: CoreDataSource = CoreDataSource.LOCAL
+                                },
+                            )
+
+                        override fun handles(model: CustomModelContract): Boolean = true
+                    }
+
+                override fun teardown() = Unit
+            }
+
+        registry
+            .append(Source::class, rawSourceEncoder)
+            .append(CustomStreamPayload::class, payloadEncoder)
+            .append(DecodedImage::class, resourceEncoder)
+            .append(CustomResourceContract::class, customResourceEncoder)
+            .append(CustomModelContract::class, RawBytes::class, customModelLoaderFactory)
+            .append(RawBytes::class, DecodedImage::class, workingDecoder(ArrayList()))
+
+        val customSource = DelegatingSource(Buffer().writeUtf8("wrapped"))
+        assertSame<Any?>(rawSourceEncoder, registry.getSourceEncoder(customSource))
+
+        val payload = RealCustomStreamPayload("p")
+        assertSame<Any?>(payloadEncoder, registry.getSourceEncoder(payload))
+
+        val customRes = SimpleResource(RealCustomResource::class, RealCustomResource("r"))
+        assertTrue(registry.isResourceEncoderAvailable(customRes))
+        assertSame<Any?>(customResourceEncoder, registry.getResultEncoder(customRes))
+
+        val customModel = RealCustomModel("m-1")
+        assertEquals(1, registry.getModelLoaders(customModel).size)
+        assertEquals(
+            listOf(DecodedImage::class),
+            registry.getRegisteredResourceClasses(
+                RealCustomModel::class,
+                Any::class,
+                DecodedImage::class,
+            ),
+        )
     }
 
     private class SimpleResource<Z : Any>(

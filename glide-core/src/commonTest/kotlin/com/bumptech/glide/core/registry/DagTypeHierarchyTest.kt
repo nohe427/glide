@@ -4,6 +4,12 @@ import com.bumptech.glide.core.gifdecoder.CoreGifHeader
 import com.bumptech.glide.core.gifdecoder.GifFrameBuffer
 import com.bumptech.glide.core.load.CoreKey
 import com.bumptech.glide.core.load.CoreOptions
+import com.bumptech.glide.core.load.CoreResourceDecoder
+import com.bumptech.glide.core.load.CoreSuspendResourceDecoder
+import com.bumptech.glide.core.load.engine.CoreDataCacheKey
+import com.bumptech.glide.core.load.engine.CoreEngineKey
+import com.bumptech.glide.core.load.engine.cache.CoreDiskCache
+import com.bumptech.glide.core.load.engine.cache.OkioDiskLruCache
 import com.bumptech.glide.core.load.model.CoreGlideUrl
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
@@ -14,6 +20,7 @@ import okio.BufferedSink
 import okio.BufferedSource
 import okio.Sink
 import okio.Source
+import okio.buffer
 
 public class DagTypeHierarchyTest {
     private interface Top
@@ -137,5 +144,41 @@ public class DagTypeHierarchyTest {
         assertTrue(hierarchy.isAssignableFrom(Any::class, CoreGifHeader::class))
         assertTrue(hierarchy.isAssignableFrom(Any::class, GifFrameBuffer::class))
         assertTrue(hierarchy.isAssignableFrom(Any::class, ByteArray::class))
+        assertTrue(hierarchy.isAssignableFrom(CoreKey::class, CoreDataCacheKey::class))
+        assertTrue(hierarchy.isAssignableFrom(CoreKey::class, CoreEngineKey::class))
+        assertTrue(
+            hierarchy.isAssignableFrom(
+                CoreResourceDecoder::class,
+                CoreSuspendResourceDecoder::class,
+            )
+        )
+        assertTrue(
+            hierarchy.isAssignableFrom(
+                CoreDiskCache.Snapshot::class,
+                OkioDiskLruCache.Snapshot::class,
+            )
+        )
+    }
+
+    @Test
+    public fun builtInHierarchyIncludesOkioRealBufferedSourceAndSinkRuntimeClasses() {
+        val hierarchy = DagTypeHierarchy(seedBuiltins = true)
+        val realBufferedSource = (Buffer() as Source).buffer()
+        val peekBufferedSource = (Buffer() as BufferedSource).peek()
+        val realBufferedSink = (Buffer() as Sink).buffer()
+
+        assertTrue(hierarchy.isAssignableFrom(BufferedSource::class, realBufferedSource::class))
+        assertTrue(hierarchy.isAssignableFrom(Source::class, realBufferedSource::class))
+        assertTrue(hierarchy.isAssignableFrom(BufferedSource::class, peekBufferedSource::class))
+        assertTrue(hierarchy.isAssignableFrom(Source::class, peekBufferedSource::class))
+        assertTrue(hierarchy.isAssignableFrom(BufferedSink::class, realBufferedSink::class))
+        assertTrue(hierarchy.isAssignableFrom(Sink::class, realBufferedSink::class))
+
+        assertFalse(hierarchy.isAssignableFrom(realBufferedSource::class, BufferedSource::class))
+        assertFalse(hierarchy.isAssignableFrom(realBufferedSource::class, Buffer::class))
+        assertFalse(hierarchy.isAssignableFrom(BufferedSink::class, realBufferedSource::class))
+        assertFalse(hierarchy.isAssignableFrom(realBufferedSink::class, BufferedSink::class))
+        assertFalse(hierarchy.isAssignableFrom(realBufferedSink::class, Buffer::class))
+        assertFalse(hierarchy.isAssignableFrom(BufferedSource::class, realBufferedSink::class))
     }
 }

@@ -6,9 +6,15 @@ import com.bumptech.glide.core.load.CoreEncoder
 import com.bumptech.glide.core.load.CoreImageHeaderParser
 import com.bumptech.glide.core.load.CoreKey
 import com.bumptech.glide.core.load.CoreOptions
+import com.bumptech.glide.core.load.CoreResourceDecoder
 import com.bumptech.glide.core.load.CoreResourceEncoder
+import com.bumptech.glide.core.load.CoreSuspendResourceDecoder
 import com.bumptech.glide.core.load.CoreTransformation
+import com.bumptech.glide.core.load.engine.CoreDataCacheKey
+import com.bumptech.glide.core.load.engine.CoreEngineKey
 import com.bumptech.glide.core.load.engine.CoreResourceCacheKey
+import com.bumptech.glide.core.load.engine.cache.CoreDiskCache
+import com.bumptech.glide.core.load.engine.cache.OkioDiskLruCache
 import com.bumptech.glide.core.load.model.CoreGlideUrl
 import com.bumptech.glide.core.load.model.CoreHeaders
 import com.bumptech.glide.core.load.model.CoreLazyHeaders
@@ -24,6 +30,7 @@ import okio.BufferedSink
 import okio.BufferedSource
 import okio.Sink
 import okio.Source
+import okio.buffer
 
 /**
  * Thread-safe [MutableTypeHierarchy] backed by a directed acyclic graph of subtype edges with a
@@ -131,18 +138,32 @@ public class DagTypeHierarchy(seedBuiltins: Boolean = true) : MutableTypeHierarc
         registerBuiltInSubtype(BufferedSink::class, Sink::class)
         registerBuiltInSubtype(Buffer::class, BufferedSource::class)
         registerBuiltInSubtype(Buffer::class, BufferedSink::class)
+        registerBuiltInSubtype(REAL_BUFFERED_SOURCE_CLASS, BufferedSource::class)
+        registerBuiltInSubtype(REAL_BUFFERED_SINK_CLASS, BufferedSink::class)
 
         // Glide core built-in hierarchy
         registerBuiltInSubtype(CoreGlideUrl::class, CoreKey::class)
         registerBuiltInSubtype(CoreOptions::class, CoreKey::class)
         registerBuiltInSubtype(CoreEmptySignature::class, CoreKey::class)
         registerBuiltInSubtype(CoreObjectKey::class, CoreKey::class)
+        registerBuiltInSubtype(CoreDataCacheKey::class, CoreKey::class)
         registerBuiltInSubtype(CoreResourceCacheKey::class, CoreKey::class)
+        registerBuiltInSubtype(CoreEngineKey::class, CoreKey::class)
         registerBuiltInSubtype(CoreTransformation::class, CoreKey::class)
         registerBuiltInSubtype(CoreUnitTransformation::class, CoreTransformation::class)
         registerBuiltInSubtype(CoreResourceEncoder::class, CoreEncoder::class)
+        registerBuiltInSubtype(CoreSuspendResourceDecoder::class, CoreResourceDecoder::class)
         registerBuiltInSubtype(CoreUnitTranscoder::class, CoreResourceTranscoder::class)
         registerBuiltInSubtype(CoreDefaultImageHeaderParser::class, CoreImageHeaderParser::class)
         registerBuiltInSubtype(CoreLazyHeaders::class, CoreHeaders::class)
+        registerBuiltInSubtype(OkioDiskLruCache.Snapshot::class, CoreDiskCache.Snapshot::class)
+    }
+
+    private companion object {
+        // RealBufferedSource and RealBufferedSink are internal in Okio; resolve their runtime
+        // KClasses via Source.buffer() / Sink.buffer() on an in-memory Buffer without allocating
+        // OS handles.
+        private val REAL_BUFFERED_SOURCE_CLASS: KClass<*> = (Buffer() as Source).buffer()::class
+        private val REAL_BUFFERED_SINK_CLASS: KClass<*> = (Buffer() as Sink).buffer()::class
     }
 }
