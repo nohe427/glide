@@ -128,7 +128,7 @@ internal class ComposeRenderingParityTest : PlatformParityTestBase() {
 
             setContent {
                 CompositionLocalProvider(LocalDensity provides Density(DENSITY_ONE)) {
-                    bgPainter = GifParityShowcase(bgSource, rowSource, lifecycleState)
+                    GifParityShowcase(bgSource, rowSource, lifecycleState) { bgPainter = it }
                 }
             }
 
@@ -219,7 +219,8 @@ internal class ComposeRenderingParityTest : PlatformParityTestBase() {
         bgSource: CoreGifFrameSource,
         rowSource: CoreGifFrameSource,
         lifecycleState: GlideLifecycleState,
-    ): AnimatedImagePainter {
+        onBgPainter: (AnimatedImagePainter) -> Unit,
+    ) {
         val animScope = rememberCoroutineScope()
         val bgPainter =
             remember(bgSource, lifecycleState) {
@@ -230,6 +231,7 @@ internal class ComposeRenderingParityTest : PlatformParityTestBase() {
                     filterQuality = FilterQuality.None,
                 )
             }
+        onBgPainter(bgPainter)
         val rowPainter =
             remember(rowSource) {
                 AnimatedImagePainter(
@@ -258,7 +260,6 @@ internal class ComposeRenderingParityTest : PlatformParityTestBase() {
                 modifier = Modifier.size(ROW_GIF_W_DP.dp, ROW_GIF_H_DP.dp).testTag(TAG_GIF_ROW),
             )
         }
-        return bgPainter
     }
 
     private suspend fun decodeRawImage(

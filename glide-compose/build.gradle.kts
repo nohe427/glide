@@ -150,7 +150,9 @@ kotlin.sourceSets.configureEach {
 
 tasks.withType<KtfmtBaseTask>().configureEach { exclude("**/generated/**") }
 
-tasks.matching { it.name.startsWith("lint") }.configureEach { dependsOn(generatePixelTestFixtures) }
+tasks
+    .matching { it.name.contains("Lint", ignoreCase = true) }
+    .configureEach { dependsOn(generatePixelTestFixtures) }
 
 kotlin {
     explicitApi()

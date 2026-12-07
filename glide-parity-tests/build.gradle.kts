@@ -377,6 +377,10 @@ configurations.configureEach { exclude(group = legacyJetbrainsLifecycleGroup) }
 // Exclude generated fixture files from ktfmt checks.
 tasks.withType<KtfmtBaseTask>().configureEach { exclude("**/generated/**") }
 
+tasks
+    .matching { it.name.contains("Lint", ignoreCase = true) }
+    .configureEach { dependsOn(generateParityFixtures) }
+
 // Internal test-only module: excluded from Dokka, Maven publishing, and public ABI dumps.
 tasks
     .matching { it.name == "checkKotlinAbi" || it.name == "checkAbi" }

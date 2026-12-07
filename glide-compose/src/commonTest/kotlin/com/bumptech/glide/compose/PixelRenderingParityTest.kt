@@ -150,8 +150,9 @@ abstract class PixelRenderingParityTest {
 
             setContent {
                 CompositionLocalProvider(LocalDensity provides Density(DENSITY_ONE)) {
-                    animPainter =
-                        AnimatedGifShowcase(animGifSource, staticGifSource, lifecycleState)
+                    AnimatedGifShowcase(animGifSource, staticGifSource, lifecycleState) {
+                        animPainter = it
+                    }
                 }
             }
 
@@ -405,7 +406,8 @@ abstract class PixelRenderingParityTest {
         animGifSource: CoreGifFrameSource,
         staticGifSource: CoreGifFrameSource,
         lifecycleState: GlideLifecycleState,
-    ): AnimatedImagePainter {
+        onAnimPainter: (AnimatedImagePainter) -> Unit,
+    ) {
         val animScope = rememberCoroutineScope()
         val animPainter =
             remember(animGifSource, lifecycleState) {
@@ -416,6 +418,7 @@ abstract class PixelRenderingParityTest {
                     filterQuality = FilterQuality.None,
                 )
             }
+        onAnimPainter(animPainter)
         val staticPainter =
             remember(staticGifSource) {
                 AnimatedImagePainter(
@@ -443,7 +446,6 @@ abstract class PixelRenderingParityTest {
                 modifier = Modifier.size(ROW_GIF_W_DP.dp, ROW_GIF_H_DP.dp).testTag(TAG_GIF_ROW),
             )
         }
-        return animPainter
     }
 
     @Composable
