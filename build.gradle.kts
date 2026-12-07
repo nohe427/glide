@@ -2316,6 +2316,11 @@ tasks.register("verifyBuildHygiene") {
       listOf(
           ":instrumentation:ciNightlyGroupCheck",
           ":integration:compose:ciNightlyGroupCheck",
+          ":glide-compose:pixel2Api26Setup",
+          ":glide-compose:pixel6Api34Setup",
+          ":glide-compose:ciNightlyGroupCheck",
+          "glide-compose/build/outputs/androidTest-results/managedDevice/**",
+          "glide-compose/build/reports/androidTests/managedDevice/**",
           "android.testoptions.manageddevices.emulator.gpu=swiftshader_indirect",
           "glide_fail_on_missing_golden=true",
         )

@@ -85,14 +85,17 @@ jobs:
             :instrumentation:pixel6Api34Setup \
             :integration:compose:pixel2Api26Setup \
             :integration:compose:pixel6Api34Setup \
+            :glide-compose:pixel2Api26Setup \
+            :glide-compose:pixel6Api34Setup \
             --max-workers=1 \
             --stacktrace
 
-      - name: Run GMD Nightly Suite (instrumentation + compose)
+      - name: Run GMD Nightly Suite (instrumentation + compose + glide-compose)
         run: |
           ./gradlew \
             :instrumentation:ciNightlyGroupCheck \
             :integration:compose:ciNightlyGroupCheck \
+            :glide-compose:ciNightlyGroupCheck \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
             -Pandroid.testInstrumentationRunnerArguments.glide_fail_on_missing_golden=true \
             --continue \
@@ -109,6 +112,8 @@ jobs:
             instrumentation/build/reports/androidTests/managedDevice/**
             integration/compose/build/outputs/androidTest-results/managedDevice/**
             integration/compose/build/reports/androidTests/managedDevice/**
+            glide-compose/build/outputs/androidTest-results/managedDevice/**
+            glide-compose/build/reports/androidTests/managedDevice/**
 
   firebase-test-lab:
     name: Firebase Test Lab (Optional ARM64 + API 26 Matrix)
