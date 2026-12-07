@@ -113,6 +113,10 @@ include(":samples:kmp-gallery:androidApp")
 
 include(":samples:kmp-gallery:wasmJsApp")
 
+include(":samples:kmp-svg:shared")
+
+include(":samples:kmp-svg:androidApp")
+
 include(":integration")
 
 include(":integration:avif")
