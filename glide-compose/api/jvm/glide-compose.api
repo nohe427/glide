@@ -143,8 +143,47 @@ public abstract interface class com/bumptech/glide/compose/GlideAnimatablePainte
 	public abstract fun stopAnimation ()V
 }
 
+public final class com/bumptech/glide/compose/GlideErrorRequest {
+	public static final field $stable I
+	public static final field Companion Lcom/bumptech/glide/compose/GlideErrorRequest$Companion;
+	public fun <init> (Ljava/lang/Object;Lcom/bumptech/glide/compose/GlideRequestOptions;)V
+	public synthetic fun <init> (Ljava/lang/Object;Lcom/bumptech/glide/compose/GlideRequestOptions;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/Object;
+	public final fun component2 ()Lcom/bumptech/glide/compose/GlideRequestOptions;
+	public final fun copy (Ljava/lang/Object;Lcom/bumptech/glide/compose/GlideRequestOptions;)Lcom/bumptech/glide/compose/GlideErrorRequest;
+	public static synthetic fun copy$default (Lcom/bumptech/glide/compose/GlideErrorRequest;Ljava/lang/Object;Lcom/bumptech/glide/compose/GlideRequestOptions;ILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideErrorRequest;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getModel ()Ljava/lang/Object;
+	public final fun getOptions ()Lcom/bumptech/glide/compose/GlideRequestOptions;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/compose/GlideErrorRequest$Companion {
+	public final fun create (Ljava/lang/Object;Lkotlin/jvm/functions/Function1;)Lcom/bumptech/glide/compose/GlideErrorRequest;
+	public static synthetic fun create$default (Lcom/bumptech/glide/compose/GlideErrorRequest$Companion;Ljava/lang/Object;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideErrorRequest;
+}
+
+public final class com/bumptech/glide/compose/GlideExtraOptions {
+	public static final field $stable I
+	public static final field Companion Lcom/bumptech/glide/compose/GlideExtraOptions$Companion;
+	public final fun asMap ()Ljava/util/Map;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun get (Lcom/bumptech/glide/core/load/CoreOption;)Ljava/lang/Object;
+	public final fun getSize ()I
+	public fun hashCode ()I
+	public final fun isEmpty ()Z
+	public fun toString ()Ljava/lang/String;
+	public final fun withOption (Lcom/bumptech/glide/core/load/CoreOption;Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideExtraOptions;
+}
+
+public final class com/bumptech/glide/compose/GlideExtraOptions$Companion {
+	public final fun getEMPTY ()Lcom/bumptech/glide/compose/GlideExtraOptions;
+	public final fun of (Ljava/util/Map;)Lcom/bumptech/glide/compose/GlideExtraOptions;
+}
+
 public final class com/bumptech/glide/compose/GlideImageKt {
-	public static final fun GlideImage (Ljava/lang/Object;Ljava/lang/String;Landroidx/compose/ui/Modifier;Landroidx/compose/ui/Alignment;Landroidx/compose/ui/layout/ContentScale;FLandroidx/compose/ui/graphics/ColorFilter;Lcom/bumptech/glide/compose/Placeholder;Lcom/bumptech/glide/compose/Placeholder;Lcom/bumptech/glide/compose/Transition$Factory;Lcom/bumptech/glide/compose/GlideRequestManager;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;III)V
+	public static final fun GlideImage (Ljava/lang/Object;Ljava/lang/String;Landroidx/compose/ui/Modifier;Landroidx/compose/ui/Alignment;Landroidx/compose/ui/layout/ContentScale;FLandroidx/compose/ui/graphics/ColorFilter;Lcom/bumptech/glide/compose/Placeholder;Lcom/bumptech/glide/compose/Placeholder;Lcom/bumptech/glide/compose/Transition$Factory;Lcom/bumptech/glide/compose/GlideRequestManager;Lcom/bumptech/glide/compose/GlideRequestOptions;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;III)V
 	public static final fun placeholder (Landroidx/compose/ui/graphics/painter/Painter;)Lcom/bumptech/glide/compose/Placeholder;
 	public static final fun placeholder (Lkotlin/jvm/functions/Function2;)Lcom/bumptech/glide/compose/Placeholder;
 	public static final fun placeholder-8_81llA (J)Lcom/bumptech/glide/compose/Placeholder;
@@ -193,7 +232,7 @@ public final class com/bumptech/glide/compose/GlidePainter : androidx/compose/ui
 }
 
 public final class com/bumptech/glide/compose/GlidePainterKt {
-	public static final fun rememberGlidePainter (Ljava/lang/Object;Landroidx/compose/ui/layout/ContentScale;Landroidx/compose/ui/graphics/painter/Painter;Landroidx/compose/ui/graphics/painter/Painter;Lcom/bumptech/glide/compose/Transition$Factory;Lcom/bumptech/glide/compose/GlideRequestManager;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;II)Lcom/bumptech/glide/compose/GlidePainter;
+	public static final fun rememberGlidePainter (Ljava/lang/Object;Landroidx/compose/ui/layout/ContentScale;Landroidx/compose/ui/graphics/painter/Painter;Landroidx/compose/ui/graphics/painter/Painter;Lcom/bumptech/glide/compose/Transition$Factory;Lcom/bumptech/glide/compose/GlideRequestManager;Lcom/bumptech/glide/compose/GlideRequestOptions;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;III)Lcom/bumptech/glide/compose/GlidePainter;
 }
 
 public final class com/bumptech/glide/compose/GlidePainterStatus : java/lang/Enum {
@@ -213,6 +252,7 @@ public abstract interface class com/bumptech/glide/compose/GlidePreloadingData {
 
 public final class com/bumptech/glide/compose/GlideRequestBuilder {
 	public static final field $stable I
+	public final fun apply (Lcom/bumptech/glide/compose/GlideRequestOptions;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public final fun buildImageRequest (Lcom/bumptech/glide/compose/GlideSize;)Lcom/bumptech/glide/core/ImageRequest;
 	public static synthetic fun buildImageRequest$default (Lcom/bumptech/glide/compose/GlideRequestBuilder;Lcom/bumptech/glide/compose/GlideSize;ILjava/lang/Object;)Lcom/bumptech/glide/core/ImageRequest;
 	public final fun centerCrop ()Lcom/bumptech/glide/compose/GlideRequestBuilder;
@@ -222,15 +262,26 @@ public final class com/bumptech/glide/compose/GlideRequestBuilder {
 	public final fun dontTransform ()Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public final fun downsample (Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public fun equals (Ljava/lang/Object;)Z
+	public final fun error (Lcom/bumptech/glide/compose/GlideRequestBuilder;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun error (Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun fallback (Lcom/bumptech/glide/compose/GlideRequestBuilder;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun fallback (Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public final fun fitCenter ()Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public final fun getClearOnStop ()Z
 	public final fun getConfig ()Lcom/bumptech/glide/core/request/RequestConfig;
+	public final fun getErrorBuilder ()Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun getFallbackBuilder ()Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public final fun getGlideCore ()Lcom/bumptech/glide/core/GlideCore;
 	public final fun getModel ()Ljava/lang/Object;
+	public final fun getThumbnailBuilder ()Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun getThumbnailSizeMultiplier ()Ljava/lang/Float;
 	public fun hashCode ()I
+	public final fun isEquivalentTo (Lcom/bumptech/glide/compose/GlideRequestBuilder;)Z
 	public final fun load (Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public final fun onlyRetrieveFromCache (Z)Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public final fun option (Lcom/bumptech/glide/core/load/CoreOption;Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun optionalTransform (Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/CoreTransformation;Z)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public static synthetic fun optionalTransform$default (Lcom/bumptech/glide/compose/GlideRequestBuilder;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/CoreTransformation;ZILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public final fun override (I)Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public final fun override (II)Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public final fun priority (Lcom/bumptech/glide/core/CorePriority;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
@@ -238,7 +289,16 @@ public final class com/bumptech/glide/compose/GlideRequestBuilder {
 	public final fun signature (Lcom/bumptech/glide/core/load/CoreKey;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public final fun sizeMultiplier (F)Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public final fun skipMemoryCache (Z)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun thumbnail (F)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun thumbnail (Lcom/bumptech/glide/compose/GlideRequestBuilder;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun thumbnail (Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun thumbnail (Ljava/util/List;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun thumbnail ([Lcom/bumptech/glide/compose/GlideRequestBuilder;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun timeout (I)Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public fun toString ()Ljava/lang/String;
+	public final fun transform (Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/CoreTransformation;Z)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public static synthetic fun transform$default (Lcom/bumptech/glide/compose/GlideRequestBuilder;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/CoreTransformation;ZILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun transformations (Lcom/bumptech/glide/compose/GlideTransformations;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
 }
 
 public final class com/bumptech/glide/compose/GlideRequestManager {
@@ -251,6 +311,132 @@ public final class com/bumptech/glide/compose/GlideRequestManager {
 	public fun hashCode ()I
 	public final fun load (Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/compose/GlideRequestOptions {
+	public static final field $stable I
+	public static final field Companion Lcom/bumptech/glide/compose/GlideRequestOptions$Companion;
+	public fun <init> ()V
+	public fun <init> (Lcom/bumptech/glide/compose/GlideSize;Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;Lcom/bumptech/glide/core/CorePriority;Lcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/compose/GlideTransformations;ZZFLjava/lang/Integer;Lcom/bumptech/glide/compose/GlideThumbnail;Lcom/bumptech/glide/compose/GlideErrorRequest;Ljava/lang/Object;Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;ZLcom/bumptech/glide/compose/GlideExtraOptions;)V
+	public synthetic fun <init> (Lcom/bumptech/glide/compose/GlideSize;Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;Lcom/bumptech/glide/core/CorePriority;Lcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/compose/GlideTransformations;ZZFLjava/lang/Integer;Lcom/bumptech/glide/compose/GlideThumbnail;Lcom/bumptech/glide/compose/GlideErrorRequest;Ljava/lang/Object;Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;ZLcom/bumptech/glide/compose/GlideExtraOptions;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun applyTo (Lcom/bumptech/glide/compose/GlideRequestBuilder;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
+	public final fun component1 ()Lcom/bumptech/glide/compose/GlideSize;
+	public final fun component10 ()Lcom/bumptech/glide/compose/GlideThumbnail;
+	public final fun component11 ()Lcom/bumptech/glide/compose/GlideErrorRequest;
+	public final fun component12 ()Ljava/lang/Object;
+	public final fun component13 ()Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;
+	public final fun component14 ()Z
+	public final fun component15 ()Lcom/bumptech/glide/compose/GlideExtraOptions;
+	public final fun component2 ()Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;
+	public final fun component3 ()Lcom/bumptech/glide/core/CorePriority;
+	public final fun component4 ()Lcom/bumptech/glide/core/load/CoreKey;
+	public final fun component5 ()Lcom/bumptech/glide/compose/GlideTransformations;
+	public final fun component6 ()Z
+	public final fun component7 ()Z
+	public final fun component8 ()F
+	public final fun component9 ()Ljava/lang/Integer;
+	public final fun copy (Lcom/bumptech/glide/compose/GlideSize;Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;Lcom/bumptech/glide/core/CorePriority;Lcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/compose/GlideTransformations;ZZFLjava/lang/Integer;Lcom/bumptech/glide/compose/GlideThumbnail;Lcom/bumptech/glide/compose/GlideErrorRequest;Ljava/lang/Object;Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;ZLcom/bumptech/glide/compose/GlideExtraOptions;)Lcom/bumptech/glide/compose/GlideRequestOptions;
+	public final fun copy (Lkotlin/jvm/functions/Function1;)Lcom/bumptech/glide/compose/GlideRequestOptions;
+	public static synthetic fun copy$default (Lcom/bumptech/glide/compose/GlideRequestOptions;Lcom/bumptech/glide/compose/GlideSize;Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;Lcom/bumptech/glide/core/CorePriority;Lcom/bumptech/glide/core/load/CoreKey;Lcom/bumptech/glide/compose/GlideTransformations;ZZFLjava/lang/Integer;Lcom/bumptech/glide/compose/GlideThumbnail;Lcom/bumptech/glide/compose/GlideErrorRequest;Ljava/lang/Object;Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;ZLcom/bumptech/glide/compose/GlideExtraOptions;ILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestOptions;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getClearOnStop ()Z
+	public final fun getDiskCacheStrategy ()Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;
+	public final fun getDownsampleStrategy ()Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;
+	public final fun getErrorRequest ()Lcom/bumptech/glide/compose/GlideErrorRequest;
+	public final fun getExtraOptions ()Lcom/bumptech/glide/compose/GlideExtraOptions;
+	public final fun getFallbackModel ()Ljava/lang/Object;
+	public final fun getOnlyRetrieveFromCache ()Z
+	public final fun getOverrideSize ()Lcom/bumptech/glide/compose/GlideSize;
+	public final fun getPriority ()Lcom/bumptech/glide/core/CorePriority;
+	public final fun getSignature ()Lcom/bumptech/glide/core/load/CoreKey;
+	public final fun getSizeMultiplier ()F
+	public final fun getSkipMemoryCache ()Z
+	public final fun getThumbnail ()Lcom/bumptech/glide/compose/GlideThumbnail;
+	public final fun getTimeoutMillis ()Ljava/lang/Integer;
+	public final fun getTransformations ()Lcom/bumptech/glide/compose/GlideTransformations;
+	public fun hashCode ()I
+	public final fun isEquivalentTo (Lcom/bumptech/glide/compose/GlideRequestOptions;)Z
+	public final fun toRequestConfig ()Lcom/bumptech/glide/core/request/RequestConfig;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/compose/GlideRequestOptions$Companion {
+	public final fun builder ()Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun getDEFAULT ()Lcom/bumptech/glide/compose/GlideRequestOptions;
+}
+
+public final class com/bumptech/glide/compose/GlideRequestOptionsBuilder {
+	public static final field $stable I
+	public fun <init> ()V
+	public fun <init> (Lcom/bumptech/glide/compose/GlideRequestOptions;)V
+	public final fun build ()Lcom/bumptech/glide/compose/GlideRequestOptions;
+	public final fun centerCrop ()Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun centerInside ()Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun clearOnStop (Z)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun diskCacheStrategy (Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun dontTransform ()Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun downsample (Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun error (Lcom/bumptech/glide/compose/GlideErrorRequest;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun error (Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun error (Ljava/lang/Object;Lkotlin/jvm/functions/Function1;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun fallback (Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun fitCenter ()Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun getClearOnStop ()Z
+	public final fun getDiskCacheStrategy ()Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;
+	public final fun getDownsampleStrategy ()Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;
+	public final fun getErrorRequest ()Lcom/bumptech/glide/compose/GlideErrorRequest;
+	public final fun getExtraOptions ()Lcom/bumptech/glide/compose/GlideExtraOptions;
+	public final fun getFallbackModel ()Ljava/lang/Object;
+	public final fun getOnlyRetrieveFromCache ()Z
+	public final fun getOverrideSize ()Lcom/bumptech/glide/compose/GlideSize;
+	public final fun getPriority ()Lcom/bumptech/glide/core/CorePriority;
+	public final fun getSignature ()Lcom/bumptech/glide/core/load/CoreKey;
+	public final fun getSizeMultiplier ()F
+	public final fun getSkipMemoryCache ()Z
+	public final fun getThumbnail ()Lcom/bumptech/glide/compose/GlideThumbnail;
+	public final fun getTimeoutMillis ()Ljava/lang/Integer;
+	public final fun getTransformations ()Lcom/bumptech/glide/compose/GlideTransformations;
+	public final fun memoryCacheable (Z)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun onlyRetrieveFromCache (Z)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun option (Lcom/bumptech/glide/core/load/CoreOption;Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun optionalTransform (Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/CoreTransformation;Z)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public static synthetic fun optionalTransform$default (Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/CoreTransformation;ZILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun override (I)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun override (II)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun override (Lcom/bumptech/glide/compose/GlideSize;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun priority (Lcom/bumptech/glide/core/CorePriority;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun setClearOnStop (Z)V
+	public final fun setDiskCacheStrategy (Lcom/bumptech/glide/core/load/engine/CoreDiskCacheStrategy;)V
+	public final fun setDownsampleStrategy (Lcom/bumptech/glide/core/load/resource/bitmap/CoreDownsampleStrategy;)V
+	public final fun setErrorRequest (Lcom/bumptech/glide/compose/GlideErrorRequest;)V
+	public final fun setExtraOptions (Lcom/bumptech/glide/compose/GlideExtraOptions;)V
+	public final fun setFallbackModel (Ljava/lang/Object;)V
+	public final fun setOnlyRetrieveFromCache (Z)V
+	public final fun setOverrideSize (Lcom/bumptech/glide/compose/GlideSize;)V
+	public final fun setPriority (Lcom/bumptech/glide/core/CorePriority;)V
+	public final fun setSignature (Lcom/bumptech/glide/core/load/CoreKey;)V
+	public final fun setSizeMultiplier (F)V
+	public final fun setSkipMemoryCache (Z)V
+	public final fun setThumbnail (Lcom/bumptech/glide/compose/GlideThumbnail;)V
+	public final fun setTimeoutMillis (Ljava/lang/Integer;)V
+	public final fun setTransformations (Lcom/bumptech/glide/compose/GlideTransformations;)V
+	public final fun signature (Lcom/bumptech/glide/core/load/CoreKey;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun sizeMultiplier (F)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun skipMemoryCache (Z)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun thumbnail (F)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun thumbnail (Lcom/bumptech/glide/compose/GlideThumbnail;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun thumbnail (Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun thumbnail (Ljava/lang/Object;Lkotlin/jvm/functions/Function1;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun thumbnail (Ljava/util/List;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun thumbnail ([Lcom/bumptech/glide/compose/GlideThumbnail;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun timeout (Ljava/lang/Integer;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun transform (Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/CoreTransformation;Z)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public static synthetic fun transform$default (Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/CoreTransformation;ZILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+	public final fun transformations (Lcom/bumptech/glide/compose/GlideTransformations;)Lcom/bumptech/glide/compose/GlideRequestOptionsBuilder;
+}
+
+public final class com/bumptech/glide/compose/GlideRequestOptionsKt {
+	public static final fun glideRequestOptions (Lkotlin/jvm/functions/Function1;)Lcom/bumptech/glide/compose/GlideRequestOptions;
 }
 
 public final class com/bumptech/glide/compose/GlideSemanticsKt {
@@ -277,12 +463,93 @@ public final class com/bumptech/glide/compose/GlideSize {
 }
 
 public final class com/bumptech/glide/compose/GlideSubcompositionKt {
-	public static final fun GlideSubcomposition (Ljava/lang/Object;Landroidx/compose/ui/Modifier;Lcom/bumptech/glide/compose/GlideRequestManager;Lkotlin/jvm/functions/Function1;Lcom/bumptech/glide/compose/Transition$Factory;Lkotlin/jvm/functions/Function3;Landroidx/compose/runtime/Composer;II)V
+	public static final fun GlideSubcomposition (Ljava/lang/Object;Landroidx/compose/ui/Modifier;Lcom/bumptech/glide/compose/GlideRequestManager;Lcom/bumptech/glide/compose/GlideRequestOptions;Lkotlin/jvm/functions/Function1;Lcom/bumptech/glide/compose/Transition$Factory;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;Landroidx/compose/runtime/Composer;II)V
 }
 
 public abstract interface class com/bumptech/glide/compose/GlideSubcompositionScope {
 	public abstract fun getPainter ()Landroidx/compose/ui/graphics/painter/Painter;
 	public abstract fun getState ()Lcom/bumptech/glide/compose/RequestState;
+}
+
+public abstract interface class com/bumptech/glide/compose/GlideThumbnail {
+	public static final field Companion Lcom/bumptech/glide/compose/GlideThumbnail$Companion;
+}
+
+public final class com/bumptech/glide/compose/GlideThumbnail$Chain : com/bumptech/glide/compose/GlideThumbnail {
+	public static final field $stable I
+	public static final field Companion Lcom/bumptech/glide/compose/GlideThumbnail$Chain$Companion;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getThumbnails ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/compose/GlideThumbnail$Chain$Companion {
+	public final fun of (Ljava/util/List;)Lcom/bumptech/glide/compose/GlideThumbnail$Chain;
+}
+
+public final class com/bumptech/glide/compose/GlideThumbnail$Companion {
+	public final fun chain (Ljava/util/List;)Lcom/bumptech/glide/compose/GlideThumbnail;
+	public final fun chain ([Lcom/bumptech/glide/compose/GlideThumbnail;)Lcom/bumptech/glide/compose/GlideThumbnail;
+	public final fun request (Ljava/lang/Object;Lcom/bumptech/glide/compose/GlideRequestOptions;)Lcom/bumptech/glide/compose/GlideThumbnail;
+	public final fun request (Ljava/lang/Object;Lkotlin/jvm/functions/Function1;)Lcom/bumptech/glide/compose/GlideThumbnail;
+	public static synthetic fun request$default (Lcom/bumptech/glide/compose/GlideThumbnail$Companion;Ljava/lang/Object;Lcom/bumptech/glide/compose/GlideRequestOptions;ILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideThumbnail;
+	public final fun sizeMultiplier (F)Lcom/bumptech/glide/compose/GlideThumbnail;
+}
+
+public final class com/bumptech/glide/compose/GlideThumbnail$Request : com/bumptech/glide/compose/GlideThumbnail {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/Object;Lcom/bumptech/glide/compose/GlideRequestOptions;)V
+	public synthetic fun <init> (Ljava/lang/Object;Lcom/bumptech/glide/compose/GlideRequestOptions;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/Object;
+	public final fun component2 ()Lcom/bumptech/glide/compose/GlideRequestOptions;
+	public final fun copy (Ljava/lang/Object;Lcom/bumptech/glide/compose/GlideRequestOptions;)Lcom/bumptech/glide/compose/GlideThumbnail$Request;
+	public static synthetic fun copy$default (Lcom/bumptech/glide/compose/GlideThumbnail$Request;Ljava/lang/Object;Lcom/bumptech/glide/compose/GlideRequestOptions;ILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideThumbnail$Request;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getModel ()Ljava/lang/Object;
+	public final fun getOptions ()Lcom/bumptech/glide/compose/GlideRequestOptions;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/compose/GlideThumbnail$SizeMultiplier : com/bumptech/glide/compose/GlideThumbnail {
+	public static final field $stable I
+	public fun <init> (F)V
+	public final fun component1 ()F
+	public final fun copy (F)Lcom/bumptech/glide/compose/GlideThumbnail$SizeMultiplier;
+	public static synthetic fun copy$default (Lcom/bumptech/glide/compose/GlideThumbnail$SizeMultiplier;FILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideThumbnail$SizeMultiplier;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSizeMultiplier ()F
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/bumptech/glide/compose/GlideTransformations {
+	public static final field $stable I
+	public static final field Companion Lcom/bumptech/glide/compose/GlideTransformations$Companion;
+	public final fun asMap ()Ljava/util/Map;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun get (Lkotlin/reflect/KClass;)Lcom/bumptech/glide/core/load/CoreTransformation;
+	public final fun getSize ()I
+	public fun hashCode ()I
+	public final fun isAllowed ()Z
+	public final fun isEmpty ()Z
+	public final fun isRequired ()Z
+	public final fun isScaleOnlyOrNoTransform ()Z
+	public fun toString ()Ljava/lang/String;
+	public final fun withOptionalTransform (Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/CoreTransformation;Z)Lcom/bumptech/glide/compose/GlideTransformations;
+	public static synthetic fun withOptionalTransform$default (Lcom/bumptech/glide/compose/GlideTransformations;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/CoreTransformation;ZILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideTransformations;
+	public final fun withTransform (Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/CoreTransformation;Z)Lcom/bumptech/glide/compose/GlideTransformations;
+	public static synthetic fun withTransform$default (Lcom/bumptech/glide/compose/GlideTransformations;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/CoreTransformation;ZILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideTransformations;
+}
+
+public final class com/bumptech/glide/compose/GlideTransformations$Companion {
+	public final fun getDISABLED ()Lcom/bumptech/glide/compose/GlideTransformations;
+	public final fun getEMPTY ()Lcom/bumptech/glide/compose/GlideTransformations;
+	public final fun of (Ljava/util/Map;ZZZ)Lcom/bumptech/glide/compose/GlideTransformations;
+	public final fun of (Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/CoreTransformation;ZZ)Lcom/bumptech/glide/compose/GlideTransformations;
+	public static synthetic fun of$default (Lcom/bumptech/glide/compose/GlideTransformations$Companion;Ljava/util/Map;ZZZILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideTransformations;
+	public static synthetic fun of$default (Lcom/bumptech/glide/compose/GlideTransformations$Companion;Lkotlin/reflect/KClass;Lcom/bumptech/glide/core/load/CoreTransformation;ZZILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideTransformations;
 }
 
 public final class com/bumptech/glide/compose/ImmediateGlideSize : com/bumptech/glide/compose/ResolvableGlideSize {
