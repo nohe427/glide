@@ -22,6 +22,7 @@ import com.bumptech.glide.core.load.engine.executor.GlideDispatchers
 import com.bumptech.glide.core.load.model.CoreModelLoader
 import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
 import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
+import com.bumptech.glide.core.registry.DagTypeHierarchy
 import com.bumptech.glide.core.signature.CoreEmptySignature
 import com.bumptech.glide.core.signature.CoreObjectKey
 import kotlin.coroutines.CoroutineContext
@@ -868,4 +869,289 @@ public class CoreDecodeJobTest {
         jobB.cancel()
         jobB.run()
     }
+
+    private sealed class SealedPayload(val text: String) {
+        class Variant(text: String) : SealedPayload(text)
+    }
+
+    private class SealedPayloadResource(private val payload: SealedPayload) :
+        CoreResource<SealedPayload> {
+        override val resourceClass: KClass<SealedPayload> = SealedPayload::class
+
+        override fun get(): SealedPayload = payload
+
+        override val size: Int = payload.text.length
+
+        override fun recycle() = Unit
+    }
+
+    @Test
+    @Suppress("LongMethod")
+    public fun resourceAndAllStrategiesSkipResourceWriteGracefullyWhenNoEncoderRegistered() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val dispatchers = GlideDispatchers(dispatcher, dispatcher, dispatcher, dispatcher)
+            val diskCache =
+                CoreDiskLruCacheWrapper(
+                    fileSystem = FakeFileSystem(),
+                    directory = "/no-encoder-cache".toPath(),
+                    maxSize = 1024L * 1024L,
+                    dispatcher = dispatcher,
+                )
+            val fetchCounter = AtomicInt(0)
+            val registry =
+                CoreRegistry().apply {
+                    append(
+                        String::class,
+                        ByteArray::class,
+                        object : CoreModelLoaderFactory<String, ByteArray> {
+                            override fun build(
+                                multiFactory: CoreMultiModelLoaderFactory
+                            ): CoreModelLoader<String, ByteArray> =
+                                StaticBytesModelLoader(
+                                    CoreDataSource.REMOTE,
+                                    { "raw-$it".encodeToByteArray() },
+                                    fetchCounter,
+                                )
+
+                            override fun teardown() = Unit
+                        },
+                    )
+                    append(ByteArray::class, ByteArraySourceEncoder())
+                    append(ByteArray::class, String::class, ByteArrayToStringDecoder())
+                }
+
+            suspend fun runLoad(
+                model: String,
+                strategy: CoreDiskCacheStrategy,
+            ): Triple<CoreResource<String>?, CoreDataSource?, CoreGlideException?> {
+                var res: CoreResource<String>? = null
+                var ds: CoreDataSource? = null
+                var err: CoreGlideException? = null
+                val helper =
+                    CoreDecodeHelper(
+                        registry = registry,
+                        model = model,
+                        signature = CoreEmptySignature,
+                        width = 64,
+                        height = 64,
+                        resourceClass = String::class,
+                        transcodeClass = String::class,
+                        transformations = emptyMap(),
+                        options = CoreOptions(),
+                        diskCacheStrategy = strategy,
+                        diskCache = diskCache,
+                        isTransformationRequired = false,
+                        isScaleOnlyOrNoTransform = true,
+                        priority = CorePriority.NORMAL,
+                    )
+                val job =
+                    CoreDecodeJob(
+                        decodeHelper = helper,
+                        dispatchers = dispatchers,
+                        engineKey = CoreObjectKey("no-enc-$model-$strategy"),
+                        onlyRetrieveFromCache = false,
+                        useUnlimitedSourcePool = false,
+                        useAnimationPool = false,
+                        callback =
+                            object : CoreDecodeJob.Callback<String> {
+                                override fun onResourceReady(
+                                    resource: CoreResource<String>,
+                                    dataSource: CoreDataSource,
+                                    isLoadedFromAlternateCacheKey: Boolean,
+                                ) {
+                                    res = resource
+                                    ds = dataSource
+                                }
+
+                                override fun onLoadFailed(e: CoreGlideException) {
+                                    err = e
+                                }
+                            },
+                    )
+                job.run()
+                return Triple(res, ds, err)
+            }
+
+            // RESOURCE without a CoreResourceEncoder succeeds cleanly instead of failing.
+            val (resResource, dsResource, errResource) =
+                runLoad("res-only", CoreDiskCacheStrategy.RESOURCE)
+            assertNull(errResource)
+            assertEquals("raw-res-only", resResource?.get())
+            assertEquals(CoreDataSource.REMOTE, dsResource)
+            assertEquals(1, fetchCounter.value)
+
+            // ALL without a CoreResourceEncoder succeeds and still caches source data.
+            val (resAll1, dsAll1, errAll1) = runLoad("all-1", CoreDiskCacheStrategy.ALL)
+            assertNull(errAll1)
+            assertEquals("raw-all-1", resAll1?.get())
+            assertEquals(CoreDataSource.REMOTE, dsAll1)
+            assertEquals(2, fetchCounter.value)
+
+            val (resAll2, dsAll2, errAll2) = runLoad("all-1", CoreDiskCacheStrategy.ALL)
+            assertNull(errAll2)
+            assertEquals("raw-all-1", resAll2?.get())
+            assertEquals(CoreDataSource.DATA_DISK_CACHE, dsAll2)
+            assertEquals(2, fetchCounter.value)
+        }
+
+    @Test
+    @Suppress("LongMethod")
+    public fun sealedResourceUsesDeclaredResourceClassForResourceCacheKeyAndHitsResourceCache() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val dispatchers = GlideDispatchers(dispatcher, dispatcher, dispatcher, dispatcher)
+            val diskCache =
+                CoreDiskLruCacheWrapper(
+                    fileSystem = FakeFileSystem(),
+                    directory = "/sealed-cache".toPath(),
+                    maxSize = 1024L * 1024L,
+                    dispatcher = dispatcher,
+                )
+            val fetchCounter = AtomicInt(0)
+            var transformCalls = 0
+            val hierarchy =
+                DagTypeHierarchy(seedBuiltins = true).apply {
+                    registerSubtype(SealedPayload.Variant::class, SealedPayload::class)
+                }
+            val registry =
+                CoreRegistry(hierarchy).apply {
+                    append(
+                        String::class,
+                        ByteArray::class,
+                        object : CoreModelLoaderFactory<String, ByteArray> {
+                            override fun build(
+                                multiFactory: CoreMultiModelLoaderFactory
+                            ): CoreModelLoader<String, ByteArray> =
+                                StaticBytesModelLoader(
+                                    CoreDataSource.REMOTE,
+                                    { "raw-$it".encodeToByteArray() },
+                                    fetchCounter,
+                                )
+
+                            override fun teardown() = Unit
+                        },
+                    )
+                    append(
+                        ByteArray::class,
+                        SealedPayload::class,
+                        object : CoreResourceDecoder<ByteArray, SealedPayload> {
+                            override fun handles(source: ByteArray, options: CoreOptions): Boolean =
+                                true
+
+                            override fun decode(
+                                source: ByteArray,
+                                width: Int,
+                                height: Int,
+                                options: CoreOptions,
+                            ): CoreResource<SealedPayload> =
+                                SealedPayloadResource(
+                                    SealedPayload.Variant(source.decodeToString())
+                                )
+                        },
+                    )
+                    append(
+                        SealedPayload::class,
+                        object : CoreResourceEncoder<SealedPayload> {
+                            override fun getEncodeStrategy(
+                                options: CoreOptions
+                            ): CoreEncodeStrategy = CoreEncodeStrategy.TRANSFORMED
+
+                            override fun encode(
+                                data: CoreResource<SealedPayload>,
+                                sink: BufferedSink,
+                                options: CoreOptions,
+                            ): Boolean {
+                                sink.writeUtf8(data.get().text)
+                                return true
+                            }
+                        },
+                    )
+                }
+            val transformation =
+                object : CoreTransformation<SealedPayload> {
+                    override fun transform(
+                        resource: CoreResource<SealedPayload>,
+                        outWidth: Int,
+                        outHeight: Int,
+                    ): CoreResource<SealedPayload> {
+                        transformCalls++
+                        return SealedPayloadResource(
+                            SealedPayload.Variant("tx:${resource.get().text}")
+                        )
+                    }
+
+                    override fun updateDiskCacheKey(digest: KeyDigest) {
+                        digest.updateUtf8("sealed-tx")
+                    }
+
+                    override fun equals(other: Any?): Boolean = other === this
+
+                    override fun hashCode(): Int = 17
+                }
+
+            suspend fun runSealedLoad():
+                Triple<CoreResource<SealedPayload>?, CoreDataSource?, CoreGlideException?> {
+                var res: CoreResource<SealedPayload>? = null
+                var ds: CoreDataSource? = null
+                var err: CoreGlideException? = null
+                val helper =
+                    CoreDecodeHelper(
+                        registry = registry,
+                        model = "sealed-1",
+                        signature = CoreEmptySignature,
+                        width = 48,
+                        height = 48,
+                        resourceClass = Any::class,
+                        transcodeClass = SealedPayload::class,
+                        transformations = mapOf(SealedPayload::class to transformation),
+                        options = CoreOptions(),
+                        diskCacheStrategy = CoreDiskCacheStrategy.RESOURCE,
+                        diskCache = diskCache,
+                        isTransformationRequired = false,
+                        isScaleOnlyOrNoTransform = false,
+                        priority = CorePriority.NORMAL,
+                    )
+                val job =
+                    CoreDecodeJob(
+                        decodeHelper = helper,
+                        dispatchers = dispatchers,
+                        engineKey = CoreObjectKey("sealed-job"),
+                        onlyRetrieveFromCache = false,
+                        useUnlimitedSourcePool = false,
+                        useAnimationPool = false,
+                        callback =
+                            object : CoreDecodeJob.Callback<SealedPayload> {
+                                override fun onResourceReady(
+                                    resource: CoreResource<SealedPayload>,
+                                    dataSource: CoreDataSource,
+                                    isLoadedFromAlternateCacheKey: Boolean,
+                                ) {
+                                    res = resource
+                                    ds = dataSource
+                                }
+
+                                override fun onLoadFailed(e: CoreGlideException) {
+                                    err = e
+                                }
+                            },
+                    )
+                job.run()
+                return Triple(res, ds, err)
+            }
+
+            val (res1, ds1, err1) = runSealedLoad()
+            assertNull(err1)
+            assertEquals("tx:raw-sealed-1", res1?.get()?.text)
+            assertEquals(CoreDataSource.REMOTE, ds1)
+            assertEquals(1, fetchCounter.value)
+            assertEquals(1, transformCalls)
+
+            val (res2, ds2, err2) = runSealedLoad()
+            assertNull(err2)
+            assertEquals("tx:raw-sealed-1", res2?.get()?.text)
+            assertEquals(CoreDataSource.RESOURCE_DISK_CACHE, ds2)
+            assertEquals(1, fetchCounter.value)
+            assertEquals(1, transformCalls)
+        }
 }

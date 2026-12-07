@@ -1,6 +1,5 @@
 package com.bumptech.glide.core.load.engine
 
-import com.bumptech.glide.core.CoreRegistry
 import com.bumptech.glide.core.concurrent.AtomicBoolean
 import com.bumptech.glide.core.concurrent.AtomicRef
 import com.bumptech.glide.core.load.CoreDataSource
@@ -285,17 +284,16 @@ public class CoreDecodeJob<R : Any>(
         }
     }
 
-    @Suppress("UNCHECKED_CAST")
     private fun <Z : Any> onResourceDecodedInternal(
         dataSource: CoreDataSource,
         sourceKey: CoreKey,
         decoded: CoreResource<Z>,
     ): CoreResource<Z> {
-        val resourceSubClass = decoded.get()::class as KClass<Z>
+        val resourceClass = decoded.resourceClass
         var appliedTransformation: CoreTransformation<Z>? = null
         var transformed = decoded
         if (dataSource != CoreDataSource.RESOURCE_DISK_CACHE) {
-            appliedTransformation = decodeHelper.getTransformation(resourceSubClass)
+            appliedTransformation = decodeHelper.getTransformation(resourceClass)
             if (!decodePolicyHook.shouldBypassTransformation(decoded, decodeHelper.options)) {
                 transformed =
                     appliedTransformation.transform(
@@ -328,21 +326,24 @@ public class CoreDecodeJob<R : Any>(
                 encodeStrategy = encodeStrategy,
             )
         ) {
-            val resolvedEncoder =
-                encoder
-                    ?: throw CoreRegistry.NoResultEncoderAvailableException(
-                        transformed.resourceClass
+            if (encoder != null && encodeStrategy != CoreEncodeStrategy.NONE) {
+                val cacheKey =
+                    buildResourceDiskCacheKey(
+                        encodeStrategy = encodeStrategy,
+                        sourceKey = sourceKey,
+                        appliedTransformation = appliedTransformation,
+                        resourceSubClass = transformed.resourceClass,
                     )
-            val cacheKey =
-                buildResourceDiskCacheKey(
-                    encodeStrategy = encodeStrategy,
-                    sourceKey = sourceKey,
-                    appliedTransformation = appliedTransformation,
-                    resourceSubClass = resourceSubClass,
+                val lockedResult = CoreLockedResource(transformed)
+                deferredEncodeManager.init(cacheKey, encoder, lockedResult)
+                result = lockedResult
+            } else if (CoreLogger.isLoggable(TAG, CoreLogger.DEBUG)) {
+                CoreLogger.d(
+                    TAG,
+                    "No active CoreResourceEncoder for ${transformed.resourceClass} " +
+                        "(encodeStrategy=$encodeStrategy); skipping resource disk cache write.",
                 )
-            val lockedResult = CoreLockedResource(transformed)
-            deferredEncodeManager.init(cacheKey, resolvedEncoder, lockedResult)
-            result = lockedResult
+            }
         }
         return result
     }

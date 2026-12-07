@@ -282,4 +282,59 @@ public class WasmGlideCoreEndToEndTest {
             job2.await()
             assertEquals(listOf("1:start", "1:end", "2:start", "2:end"), events)
         }
+
+    @Test
+    public fun withWasmDefaultsHandlesResourceAndAllDiskCacheStrategiesWithoutThrowing() = runTest {
+        val saved = saveAllBrowserMocks()
+        try {
+            val pngBytes = buildSamplePngBytes(width = 64, height = 32)
+            val state = installEndToEndBrowserEnvironment(pngBytes.toJsUint8Array())
+
+            val core = GlideCore.Builder().withWasmDefaults("glide-e2e-res-v1").build()
+            try {
+                // 1. RESOURCE strategy completes cleanly without NoResultEncoderAvailableException.
+                val resourceReq =
+                    ImageRequest(
+                        model = "https://cdn.example.com/resource-only.png",
+                        transcodeClass = PlatformImage::class,
+                        config =
+                            RequestConfig.Builder()
+                                .diskCacheStrategy(CoreDiskCacheStrategy.RESOURCE)
+                                .override(32, 16)
+                                .build(),
+                    )
+                val resourceResult =
+                    assertIs<GlideResult.Success<PlatformImage>>(core.execute(resourceReq))
+                assertEquals(CoreDataSource.REMOTE, resourceResult.dataSource)
+                assertEquals(1, e2eFetchCount(state))
+                resourceResult.release()
+
+                // 2. ALL strategy completes cleanly, caches source data, and hits DATA_DISK_CACHE.
+                val allReq =
+                    ImageRequest(
+                        model = "https://cdn.example.com/all-strategy.png",
+                        transcodeClass = PlatformImage::class,
+                        config =
+                            RequestConfig.Builder()
+                                .diskCacheStrategy(CoreDiskCacheStrategy.ALL)
+                                .override(32, 16)
+                                .build(),
+                    )
+                val allFirst = assertIs<GlideResult.Success<PlatformImage>>(core.execute(allReq))
+                assertEquals(CoreDataSource.REMOTE, allFirst.dataSource)
+                assertEquals(2, e2eFetchCount(state))
+                allFirst.release()
+
+                core.clearMemory()
+                val allSecond = assertIs<GlideResult.Success<PlatformImage>>(core.execute(allReq))
+                assertEquals(CoreDataSource.DATA_DISK_CACHE, allSecond.dataSource)
+                assertEquals(2, e2eFetchCount(state))
+                allSecond.release()
+            } finally {
+                core.shutdown()
+            }
+        } finally {
+            restoreAllBrowserMocks(saved)
+        }
+    }
 }

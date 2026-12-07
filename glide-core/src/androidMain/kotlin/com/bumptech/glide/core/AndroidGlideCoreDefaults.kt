@@ -17,6 +17,7 @@ import com.bumptech.glide.core.load.model.HttpUrlStringModelLoader
 import com.bumptech.glide.core.load.resource.bitmap.AndroidBufferedSourceBitmapDecoder
 import com.bumptech.glide.core.load.resource.bitmap.AndroidByteArrayBitmapDecoder
 import com.bumptech.glide.core.load.resource.bitmap.AndroidPathBitmapDecoder
+import com.bumptech.glide.core.load.resource.bitmap.AndroidPlatformImageEncoder
 import com.bumptech.glide.core.load.resource.bitmap.AndroidPlatformImageToBitmapTranscoder
 import com.bumptech.glide.core.load.resource.bitmap.AndroidPlatformImageToDrawableTranscoder
 import com.bumptech.glide.core.load.resource.bitmap.CoreDefaultImageHeaderParser
@@ -86,6 +87,7 @@ private class AndroidDefaultsGlideCoreModule(
 
         registry.append(BufferedSource::class, BufferedSourceEncoder())
         registry.append(ByteArray::class, ByteArrayEncoder())
+        registry.append(AndroidPlatformImage::class, AndroidPlatformImageEncoder())
 
         registry.append(
             CoreRegistry.BUCKET_BITMAP,

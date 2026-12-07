@@ -19,6 +19,7 @@ import com.bumptech.glide.core.load.resource.bitmap.CoreDefaultImageHeaderParser
 import com.bumptech.glide.core.load.resource.bitmap.ImageIoByteArrayDecoder
 import com.bumptech.glide.core.load.resource.bitmap.ImageIoPathDecoder
 import com.bumptech.glide.core.load.resource.bitmap.ImageIoResourceDecoder
+import com.bumptech.glide.core.load.resource.bitmap.JvmPlatformImageEncoder
 import java.awt.image.BufferedImage
 import okio.BufferedSource
 import okio.Path
@@ -78,6 +79,7 @@ private object JvmDefaultsGlideCoreModule : GlideCoreModule {
 
         registry.append(BufferedSource::class, BufferedSourceEncoder())
         registry.append(ByteArray::class, ByteArrayEncoder())
+        registry.append(JvmPlatformImage::class, JvmPlatformImageEncoder())
 
         registry.append(
             CoreRegistry.BUCKET_BITMAP,
