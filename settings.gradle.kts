@@ -125,6 +125,8 @@ include(":samples:kmp-flickr:shared")
 
 include(":samples:kmp-flickr:androidApp")
 
+include(":samples:kmp-equivalence-tests")
+
 include(":integration")
 
 include(":integration:avif")
