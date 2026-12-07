@@ -93,30 +93,29 @@ class FlickrPipelineEquivalenceTest {
     }
 
     @Test
-    fun overrideDownsamplingMatchesPowerOfTwoAndDocumentsNonPowerOfTwoDensityDifference() =
-        runBlocking {
-            val kmpPhoto = FlickrFixtures.PRIMARY_PHOTO
-            val quadrantBytes =
-                EquivalenceFixtures.createQuadrantPngBytes(QUADRANT_SOURCE_PX, QUADRANT_SOURCE_PX)
-            val customPaths =
-                mapOf(
-                    extractUrlPath(
-                        KmpFlickrApi.getPhotoUrl(kmpPhoto, DOWNSAMPLE_128_PX, DOWNSAMPLE_128_PX)
-                    ) to quadrantBytes,
-                    extractUrlPath(
-                        KmpFlickrApi.getPhotoUrl(kmpPhoto, DOWNSAMPLE_90_PX, DOWNSAMPLE_90_PX)
-                    ) to quadrantBytes,
-                )
-            initLegacyFlickrGlide(
-                context,
-                LegacyFlickrUrlLoaderFactory(customBytesByPath = customPaths),
+    fun overrideDownsamplingMatchesPowerOfTwoAndNonPowerOfTwoParity() = runBlocking {
+        val kmpPhoto = FlickrFixtures.PRIMARY_PHOTO
+        val quadrantBytes =
+            EquivalenceFixtures.createQuadrantPngBytes(QUADRANT_SOURCE_PX, QUADRANT_SOURCE_PX)
+        val customPaths =
+            mapOf(
+                extractUrlPath(
+                    KmpFlickrApi.getPhotoUrl(kmpPhoto, DOWNSAMPLE_128_PX, DOWNSAMPLE_128_PX)
+                ) to quadrantBytes,
+                extractUrlPath(
+                    KmpFlickrApi.getPhotoUrl(kmpPhoto, DOWNSAMPLE_90_PX, DOWNSAMPLE_90_PX)
+                ) to quadrantBytes,
             )
-            val kmpClient =
-                createManagedKmpClient(KmpFlickrOfflineConfig(customBytesByPath = customPaths))
+        initLegacyFlickrGlide(
+            context,
+            LegacyFlickrUrlLoaderFactory(customBytesByPath = customPaths),
+        )
+        val kmpClient =
+            createManagedKmpClient(KmpFlickrOfflineConfig(customBytesByPath = customPaths))
 
-            assertPowerOfTwoDownsampleParity(kmpPhoto, kmpClient)
-            assertNonPowerOfTwoDensityDivergence(kmpPhoto, kmpClient)
-        }
+        assertPowerOfTwoDownsampleParity(kmpPhoto, kmpClient)
+        assertNonPowerOfTwoDownsampleParity(kmpPhoto, kmpClient)
+    }
 
     @Test
     fun alternateKeysReuseCachedFullResDiskEntryWhenRequestingSmallerBucket() = runBlocking {
@@ -265,7 +264,7 @@ class FlickrPipelineEquivalenceTest {
             }
     }
 
-    private suspend fun assertNonPowerOfTwoDensityDivergence(
+    private suspend fun assertNonPowerOfTwoDownsampleParity(
         kmpPhoto: FlickrPhoto,
         kmpClient: FlickrSampleClient,
     ) {
@@ -280,6 +279,7 @@ class FlickrPipelineEquivalenceTest {
             )
         val legacyBuf90 = assertNotNull(legacy90.value).toPixelBuffer()
         assertEquals(DOWNSAMPLE_90_PX, legacyBuf90.width)
+        assertEquals(DOWNSAMPLE_90_PX, legacyBuf90.height)
         assertIs<GlideResult.Success<PlatformImage>>(
                 kmpClient.requestManager.glideCore.execute(
                     ImageRequest.Builder(kmpPhoto, PlatformImage::class)
@@ -289,7 +289,8 @@ class FlickrPipelineEquivalenceTest {
             )
             .use { success ->
                 val kmpBuf90 = success.value.asAndroidBitmap().toPixelBuffer()
-                assertEquals(DOWNSAMPLE_128_PX, kmpBuf90.width)
+                assertEquals(DOWNSAMPLE_90_PX, kmpBuf90.width)
+                assertEquals(DOWNSAMPLE_90_PX, kmpBuf90.height)
                 for ((nx, ny) in QUADRANT_SAMPLE_COORDS) {
                     assertColorNear(
                         expectedArgb = sampleNormalized(legacyBuf90, nx, ny),

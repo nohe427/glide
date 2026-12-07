@@ -20,7 +20,7 @@ import org.robolectric.RobolectricTestRunner
 internal actual object ParityPlatformHarness {
     actual val platform: ParityPlatform = ParityPlatform.ANDROID
 
-    actual val usesPowerOfTwoSubsampling: Boolean = true
+    actual val usesPowerOfTwoSubsampling: Boolean = false
 
     actual fun createGlideCore(
         memoryCacheBytes: Long,

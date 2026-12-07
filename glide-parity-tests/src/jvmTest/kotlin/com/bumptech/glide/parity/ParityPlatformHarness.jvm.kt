@@ -16,7 +16,7 @@ internal actual abstract class PlatformParityTestBase
 internal actual object ParityPlatformHarness {
     actual val platform: ParityPlatform = ParityPlatform.JVM
 
-    actual val usesPowerOfTwoSubsampling: Boolean = true
+    actual val usesPowerOfTwoSubsampling: Boolean = false
 
     actual fun createGlideCore(
         memoryCacheBytes: Long,

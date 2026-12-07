@@ -116,10 +116,11 @@ internal expect object ParityPlatformHarness {
     val platform: ParityPlatform
 
     /**
-     * `true` on platforms whose image decoders downsample via power-of-two `inSampleSize` /
-     * subsampling (Android `BitmapFactory`, JVM `ImageIO`), `false` on platforms using exact
-     * target-dimension resizing (Apple `CGImageSourceCreateThumbnailAtIndex`, browser
-     * `createImageBitmap`).
+     * `true` on platforms whose image decoders downsample exclusively via power-of-two
+     * `inSampleSize` / subsampling without sub-pow2 target scaling; `false` on platforms that scale
+     * down to exact non-power-of-two target dimensions (Android `BitmapFactory` via
+     * `inScaled`/`inDensity`/`inTargetDensity`, JVM `ImageIO` + Java2D, Apple
+     * `CGImageSourceCreateThumbnailAtIndex`, and browser `createImageBitmap`).
      */
     val usesPowerOfTwoSubsampling: Boolean
 

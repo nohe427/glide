@@ -19,6 +19,7 @@ import kotlin.test.assertTrue
 import okio.Buffer
 import okio.Path.Companion.toOkioPath
 
+@Suppress("TooManyFunctions")
 class ImageIoResourceDecoderTest {
     private val headerParsers = listOf(CoreDefaultImageHeaderParser())
     private val arrayPool = CoreLruArrayPool()
@@ -370,10 +371,206 @@ class ImageIoResourceDecoderTest {
         )
     }
 
-    private fun encodeTestImage(format: String, imageType: Int, argb: Int): ByteArray {
-        val img = BufferedImage(SYNTH_W, SYNTH_H, imageType)
-        for (y in 0 until SYNTH_H) {
-            for (x in 0 until SYNTH_W) {
+    @Test
+    fun subPow2DownscalingProducesExactTargetDimensionsAcrossDecodersAndAlpha() {
+        val quadrant256 = encodeQuadrantPng(SOURCE_256, SOURCE_256)
+        val quadrant127 = encodeQuadrantPng(SOURCE_127, SOURCE_127)
+        val fitCenterOpts =
+            CoreOptions().set(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.FIT_CENTER)
+
+        val res90 =
+            assertNotNull(byteArrayDecoder.decode(quadrant256, TARGET_90, TARGET_90, fitCenterOpts))
+        val img90 = res90.get().toBufferedImage()
+        assertEquals(TARGET_90, img90.width)
+        assertEquals(TARGET_90, img90.height)
+        assertQuadrantRgb(img90)
+        res90.recycle()
+
+        val sourceRes90 =
+            assertNotNull(
+                sourceDecoder.decode(
+                    Buffer().write(quadrant256),
+                    TARGET_90,
+                    TARGET_90,
+                    fitCenterOpts,
+                )
+            )
+        assertEquals(TARGET_90, sourceRes90.get().width)
+        assertEquals(TARGET_90, sourceRes90.get().height)
+        sourceRes90.recycle()
+
+        val tempFile = File.createTempFile("glide-imageio-subpow2-", ".png")
+        try {
+            tempFile.writeBytes(quadrant127)
+            val pathRes64 =
+                assertNotNull(
+                    pathDecoder.decode(tempFile.toOkioPath(), TARGET_64, TARGET_64, fitCenterOpts)
+                )
+            assertEquals(TARGET_64, pathRes64.get().width)
+            assertEquals(TARGET_64, pathRes64.get().height)
+            pathRes64.recycle()
+        } finally {
+            tempFile.delete()
+        }
+
+        val alphaPng =
+            encodeSolidImage(SOURCE_256, SOURCE_256, "png", BufferedImage.TYPE_INT_ARGB, ALPHA_RED)
+        val alphaScaled =
+            assertNotNull(byteArrayDecoder.decode(alphaPng, TARGET_90, TARGET_90, fitCenterOpts))
+        val alphaImg = alphaScaled.get().toBufferedImage()
+        assertEquals(TARGET_90, alphaImg.width)
+        assertEquals(TARGET_90, alphaImg.height)
+        assertEquals(ALPHA_RED, alphaImg.getRGB(TARGET_90 / 2, TARGET_90 / 2))
+        alphaScaled.recycle()
+    }
+
+    @Test
+    fun subPow2DownscalingMatchesAllSixStrategies() {
+        val landscapeJpeg = loadRepoFixture("exifsamples/Landscape_1.jpg")
+        val expectedByStrategy =
+            listOf(
+                CoreDownsampleStrategy.FIT_CENTER to (TARGET_100 to FIT_CENTER_LANDSCAPE_H),
+                CoreDownsampleStrategy.CENTER_INSIDE to (TARGET_100 to FIT_CENTER_LANDSCAPE_H),
+                CoreDownsampleStrategy.CENTER_OUTSIDE to (CENTER_OUTSIDE_LANDSCAPE_W to TARGET_100),
+                CoreDownsampleStrategy.AT_LEAST to (HALF_LANDSCAPE_W to HALF_LANDSCAPE_H),
+                CoreDownsampleStrategy.AT_MOST to (QUARTER_LANDSCAPE_W to QUARTER_LANDSCAPE_H),
+                CoreDownsampleStrategy.NONE to (LANDSCAPE_W to LANDSCAPE_H),
+            )
+        for ((strategy, expected) in expectedByStrategy) {
+            val opts = CoreOptions().set(CoreDownsampleStrategy.OPTION, strategy)
+            val res =
+                assertNotNull(byteArrayDecoder.decode(landscapeJpeg, TARGET_100, TARGET_100, opts))
+            assertEquals(expected.first, res.get().width, "$strategy width mismatch")
+            assertEquals(expected.second, res.get().height, "$strategy height mismatch")
+            res.recycle()
+        }
+    }
+
+    @Test
+    fun subPow2DownscalingPreservesExifOrientationAndSizeOriginal() {
+        val quadrant256 = encodeQuadrantPng(SOURCE_256, SOURCE_256)
+        val fitCenterOpts =
+            CoreOptions().set(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.FIT_CENTER)
+        val centerOutsideOpts =
+            CoreOptions().set(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.CENTER_OUTSIDE)
+
+        val landRes =
+            assertNotNull(
+                byteArrayDecoder.decode(
+                    loadRepoFixture("exifsamples/Landscape_6.jpg"),
+                    TARGET_100,
+                    TARGET_100,
+                    fitCenterOpts,
+                )
+            )
+        assertEquals(TARGET_100, landRes.get().width)
+        assertEquals(FIT_CENTER_LANDSCAPE_H, landRes.get().height)
+        landRes.recycle()
+
+        val portRes =
+            assertNotNull(
+                byteArrayDecoder.decode(
+                    loadRepoFixture("exifsamples/Portrait_6.jpg"),
+                    TARGET_100,
+                    TARGET_100,
+                    fitCenterOpts,
+                )
+            )
+        assertEquals(FIT_CENTER_LANDSCAPE_H, portRes.get().width)
+        assertEquals(TARGET_100, portRes.get().height)
+        portRes.recycle()
+
+        val singleFitRes =
+            assertNotNull(
+                byteArrayDecoder.decode(
+                    quadrant256,
+                    TARGET_90,
+                    CoreTarget.SIZE_ORIGINAL,
+                    fitCenterOpts,
+                )
+            )
+        assertEquals(TARGET_90, singleFitRes.get().width)
+        assertEquals(TARGET_90, singleFitRes.get().height)
+        singleFitRes.recycle()
+
+        val singleOutsideRes =
+            assertNotNull(
+                byteArrayDecoder.decode(
+                    quadrant256,
+                    TARGET_90,
+                    CoreTarget.SIZE_ORIGINAL,
+                    centerOutsideOpts,
+                )
+            )
+        assertEquals(SOURCE_256, singleOutsideRes.get().width)
+        assertEquals(SOURCE_256, singleOutsideRes.get().height)
+        singleOutsideRes.recycle()
+    }
+
+    @Test
+    fun upscalingGuardPreventsUpscalingAcrossAllStrategies() {
+        val quadrant100 = encodeQuadrantPng(TARGET_100, TARGET_100)
+        val quadrant200x100 = encodeQuadrantPng(WIDE_200, TARGET_100)
+        val allStrategies =
+            listOf(
+                CoreDownsampleStrategy.FIT_CENTER,
+                CoreDownsampleStrategy.CENTER_INSIDE,
+                CoreDownsampleStrategy.CENTER_OUTSIDE,
+                CoreDownsampleStrategy.AT_LEAST,
+                CoreDownsampleStrategy.AT_MOST,
+                CoreDownsampleStrategy.NONE,
+            )
+        for (strategy in allStrategies) {
+            val opts = CoreOptions().set(CoreDownsampleStrategy.OPTION, strategy)
+            val res =
+                assertNotNull(byteArrayDecoder.decode(quadrant100, TARGET_300, TARGET_300, opts))
+            assertEquals(TARGET_100, res.get().width, "$strategy must not upscale width")
+            assertEquals(TARGET_100, res.get().height, "$strategy must not upscale height")
+            res.recycle()
+        }
+
+        val centerOutsideOpts =
+            CoreOptions().set(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.CENTER_OUTSIDE)
+        val asymmetricRes =
+            assertNotNull(
+                byteArrayDecoder.decode(quadrant200x100, TARGET_150, TARGET_150, centerOutsideOpts)
+            )
+        assertEquals(WIDE_200, asymmetricRes.get().width)
+        assertEquals(TARGET_100, asymmetricRes.get().height)
+        asymmetricRes.recycle()
+    }
+
+    private fun encodeQuadrantPng(width: Int, height: Int): ByteArray {
+        val img = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+        val halfW = width / 2
+        val halfH = height / 2
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val color =
+                    when {
+                        x < halfW && y < halfH -> CORNER_TL
+                        x >= halfW && y < halfH -> CORNER_TR
+                        x < halfW && y >= halfH -> CORNER_BL
+                        else -> CORNER_BR
+                    }
+                img.setRGB(x, y, color)
+            }
+        }
+        val out = ByteArrayOutputStream()
+        assertTrue(ImageIO.write(img, "png", out), "Failed to encode quadrant PNG")
+        return out.toByteArray()
+    }
+
+    private fun encodeSolidImage(
+        width: Int,
+        height: Int,
+        format: String,
+        imageType: Int,
+        argb: Int,
+    ): ByteArray {
+        val img = BufferedImage(width, height, imageType)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
                 img.setRGB(x, y, argb)
             }
         }
@@ -381,6 +578,18 @@ class ImageIoResourceDecoderTest {
         assertTrue(ImageIO.write(img, format, out), "Failed to encode $format")
         return out.toByteArray()
     }
+
+    private fun assertQuadrantRgb(img: BufferedImage) {
+        val q1 = img.width / QUARTER_DIVISOR
+        val q3 = (img.width * THREE_QUARTERS_NUMERATOR) / QUARTER_DIVISOR
+        assertEquals(CORNER_TL, img.getRGB(q1, q1))
+        assertEquals(CORNER_TR, img.getRGB(q3, q1))
+        assertEquals(CORNER_BL, img.getRGB(q1, q3))
+        assertEquals(CORNER_BR, img.getRGB(q3, q3))
+    }
+
+    private fun encodeTestImage(format: String, imageType: Int, argb: Int): ByteArray =
+        encodeSolidImage(SYNTH_W, SYNTH_H, format, imageType, argb)
 
     private fun createCornerTaggedImage(imageType: Int): BufferedImage =
         BufferedImage(CORNER_IMG_W, CORNER_IMG_H, imageType).apply {
@@ -444,6 +653,22 @@ class ImageIoResourceDecoderTest {
         private const val MAX_EXIF_MEAN_CHANNEL_DIFF = 5.0
         private const val SUBSAMPLE_TARGET_W = 200
         private const val SUBSAMPLE_TARGET_H = 150
+        private const val SOURCE_256 = 256
+        private const val SOURCE_127 = 127
+        private const val LANDSCAPE_W = 320
+        private const val LANDSCAPE_H = 240
+        private const val HALF_LANDSCAPE_W = 160
+        private const val HALF_LANDSCAPE_H = 120
+        private const val QUARTER_LANDSCAPE_W = 80
+        private const val QUARTER_LANDSCAPE_H = 60
+        private const val FIT_CENTER_LANDSCAPE_H = 75
+        private const val CENTER_OUTSIDE_LANDSCAPE_W = 133
+        private const val WIDE_200 = 200
+        private const val TARGET_64 = 64
+        private const val TARGET_90 = 90
+        private const val TARGET_100 = 100
+        private const val TARGET_150 = 150
+        private const val TARGET_300 = 300
         private const val SYNTH_W = 12
         private const val SYNTH_H = 8
         private const val CORNER_IMG_W = 4
@@ -459,5 +684,7 @@ class ImageIoResourceDecoderTest {
         private const val GREEN_SHIFT = 8
         private const val CHANNEL_MASK = 0xFF
         private const val CHANNELS_PER_RGB = 3
+        private const val QUARTER_DIVISOR = 4
+        private const val THREE_QUARTERS_NUMERATOR = 3
     }
 }

@@ -9,6 +9,8 @@ import com.bumptech.glide.core.load.CoreResourceDecoder
 import com.bumptech.glide.core.load.engine.CoreResource
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
 import com.bumptech.glide.core.request.target.CoreTarget
+import java.awt.AlphaComposite
+import java.awt.RenderingHints
 import java.awt.geom.AffineTransform
 import java.awt.image.AffineTransformOp
 import java.awt.image.BufferedImage
@@ -188,8 +190,8 @@ public class ImageIoResourceDecoder(
                 return null
             }
 
-            val sampleSize =
-                resolveSampleSize(
+            val sizingRequest =
+                resolveSizingRequest(
                     sourceWidth = sourceWidth,
                     sourceHeight = sourceHeight,
                     requestedWidth = width,
@@ -198,26 +200,29 @@ public class ImageIoResourceDecoder(
                     options = options,
                 )
 
-            // Pass 2: decode with subsampling and normalize EXIF orientation.
+            // Pass 2: decode with subsampling, normalize EXIF orientation, and apply sub-pow2
+            // target scaling.
             val param = reader.defaultReadParam
-            if (sampleSize > 1) {
-                param.setSourceSubsampling(sampleSize, sampleSize, 0, 0)
+            if (sizingRequest.sampleSize > 1) {
+                param.setSourceSubsampling(sizingRequest.sampleSize, sizingRequest.sampleSize, 0, 0)
             }
             val decoded = reader.read(0, param)
             return decoded?.let {
-                JvmPlatformImageResource(JvmPlatformImage(applyExifOrientation(it, orientation)))
+                val oriented = applyExifOrientation(it, orientation)
+                val scaled = applySubPow2TargetScaling(oriented, sizingRequest)
+                JvmPlatformImageResource(JvmPlatformImage(scaled))
             }
         }
 
         @Suppress("LongParameterList")
-        private fun resolveSampleSize(
+        private fun resolveSizingRequest(
             sourceWidth: Int,
             sourceHeight: Int,
             requestedWidth: Int,
             requestedHeight: Int,
             orientation: Int,
             options: CoreOptions,
-        ): Int {
+        ): SizingRequest {
             val rotated = isRotated90Or270(orientation)
             val orientedWidth = if (rotated) sourceHeight else sourceWidth
             val orientedHeight = if (rotated) sourceWidth else sourceHeight
@@ -235,14 +240,91 @@ public class ImageIoResourceDecoder(
                 }
             val strategy =
                 options.get(CoreDownsampleStrategy.OPTION) ?: CoreDownsampleStrategy.DEFAULT
-            return calculateSampleSize(
-                sourceWidth = orientedWidth,
-                sourceHeight = orientedHeight,
+            val exactScaleFactor =
+                strategy.getScaleFactor(orientedWidth, orientedHeight, targetWidth, targetHeight)
+            val allowDownscaling = exactScaleFactor > 0f && exactScaleFactor < 1f
+            val sampleSize =
+                if (allowDownscaling) {
+                    calculateSampleSize(
+                        sourceWidth = orientedWidth,
+                        sourceHeight = orientedHeight,
+                        targetWidth = targetWidth,
+                        targetHeight = targetHeight,
+                        strategy = strategy,
+                    )
+                } else {
+                    1
+                }
+            return SizingRequest(
                 targetWidth = targetWidth,
                 targetHeight = targetHeight,
                 strategy = strategy,
+                sampleSize = sampleSize,
+                allowDownscaling = allowDownscaling,
             )
         }
+
+        @Suppress("ReturnCount")
+        private fun applySubPow2TargetScaling(
+            source: BufferedImage,
+            sizing: SizingRequest,
+        ): BufferedImage {
+            if (!sizing.allowDownscaling) {
+                return source
+            }
+            val currentWidth = source.width
+            val currentHeight = source.height
+            if (currentWidth <= 0 || currentHeight <= 0) {
+                return source
+            }
+            val adjustedScaleFactor =
+                sizing.strategy.getScaleFactor(
+                    currentWidth,
+                    currentHeight,
+                    sizing.targetWidth,
+                    sizing.targetHeight,
+                )
+            if (adjustedScaleFactor <= 0f || adjustedScaleFactor >= 1f) {
+                return source
+            }
+            val scaledWidth =
+                (adjustedScaleFactor * currentWidth + ROUNDING_OFFSET)
+                    .toInt()
+                    .coerceIn(1, currentWidth)
+            val scaledHeight =
+                (adjustedScaleFactor * currentHeight + ROUNDING_OFFSET)
+                    .toInt()
+                    .coerceIn(1, currentHeight)
+            if (scaledWidth == currentWidth && scaledHeight == currentHeight) {
+                return source
+            }
+            val destType = resolveCompatibleBufferedImageType(source)
+            val dest = BufferedImage(scaledWidth, scaledHeight, destType)
+            val graphics = dest.createGraphics()
+            try {
+                graphics.composite = AlphaComposite.Src
+                graphics.setRenderingHint(
+                    RenderingHints.KEY_INTERPOLATION,
+                    RenderingHints.VALUE_INTERPOLATION_BILINEAR,
+                )
+                graphics.setRenderingHint(
+                    RenderingHints.KEY_RENDERING,
+                    RenderingHints.VALUE_RENDER_QUALITY,
+                )
+                graphics.drawImage(source, 0, 0, scaledWidth, scaledHeight, null)
+            } finally {
+                graphics.dispose()
+            }
+            return dest
+        }
+
+        private class SizingRequest(
+            val targetWidth: Int,
+            val targetHeight: Int,
+            val strategy: CoreDownsampleStrategy,
+            val sampleSize: Int,
+            val allowDownscaling: Boolean,
+        )
 
         internal fun calculateSampleSize(
             sourceWidth: Int,
