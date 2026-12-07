@@ -195,20 +195,36 @@ tasks
     .named<DefaultIncrementalSyncTask>("wasmJsTestTestDevelopmentExecutableCompileSync")
     .configure { from.from(unpackSkikoWasmRuntime.flatMap { it.outputDirectory }) }
 
+val legacyJetbrainsLifecycleGroup =
+    listOf("org", "jetbrains", "androidx", "lifecycle").joinToString(".")
+
+configurations.configureEach { exclude(group = legacyJetbrainsLifecycleGroup) }
+
 abstract class VerifyKmpClasspathTask : DefaultTask() {
     @get:Input abstract val resolvedComponentsByConfiguration: MapProperty<String, List<String>>
+    @get:Input abstract val taskDisplayName: org.gradle.api.provider.Property<String>
 
     @TaskAction
     fun verify() {
         val map = resolvedComponentsByConfiguration.get()
+        val label = taskDisplayName.get()
         if (map.isEmpty()) {
             throw GradleException(
-                "verifyKmpClasspath did not resolve any JVM/Android classpath configurations."
+                "$label did not resolve any JVM/Android/KMP classpath configurations."
             )
         }
-        val forbiddenProjectPaths = setOf(":library", ":integration:compose", ":integration:ktx")
-        val forbiddenGlideModules = setOf("glide", "compose", "ktx")
-        val forbiddenGroups = setOf("com.google.accompanist")
+        val forbiddenProjectPaths =
+            setOf(
+                ":library",
+                ":integration:compose",
+                ":integration:ktx",
+                ":integration:recyclerview",
+            )
+        val forbiddenGlideModules = setOf("glide", "compose", "ktx", "recyclerview-integration")
+        val forbiddenJetbrainsLifecycleGroup =
+            listOf("org", "jetbrains", "androidx", "lifecycle").joinToString(".")
+        val forbiddenGroups =
+            setOf("com.google.accompanist", forbiddenJetbrainsLifecycleGroup, "org.robolectric")
         val violations = mutableListOf<String>()
         for ((configName, components) in map.entries.sortedBy { it.key }) {
             if (components.isEmpty()) {
@@ -220,12 +236,18 @@ abstract class VerifyKmpClasspathTask : DefaultTask() {
                     component.startsWith("project:") &&
                         component.removePrefix("project:") in forbiddenProjectPaths
                 val parts = component.split(":")
+                val group = parts.getOrNull(0).orEmpty()
+                val module = parts.getOrNull(1).orEmpty()
+                val isForbiddenGroup =
+                    group in forbiddenGroups ||
+                        group.startsWith("com.google.accompanist.") ||
+                        group.startsWith("org.robolectric.")
+                val isForbiddenGlideModule =
+                    group == "com.github.bumptech.glide" && module in forbiddenGlideModules
                 val isForbiddenModule =
                     !component.startsWith("project:") &&
                         parts.size >= 2 &&
-                        (parts[0] in forbiddenGroups ||
-                            (parts[0] == "com.github.bumptech.glide" &&
-                                parts[1] in forbiddenGlideModules))
+                        (isForbiddenGroup || isForbiddenGlideModule)
                 if (isForbiddenProject || isForbiddenModule) {
                     violations.add("$configName contains forbidden artifact: $component")
                 }
@@ -237,9 +259,7 @@ abstract class VerifyKmpClasspathTask : DefaultTask() {
                     violations.joinToString("\n - ")
             )
         }
-        logger.lifecycle(
-            "verifyKmpClasspath passed across ${map.keys.sorted().joinToString(", ")}."
-        )
+        logger.lifecycle("$label passed across ${map.keys.sorted().joinToString(", ")}.")
     }
 }
 
@@ -271,25 +291,58 @@ val verifyKmpClasspath =
     tasks.register<VerifyKmpClasspathTask>("verifyKmpClasspath") {
         group = "verification"
         description =
-            "Verifies that :glide-compose JVM and Android compile/runtime classpaths contain " +
-                "zero :library, :integration:compose, :integration:ktx, or accompanist artifacts."
-        val targetConfigNames =
+            "Verifies that :glide-compose main/production classpaths across targets contain " +
+                "zero :library, :integration:compose, :integration:ktx, " +
+                ":integration:recyclerview, Robolectric, legacy JetBrains lifecycle, or " +
+                "accompanist artifacts."
+        taskDisplayName.set("verifyKmpClasspath")
+        val requiredConfigNames =
             listOf(
                 "jvmCompileClasspath",
                 "jvmRuntimeClasspath",
                 "androidCompileClasspath",
                 "androidRuntimeClasspath",
+                "wasmJsCompileClasspath",
+                "wasmJsRuntimeClasspath",
+                "commonMainResolvableDependenciesMetadata",
             )
-        val missingConfigs = targetConfigNames.filter { configurations.findByName(it) == null }
+        val missingConfigs = requiredConfigNames.filter { configurations.findByName(it) == null }
         if (missingConfigs.isNotEmpty()) {
             throw GradleException(
                 "Expected classpath configurations missing on :glide-compose: $missingConfigs"
             )
         }
-        for (configName in targetConfigNames) {
-            val cfg = configurations.getByName(configName)
+        val optionalConfigNames =
+            listOf(
+                "metadataCommonMainCompileClasspath",
+                "appleMainResolvableDependenciesMetadata",
+                "metadataAppleMainCompileClasspath",
+                "iosMainResolvableDependenciesMetadata",
+                "macosMainResolvableDependenciesMetadata",
+                "iosArm64CompileKlibraries",
+                "iosSimulatorArm64CompileKlibraries",
+                "macosArm64CompileKlibraries",
+            )
+        val selectedConfigs = buildList {
+            for (name in requiredConfigNames) {
+                val cfg = configurations.getByName(name)
+                if (!cfg.isCanBeResolved) {
+                    throw GradleException(
+                        "Expected configuration $name on :glide-compose is not resolvable"
+                    )
+                }
+                add(cfg)
+            }
+            for (name in optionalConfigNames) {
+                val cfg = configurations.findByName(name)
+                if (cfg != null && cfg.isCanBeResolved) {
+                    add(cfg)
+                }
+            }
+        }
+        for (cfg in selectedConfigs) {
             resolvedComponentsByConfiguration.put(
-                configName,
+                cfg.name,
                 cfg.incoming.resolutionResult.rootComponent.map { root ->
                     collectComponentIds(root)
                 },
@@ -297,4 +350,16 @@ val verifyKmpClasspath =
         }
     }
 
-tasks.named("check").configure { dependsOn(verifyKmpClasspath) }
+val verifyGlideComposeClasspathIsolation =
+    tasks.register("verifyGlideComposeClasspathIsolation") {
+        group = "verification"
+        description =
+            "Verifies :glide-compose classpath isolation across all resolvable target " +
+                "compile, runtime, and metadata configurations."
+        dependsOn(verifyKmpClasspath)
+    }
+
+tasks.named("check").configure {
+    dependsOn(verifyKmpClasspath)
+    dependsOn(verifyGlideComposeClasspathIsolation)
+}

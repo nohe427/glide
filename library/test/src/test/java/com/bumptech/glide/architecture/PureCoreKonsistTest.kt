@@ -3,6 +3,7 @@ package com.bumptech.glide.architecture
 import com.google.common.truth.Truth.assertWithMessage
 import com.lemonappdev.konsist.api.Konsist
 import com.lemonappdev.konsist.api.verify.assertFalse
+import java.io.File
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -109,5 +110,110 @@ class PureCoreKonsistTest {
         ) { file ->
             file.hasImport { importDecl -> importDecl.name.startsWith("com.android.") }
         }
+    }
+
+    @Test
+    fun glideComposeNonAndroidSources_mustNotImportPlatformOrLegacyDeps() {
+        val requiredDirs =
+            listOf(
+                "glide-compose/src/commonMain",
+                "glide-compose/src/jvmMain",
+                "glide-compose/src/appleMain",
+                "glide-compose/src/wasmJsMain",
+            )
+        val optionalDirs = listOf("glide-compose/src/iosMain", "glide-compose/src/macosMain")
+        val repoRoot = findRepoRoot()
+
+        val existingDirs = mutableListOf<String>()
+        for (dir in requiredDirs) {
+            val scope = Konsist.scopeFromDirectory(dir)
+            assertWithMessage("Expected Kotlin sources in $dir").that(scope.files).isNotEmpty()
+            existingDirs.add(dir)
+        }
+        for (dir in optionalDirs) {
+            if (File(repoRoot, dir).isDirectory) {
+                val scope = Konsist.scopeFromDirectory(dir)
+                if (scope.files.isNotEmpty()) {
+                    existingDirs.add(dir)
+                }
+            }
+        }
+
+        val combinedScope = Konsist.scopeFromDirectories(existingDirs)
+        combinedScope.files.assertFalse(
+            additionalMessage =
+                "Non-Android :glide-compose sources (commonMain/jvmMain/appleMain/iosMain/" +
+                    "macosMain/wasmJsMain) must not import android.*, androidx.lifecycle.*, " +
+                    "androidx.annotation.*, org.jetbrains.androidx.lifecycle.*, :library, " +
+                    "com.bumptech.glide.integration.*, or com.google.accompanist.*"
+        ) { file ->
+            file.hasImport { importDecl ->
+                val name = importDecl.name
+                isForbiddenPackageOrPrefix(name, "android") ||
+                    isForbiddenPackageOrPrefix(name, "androidx.lifecycle") ||
+                    isForbiddenPackageOrPrefix(name, "androidx.annotation") ||
+                    isForbiddenPackageOrPrefix(name, "org.jetbrains.androidx.lifecycle") ||
+                    isForbiddenGlideComposeImport(name)
+            }
+        }
+    }
+
+    @Test
+    fun glideComposeAndroidMainSources_mustNotImportLibraryIntegrationOrAccompanist() {
+        val androidMainDir = "glide-compose/src/androidMain"
+        val scope = Konsist.scopeFromDirectory(androidMainDir)
+        assertWithMessage("Expected Kotlin sources in $androidMainDir")
+            .that(scope.files)
+            .isNotEmpty()
+
+        scope.files.assertFalse(
+            additionalMessage =
+                ":glide-compose androidMain sources must not import :library types, " +
+                    "com.bumptech.glide.integration.*, org.jetbrains.androidx.lifecycle.*, or " +
+                    "com.google.accompanist.*"
+        ) { file ->
+            file.hasImport { importDecl ->
+                val name = importDecl.name
+                isForbiddenPackageOrPrefix(name, "org.jetbrains.androidx.lifecycle") ||
+                    isForbiddenGlideComposeImport(name)
+            }
+        }
+    }
+
+    private fun isForbiddenGlideComposeImport(name: String): Boolean =
+        isForbiddenPackageOrPrefix(name, "com.google.accompanist") ||
+            isForbiddenPackageOrPrefix(name, "com.bumptech.glide.integration") ||
+            isForbiddenLibraryImport(name)
+
+    private fun isForbiddenLibraryImport(name: String): Boolean {
+        val libraryRootTypes =
+            listOf(
+                "com.bumptech.glide.Glide",
+                "com.bumptech.glide.GlideBuilder",
+                "com.bumptech.glide.GlideContext",
+                "com.bumptech.glide.Registry",
+                "com.bumptech.glide.RequestBuilder",
+                "com.bumptech.glide.RequestManager",
+            )
+        val librarySubpackages =
+            listOf(
+                "com.bumptech.glide.load",
+                "com.bumptech.glide.manager",
+                "com.bumptech.glide.module",
+                "com.bumptech.glide.request",
+            )
+        return name == "com.bumptech.glide" ||
+            name == "com.bumptech.glide.*" ||
+            libraryRootTypes.any { isForbiddenPackageOrPrefix(name, it) } ||
+            librarySubpackages.any { isForbiddenPackageOrPrefix(name, it) }
+    }
+
+    private fun isForbiddenPackageOrPrefix(importName: String, pkgOrClass: String): Boolean =
+        importName == pkgOrClass || importName.startsWith("$pkgOrClass.")
+
+    private fun findRepoRoot(): File {
+        val start = File(System.getProperty("user.dir") ?: ".").absoluteFile
+        return generateSequence(start) { it.parentFile }
+            .firstOrNull { File(it, "settings.gradle.kts").isFile } ?: start
     }
 }

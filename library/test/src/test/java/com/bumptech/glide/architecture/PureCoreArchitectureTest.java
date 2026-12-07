@@ -207,6 +207,7 @@ public final class PureCoreArchitectureTest {
 
   private static JavaClasses pureCoreClasses;
   private static JavaClasses platformDecoupledClasses;
+  private static JavaClasses glideCoreClasses;
 
   @BeforeClass
   public static void importPureCoreClasses() {
@@ -230,6 +231,14 @@ public final class PureCoreArchitectureTest {
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
             .withImportOption(excludeAndroidTestFixtures)
             .importPackages(PLATFORM_DECOUPLED_PACKAGES);
+    glideCoreClasses =
+        new ClassFileImporter()
+            .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+            .withImportOption(excludeAndroidTestFixtures)
+            .importPackages("com.bumptech.glide.core..");
+    assertWithMessage("ArchUnit must import real classes from :glide-core")
+        .that(glideCoreClasses.size())
+        .isGreaterThan(20);
     assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_ANDROID_LOG_CLASSES);
     assertAllTopLevelClassesPresent(platformDecoupledClasses, ENGINE_DECOUPLED_CLASSES);
     assertAllTopLevelClassesPresent(platformDecoupledClasses, NO_TEXT_UTILS_CLASSES);
@@ -469,6 +478,30 @@ public final class PureCoreArchitectureTest {
         .check(platformDecoupledClasses);
   }
 
+  @Test
+  public void glideCore_mustNotDependOnLibraryIntegrationComposeOrAccompanist() {
+    noClasses()
+        .should()
+        .dependOnClassesThat(forbiddenGlideComposeOrLibraryPackage())
+        .allowEmptyShould(false)
+        .because(
+            ":glide-core must remain strictly isolated from :library, :glide-compose,"
+                + " :integration.*, org.jetbrains.androidx.lifecycle, and Accompanist.")
+        .check(glideCoreClasses);
+  }
+
+  @Test
+  public void libraryClasses_mustNotDependOnGlideComposeIntegrationOrAccompanist() {
+    noClasses()
+        .should()
+        .dependOnClassesThat(forbiddenComposeIntegrationOrAccompanistPackage())
+        .allowEmptyShould(false)
+        .because(
+            ":library must not depend on :glide-compose, :integration.*,"
+                + " org.jetbrains.androidx.lifecycle, or Accompanist.")
+        .check(platformDecoupledClasses);
+  }
+
   private interface TargetPredicate {
     boolean matches(JavaClass target);
   }
@@ -539,6 +572,47 @@ public final class PureCoreArchitectureTest {
         return isAndroidx && !isAnnotation;
       }
     };
+  }
+
+  private static DescribedPredicate<JavaClass> forbiddenComposeIntegrationOrAccompanistPackage() {
+    return new DescribedPredicate<JavaClass>(
+        "reside in :glide-compose, :integration.*, org.jetbrains.androidx.lifecycle, or"
+            + " Accompanist") {
+      @Override
+      public boolean test(JavaClass input) {
+        String pkg = input.getPackageName();
+        return isPackageOrSubpackage(pkg, "com.bumptech.glide.compose")
+            || isPackageOrSubpackage(pkg, "com.bumptech.glide.integration")
+            || isPackageOrSubpackage(pkg, "com.google.accompanist")
+            || isPackageOrSubpackage(pkg, "org.jetbrains.androidx.lifecycle");
+      }
+    };
+  }
+
+  private static DescribedPredicate<JavaClass> forbiddenGlideComposeOrLibraryPackage() {
+    return new DescribedPredicate<JavaClass>(
+        "reside in :library, :glide-compose, :integration.*, org.jetbrains.androidx.lifecycle,"
+            + " or Accompanist") {
+      @Override
+      public boolean test(JavaClass input) {
+        String pkg = input.getPackageName();
+        boolean isLibraryRootOrSubpkg =
+            pkg.equals("com.bumptech.glide")
+                || isPackageOrSubpackage(pkg, "com.bumptech.glide.load")
+                || isPackageOrSubpackage(pkg, "com.bumptech.glide.manager")
+                || isPackageOrSubpackage(pkg, "com.bumptech.glide.module")
+                || isPackageOrSubpackage(pkg, "com.bumptech.glide.request");
+        return isLibraryRootOrSubpkg
+            || isPackageOrSubpackage(pkg, "com.bumptech.glide.compose")
+            || isPackageOrSubpackage(pkg, "com.bumptech.glide.integration")
+            || isPackageOrSubpackage(pkg, "com.google.accompanist")
+            || isPackageOrSubpackage(pkg, "org.jetbrains.androidx.lifecycle");
+      }
+    };
+  }
+
+  private static boolean isPackageOrSubpackage(String pkg, String prefix) {
+    return pkg.equals(prefix) || pkg.startsWith(prefix + ".");
   }
 
   private static String topLevelName(JavaClass javaClass) {
