@@ -1,7 +1,20 @@
 package com.bumptech.glide.samples.kmpgallery
 
 import android.content.Context
+import android.view.View
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsPropertiesAndroid
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.test.core.app.ApplicationProvider
+import com.bumptech.glide.compose.GlideRequestManager
 import com.bumptech.glide.core.AndroidPlatformImage
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
@@ -11,6 +24,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -72,6 +87,117 @@ class AndroidKmpGalleryUiTest : KmpGalleryUiTest() {
             core.clearDiskCache()
             core.shutdown()
         }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun androidRootEnablesTestTagsAsResourceIdAndExposesAccessibilityResourceIds() =
+        runComposeUiTest {
+            val platformContext = createPlatformContext()
+            val tracker = GalleryRequestTracker()
+            val client = createOfflineHttpClient(tracker = tracker)
+            val core =
+                createSampleGlideCore(
+                    platformContext = platformContext,
+                    httpClient = client,
+                    closeClientOnShutdown = true,
+                )
+            val manager = GlideRequestManager(core)
+            val items = SampleFixtures.defaultCatalog()
+            var hostView: View? = null
+            try {
+                setContent {
+                    hostView = LocalView.current
+                    KmpGalleryApp(items = items, requestManager = manager, requestTracker = tracker)
+                }
+
+                awaitGalleryUiCondition {
+                    tracker.totalRequests > 0 &&
+                        onAllNodesWithTag(
+                                KmpGalleryTestTags.COMPOSE_RESOURCE_STATUS,
+                                useUnmergedTree = true,
+                            )
+                            .fetchSemanticsNodes()
+                            .any { node ->
+                                node.config.getOrNull(SemanticsProperties.Text)?.any {
+                                    it.text.startsWith("Compose Res: Loaded")
+                                } == true
+                            }
+                }
+                assertRootTestTagsAndAccessibilityIds(hostView)
+            } finally {
+                core.clearDiskCache()
+                core.shutdown()
+            }
+        }
+
+    @OptIn(ExperimentalTestApi::class)
+    private fun ComposeUiTest.assertRootTestTagsAndAccessibilityIds(hostView: View?) {
+        val rootNode = onNodeWithTag(KmpGalleryTestTags.ROOT).fetchSemanticsNode()
+        assertEquals(
+            true,
+            rootNode.config.getOrNull(SemanticsPropertiesAndroid.TestTagsAsResourceId),
+        )
+
+        val gridNode =
+            onNodeWithTag(KmpGalleryTestTags.GRID).assertIsDisplayed().fetchSemanticsNode()
+        val primaryItemTag = KmpGalleryTestTags.gridItem(SampleFixtures.PRIMARY_PNG_ITEM_ID)
+        val primaryItemNode = onNodeWithTag(primaryItemTag).assertIsDisplayed().fetchSemanticsNode()
+        val composeCardNode =
+            onNodeWithTag(KmpGalleryTestTags.COMPOSE_RESOURCES_CARD, useUnmergedTree = true)
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+        val composeStatusNode =
+            onNodeWithTag(KmpGalleryTestTags.COMPOSE_RESOURCE_STATUS, useUnmergedTree = true)
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+
+        val subtreeNodes =
+            listOf(
+                gridNode to KmpGalleryTestTags.GRID,
+                primaryItemNode to primaryItemTag,
+                composeCardNode to KmpGalleryTestTags.COMPOSE_RESOURCES_CARD,
+                composeStatusNode to KmpGalleryTestTags.COMPOSE_RESOURCE_STATUS,
+            )
+        for ((node, _) in subtreeNodes) {
+            assertIsDescendantOf(node, rootNode)
+        }
+
+        val provider =
+            assertNotNull(
+                hostView?.accessibilityNodeProvider,
+                "Expected AndroidComposeView AccessibilityNodeProvider",
+            )
+        for ((node, expectedTag) in listOf(rootNode to KmpGalleryTestTags.ROOT) + subtreeNodes) {
+            val nodeInfo =
+                assertNotNull(
+                    provider.createAccessibilityNodeInfo(node.id),
+                    "Expected AccessibilityNodeInfo for $expectedTag (id=${node.id})",
+                )
+            assertEquals(expectedTag, nodeInfo.viewIdResourceName)
+        }
+
+        val statusNodeInfo =
+            assertNotNull(provider.createAccessibilityNodeInfo(composeStatusNode.id))
+        assertTrue(
+            statusNodeInfo.text?.toString()?.startsWith("Compose Res: Loaded") == true,
+            "Expected Compose resource status AccessibilityNodeInfo text to start with " +
+                "'Compose Res: Loaded', got: ${statusNodeInfo.text}",
+        )
+    }
+
+    private fun assertIsDescendantOf(node: SemanticsNode, ancestor: SemanticsNode) {
+        var current: SemanticsNode? = node
+        while (current != null) {
+            if (current.id == ancestor.id) {
+                return
+            }
+            current = current.parent
+        }
+        assertTrue(
+            false,
+            "Expected semantics node id=${node.id} to be inside ancestor id=${ancestor.id}",
+        )
     }
 
     private companion object {

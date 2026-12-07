@@ -2,9 +2,9 @@ package com.bumptech.glide.benchmark.macro
 
 import android.content.Intent
 import androidx.test.uiautomator.By
-import androidx.test.uiautomator.Condition
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
+import androidx.test.uiautomator.Until
 
 /**
  * Shared launch and UiAutomator lookup helpers for `:samples:kmp-gallery:androidApp` benchmarks.
@@ -16,7 +16,7 @@ internal object KmpGalleryBenchmarkSupport {
     private const val EXTRA_BENCHMARK_FIXTURE_MODE = "BENCHMARK_FIXTURE_MODE"
     const val GRID_RES_ID = "kmp_gallery_grid"
     private const val PRIMARY_ITEM_RES_ID = "kmp_gallery_item_png-0"
-    private const val FIXTURE_ITEM_TITLE_PREFIX = "PNG Sample"
+    private const val COMPOSE_RESOURCE_STATUS_RES_ID = "kmp_gallery_compose_resource_status"
     private const val COMPOSE_RESOURCE_LOADED_PREFIX = "Compose Res: Loaded"
 
     /**
@@ -30,32 +30,15 @@ internal object KmpGalleryBenchmarkSupport {
             .putExtra(EXTRA_BENCHMARK_FIXTURE_MODE, true)
 
     fun waitForGrid(device: UiDevice, timeoutMs: Long): UiObject2? =
-        device.wait(
-            Condition<UiDevice, UiObject2?> { targetDevice -> findGrid(targetDevice) },
-            timeoutMs,
-        )
-
-    fun findGrid(device: UiDevice): UiObject2? =
-        device.findObject(By.res(GRID_RES_ID))
-            ?: device.findObject(By.pkg(TARGET_PACKAGE_NAME).scrollable(true))
+        device.wait(Until.findObject(By.res(GRID_RES_ID)), timeoutMs)
 
     fun waitForRenderedFixtures(device: UiDevice, timeoutMs: Long): Boolean =
-        device.wait(
-            Condition<UiDevice, Boolean> { targetDevice ->
-                val hasGridItem =
-                    targetDevice.hasObject(By.res(PRIMARY_ITEM_RES_ID)) ||
-                        targetDevice.hasObject(
-                            By.pkg(TARGET_PACKAGE_NAME).descStartsWith(FIXTURE_ITEM_TITLE_PREFIX)
-                        ) ||
-                        targetDevice.hasObject(
-                            By.pkg(TARGET_PACKAGE_NAME).textStartsWith(FIXTURE_ITEM_TITLE_PREFIX)
-                        )
-                val hasLoadedResource =
-                    targetDevice.hasObject(
-                        By.pkg(TARGET_PACKAGE_NAME).textStartsWith(COMPOSE_RESOURCE_LOADED_PREFIX)
-                    )
-                hasGridItem && hasLoadedResource
-            },
-            timeoutMs,
-        ) == true
+        device.wait(Until.hasObject(By.res(PRIMARY_ITEM_RES_ID)), timeoutMs) == true &&
+            device.wait(
+                Until.hasObject(
+                    By.res(COMPOSE_RESOURCE_STATUS_RES_ID)
+                        .textStartsWith(COMPOSE_RESOURCE_LOADED_PREFIX)
+                ),
+                timeoutMs,
+            ) == true
 }

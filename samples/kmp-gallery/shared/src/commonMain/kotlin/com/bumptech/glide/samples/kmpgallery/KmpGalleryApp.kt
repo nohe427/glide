@@ -207,6 +207,7 @@ private fun KmpGalleryContent(
                 .fillMaxSize()
                 .background(SurfaceBackground)
                 .padding(12.dp)
+                .applyRootTestTagSemantics()
                 .testTag(KmpGalleryTestTags.ROOT)
     ) {
         GalleryHeaderAndControls(
