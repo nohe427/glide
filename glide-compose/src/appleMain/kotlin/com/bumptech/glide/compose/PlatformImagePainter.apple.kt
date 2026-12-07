@@ -2,12 +2,14 @@
 
 package com.bumptech.glide.compose
 
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.bumptech.glide.core.ApplePlatformImage
 import com.bumptech.glide.core.PlatformImage
+import com.bumptech.glide.core.gifdecoder.GifFrameBuffer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
@@ -28,7 +30,7 @@ import platform.CoreGraphics.kCGBitmapByteOrder32Big
 private const val RGBA_BYTES_PER_PIXEL = 4
 private const val BITS_PER_COMPONENT = 8uL
 
-public actual fun PlatformImage.toPainter(): Painter =
+internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality): Painter =
     when (this) {
         is ApplePlatformImage -> {
             val bitmap =
@@ -38,13 +40,27 @@ public actual fun PlatformImage.toPainter(): Painter =
                     null
                 }
             if (bitmap != null) {
-                BitmapPainter(bitmap)
+                BitmapPainter(bitmap, filterQuality = filterQuality)
             } else {
                 EmptyPlatformImagePainter(width, height)
             }
         }
         else -> EmptyPlatformImagePainter(width, height)
     }
+
+internal actual fun gifFrameBufferToImageBitmap(frame: GifFrameBuffer): ImageBitmap? {
+    val rgbaBytes = argbPixelsToRgbaBytes(frame.pixels, frame.width, frame.height) ?: return null
+    val alphaType = if (frame.hasAlpha) ColorAlphaType.UNPREMUL else ColorAlphaType.OPAQUE
+    val imageInfo =
+        ImageInfo(
+            width = frame.width,
+            height = frame.height,
+            colorType = ColorType.RGBA_8888,
+            alphaType = alphaType,
+        )
+    return SkiaImage.makeRaster(imageInfo, rgbaBytes, frame.width * RGBA_BYTES_PER_PIXEL)
+        .toComposeImageBitmap()
+}
 
 private fun cgImageToComposeImageBitmap(
     cgImage: CGImageRef,

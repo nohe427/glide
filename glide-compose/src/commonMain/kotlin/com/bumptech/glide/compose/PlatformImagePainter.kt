@@ -9,9 +9,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.DefaultAlpha
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
 import com.bumptech.glide.core.PlatformImage
+import com.bumptech.glide.core.gifdecoder.GifFrameBuffer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -147,15 +150,70 @@ public class AnimatedFramesPainter(
 }
 
 /**
- * Converts this platform-decoded [PlatformImage] into a Compose [Painter]:
+ * Converts this platform-decoded [PlatformImage] into a Compose [Painter] using
+ * [DrawScope.DefaultFilterQuality]:
  * - On Android: converts `AndroidPlatformImage.BitmapImage` to `BitmapPainter` and
  *   `AndroidPlatformImage.DrawableImage` to `ColorPainter`, `BitmapPainter`, or an internal
  *   `Drawable`-backed [Painter] supporting `Animatable` lifecycle control.
  * - On JVM: converts `JvmPlatformImage` (`BufferedImage`) to `BitmapPainter`.
  * - On Apple (iOS/macOS): converts `ApplePlatformImage` (`CGImageRef`) to `BitmapPainter`.
  * - On WasmJs: converts `WasmPlatformImage` (pixel buffer or `ImageBitmap`) to a [Painter].
+ *
+ * **Resource ownership:** `toPainter()` bridges a `:glide-core` [PlatformImage] into Compose
+ * rendering without taking ownership away from `:glide-core`'s memory caches or active resources.
+ * Returned painters must never dispose or recycle `:glide-core`-cached backing buffers inside
+ * `RememberObserver.onForgotten()` or `onAbandoned()`.
  */
-public expect fun PlatformImage.toPainter(): Painter
+public fun PlatformImage.toPainter(): Painter = platformToPainter(DrawScope.DefaultFilterQuality)
+
+/**
+ * Converts this platform-decoded [PlatformImage] into a Compose [Painter] using the specified
+ * [filterQuality] for bitmap sampling.
+ *
+ * **Resource ownership:** `toPainter(...)` bridges a `:glide-core` [PlatformImage] into Compose
+ * rendering without taking ownership away from `:glide-core`'s memory caches or active resources.
+ * Returned painters must never dispose or recycle `:glide-core`-cached backing buffers inside
+ * `RememberObserver.onForgotten()` or `onAbandoned()`.
+ */
+public fun PlatformImage.toPainter(filterQuality: FilterQuality): Painter =
+    platformToPainter(filterQuality)
+
+internal expect fun PlatformImage.platformToPainter(filterQuality: FilterQuality): Painter
+
+internal expect fun gifFrameBufferToImageBitmap(frame: GifFrameBuffer): ImageBitmap?
+
+private const val RGBA_BYTES_PER_PIXEL = 4
+private const val SHIFT_ALPHA = 24
+private const val SHIFT_RED = 16
+private const val SHIFT_GREEN = 8
+private const val BYTE_MASK = 0xFF
+private const val OFFSET_GREEN = 1
+private const val OFFSET_BLUE = 2
+private const val OFFSET_ALPHA = 3
+
+internal fun argbPixelsToRgbaBytes(pixels: IntArray, width: Int, height: Int): ByteArray? {
+    val pixelCountLong = width.toLong() * height.toLong()
+    val byteCountLong = pixelCountLong * RGBA_BYTES_PER_PIXEL.toLong()
+    val isInvalid =
+        pixelCountLong <= 0L ||
+            byteCountLong > Int.MAX_VALUE.toLong() ||
+            pixels.size.toLong() < pixelCountLong
+    return if (isInvalid) {
+        null
+    } else {
+        val pixelCount = pixelCountLong.toInt()
+        val rgba = ByteArray(byteCountLong.toInt())
+        for (i in 0 until pixelCount) {
+            val argb = pixels[i]
+            val offset = i * RGBA_BYTES_PER_PIXEL
+            rgba[offset] = ((argb ushr SHIFT_RED) and BYTE_MASK).toByte()
+            rgba[offset + OFFSET_GREEN] = ((argb ushr SHIFT_GREEN) and BYTE_MASK).toByte()
+            rgba[offset + OFFSET_BLUE] = (argb and BYTE_MASK).toByte()
+            rgba[offset + OFFSET_ALPHA] = ((argb ushr SHIFT_ALPHA) and BYTE_MASK).toByte()
+        }
+        rgba
+    }
+}
 
 internal class EmptyPlatformImagePainter(width: Int, height: Int) : Painter() {
     override val intrinsicSize: Size =

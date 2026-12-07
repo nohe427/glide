@@ -2,12 +2,14 @@
 
 package com.bumptech.glide.compose
 
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.WasmPlatformImage
+import com.bumptech.glide.core.gifdecoder.GifFrameBuffer
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
 import kotlin.js.js
@@ -17,22 +19,31 @@ import org.jetbrains.skia.Image as SkiaImage
 import org.jetbrains.skia.ImageInfo
 
 private const val RGBA_BYTES_PER_PIXEL = 4
-private const val SHIFT_ALPHA = 24
-private const val SHIFT_RED = 16
-private const val SHIFT_GREEN = 8
-private const val BYTE_MASK = 0xFF
-private const val OFFSET_GREEN = 1
-private const val OFFSET_BLUE = 2
-private const val OFFSET_ALPHA = 3
 
-public actual fun PlatformImage.toPainter(): Painter =
+internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality): Painter =
     when (this) {
-        is WasmPlatformImage -> wasmImageToPainter(this)
+        is WasmPlatformImage -> wasmImageToPainter(this, filterQuality)
         else -> EmptyPlatformImagePainter(width, height)
     }
 
 @Suppress("TooGenericExceptionCaught")
-private fun wasmImageToPainter(image: WasmPlatformImage): Painter {
+internal actual fun gifFrameBufferToImageBitmap(frame: GifFrameBuffer): ImageBitmap? {
+    val rgbaBytes = argbPixelsToRgbaBytes(frame.pixels, frame.width, frame.height) ?: return null
+    return try {
+        rgbaBytesToComposeImageBitmap(
+            rgbaBytes = rgbaBytes,
+            width = frame.width,
+            height = frame.height,
+            hasAlpha = frame.hasAlpha,
+        )
+    } catch (_: Throwable) {
+        // Headless Node.js environments without Skiko CanvasKit WASM fall back safely.
+        null
+    }
+}
+
+@Suppress("TooGenericExceptionCaught")
+private fun wasmImageToPainter(image: WasmPlatformImage, filterQuality: FilterQuality): Painter {
     val rgbaBytes =
         if (image.isRecycled || image.width <= 0 || image.height <= 0) {
             null
@@ -62,33 +73,10 @@ private fun wasmImageToPainter(image: WasmPlatformImage): Painter {
             null
         }
     return if (composeBitmap != null) {
-        BitmapPainter(composeBitmap)
+        BitmapPainter(composeBitmap, filterQuality = filterQuality)
     } else {
         EmptyPlatformImagePainter(image.width, image.height)
     }
-}
-
-internal fun argbPixelsToRgbaBytes(pixels: IntArray, width: Int, height: Int): ByteArray? {
-    val pixelCountLong = width.toLong() * height.toLong()
-    val byteCountLong = pixelCountLong * RGBA_BYTES_PER_PIXEL.toLong()
-    if (
-        pixelCountLong <= 0L ||
-            byteCountLong > Int.MAX_VALUE.toLong() ||
-            pixels.size.toLong() < pixelCountLong
-    ) {
-        return null
-    }
-    val pixelCount = pixelCountLong.toInt()
-    val rgba = ByteArray(byteCountLong.toInt())
-    for (i in 0 until pixelCount) {
-        val argb = pixels[i]
-        val offset = i * RGBA_BYTES_PER_PIXEL
-        rgba[offset] = ((argb ushr SHIFT_RED) and BYTE_MASK).toByte()
-        rgba[offset + OFFSET_GREEN] = ((argb ushr SHIFT_GREEN) and BYTE_MASK).toByte()
-        rgba[offset + OFFSET_BLUE] = (argb and BYTE_MASK).toByte()
-        rgba[offset + OFFSET_ALPHA] = ((argb ushr SHIFT_ALPHA) and BYTE_MASK).toByte()
-    }
-    return rgba
 }
 
 private fun rgbaBytesToComposeImageBitmap(

@@ -15,6 +15,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -26,34 +28,49 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.unit.LayoutDirection
 import com.bumptech.glide.core.AndroidPlatformImage
 import com.bumptech.glide.core.PlatformImage
+import com.bumptech.glide.core.gifdecoder.AndroidGifBitmapBridge
+import com.bumptech.glide.core.gifdecoder.GifFrameBuffer
 import kotlin.math.roundToInt
 
 private const val MAX_ALPHA = 255
 
-public actual fun PlatformImage.toPainter(): Painter =
+internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality): Painter =
     when (this) {
         is AndroidPlatformImage.BitmapImage ->
             if (!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
-                BitmapPainter(bitmap.asImageBitmap())
+                BitmapPainter(bitmap.asImageBitmap(), filterQuality = filterQuality)
             } else {
                 EmptyPlatformImagePainter(width, height)
             }
-        is AndroidPlatformImage.DrawableImage -> drawable.toAndroidPainter(width, height)
+        is AndroidPlatformImage.DrawableImage ->
+            drawable.toAndroidPainter(width, height, filterQuality)
         else -> EmptyPlatformImagePainter(width, height)
     }
 
-private fun Drawable.toAndroidPainter(fallbackWidth: Int, fallbackHeight: Int): Painter =
+internal actual fun gifFrameBufferToImageBitmap(frame: GifFrameBuffer): ImageBitmap? {
+    val pixelCount = frame.width.toLong() * frame.height.toLong()
+    if (frame.width <= 0 || frame.height <= 0 || frame.pixels.size.toLong() < pixelCount) {
+        return null
+    }
+    return AndroidGifBitmapBridge.toBitmap(frame).asImageBitmap()
+}
+
+internal fun Drawable.toAndroidPainter(
+    fallbackWidth: Int,
+    fallbackHeight: Int,
+    filterQuality: FilterQuality = DrawScope.DefaultFilterQuality,
+): Painter =
     when (this) {
         is ColorDrawable -> ColorPainter(Color(color))
         is BitmapDrawable -> {
             val bmp = bitmap
             if (bmp != null && bmp.isDrawableBitmapValid()) {
-                BitmapPainter(bmp.asImageBitmap())
+                BitmapPainter(bmp.asImageBitmap(), filterQuality = filterQuality)
             } else {
                 EmptyPlatformImagePainter(fallbackWidth, fallbackHeight)
             }
         }
-        else -> AndroidDrawablePainter(mutate())
+        else -> AndroidDrawablePainter(mutate(), filterQuality)
     }
 
 private fun android.graphics.Bitmap.isDrawableBitmapValid(): Boolean =
@@ -62,10 +79,13 @@ private fun android.graphics.Bitmap.isDrawableBitmapValid(): Boolean =
 /**
  * Internal Android [Painter] rendering any [Drawable] onto a Compose [DrawScope] with zero
  * third-party dependencies, supporting invalidation callbacks, alpha, color filters, layout
- * direction, and [Animatable] pause/resume via [GlideAnimatablePainter].
+ * direction, [FilterQuality] bitmap filtering, and [Animatable] pause/resume via
+ * [GlideAnimatablePainter].
  */
-internal class AndroidDrawablePainter(internal val drawable: Drawable) :
-    Painter(), RememberObserver, GlideAnimatablePainter {
+internal class AndroidDrawablePainter(
+    internal val drawable: Drawable,
+    internal val filterQuality: FilterQuality = DrawScope.DefaultFilterQuality,
+) : Painter(), RememberObserver, GlideAnimatablePainter {
     private var drawInvalidateTick by mutableIntStateOf(0)
     private var drawableIntrinsicSize by mutableStateOf(drawable.composeIntrinsicSize)
     private val mainHandlerLazy: Lazy<Handler> = lazy { Handler(Looper.getMainLooper()) }
@@ -90,6 +110,7 @@ internal class AndroidDrawablePainter(internal val drawable: Drawable) :
     }
 
     init {
+        drawable.setFilterBitmap(filterQuality != FilterQuality.None)
         if (drawable.intrinsicWidth >= 0 && drawable.intrinsicHeight >= 0) {
             drawable.setBounds(0, 0, drawable.intrinsicWidth, drawable.intrinsicHeight)
         }
