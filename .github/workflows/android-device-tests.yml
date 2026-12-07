@@ -48,6 +48,41 @@ jobs:
           mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
           cp .github/gradle/ci-init.gradle.kts "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-init.gradle.kts"
 
+      - name: Pre-install Android Emulator and GMD System Images
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::Could not find executable sdkmanager under $SDK_ROOT/cmdline-tools"
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER (SDK_ROOT=$SDK_ROOT)"
+          yes | sudo env "JAVA_HOME=${JAVA_HOME:-}" "PATH=$PATH" "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          sudo env "JAVA_HOME=${JAVA_HOME:-}" "PATH=$PATH" "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "emulator" \
+            "platform-tools" \
+            "system-images;android-26;default;x86_64" \
+            "system-images;android-34;aosp_atd;x86_64"
+          sudo chown -R "$(id -un):$(id -gn)" "$SDK_ROOT"
+          ls -la \
+            "$SDK_ROOT/emulator/lib/hardware-properties.ini" \
+            "$SDK_ROOT/system-images/android-26/default/x86_64/package.xml" \
+            "$SDK_ROOT/system-images/android-34/aosp_atd/x86_64/package.xml"
+
+      - name: Prepare Gradle Managed Device AVDs
+        run: |
+          ./gradlew \
+            :instrumentation:pixel2Api26Setup \
+            :instrumentation:pixel6Api34Setup \
+            :integration:compose:pixel2Api26Setup \
+            :integration:compose:pixel6Api34Setup \
+            --max-workers=1 \
+            --stacktrace
+
       - name: Run GMD Nightly Suite (instrumentation + compose)
         run: |
           ./gradlew \
