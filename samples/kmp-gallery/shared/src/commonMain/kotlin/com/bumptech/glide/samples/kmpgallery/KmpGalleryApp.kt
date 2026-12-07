@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -39,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -51,9 +51,12 @@ import com.bumptech.glide.compose.GlideSize
 import com.bumptech.glide.compose.GlideSubcomposition
 import com.bumptech.glide.compose.LocalGlideRequestManager
 import com.bumptech.glide.compose.RequestState
-import com.bumptech.glide.compose.placeholder
-import com.bumptech.glide.compose.rememberGlideLazyGridPreloader
+import com.bumptech.glide.compose.resources.ProvideGlideResourcesRequestManager
+import com.bumptech.glide.compose.resources.placeholder
 import com.bumptech.glide.core.MemoryPressure
+import com.bumptech.glide.samples.kmpgallery.resources.Res
+import com.bumptech.glide.samples.kmpgallery.resources.sample_error_placeholder
+import com.bumptech.glide.samples.kmpgallery.resources.sample_loading_placeholder
 
 /** Stable `Modifier.testTag` constants for Compose UI testing of [KmpGalleryApp]. */
 object KmpGalleryTestTags {
@@ -69,6 +72,10 @@ object KmpGalleryTestTags {
     const val DETAIL_STATE_LOADING: String = "kmp_gallery_detail_state_loading"
     const val DETAIL_STATE_SUCCESS: String = "kmp_gallery_detail_state_success"
     const val DETAIL_STATE_FAILURE: String = "kmp_gallery_detail_state_failure"
+    const val COMPOSE_RESOURCES_CARD: String = "kmp_gallery_compose_resources_card"
+    const val COMPOSE_RESOURCE_IMAGE: String = "kmp_gallery_compose_resource_image"
+    const val COMPOSE_RESOURCE_DIRECT_IMAGE: String = "kmp_gallery_compose_resource_direct_image"
+    const val COMPOSE_RESOURCE_STATUS: String = "kmp_gallery_compose_resource_status"
 
     fun gridItem(id: String): String = "kmp_gallery_item_$id"
 
@@ -95,12 +102,12 @@ private const val DETAIL_CROSSFADE_MS = 200
 private val GRID_THUMBNAIL_SIZE = GlideSize(GRID_THUMBNAIL_PX, GRID_THUMBNAIL_PX)
 
 /**
- * Multiplatform reference gallery demonstrating `:glide-core` + `:glide-ktor` + `:glide-compose`
- * across Android, Desktop JVM, and iOS.
+ * Multiplatform reference gallery demonstrating `:glide-core`, `:glide-ktor`, `:glide-compose`, and
+ * `:glide-compose-resources` across Android, Desktop JVM, iOS, and WasmJs.
  *
  * When [requestManager] is omitted, creates and manages an offline `MockEngine`-backed
- * [GlideRequestManager] using platform defaults so the gallery renders deterministically out of the
- * box without external network access.
+ * [GlideRequestManager] using platform defaults (including `ComposeResourcesGlideModule`) so the
+ * gallery renders deterministically out of the box without external network access.
  */
 @Composable
 fun KmpGalleryApp(
@@ -110,16 +117,33 @@ fun KmpGalleryApp(
     modifier: Modifier = Modifier,
 ) {
     val ownedTracker = remember(requestTracker) { requestTracker ?: GalleryRequestTracker() }
-    val effectiveManager = rememberEffectiveRequestManager(requestManager, ownedTracker)
     val requestStats by ownedTracker.stats.collectAsState()
 
-    CompositionLocalProvider(LocalGlideRequestManager provides effectiveManager) {
-        KmpGalleryContent(
-            items = items,
-            requestManager = effectiveManager,
-            requestStats = requestStats,
-            modifier = modifier,
-        )
+    if (LocalInspectionMode.current && requestManager == null) {
+        ProvideGlideResourcesRequestManager(
+            glideCoreFactory = { error("GlideCore must not be initialized in LocalInspectionMode") }
+        ) {
+            KmpGalleryContent(
+                items = items,
+                requestManager = null,
+                requestStats = requestStats,
+                modifier = modifier,
+            )
+        }
+    } else {
+        val baseManager = rememberEffectiveRequestManager(requestManager, ownedTracker)
+        ProvideGlideResourcesRequestManager(
+            glideCore = baseManager.glideCore,
+            defaultConfig = baseManager.defaultConfig,
+        ) {
+            val providedManager = LocalGlideRequestManager.current ?: baseManager
+            KmpGalleryContent(
+                items = items,
+                requestManager = providedManager,
+                requestStats = requestStats,
+                modifier = modifier,
+            )
+        }
     }
 }
 
@@ -136,19 +160,19 @@ private class GalleryCacheControlsState(initialMemoryBytes: Long) {
     var memoryCacheBytes by mutableLongStateOf(initialMemoryBytes)
         private set
 
-    fun refresh(requestManager: GlideRequestManager) {
-        memoryCacheBytes = requestManager.glideCore.memoryCache.currentSize
+    fun refresh(requestManager: GlideRequestManager?) {
+        memoryCacheBytes = requestManager?.glideCore?.memoryCache?.currentSize ?: 0L
     }
 
-    fun trim(requestManager: GlideRequestManager) {
-        requestManager.glideCore.trimMemory(MemoryPressure.UI_HIDDEN)
+    fun trim(requestManager: GlideRequestManager?) {
+        requestManager?.glideCore?.trimMemory(MemoryPressure.UI_HIDDEN)
         trimCount++
         refresh(requestManager)
         status = "Trimmed #$trimCount"
     }
 
-    fun clear(requestManager: GlideRequestManager) {
-        requestManager.glideCore.clearMemory()
+    fun clear(requestManager: GlideRequestManager?) {
+        requestManager?.glideCore?.clearMemory()
         clearCount++
         refresh(requestManager)
         status = "Cleared #$clearCount"
@@ -158,7 +182,7 @@ private class GalleryCacheControlsState(initialMemoryBytes: Long) {
 @Composable
 private fun KmpGalleryContent(
     items: List<GalleryItem>,
-    requestManager: GlideRequestManager,
+    requestManager: GlideRequestManager?,
     requestStats: GalleryRequestStats,
     modifier: Modifier = Modifier,
 ) {
@@ -166,18 +190,16 @@ private fun KmpGalleryContent(
     var selectedItem by remember { mutableStateOf<GalleryItem?>(null) }
     val cacheState =
         remember(requestManager) {
-            GalleryCacheControlsState(requestManager.glideCore.memoryCache.currentSize)
+            GalleryCacheControlsState(requestManager?.glideCore?.memoryCache?.currentSize ?: 0L)
         }
-    val preloader =
-        rememberGlideLazyGridPreloader(
-            state = gridState,
-            data = items,
+    val activePreloadCount =
+        rememberActiveGridPreloadCount(
+            requestManager = requestManager,
+            gridState = gridState,
+            items = items,
             preloadSize = GRID_THUMBNAIL_SIZE,
             maxPreload = PRELOAD_AHEAD_COUNT,
-            keyProvider = { item, _ -> item.id },
-        ) { item, builder ->
-            builder.load(item.url).centerCrop()
-        }
+        )
 
     Column(
         modifier =
@@ -190,12 +212,12 @@ private fun KmpGalleryContent(
         GalleryHeaderAndControls(
             requestStats = requestStats,
             memoryCacheBytes = cacheState.memoryCacheBytes,
-            activePreloadCount = preloader.activePreloadCount,
+            activePreloadCount = activePreloadCount,
             cacheActionStatus = cacheState.status,
             onTrimMemory = { cacheState.trim(requestManager) },
             onClearMemory = { cacheState.clear(requestManager) },
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         val activeSelection = selectedItem
         if (activeSelection == null) {
             GalleryGrid(
@@ -296,6 +318,13 @@ private fun GalleryHeaderAndControls(
                 testTag = KmpGalleryTestTags.CLEAR_MEMORY_BUTTON,
             )
         }
+        Spacer(modifier = Modifier.height(6.dp))
+        ComposeResourcesShowcaseRow(
+            surfaceColor = SurfaceBackground,
+            borderColor = CardBorder,
+            primaryTextColor = PrimaryTextColor,
+            secondaryTextColor = SecondaryTextColor,
+        )
     }
 }
 
@@ -386,8 +415,8 @@ private fun GalleryGridThumbnail(item: GalleryItem) {
             contentDescription = item.title,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
-            loading = placeholder(LoadingPlaceholderColor),
-            failure = placeholder(FailurePlaceholderColor),
+            loading = placeholder(Res.drawable.sample_loading_placeholder),
+            failure = placeholder(Res.drawable.sample_error_placeholder),
             transition = CrossFade(durationMillis = GRID_CROSSFADE_MS),
             requestBuilderTransform = { builder ->
                 builder.override(GRID_THUMBNAIL_PX, GRID_THUMBNAIL_PX)

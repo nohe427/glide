@@ -1,5 +1,9 @@
 package com.bumptech.glide.samples.kmpgallery
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
@@ -114,8 +118,8 @@ class SampleFixturesAndMockEngineTest {
 }
 
 /**
- * Shared offline Compose Multiplatform UI test suite executed across Desktop JVM (`desktopTest`)
- * and Android host tests (`androidHostTest` under Robolectric).
+ * Shared offline Compose Multiplatform UI test suite executed across Desktop JVM (`desktopTest`),
+ * Android host tests (`androidHostTest` under Robolectric), and WasmJs Chromium (`wasmJsTest`).
  */
 @OptIn(ExperimentalTestApi::class)
 abstract class KmpGalleryUiTest {
@@ -153,7 +157,7 @@ abstract class KmpGalleryUiTest {
                 )
                 .assertIsDisplayed()
 
-            waitUntil(timeoutMillis = WAIT_TIMEOUT_MS) { tracker.totalRequests > 0 }
+            awaitGalleryUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) { tracker.totalRequests > 0 }
             val requestsBeforeScroll = tracker.totalRequests
 
             onNodeWithTag(KmpGalleryTestTags.GRID).performScrollToIndex(SCROLL_TARGET_INDEX)
@@ -163,7 +167,7 @@ abstract class KmpGalleryUiTest {
             // the visible scroll index via rememberGlideLazyGridPreloader.
             val aheadItemUrls =
                 items.drop(SCROLL_TARGET_INDEX + 1).take(AHEAD_CHECK_COUNT).map { it.url }.toSet()
-            waitUntil(timeoutMillis = WAIT_TIMEOUT_MS) {
+            awaitGalleryUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) {
                 tracker.totalRequests > requestsBeforeScroll &&
                     tracker.requestedUrls.any { it in aheadItemUrls }
             }
@@ -202,7 +206,7 @@ abstract class KmpGalleryUiTest {
                 onNodeWithTag(KmpGalleryTestTags.DETAIL_SCREEN).assertIsDisplayed()
                 onNodeWithTag(KmpGalleryTestTags.DETAIL_SUBCOMPOSITION).assertIsDisplayed()
 
-                waitUntil(timeoutMillis = WAIT_TIMEOUT_MS) {
+                awaitGalleryUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) {
                     onAllNodesWithTag(KmpGalleryTestTags.DETAIL_STATE_SUCCESS)
                         .fetchSemanticsNodes()
                         .isNotEmpty()
@@ -215,7 +219,7 @@ abstract class KmpGalleryUiTest {
                 // Also verify opening the animated GIF item succeeds cleanly.
                 onNodeWithTag(KmpGalleryTestTags.gridItem(SampleFixtures.ANIMATED_GIF_ITEM_ID))
                     .performClick()
-                waitUntil(timeoutMillis = WAIT_TIMEOUT_MS) {
+                awaitGalleryUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) {
                     onAllNodesWithTag(KmpGalleryTestTags.DETAIL_STATE_SUCCESS)
                         .fetchSemanticsNodes()
                         .isNotEmpty()
@@ -265,7 +269,7 @@ abstract class KmpGalleryUiTest {
 
             gate.complete(Unit)
 
-            waitUntil(timeoutMillis = WAIT_TIMEOUT_MS) {
+            awaitGalleryUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) {
                 onAllNodesWithTag(KmpGalleryTestTags.DETAIL_STATE_SUCCESS)
                     .fetchSemanticsNodes()
                     .isNotEmpty()
@@ -299,7 +303,7 @@ abstract class KmpGalleryUiTest {
             onNodeWithTag(KmpGalleryTestTags.gridItem(SampleFixtures.ERROR_ITEM_ID)).performClick()
             onNodeWithTag(KmpGalleryTestTags.DETAIL_SCREEN).assertIsDisplayed()
 
-            waitUntil(timeoutMillis = WAIT_TIMEOUT_MS) {
+            awaitGalleryUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) {
                 onAllNodesWithTag(KmpGalleryTestTags.DETAIL_STATE_FAILURE)
                     .fetchSemanticsNodes()
                     .isNotEmpty()
@@ -330,19 +334,21 @@ abstract class KmpGalleryUiTest {
                 KmpGalleryApp(items = items, requestManager = manager, requestTracker = tracker)
             }
 
-            waitUntil(timeoutMillis = WAIT_TIMEOUT_MS) { tracker.totalRequests > 0 }
+            awaitGalleryUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) { tracker.totalRequests > 0 }
 
             // Open detail view and wait for load success, then navigate back so the detail
             // resource is deterministically released into core.memoryCache with zero background
             // preloads racing against clearMemory().
             onNodeWithTag(KmpGalleryTestTags.gridItem(items.first().id)).performClick()
-            waitUntil(timeoutMillis = WAIT_TIMEOUT_MS) {
+            awaitGalleryUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) {
                 onAllNodesWithTag(KmpGalleryTestTags.DETAIL_STATE_SUCCESS)
                     .fetchSemanticsNodes()
                     .isNotEmpty()
             }
             onNodeWithTag(KmpGalleryTestTags.DETAIL_BACK_BUTTON).performClick()
-            waitUntil(timeoutMillis = WAIT_TIMEOUT_MS) { core.memoryCache.currentSize > 0L }
+            awaitGalleryUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) {
+                core.memoryCache.currentSize > 0L
+            }
             waitForIdle()
             assertTrue(
                 core.memoryCache.currentSize > 0L,
@@ -361,6 +367,66 @@ abstract class KmpGalleryUiTest {
             core.shutdown()
             cleanupPlatformContext(platformContext)
         }
+    }
+
+    @Test
+    fun composeResourcesShowcaseLoadsDrawableResourceAndRendersPlaceholders() = runComposeUiTest {
+        val platformContext = createPlatformContext()
+        val tracker = GalleryRequestTracker()
+        val client = createOfflineHttpClient(tracker = tracker)
+        val core =
+            createSampleGlideCore(
+                platformContext = platformContext,
+                httpClient = client,
+                closeClientOnShutdown = true,
+            )
+        val manager = GlideRequestManager(core)
+        val items = SampleFixtures.defaultCatalog().take(2)
+        try {
+            setContent {
+                KmpGalleryApp(items = items, requestManager = manager, requestTracker = tracker)
+            }
+
+            onNodeWithTag(KmpGalleryTestTags.COMPOSE_RESOURCES_CARD, useUnmergedTree = true)
+                .assertIsDisplayed()
+            onNodeWithTag(KmpGalleryTestTags.COMPOSE_RESOURCE_IMAGE, useUnmergedTree = true)
+                .assertIsDisplayed()
+            onNodeWithTag(KmpGalleryTestTags.COMPOSE_RESOURCE_DIRECT_IMAGE, useUnmergedTree = true)
+                .assertIsDisplayed()
+
+            awaitGalleryUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) {
+                onAllNodesWithTag(
+                        KmpGalleryTestTags.COMPOSE_RESOURCE_STATUS,
+                        useUnmergedTree = true,
+                    )
+                    .fetchSemanticsNodes()
+                    .any { node ->
+                        node.config.getOrNull(SemanticsProperties.Text)?.any {
+                            it.text.contains("Loaded")
+                        } == true
+                    }
+            }
+            onNodeWithTag(KmpGalleryTestTags.COMPOSE_RESOURCE_STATUS, useUnmergedTree = true)
+                .assertIsDisplayed()
+                .assertTextContains("Loaded", substring = true)
+        } finally {
+            core.shutdown()
+            cleanupPlatformContext(platformContext)
+        }
+    }
+
+    @Test
+    fun localInspectionModeRendersWithoutInitializingGlideCore() = runComposeUiTest {
+        setContent {
+            CompositionLocalProvider(LocalInspectionMode provides true) {
+                KmpGalleryApp(items = SampleFixtures.defaultCatalog().take(2))
+            }
+        }
+        waitForIdle()
+        onNodeWithTag(KmpGalleryTestTags.ROOT).assertIsDisplayed()
+        onNodeWithTag(KmpGalleryTestTags.COMPOSE_RESOURCES_CARD, useUnmergedTree = true)
+            .assertIsDisplayed()
+        onNodeWithTag(KmpGalleryTestTags.GRID).assertIsDisplayed()
     }
 
     private companion object {

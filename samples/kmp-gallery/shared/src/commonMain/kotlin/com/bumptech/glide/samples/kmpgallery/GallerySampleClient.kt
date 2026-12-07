@@ -107,7 +107,10 @@ fun createOfflineHttpClient(
     responseDelayMillis: Long = 0L,
 ): HttpClient = HttpClient(createOfflineMockEngine(tracker, responseDelayMillis))
 
-/** Creates a live platform-native Ktor [HttpClient] (CIO on Android/Desktop, Darwin on iOS). */
+/**
+ * Creates a live platform-native Ktor [HttpClient] (CIO on Android/Desktop, Darwin on iOS, Js on
+ * WasmJs).
+ */
 expect fun createPlatformHttpClient(): HttpClient
 
 /** Platform context required to initialize platform-default [GlideCore] pipelines. */
@@ -118,7 +121,8 @@ interface GalleryPlatformContext
 
 /**
  * Creates a [GlideCore] instance configured with platform defaults (`withAndroidDefaults`,
- * `withJvmDefaults`, or `withAppleDefaults`) and `:glide-ktor`'s `installKtor(httpClient)`.
+ * `withJvmDefaults`, `withAppleDefaults`, or `withWasmDefaults`), `:glide-ktor`'s
+ * `installKtor(httpClient)`, and `:glide-compose-resources`'s `installComposeResources(...)`.
  */
 expect fun createSampleGlideCore(
     platformContext: GalleryPlatformContext,

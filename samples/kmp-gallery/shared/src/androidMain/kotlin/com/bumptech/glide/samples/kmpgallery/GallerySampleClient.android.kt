@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import com.bumptech.glide.compose.resources.installComposeResources
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.withAndroidDefaults
 import com.bumptech.glide.ktor.installKtor
@@ -40,6 +41,7 @@ actual fun createSampleGlideCore(
             diskCacheDirectoryName = androidContext.diskCacheDirectoryName,
         )
         .installKtor(httpClient = httpClient, closeClientOnShutdown = closeClientOnShutdown)
+        .installComposeResources(androidContext.context)
         .build()
 }
 

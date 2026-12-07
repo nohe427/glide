@@ -2,6 +2,7 @@ package com.bumptech.glide.samples.kmpgallery
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import com.bumptech.glide.compose.resources.installComposeResources
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.withAppleDefaults
 import com.bumptech.glide.ktor.installKtor
@@ -30,5 +31,6 @@ actual fun createSampleGlideCore(
     return GlideCore.Builder()
         .withAppleDefaults(cacheDirectory = iosContext.cacheDirectory)
         .installKtor(httpClient = httpClient, closeClientOnShutdown = closeClientOnShutdown)
+        .installComposeResources()
         .build()
 }
