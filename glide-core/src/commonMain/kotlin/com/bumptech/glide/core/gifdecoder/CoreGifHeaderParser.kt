@@ -10,8 +10,8 @@ import com.bumptech.glide.core.util.CoreLogger
 /**
  * Pure multiplatform parser that creates [CoreGifHeader] metadata from raw GIF byte data.
  *
- * Preserves exact byte-level semantics of `com.bumptech.glide.gifdecoder.GifHeaderParser`
- * (including signed 16-bit little-endian [readShort] promotion and `& 0xFF` masking) with zero
+ * Parses 16-bit little-endian GIF89a dimensions, offsets, and delays as unsigned integers and
+ * rejects non-positive or oversized dimensions exceeding [MAX_GIF_PIXEL_COUNT] with zero
  * `java.nio.ByteBuffer` or `android.util.Log` dependencies.
  */
 @Suppress("TooManyFunctions")
@@ -36,7 +36,7 @@ public class CoreGifHeaderParser {
     ): CoreGifHeaderParser {
         reset()
         if (data != null) {
-            require(offset >= 0 && length >= 0 && offset + length <= data.size) {
+            require(offset >= 0 && length >= 0 && length <= data.size - offset) {
                 "Invalid slice: offset=$offset, length=$length, size=${data.size}"
             }
             rawData = data
@@ -145,10 +145,14 @@ public class CoreGifHeaderParser {
             LABEL_APPLICATION_EXTENSION -> {
                 readBlock()
                 val app =
-                    buildString(NETSCAPE_APP_ID_LENGTH) {
-                        for (i in 0 until NETSCAPE_APP_ID_LENGTH) {
-                            append((block[i].toInt() and MASK_INT_LOWEST_BYTE).toChar())
+                    if (blockSize >= NETSCAPE_APP_ID_LENGTH) {
+                        buildString(NETSCAPE_APP_ID_LENGTH) {
+                            for (i in 0 until NETSCAPE_APP_ID_LENGTH) {
+                                append((block[i].toInt() and MASK_INT_LOWEST_BYTE).toChar())
+                            }
                         }
+                    } else {
+                        ""
                     }
                 if (app == NETSCAPE_APP_ID) {
                     readNetscapeExt()
@@ -197,7 +201,10 @@ public class CoreGifHeaderParser {
         val lctFlag = (packed and DESCRIPTOR_MASK_LCT_FLAG) != 0
         val lctSize = 1 shl ((packed and DESCRIPTOR_MASK_LCT_SIZE) + 1)
         frame.interlace = (packed and DESCRIPTOR_MASK_INTERLACE_FLAG) != 0
-        frame.lct = if (lctFlag) readColorTable(lctSize) else null
+        if (!err() && !isValidImageDimensions(frame.iw, frame.ih)) {
+            h.status = STATUS_FORMAT_ERROR
+        }
+        frame.lct = if (lctFlag && !err()) readColorTable(lctSize) else null
 
         // Save decoding start position relative to the start of the configured GIF slice.
         frame.bufferFrameStart = pos - startOffset
@@ -211,13 +218,14 @@ public class CoreGifHeaderParser {
 
         h.frameCount++
         h.frames.add(frame)
+        h.currentFrame = null
     }
 
     private fun readNetscapeExt() {
         val h = header!!
         do {
             readBlock()
-            if (block[0].toInt() == 1) {
+            if (blockSize >= NETSCAPE_SUB_BLOCK_SIZE && block[0].toInt() == 1) {
                 val b1 = block[1].toInt() and MASK_INT_LOWEST_BYTE
                 val b2 = block[2].toInt() and MASK_INT_LOWEST_BYTE
                 h.loopCount = (b2 shl SHIFT_8) or b1
@@ -256,6 +264,9 @@ public class CoreGifHeaderParser {
         h.gctSize = 1 shl ((packed and LSD_MASK_GCT_SIZE) + 1)
         h.bgIndex = read()
         h.pixelAspect = read()
+        if (!err() && !isValidImageDimensions(h.width, h.height)) {
+            h.status = STATUS_FORMAT_ERROR
+        }
     }
 
     private fun readColorTable(nColors: Int): IntArray? {
@@ -294,7 +305,7 @@ public class CoreGifHeaderParser {
         var size: Int
         do {
             size = read()
-            pos = minOf(pos + size, limit)
+            pos += minOf(size, maxOf(0, limit - pos))
         } while (size > 0)
     }
 
@@ -332,8 +343,8 @@ public class CoreGifHeaderParser {
     }
 
     /**
-     * Reads the next 16-bit little-endian value with signed 16-bit promotion matching Java's
-     * `ByteBuffer.order(ByteOrder.LITTLE_ENDIAN).getShort()`.
+     * Reads the next 16-bit little-endian value as an unsigned integer (`0..65535`) per the GIF89a
+     * specification.
      */
     private fun readShort(): Int {
         val data = rawData
@@ -343,10 +354,13 @@ public class CoreGifHeaderParser {
         }
         val b0 = data[pos++].toInt() and MASK_INT_LOWEST_BYTE
         val b1 = data[pos++].toInt() and MASK_INT_LOWEST_BYTE
-        return (b0 or (b1 shl SHIFT_8)).toShort().toInt()
+        return b0 or (b1 shl SHIFT_8)
     }
 
     private fun err(): Boolean = header!!.status != STATUS_OK
+
+    private fun isValidImageDimensions(width: Int, height: Int): Boolean =
+        width > 0 && height > 0 && width.toLong() * height.toLong() <= MAX_GIF_PIXEL_COUNT
 
     public companion object {
         private const val TAG = "GifHeaderParser"
@@ -384,12 +398,15 @@ public class CoreGifHeaderParser {
         /** Default frame delay in hundredths of a second (`10` -> 100 ms) used below minimum. */
         internal const val DEFAULT_FRAME_DELAY: Int = 10
 
+        internal const val MAX_GIF_PIXEL_COUNT: Long = 16L * 1024L * 1024L
+
         private const val MAX_BLOCK_SIZE = 256
         private const val ANIMATED_CHECK_MAX_FRAMES = 2
         private const val GIF_HEADER_ID_LENGTH = 6
         private const val GIF_MAGIC_PREFIX = "GIF"
         private const val NETSCAPE_APP_ID = "NETSCAPE2.0"
         private const val NETSCAPE_APP_ID_LENGTH = 11
+        private const val NETSCAPE_SUB_BLOCK_SIZE = 3
         private const val DELAY_MULTIPLIER_MS = 10
         private const val RGB_BYTES_PER_COLOR = 3
         private const val OPAQUE_ALPHA_MASK = 0xFF000000.toInt()

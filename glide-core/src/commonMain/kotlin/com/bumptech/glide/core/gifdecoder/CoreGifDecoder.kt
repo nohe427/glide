@@ -108,7 +108,7 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
      */
     public fun getDelay(n: Int): Int {
         val h = header ?: return -1
-        return if (n in 0 until h.frameCount) h.frames[n].delay else -1
+        return if (n in 0 until h.frameCount && n in h.frames.indices) h.frames[n].delay else -1
     }
 
     /**
@@ -190,7 +190,7 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
 
     private fun validateFrameState(): CoreGifHeader? {
         val h = header
-        if (h == null || h.frameCount <= 0 || framePointer < 0) {
+        if (!hasValidFrameState(h)) {
             if (CoreLogger.isLoggable(TAG, CoreLogger.DEBUG)) {
                 CoreLogger.d(
                     TAG,
@@ -210,6 +210,15 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
         }
     }
 
+    private fun hasValidFrameState(h: CoreGifHeader?): Boolean =
+        h != null &&
+            h.frameCount > 0 &&
+            framePointer in h.frames.indices &&
+            downsampledWidth > 0 &&
+            downsampledHeight > 0 &&
+            mainScratch != null &&
+            mainPixels != null
+
     private fun prepareActiveColorTable(h: CoreGifHeader, currentFrame: CoreGifFrame): Boolean {
         val colorTable = currentFrame.lct ?: h.gct
         if (colorTable == null) {
@@ -219,20 +228,25 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
             statusValue = STATUS_FORMAT_ERROR
             return false
         }
-        act = colorTable
-        if (currentFrame.transparency) {
-            colorTable.copyInto(
-                pct,
-                destinationOffset = 0,
-                startIndex = 0,
-                endIndex = colorTable.size,
-            )
+        if (currentFrame.transparency || colorTable.size < COLOR_TABLE_SIZE) {
+            val copyCount = minOf(colorTable.size, pct.size)
+            colorTable.copyInto(pct, destinationOffset = 0, startIndex = 0, endIndex = copyCount)
+            if (copyCount < pct.size) {
+                pct.fill(0, copyCount, pct.size)
+            }
             act = pct
-            pct[currentFrame.transIndex] = COLOR_TRANSPARENT_BLACK
-
-            if (currentFrame.dispose == DISPOSAL_BACKGROUND && framePointer == 0) {
+            if (currentFrame.transparency && currentFrame.transIndex in pct.indices) {
+                pct[currentFrame.transIndex] = COLOR_TRANSPARENT_BLACK
+            }
+            if (
+                currentFrame.transparency &&
+                    currentFrame.dispose == DISPOSAL_BACKGROUND &&
+                    framePointer == 0
+            ) {
                 isFirstFrameTransparent = true
             }
+        } else {
+            act = colorTable
         }
         return true
     }
@@ -331,14 +345,13 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
         requestedSampleSize: Int,
     ) {
         require(requestedSampleSize > 0) { "Sample size must be > 0, not: $requestedSampleSize" }
-        require(offset >= 0 && length >= 0 && offset + length <= data.size) {
+        require(offset >= 0 && length >= 0 && length <= data.size - offset) {
             "Invalid slice: offset=$offset, length=$length, size=${data.size}"
         }
         releaseScratchArrays()
 
         // Ensure sample size is a power of 2.
         val normalizedSampleSize = requestedSampleSize.takeHighestOneBit()
-        statusValue = STATUS_OK
         this.header = header
         framePointer = INITIAL_FRAME_POINTER
         isFirstFrameTransparent = null
@@ -348,19 +361,49 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
         rawDataLimit = offset + length
 
         savePrevious = false
+        var maxFramePixels = 0L
+        var hasInvalidFrameDimensions = false
         for (i in header.frames.indices) {
-            if (header.frames[i].dispose == DISPOSAL_PREVIOUS) {
+            val frame = header.frames[i]
+            if (frame.dispose == DISPOSAL_PREVIOUS) {
                 savePrevious = true
-                break
+            }
+            if (frame.iw <= 0 || frame.ih <= 0) {
+                hasInvalidFrameDimensions = true
+            } else {
+                val framePixels = frame.iw.toLong() * frame.ih.toLong()
+                if (framePixels > maxFramePixels) {
+                    maxFramePixels = framePixels
+                }
             }
         }
 
         sampleSize = normalizedSampleSize
-        downsampledWidth = maxOf(0, header.width) / normalizedSampleSize
-        downsampledHeight = maxOf(0, header.height) / normalizedSampleSize
-        val pixelCount = maxOf(0, header.width) * maxOf(0, header.height)
+        if (
+            header.status != STATUS_OK ||
+                hasInvalidFrameDimensions ||
+                !GifScratchBlitter.isWithinDecoderBudget(
+                    width = header.width,
+                    height = header.height,
+                    sampleSize = normalizedSampleSize,
+                    maxFramePixels = maxFramePixels,
+                    savePrevious = savePrevious,
+                )
+        ) {
+            statusValue =
+                if (header.status == STATUS_OPEN_ERROR) STATUS_OPEN_ERROR else STATUS_FORMAT_ERROR
+            downsampledWidth = 0
+            downsampledHeight = 0
+            return
+        }
+
+        statusValue = STATUS_OK
+        downsampledWidth = header.width / normalizedSampleSize
+        downsampledHeight = header.height / normalizedSampleSize
+        val pixelCount = (header.width.toLong() * header.height.toLong()).toInt()
+        val downsampledPixels = (downsampledWidth.toLong() * downsampledHeight.toLong()).toInt()
         mainPixels = arrayPool.getByteArray(pixelCount)
-        mainScratch = arrayPool.getIntArray(downsampledWidth * downsampledHeight)
+        mainScratch = arrayPool.getIntArray(downsampledPixels)
     }
 
     private fun releaseScratchArrays() {
@@ -385,36 +428,42 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
         h: CoreGifHeader,
         currentFrame: CoreGifFrame,
         previousFrame: CoreGifFrame?,
-    ): GifFrameBuffer {
-        val dest = mainScratch!!
+    ): GifFrameBuffer? {
+        val dest = mainScratch
         val pixelCount = downsampledWidth * downsampledHeight
+        if (dest == null || dest.size < pixelCount || !decodeBitmapData(h, currentFrame)) {
+            statusValue = STATUS_FORMAT_ERROR
+            return null
+        }
 
         prepareCanvasForFrame(h, dest, pixelCount, currentFrame, previousFrame)
-
-        // Decode LZW indices for this frame into mainPixels.
-        decodeBitmapData(h, currentFrame)
-
-        if (currentFrame.interlace || sampleSize != 1) {
-            copyIntoScratchRobust(currentFrame)
-        } else {
-            copyIntoScratchFast(currentFrame)
-        }
-
-        // Snapshot current canvas for future DISPOSAL_PREVIOUS frames.
-        if (
-            savePrevious &&
-                (currentFrame.dispose == DISPOSAL_UNSPECIFIED ||
-                    currentFrame.dispose == DISPOSAL_NONE)
-        ) {
-            val prev =
-                previousScratch ?: arrayPool.getIntArray(pixelCount).also { previousScratch = it }
-            dest.copyInto(
-                destination = prev,
-                destinationOffset = 0,
-                startIndex = 0,
-                endIndex = pixelCount,
+        val target =
+            GifScratchBlitter.Target(
+                dest = dest,
+                pixels = mainPixels!!,
+                colorTable = act!!,
+                width = downsampledWidth,
+                height = downsampledHeight,
+                sampleSize = sampleSize,
             )
-        }
+        isFirstFrameTransparent =
+            if (currentFrame.interlace || sampleSize != 1) {
+                GifScratchBlitter.copyIntoScratchRobust(
+                    target = target,
+                    currentFrame = currentFrame,
+                    isFirstFrame = framePointer == 0,
+                    isFirstFrameTransparent = isFirstFrameTransparent,
+                )
+            } else {
+                GifScratchBlitter.copyIntoScratchFast(
+                    target = target,
+                    currentFrame = currentFrame,
+                    isFirstFrame = framePointer == 0,
+                    isFirstFrameTransparent = isFirstFrameTransparent,
+                )
+            }
+
+        snapshotPreviousIfNeeded(dest, pixelCount, currentFrame)
 
         val outputPixels = IntArray(pixelCount)
         dest.copyInto(
@@ -423,20 +472,49 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
             startIndex = 0,
             endIndex = pixelCount,
         )
-        val hasAlpha =
-            isFirstFrameTransparent != false ||
-                currentFrame.transparency ||
-                currentFrame.iw < h.width ||
-                currentFrame.ih < h.height ||
-                currentFrame.ix > 0 ||
-                currentFrame.iy > 0
         return GifFrameBuffer(
             width = downsampledWidth,
             height = downsampledHeight,
             pixels = outputPixels,
-            hasAlpha = hasAlpha,
+            hasAlpha = computeFrameHasAlpha(h, currentFrame),
         )
     }
+
+    private fun snapshotPreviousIfNeeded(
+        dest: IntArray,
+        pixelCount: Int,
+        currentFrame: CoreGifFrame,
+    ) {
+        val shouldSnapshot =
+            savePrevious &&
+                (currentFrame.dispose == DISPOSAL_UNSPECIFIED ||
+                    currentFrame.dispose == DISPOSAL_NONE)
+        if (!shouldSnapshot) {
+            return
+        }
+        val existingPrev = previousScratch
+        val prev =
+            if (existingPrev == null || existingPrev.size < pixelCount) {
+                existingPrev?.let(arrayPool::put)
+                arrayPool.getIntArray(pixelCount).also { previousScratch = it }
+            } else {
+                existingPrev
+            }
+        dest.copyInto(
+            destination = prev,
+            destinationOffset = 0,
+            startIndex = 0,
+            endIndex = pixelCount,
+        )
+    }
+
+    private fun computeFrameHasAlpha(h: CoreGifHeader, currentFrame: CoreGifFrame): Boolean =
+        isFirstFrameTransparent != false ||
+            currentFrame.transparency ||
+            currentFrame.iw < h.width ||
+            currentFrame.ih < h.height ||
+            currentFrame.ix != 0 ||
+            currentFrame.iy != 0
 
     private fun prepareCanvasForFrame(
         h: CoreGifHeader,
@@ -455,234 +533,44 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
                 dest.fill(COLOR_TRANSPARENT_BLACK, 0, pixelCount)
             }
             previousFrame.dispose == DISPOSAL_BACKGROUND -> {
-                clearPreviousFrameToBackground(h, dest, currentFrame, previousFrame)
-            }
-            previousFrame.dispose == DISPOSAL_PREVIOUS -> {
-                previousScratch?.copyInto(
-                    destination = dest,
-                    destinationOffset = 0,
-                    startIndex = 0,
-                    endIndex = pixelCount,
+                var fillColor = COLOR_TRANSPARENT_BLACK
+                if (!currentFrame.transparency) {
+                    fillColor = h.bgColor
+                    if (currentFrame.lct != null && h.bgIndex == currentFrame.transIndex) {
+                        fillColor = COLOR_TRANSPARENT_BLACK
+                    }
+                }
+                GifScratchBlitter.clearRectToBackground(
+                    dest = dest,
+                    downsampledWidth = downsampledWidth,
+                    downsampledHeight = downsampledHeight,
+                    sampleSize = sampleSize,
+                    fillColor = fillColor,
+                    previousFrame = previousFrame,
                 )
             }
-        }
-    }
-
-    private fun clearPreviousFrameToBackground(
-        h: CoreGifHeader,
-        dest: IntArray,
-        currentFrame: CoreGifFrame,
-        previousFrame: CoreGifFrame,
-    ) {
-        var fillColor = COLOR_TRANSPARENT_BLACK
-        if (!currentFrame.transparency) {
-            fillColor = h.bgColor
-            if (currentFrame.lct != null && h.bgIndex == currentFrame.transIndex) {
-                fillColor = COLOR_TRANSPARENT_BLACK
-            }
-        }
-        val downsampledIH = previousFrame.ih / sampleSize
-        val downsampledIY = previousFrame.iy / sampleSize
-        val downsampledIW = previousFrame.iw / sampleSize
-        val downsampledIX = previousFrame.ix / sampleSize
-        val topLeft = downsampledIY * downsampledWidth + downsampledIX
-        val bottomLeft = topLeft + downsampledIH * downsampledWidth
-        var left = topLeft
-        while (left < bottomLeft) {
-            val right = left + downsampledIW
-            for (pointer in left until right) {
-                dest[pointer] = fillColor
-            }
-            left += downsampledWidth
-        }
-    }
-
-    private fun copyIntoScratchFast(currentFrame: CoreGifFrame) {
-        val dest = mainScratch!!
-        val downsampledIH = currentFrame.ih
-        val downsampledIY = currentFrame.iy
-        val downsampledIW = currentFrame.iw
-        val downsampledIX = currentFrame.ix
-        val isFirstFrame = framePointer == 0
-        val width = downsampledWidth
-        val pixels = mainPixels!!
-        val colorTable = act!!
-        var transparentColorIndex = -1
-        for (i in 0 until downsampledIH) {
-            val line = i + downsampledIY
-            val k = line * width
-            var dx = k + downsampledIX
-            var dlim = dx + downsampledIW
-            if (k + width < dlim) {
-                dlim = k + width
-            }
-            var sx = i * currentFrame.iw
-
-            while (dx < dlim) {
-                val currentColorIndex = pixels[sx].toInt() and MASK_INT_LOWEST_BYTE
-                if (currentColorIndex != transparentColorIndex) {
-                    val color = colorTable[currentColorIndex]
-                    if (color != COLOR_TRANSPARENT_BLACK) {
-                        dest[dx] = color
-                    } else {
-                        transparentColorIndex = currentColorIndex
-                    }
-                }
-                ++sx
-                ++dx
-            }
-        }
-
-        isFirstFrameTransparent =
-            (isFirstFrameTransparent == true) ||
-                (isFirstFrameTransparent == null && isFirstFrame && transparentColorIndex != -1)
-    }
-
-    private fun copyIntoScratchRobust(currentFrame: CoreGifFrame) {
-        val downsampledIH = currentFrame.ih / sampleSize
-        val downsampledIY = currentFrame.iy / sampleSize
-        val downsampledIW = currentFrame.iw / sampleSize
-        val downsampledIX = currentFrame.ix / sampleSize
-        var pass = 1
-        var inc = INTERLACE_PASS_1_INC
-        var iline = 0
-        val isFirstFrame = framePointer == 0
-        var firstFrameTransparent = isFirstFrameTransparent
-
-        for (i in 0 until downsampledIH) {
-            var line = i
-            if (currentFrame.interlace) {
-                if (iline >= downsampledIH) {
-                    pass++
-                    when (pass) {
-                        INTERLACE_PASS_2 -> iline = INTERLACE_PASS_2_START
-                        INTERLACE_PASS_3 -> {
-                            iline = INTERLACE_PASS_3_START
-                            inc = INTERLACE_PASS_3_INC
-                        }
-                        INTERLACE_PASS_4 -> {
-                            iline = INTERLACE_PASS_4_START
-                            inc = INTERLACE_PASS_4_INC
-                        }
-                    }
-                }
-                line = iline
-                iline += inc
-            }
-            line += downsampledIY
-            if (line < downsampledHeight) {
-                val foundTransparent =
-                    copyRobustLine(
-                        currentFrame = currentFrame,
-                        sourceRow = i,
-                        destLine = line,
-                        downsampledIX = downsampledIX,
-                        downsampledIW = downsampledIW,
-                        trackTransparency = isFirstFrame && firstFrameTransparent == null,
+            previousFrame.dispose == DISPOSAL_PREVIOUS -> {
+                val prev = previousScratch
+                if (prev != null && prev.size >= pixelCount) {
+                    prev.copyInto(
+                        destination = dest,
+                        destinationOffset = 0,
+                        startIndex = 0,
+                        endIndex = pixelCount,
                     )
-                if (foundTransparent) {
-                    firstFrameTransparent = true
+                } else {
+                    dest.fill(COLOR_TRANSPARENT_BLACK, 0, pixelCount)
                 }
             }
-        }
-
-        if (isFirstFrameTransparent == null) {
-            isFirstFrameTransparent = firstFrameTransparent ?: false
         }
     }
 
-    @Suppress("LongParameterList")
-    private fun copyRobustLine(
-        currentFrame: CoreGifFrame,
-        sourceRow: Int,
-        destLine: Int,
-        downsampledIX: Int,
-        downsampledIW: Int,
-        trackTransparency: Boolean,
-    ): Boolean {
-        val dest = mainScratch!!
-        val pixels = mainPixels!!
-        val colorTable = act!!
-        val currentSampleSize = sampleSize
-        val targetWidth = downsampledWidth
-        val k = destLine * targetWidth
-        var dx = k + downsampledIX
-        val dlim = minOf(dx + downsampledIW, k + targetWidth)
-        var sx = sourceRow * currentSampleSize * currentFrame.iw
-        var sawTransparent = false
-
-        if (currentSampleSize == 1) {
-            while (dx < dlim) {
-                val averageColor = colorTable[pixels[sx].toInt() and MASK_INT_LOWEST_BYTE]
-                if (averageColor != COLOR_TRANSPARENT_BLACK) {
-                    dest[dx] = averageColor
-                } else if (trackTransparency) {
-                    sawTransparent = true
-                }
-                sx += currentSampleSize
-                dx++
-            }
-        } else {
-            val maxPositionInSource = sx + ((dlim - dx) * currentSampleSize)
-            while (dx < dlim) {
-                val averageColor = averageColorsNear(sx, maxPositionInSource, currentFrame.iw)
-                if (averageColor != COLOR_TRANSPARENT_BLACK) {
-                    dest[dx] = averageColor
-                } else if (trackTransparency) {
-                    sawTransparent = true
-                }
-                sx += currentSampleSize
-                dx++
-            }
+    private fun decodeBitmapData(h: CoreGifHeader, frame: CoreGifFrame?): Boolean {
+        val frameStart = frame?.bufferFrameStart ?: 0
+        val npix = validateFrameAndGetPixelCount(h, frame, frameStart)
+        if (npix <= 0) {
+            return false
         }
-        return sawTransparent
-    }
-
-    private fun averageColorsNear(
-        positionInMainPixels: Int,
-        maxPositionInMainPixels: Int,
-        currentFrameIw: Int,
-    ): Int {
-        val pixels = mainPixels!!
-        val colorTable = act!!
-        var alphaSum = 0
-        var redSum = 0
-        var greenSum = 0
-        var blueSum = 0
-        var totalAdded = 0
-
-        fun accumulateRow(start: Int) {
-            var idx = start
-            val end = minOf(start + sampleSize, pixels.size, maxPositionInMainPixels)
-            while (idx < end) {
-                val currentColor = colorTable[pixels[idx].toInt() and MASK_INT_LOWEST_BYTE]
-                if (currentColor != 0) {
-                    alphaSum += (currentColor shr SHIFT_24) and MASK_INT_LOWEST_BYTE
-                    redSum += (currentColor shr SHIFT_16) and MASK_INT_LOWEST_BYTE
-                    greenSum += (currentColor shr SHIFT_8) and MASK_INT_LOWEST_BYTE
-                    blueSum += currentColor and MASK_INT_LOWEST_BYTE
-                    totalAdded++
-                }
-                idx++
-            }
-        }
-
-        accumulateRow(positionInMainPixels)
-        accumulateRow(positionInMainPixels + currentFrameIw)
-
-        return if (totalAdded == 0) {
-            COLOR_TRANSPARENT_BLACK
-        } else {
-            ((alphaSum / totalAdded) shl SHIFT_24) or
-                ((redSum / totalAdded) shl SHIFT_16) or
-                ((greenSum / totalAdded) shl SHIFT_8) or
-                (blueSum / totalAdded)
-        }
-    }
-
-    private fun decodeBitmapData(h: CoreGifHeader, frame: CoreGifFrame?) {
-        val startPos = if (frame != null) rawDataOffset + frame.bufferFrameStart else rawDataOffset
-        val npix = if (frame == null) h.width * h.height else frame.iw * frame.ih
         val existingMainPixels = mainPixels
         val pixels =
             if (existingMainPixels == null || existingMainPixels.size < npix) {
@@ -691,18 +579,42 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
             } else {
                 existingMainPixels
             }
+        val workingBlock = block ?: arrayPool.getByteArray(MAX_SUB_BLOCK_SIZE).also { block = it }
         val partialDecode =
             lzwDecoder.decode(
                 rawData = rawData,
-                startPos = startPos,
+                startPos = rawDataOffset + frameStart,
                 limit = rawDataLimit,
                 npix = npix,
                 pixels = pixels,
-                subBlock = block!!,
+                subBlock = workingBlock,
             )
         if (partialDecode) {
             statusValue = STATUS_PARTIAL_DECODE
         }
+        return true
+    }
+
+    private fun validateFrameAndGetPixelCount(
+        h: CoreGifHeader,
+        frame: CoreGifFrame?,
+        frameStart: Int,
+    ): Int {
+        val frameWidth = frame?.iw ?: h.width
+        val frameHeight = frame?.ih ?: h.height
+        val validArgs =
+            frameStart in 0..(rawDataLimit - rawDataOffset) && frameWidth > 0 && frameHeight > 0
+        val npixLong = if (validArgs) frameWidth.toLong() * frameHeight.toLong() else 0L
+        val withinBudget =
+            validArgs &&
+                GifScratchBlitter.isWithinDecoderBudget(
+                    width = h.width,
+                    height = h.height,
+                    sampleSize = sampleSize,
+                    maxFramePixels = npixLong,
+                    savePrevious = savePrevious,
+                )
+        return if (withinBudget) npixLong.toInt() else -1
     }
 
     public companion object {
@@ -725,21 +637,8 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
 
         private const val INITIAL_FRAME_POINTER = -1
         private const val BYTES_PER_INTEGER = Int.SIZE_BYTES
-        private const val MASK_INT_LOWEST_BYTE = 0x000000FF
         private const val COLOR_TRANSPARENT_BLACK = 0x00000000
         private const val COLOR_TABLE_SIZE = 256
         private const val MAX_SUB_BLOCK_SIZE = 255
-        private const val SHIFT_8 = 8
-        private const val SHIFT_16 = 16
-        private const val SHIFT_24 = 24
-        private const val INTERLACE_PASS_1_INC = 8
-        private const val INTERLACE_PASS_2 = 2
-        private const val INTERLACE_PASS_2_START = 4
-        private const val INTERLACE_PASS_3 = 3
-        private const val INTERLACE_PASS_3_START = 2
-        private const val INTERLACE_PASS_3_INC = 4
-        private const val INTERLACE_PASS_4 = 4
-        private const val INTERLACE_PASS_4_START = 1
-        private const val INTERLACE_PASS_4_INC = 2
     }
 }

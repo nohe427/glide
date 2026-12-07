@@ -128,13 +128,13 @@ public class JvmParityTest {
     }
 
     @Test
-    public fun gifHeaderSignedShortMatchesJavaByteBufferLittleEndian() {
+    public fun gifHeaderUnsignedShortMatchesGif89aLittleEndian() {
         val raw =
             java.nio.ByteBuffer.allocate(GIF_HEADER_TEST_LENGTH)
                 .order(java.nio.ByteOrder.LITTLE_ENDIAN)
                 .put("GIF89a".encodeToByteArray())
-                // Unsigned 0x8001 -> signed -32767 via ByteBuffer.getShort()
-                .putShort(SIGNED_SHORT_RAW_BITS.toShort())
+                // Unsigned 0x8001 -> 32769 per GIF89a (must not sign-extend to -32767)
+                .putShort(UNSIGNED_SHORT_RAW_BITS.toShort())
                 .putShort(EXPECTED_GIF_HEIGHT.toShort())
                 .put(0.toByte())
                 .put(0.toByte())
@@ -145,11 +145,33 @@ public class JvmParityTest {
             java.nio.ByteBuffer.wrap(raw, GIF_WIDTH_OFFSET, Short.SIZE_BYTES)
                 .order(java.nio.ByteOrder.LITTLE_ENDIAN)
                 .getShort()
-                .toInt()
+                .toInt() and UNSIGNED_SHORT_MASK
         val header =
             com.bumptech.glide.core.gifdecoder.CoreGifHeaderParser().setData(raw).parseHeader()
         assertEquals(expectedWidth, header.width)
         assertEquals(EXPECTED_GIF_HEIGHT, header.height)
+        assertEquals(com.bumptech.glide.core.gifdecoder.CoreGifDecoder.STATUS_OK, header.status)
+
+        val oversized =
+            java.nio.ByteBuffer.allocate(GIF_HEADER_TEST_LENGTH)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .put("GIF89a".encodeToByteArray())
+                .putShort(OVERSIZED_DIM.toShort())
+                .putShort(OVERSIZED_DIM.toShort())
+                .put(0.toByte())
+                .put(0.toByte())
+                .put(0.toByte())
+                .put(GIF_TRAILER_BYTE.toByte())
+                .array()
+        val oversizedHeader =
+            com.bumptech.glide.core.gifdecoder
+                .CoreGifHeaderParser()
+                .setData(oversized)
+                .parseHeader()
+        assertEquals(
+            com.bumptech.glide.core.gifdecoder.CoreGifDecoder.STATUS_FORMAT_ERROR,
+            oversizedHeader.status,
+        )
     }
 
     private companion object {
@@ -159,7 +181,9 @@ public class JvmParityTest {
         private const val MAX_CHUNK_STEP = 131
         private const val HTTP_AGENT_PROPERTY = "http.agent"
         private const val GIF_HEADER_TEST_LENGTH = 14
-        private const val SIGNED_SHORT_RAW_BITS = 0x8001
+        private const val UNSIGNED_SHORT_RAW_BITS = 0x8001
+        private const val UNSIGNED_SHORT_MASK = 0xFFFF
+        private const val OVERSIZED_DIM = 32767
         private const val EXPECTED_GIF_HEIGHT = 320
         private const val GIF_TRAILER_BYTE = 0x3B
         private const val GIF_WIDTH_OFFSET = 6
