@@ -5,6 +5,9 @@ on:
     - cron: "0 5 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   ORG_GRADLE_JVMARGS: "-Xmx2560M -XX:MaxMetaspaceSize=768M"
 

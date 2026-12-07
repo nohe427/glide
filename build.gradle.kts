@@ -732,6 +732,225 @@ tasks.register("verifyBuildHygiene") {
       return sb.toString()
     }
 
+    fun leadingIndent(line: String): Int {
+      var idx = 0
+      while (idx < line.length && (line[idx] == ' ' || line[idx] == '\t')) {
+        idx++
+      }
+      return idx
+    }
+
+    fun unquoteYamlScalar(raw: String): String {
+      val s = raw.trim()
+      if (s.length >= 2) {
+        if ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'"))) {
+          return s.substring(1, s.length - 1)
+        }
+      }
+      return s
+    }
+
+    fun extractIndentedBlocks(lines: List<String>, headerPattern: Pattern): List<String> {
+      val blocks = mutableListOf<String>()
+      var i = 0
+      while (i < lines.size) {
+        val line = lines[i]
+        val m = headerPattern.matcher(line)
+        if (m.matches()) {
+          val baseIndent = leadingIndent(line)
+          val blockLines = mutableListOf<String>()
+          val inlineSuffix = m.group(1).trim()
+          if (inlineSuffix.isNotEmpty()) {
+            blockLines.add(inlineSuffix)
+          }
+          var j = i + 1
+          while (j < lines.size) {
+            val subLine = lines[j]
+            if (subLine.trim().isEmpty()) {
+              j++
+              continue
+            }
+            if (leadingIndent(subLine) <= baseIndent) {
+              break
+            }
+            blockLines.add(subLine)
+            j++
+          }
+          blocks.add(blockLines.joinToString("\n"))
+          i = j
+        } else {
+          i++
+        }
+      }
+      return blocks
+    }
+
+    fun findMappingChild(
+      lines: List<String>,
+      keyRegex: Pattern,
+    ): Triple<Int, String, List<String>>? {
+      val childIndent =
+        lines.firstOrNull { it.trim().isNotEmpty() }?.let { leadingIndent(it) } ?: return null
+      for (i in lines.indices) {
+        val line = lines[i]
+        if (line.trim().isEmpty() || leadingIndent(line) != childIndent) {
+          continue
+        }
+        val m = keyRegex.matcher(line.trim())
+        if (m.matches()) {
+          return Triple(childIndent, m.group(1).trim(), lines.subList(i + 1, lines.size))
+        }
+      }
+      return null
+    }
+
+    fun extractPullRequestPaths(wfCode: String): List<String>? {
+      val onBlocks =
+        extractIndentedBlocks(wfCode.lines(), Pattern.compile("^(?:on|\"on\"|'on')\\s*:(.*)$"))
+      if (onBlocks.isEmpty()) {
+        return null
+      }
+      val (onChildIndent, _, afterPrHeader) =
+        findMappingChild(
+          onBlocks.first().lines(),
+          Pattern.compile("^(?:pull_request|\"pull_request\"|'pull_request')\\s*:(.*)$"),
+        ) ?: return null
+      val prLines = mutableListOf<String>()
+      for (sub in afterPrHeader) {
+        if (sub.trim().isNotEmpty() && leadingIndent(sub) <= onChildIndent) {
+          break
+        }
+        prLines.add(sub)
+      }
+      val (prChildIndent, inlineSuffix, afterPathsHeader) =
+        findMappingChild(prLines, Pattern.compile("^(?:paths|\"paths\"|'paths')\\s*:(.*)$"))
+          ?: return null
+      if (inlineSuffix.startsWith("[") && inlineSuffix.endsWith("]")) {
+        return inlineSuffix
+          .substring(1, inlineSuffix.length - 1)
+          .split(",")
+          .map { unquoteYamlScalar(it) }
+          .filter { it.isNotEmpty() }
+      }
+      if (inlineSuffix.isNotEmpty()) {
+        return emptyList()
+      }
+      val paths = mutableListOf<String>()
+      for (sub in afterPathsHeader) {
+        val subTrimmed = sub.trim()
+        if (subTrimmed.isEmpty()) {
+          continue
+        }
+        val subIndent = leadingIndent(sub)
+        val isSeqItem =
+          subTrimmed == "-" || (subTrimmed.startsWith("-") && subTrimmed[1].isWhitespace())
+        if (subIndent < prChildIndent || (subIndent == prChildIndent && !isSeqItem)) {
+          break
+        }
+        if (subTrimmed.startsWith("-") && subTrimmed.length > 1 && subTrimmed[1].isWhitespace()) {
+          val item = unquoteYamlScalar(subTrimmed.substring(1))
+          if (item.isNotEmpty()) {
+            paths.add(item)
+          }
+        }
+      }
+      return paths
+    }
+
+    fun verifyPullRequestPaths(wfName: String, wfCode: String, requiredPaths: List<String>) {
+      val prPaths = extractPullRequestPaths(wfCode)
+      failIf(prPaths == null, "$wfName must define on.pull_request.paths")
+      if (prPaths != null) {
+        requiredPaths.forEach { reqPath ->
+          failIf(!prPaths.contains(reqPath), "$wfName on.pull_request.paths must include $reqPath")
+        }
+      }
+    }
+
+    fun extractGradlewInvocations(jobBody: String): List<List<String>> {
+      val normalized = jobBody.replace(Regex("\\\\\\r?\\n"), " ")
+      val gradlewMatcher = Pattern.compile("(?m)\\./gradlew\\b([^\\n]*)").matcher(normalized)
+      val invocations = mutableListOf<List<String>>()
+      while (gradlewMatcher.find()) {
+        val cmdTokens =
+          gradlewMatcher.group(1).trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (cmdTokens.isNotEmpty()) {
+          invocations.add(cmdTokens)
+        }
+      }
+      return invocations
+    }
+
+    fun extractTokens(jobBody: String): List<String> =
+      extractGradlewInvocations(jobBody).flatten()
+
+    fun verifyLeastPrivilegePermissions(wfName: String, wfCode: String) {
+      val lines = wfCode.lines()
+      val jobsIdx =
+        lines.indexOfFirst { Pattern.compile("^\\s*jobs\\s*:\\s*$").matcher(it).matches() }
+      val topLevelLines = if (jobsIdx >= 0) lines.subList(0, jobsIdx) else lines
+      val topLevelPermPattern = Pattern.compile("^permissions\\s*:(.*)$")
+      val topLevelPermBlocks = extractIndentedBlocks(topLevelLines, topLevelPermPattern)
+      val trailingTopPermBlocks =
+        if (jobsIdx >= 0) {
+          extractIndentedBlocks(lines.subList(jobsIdx + 1, lines.size), topLevelPermPattern)
+        } else {
+          emptyList()
+        }
+      failIf(
+        trailingTopPermBlocks.isNotEmpty(),
+        "$wfName must declare top-level permissions: before jobs:",
+      )
+      failIf(
+        topLevelPermBlocks.isEmpty(),
+        "$wfName must declare an explicit top-level permissions: block (before jobs:) with contents: read",
+      )
+      failIf(
+        topLevelPermBlocks.size > 1,
+        "$wfName must declare only one top-level permissions: block",
+      )
+      topLevelPermBlocks.firstOrNull()?.let { topPermBody ->
+        val hasContentsRead =
+          Pattern.compile("(?m)(?:^|[{\\s,])contents\\s*:\\s*[\"']?read[\"']?(?:\\s|,|\\}|$)")
+            .matcher(topPermBody)
+            .find()
+        failIf(
+          !hasContentsRead,
+          "$wfName top-level permissions: block must grant contents: read",
+        )
+      }
+
+      failIf(
+        Pattern.compile("\\b(?:write-all|read-all)\\b").matcher(wfCode).find(),
+        "$wfName must not grant broad permissions (write-all or read-all)",
+      )
+      val allPermBlocks =
+        extractIndentedBlocks(lines, Pattern.compile("^\\s*permissions\\s*:(.*)$"))
+      allPermBlocks.forEach { permBody ->
+        failIf(
+          Pattern.compile(":\\s*[\"']?write\\b").matcher(permBody).find(),
+          "$wfName must not grant write permissions in permissions: block",
+        )
+      }
+    }
+
+    listOf(
+        ".github/workflows/build.yml",
+        ".github/workflows/publish-manual.yml",
+        ".github/workflows/android-device-tests.yml",
+        ".github/workflows/benchmarks-kmp.yml",
+        ".github/workflows/kmp-parity.yml",
+      )
+      .forEach { wfRel ->
+        val wfFile = File(hygieneRootDir, wfRel)
+        if (wfFile.isFile && wfFile.length() > 0L) {
+          verifyLeastPrivilegePermissions(
+            wfRel,
+            stripYamlComments(wfFile.readText(StandardCharsets.UTF_8)),
+          )
+        }
+      }
+
     val buildWorkflowFile = File(hygieneRootDir, ".github/workflows/build.yml")
     val publishWorkflowFile = File(hygieneRootDir, ".github/workflows/publish-manual.yml")
     failIf(!buildWorkflowFile.isFile, "Missing .github/workflows/build.yml")
@@ -928,18 +1147,6 @@ tasks.register("verifyBuildHygiene") {
             normalizedBuildCode.contains(":library:violations"),
           ".github/workflows/build.yml must not invoke deleted :library:pmd:pmd or violations tasks",
         )
-
-        fun extractTokens(jobBody: String): List<String> {
-          val normalized = jobBody.replace(Regex("\\\\\\r?\\n"), " ")
-          val gradlewMatcher = Pattern.compile("(?m)\\./gradlew\\b([^\\n]*)").matcher(normalized)
-          val tokens = mutableListOf<String>()
-          while (gradlewMatcher.find()) {
-            tokens.addAll(
-              gradlewMatcher.group(1).trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-            )
-          }
-          return tokens
-        }
 
         jobBlocks["build-lint-samples"]?.let { linesList ->
           val body = linesList.joinToString("\n")
@@ -1870,6 +2077,36 @@ tasks.register("verifyBuildHygiene") {
       }
     }
 
+    dokkaAndGatesTokens?.let { tokens ->
+      listOf("-p", "build-logic", ":convention:test").forEach { reqToken ->
+        failIf(
+          !tokens.contains(reqToken),
+          "build.yml job dokka-and-gates must invoke $reqToken",
+        )
+      }
+    }
+
+    dokkaAndGatesBody?.let { body ->
+      val invocations = extractGradlewInvocations(body)
+      val runsConventionTestInBuildLogic =
+        invocations.any { cmdTokens ->
+          val hasBuildLogicDir =
+            (0 until cmdTokens.size - 1).any { idx ->
+              cmdTokens[idx] == "-p" && cmdTokens[idx + 1] == "build-logic"
+            }
+          val excludesConventionTest =
+            (0 until cmdTokens.size - 1).any { idx ->
+              (cmdTokens[idx] == "-x" || cmdTokens[idx] == "--exclude-task") &&
+                cmdTokens[idx + 1] == ":convention:test"
+            }
+          hasBuildLogicDir && cmdTokens.contains(":convention:test") && !excludesConventionTest
+        }
+      failIf(
+        !runsConventionTestInBuildLogic,
+        "build.yml job dokka-and-gates must run ./gradlew -p build-logic :convention:test",
+      )
+    }
+
     // 16. :benchmark-kmp module, baseline-jvm-linux.json, and benchmarks-kmp.yml (#44)
     if (settingsFile.isFile) {
       val settingsCode = stripComments(settingsFile.readText(StandardCharsets.UTF_8))
@@ -1986,11 +2223,29 @@ tasks.register("verifyBuildHygiene") {
     )
     if (benchWorkflowFile.isFile) {
       val benchWorkflowText = benchWorkflowFile.readText(StandardCharsets.UTF_8)
+      val benchWfCode = stripYamlComments(benchWorkflowText)
       failIf(
-        !benchWorkflowText.contains("pull_request:") ||
-          !benchWorkflowText.contains("schedule:") ||
-          !benchWorkflowText.contains("workflow_dispatch:"),
+        !benchWfCode.contains("pull_request:") ||
+          !benchWfCode.contains("schedule:") ||
+          !benchWfCode.contains("workflow_dispatch:"),
         ".github/workflows/benchmarks-kmp.yml must trigger on pull_request, schedule, and workflow_dispatch",
+      )
+      verifyPullRequestPaths(
+        ".github/workflows/benchmarks-kmp.yml",
+        benchWfCode,
+        listOf(
+          "library/**",
+          "third_party/**",
+          "annotation/**",
+          "benchmark-kmp/**",
+          "gradle/**",
+          ".github/workflows/benchmarks-kmp.yml",
+          "glide-core/**",
+          "glide-compose/**",
+          "glide-ktor/**",
+          "build-logic/**",
+          "exifsamples/**",
+        ),
       )
       failIf(
         !benchWorkflowText.contains("java-version: \"21\"") ||
@@ -3195,9 +3450,21 @@ tasks.register("verifyBuildHygiene") {
     )
     if (kmpParityWorkflowFile.isFile) {
       val parityCode = stripYamlComments(kmpParityWorkflowFile.readText(StandardCharsets.UTF_8))
-      failIf(
-        !parityCode.contains("glide-compose/**"),
-        ".github/workflows/kmp-parity.yml must include glide-compose/** in pull_request.paths",
+      verifyPullRequestPaths(
+        ".github/workflows/kmp-parity.yml",
+        parityCode,
+        listOf(
+          "glide-core/**",
+          "glide-ktor/**",
+          "glide-compose/**",
+          "glide-parity-tests/**",
+          "third_party/gif_decoder/**",
+          "exifsamples/**",
+          "library/test/src/test/resources/**",
+          ".github/workflows/kmp-parity.yml",
+          "gradle/**",
+          "build-logic/**",
+        ),
       )
     }
 

@@ -6,8 +6,13 @@ on:
       - "library/**"
       - "third_party/**"
       - "annotation/**"
+      - "glide-core/**"
+      - "glide-compose/**"
+      - "glide-ktor/**"
       - "benchmark-kmp/**"
+      - "exifsamples/**"
       - "gradle/**"
+      - "build-logic/**"
       - ".github/workflows/benchmarks-kmp.yml"
   schedule:
     - cron: "0 4 * * *"
@@ -21,6 +26,9 @@ on:
         options:
           - smoke
           - full
+
+permissions:
+  contents: read
 
 env:
   ORG_GRADLE_JVMARGS: "-Xmx2560M -XX:MaxMetaspaceSize=768M"

@@ -13,10 +13,15 @@ on:
       - "third_party/gif_decoder/**"
       - "exifsamples/**"
       - "library/test/src/test/resources/**"
+      - "gradle/**"
+      - "build-logic/**"
       - ".github/workflows/kmp-parity.yml"
   schedule:
     - cron: "0 5 * * *"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   ORG_GRADLE_JVMARGS: "-Xmx2560M -XX:MaxMetaspaceSize=768M"

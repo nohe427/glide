@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   ORG_GRADLE_JVMARGS: "-Xmx2560M -XX:MaxMetaspaceSize=768M"
 
@@ -112,6 +115,12 @@ jobs:
         # because KGP 2.4.20's upstream wasmJs plugins in :glide-core, :glide-ktor,
         # :glide-compose, and :glide-compose-resources still touch rootProject/allprojects.
         run: ./gradlew :dokkaGeneratePublicationHtml --configuration-cache
+
+      - name: Run Build-Logic Convention Plugin Tests
+        run: |
+          ./gradlew --stop
+          ./gradlew -p build-logic :convention:test
+          ./gradlew --stop
 
   unit-tests-core:
     runs-on: ubuntu-latest
