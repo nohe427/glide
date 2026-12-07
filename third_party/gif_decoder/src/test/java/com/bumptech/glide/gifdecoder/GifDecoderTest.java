@@ -2,12 +2,18 @@ package com.bumptech.glide.gifdecoder;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.graphics.Bitmap;
 import androidx.annotation.NonNull;
+import com.bumptech.glide.gifdecoder.test.GifBytesTestUtil;
 import com.bumptech.glide.testutil.TestUtil;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -167,6 +173,154 @@ public class GifDecoderTest {
     decoder.advance();
     Bitmap firstFrameTwice = decoder.getNextFrame();
     assertTrue(firstFrame.sameAs(firstFrameTwice));
+  }
+
+  private static final byte[] CORRUPT_GIF_BYTES =
+      new byte[] {'G', 'I', 'F', '8', '9', 'a', 0x10, 0x00, 0x10, 0x00};
+
+  @Test
+  public void readCorruptBytesPreservesFormatErrorAndAdvanceIsNoOp() {
+    TrackingProvider trackingProvider = new TrackingProvider();
+    GifDecoder decoder = new StandardGifDecoder(trackingProvider);
+
+    assertEquals(GifDecoder.STATUS_FORMAT_ERROR, decoder.read(CORRUPT_GIF_BYTES));
+    assertEquals(GifDecoder.STATUS_FORMAT_ERROR, decoder.getStatus());
+    assertEquals(0, decoder.getFrameCount());
+    assertEquals(-1, decoder.getCurrentFrameIndex());
+    assertEquals(0, trackingProvider.obtainByteArrayCount);
+    assertEquals(0, trackingProvider.obtainIntArrayCount);
+
+    decoder.advance();
+    assertEquals(-1, decoder.getCurrentFrameIndex());
+    assertNull(decoder.getNextFrame());
+    assertEquals(GifDecoder.STATUS_FORMAT_ERROR, decoder.getStatus());
+  }
+
+  @Test
+  public void readCorruptInputStreamPreservesFormatErrorAndAdvanceIsNoOp() {
+    GifDecoder decoder = new StandardGifDecoder(provider);
+
+    assertEquals(
+        GifDecoder.STATUS_FORMAT_ERROR,
+        decoder.read(new ByteArrayInputStream(CORRUPT_GIF_BYTES), CORRUPT_GIF_BYTES.length));
+    assertEquals(GifDecoder.STATUS_FORMAT_ERROR, decoder.getStatus());
+    assertEquals(0, decoder.getFrameCount());
+    decoder.advance();
+    assertEquals(-1, decoder.getCurrentFrameIndex());
+    assertNull(decoder.getNextFrame());
+    assertEquals(GifDecoder.STATUS_FORMAT_ERROR, decoder.getStatus());
+  }
+
+  @Test
+  public void readNullOrFailingStreamSetsOpenError() {
+    GifDecoder decoder = new StandardGifDecoder(provider);
+
+    assertEquals(GifDecoder.STATUS_OPEN_ERROR, decoder.read((byte[]) null));
+    assertEquals(GifDecoder.STATUS_OPEN_ERROR, decoder.getStatus());
+    assertEquals(GifDecoder.STATUS_OPEN_ERROR, decoder.read((InputStream) null, 0));
+    assertEquals(GifDecoder.STATUS_OPEN_ERROR, decoder.getStatus());
+
+    InputStream failingStream =
+        new InputStream() {
+          @Override
+          public int read() throws IOException {
+            throw new IOException("boom");
+          }
+        };
+    assertEquals(GifDecoder.STATUS_OPEN_ERROR, decoder.read(failingStream, 0));
+    assertEquals(GifDecoder.STATUS_OPEN_ERROR, decoder.getStatus());
+  }
+
+  @Test
+  public void readNullAfterValidFramePreservesOpenErrorAndReturnsNullFrame() throws IOException {
+    byte[] validGif = TestUtil.resourceToBytes(getClass(), "white_black_row.gif");
+    GifDecoder decoder = new StandardGifDecoder(provider);
+    assertEquals(GifDecoder.STATUS_OK, decoder.read(validGif));
+    decoder.advance();
+    assertNotNull(decoder.getNextFrame());
+
+    assertEquals(GifDecoder.STATUS_OPEN_ERROR, decoder.read((byte[]) null));
+    assertNull(decoder.getNextFrame());
+    assertEquals(GifDecoder.STATUS_OPEN_ERROR, decoder.getStatus());
+  }
+
+  @Test
+  public void advanceWithZeroOrNegativeFrameCountOrAfterClearIsNoOp() {
+    GifDecoder freshDecoder = new StandardGifDecoder(provider);
+    assertEquals(-1, freshDecoder.getCurrentFrameIndex());
+    freshDecoder.advance();
+    assertEquals(-1, freshDecoder.getCurrentFrameIndex());
+
+    GifHeader zeroFrameHeader = new GifHeader();
+    zeroFrameHeader.frameCount = 0;
+    freshDecoder.setData(zeroFrameHeader, new byte[0]);
+    freshDecoder.advance();
+    assertEquals(-1, freshDecoder.getCurrentFrameIndex());
+    assertNull(freshDecoder.getNextFrame());
+    assertEquals(GifDecoder.STATUS_FORMAT_ERROR, freshDecoder.getStatus());
+
+    GifHeader negativeFrameHeader = new GifHeader();
+    negativeFrameHeader.frameCount = -1;
+    freshDecoder.setData(negativeFrameHeader, new byte[0]);
+    assertEquals(GifDecoder.STATUS_OK, freshDecoder.getStatus());
+    freshDecoder.advance();
+    assertEquals(-1, freshDecoder.getCurrentFrameIndex());
+    assertNull(freshDecoder.getNextFrame());
+    assertEquals(GifDecoder.STATUS_FORMAT_ERROR, freshDecoder.getStatus());
+
+    freshDecoder.clear();
+    freshDecoder.advance();
+    assertNull(freshDecoder.getNextFrame());
+  }
+
+  @Test
+  public void readZeroFrameValidGifHeaderAndReuseBetweenCorruptAndValid() throws IOException {
+    ByteBuffer zeroFrameGif =
+        ByteBuffer.allocate(GifBytesTestUtil.HEADER_LENGTH + 1).order(ByteOrder.LITTLE_ENDIAN);
+    GifBytesTestUtil.writeHeaderAndLsd(zeroFrameGif, 1, 1, false, 0);
+    zeroFrameGif.put((byte) 0x3B);
+
+    GifDecoder decoder = new StandardGifDecoder(provider);
+    assertEquals(GifDecoder.STATUS_OK, decoder.read(zeroFrameGif.array()));
+    assertEquals(0, decoder.getFrameCount());
+    decoder.advance();
+    assertEquals(-1, decoder.getCurrentFrameIndex());
+    assertNull(decoder.getNextFrame());
+    assertEquals(GifDecoder.STATUS_FORMAT_ERROR, decoder.getStatus());
+
+    assertEquals(GifDecoder.STATUS_FORMAT_ERROR, decoder.read(CORRUPT_GIF_BYTES));
+    assertEquals(GifDecoder.STATUS_FORMAT_ERROR, decoder.getStatus());
+
+    byte[] validGif = TestUtil.resourceToBytes(getClass(), "white_black_row.gif");
+    assertEquals(GifDecoder.STATUS_OK, decoder.read(validGif));
+    assertEquals(GifDecoder.STATUS_OK, decoder.getStatus());
+    decoder.advance();
+    assertNotNull(decoder.getNextFrame());
+
+    assertEquals(GifDecoder.STATUS_FORMAT_ERROR, decoder.read("not a gif".getBytes()));
+    assertEquals(GifDecoder.STATUS_FORMAT_ERROR, decoder.getStatus());
+    assertEquals(0, decoder.getFrameCount());
+    decoder.advance();
+    assertNull(decoder.getNextFrame());
+  }
+
+  private static final class TrackingProvider extends MockProvider {
+    int obtainByteArrayCount;
+    int obtainIntArrayCount;
+
+    @NonNull
+    @Override
+    public byte[] obtainByteArray(int size) {
+      obtainByteArrayCount++;
+      return super.obtainByteArray(size);
+    }
+
+    @NonNull
+    @Override
+    public int[] obtainIntArray(int size) {
+      obtainIntArrayCount++;
+      return super.obtainIntArray(size);
+    }
   }
 
   private static class MockProvider implements GifDecoder.BitmapProvider {

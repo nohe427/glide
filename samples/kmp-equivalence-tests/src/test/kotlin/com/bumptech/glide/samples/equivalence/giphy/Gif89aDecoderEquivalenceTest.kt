@@ -34,7 +34,6 @@ import java.nio.ByteBuffer
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -256,7 +255,7 @@ class Gif89aDecoderEquivalenceTest {
     }
 
     @Test
-    fun corruptGif_failsCleanlyInHeadersDecodersAndDocumentsReadDifference() {
+    fun corruptGif_failsCleanlyInHeadersAndDecodersWithParity() {
         val glide = EquivalenceGlide.initLegacyGlide(context)
         val byteBufferDecoder =
             ByteBufferGifDecoder(
@@ -282,17 +281,20 @@ class Gif89aDecoderEquivalenceTest {
         )
         assertNull(CoreGifFrameSource.fromBytes(corruptBytes))
 
-        // CoreGifDecoder.read() preserves STATUS_FORMAT_ERROR immediately and its advance() guards
-        // count > 0 safely. Legacy StandardGifDecoder.read() resets status=STATUS_OK inside
-        // setData() and StandardGifDecoder.advance() divides by zero when frameCount == 0.
+        // Both CoreGifDecoder.read() and StandardGifDecoder.read() preserve STATUS_FORMAT_ERROR
+        // immediately, and advance() safely no-ops when frameCount <= 0.
         val legacyCorruptDecoder =
             StandardGifDecoder(GifBitmapProvider(BitmapPoolAdapter(), LruArrayPool()))
         val coreCorruptDecoder = CoreGifDecoder(CoreLruArrayPool())
         try {
-            assertEquals(GifDecoder.STATUS_OK, legacyCorruptDecoder.read(corruptBytes))
+            assertEquals(GifDecoder.STATUS_FORMAT_ERROR, legacyCorruptDecoder.read(corruptBytes))
             assertEquals(CoreGifDecoder.STATUS_FORMAT_ERROR, coreCorruptDecoder.read(corruptBytes))
-            assertFailsWith<ArithmeticException> { legacyCorruptDecoder.advance() }
+            assertEquals(-1, legacyCorruptDecoder.currentFrameIndex)
+            assertEquals(-1, coreCorruptDecoder.currentFrameIndex)
+            legacyCorruptDecoder.advance()
             coreCorruptDecoder.advance()
+            assertEquals(-1, legacyCorruptDecoder.currentFrameIndex)
+            assertEquals(-1, coreCorruptDecoder.currentFrameIndex)
             assertNull(legacyCorruptDecoder.nextFrame)
             assertNull(coreCorruptDecoder.getNextFrame())
             assertEquals(GifDecoder.STATUS_FORMAT_ERROR, legacyCorruptDecoder.status)

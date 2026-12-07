@@ -105,7 +105,7 @@ public final class StandardGifDecoder implements GifDecoder {
   @ColorInt
   private int[] mainScratch;
 
-  private int framePointer;
+  private int framePointer = INITIAL_FRAME_POINTER;
   private GifHeader header;
   private Bitmap previousImage;
   private boolean savePrevious;
@@ -162,7 +162,9 @@ public final class StandardGifDecoder implements GifDecoder {
 
   @Override
   public void advance() {
-    framePointer = (framePointer + 1) % header.frameCount;
+    if (header != null && header.frameCount > 0) {
+      framePointer = (framePointer + 1) % header.frameCount;
+    }
   }
 
   @Override
@@ -231,10 +233,10 @@ public final class StandardGifDecoder implements GifDecoder {
   @Nullable
   @Override
   public synchronized Bitmap getNextFrame() {
-    if (header.frameCount <= 0 || framePointer < 0) {
+    if (header == null || header.frameCount <= 0 || framePointer < 0) {
       if (Log.isLoggable(TAG, Log.DEBUG)) {
         Log.d(TAG, "Unable to decode frame"
-            + ", frameCount=" + header.frameCount
+            + ", frameCount=" + (header == null ? null : header.frameCount)
             + ", framePointer=" + framePointer
         );
       }
@@ -293,34 +295,35 @@ public final class StandardGifDecoder implements GifDecoder {
 
   @Override
   public int read(@Nullable InputStream is, int contentLength) {
-    if (is != null) {
-      try {
-        int capacity = (contentLength > 0) ? (contentLength + 4 * 1024) : 16 * 1024;
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream(capacity);
-        int nRead;
-        byte[] data = new byte[16 * 1024];
-        while ((nRead = is.read(data, 0, data.length)) != -1) {
-          buffer.write(data, 0, nRead);
-        }
-        buffer.flush();
-
-        read(buffer.toByteArray());
-      } catch (IOException e) {
-        Log.w(TAG, "Error reading data from stream", e);
-      }
-    } else {
-      status = STATUS_OPEN_ERROR;
-    }
-
-    try {
+    synchronized (this) {
       if (is != null) {
-        is.close();
-      }
-    } catch (IOException e) {
-      Log.w(TAG, "Error closing stream", e);
-    }
+        try {
+          int capacity = (contentLength > 0) ? (contentLength + 4 * 1024) : 16 * 1024;
+          ByteArrayOutputStream buffer = new ByteArrayOutputStream(capacity);
+          int nRead;
+          byte[] data = new byte[16 * 1024];
+          while ((nRead = is.read(data, 0, data.length)) != -1) {
+            buffer.write(data, 0, nRead);
+          }
+          buffer.flush();
 
-    return status;
+          read(buffer.toByteArray());
+        } catch (IOException e) {
+          Log.w(TAG, "Error reading data from stream", e);
+          status = STATUS_OPEN_ERROR;
+        } finally {
+          try {
+            is.close();
+          } catch (IOException e) {
+            Log.w(TAG, "Error closing stream", e);
+          }
+        }
+      } else {
+        status = STATUS_OPEN_ERROR;
+      }
+
+      return status;
+    }
   }
 
   @Override
@@ -364,6 +367,7 @@ public final class StandardGifDecoder implements GifDecoder {
     this.status = STATUS_OK;
     this.header = header;
     framePointer = INITIAL_FRAME_POINTER;
+    isFirstFrameTransparent = null;
     // Initialize the raw data buffer.
     rawData = buffer.asReadOnlyBuffer();
     rawData.position(0);
@@ -379,11 +383,13 @@ public final class StandardGifDecoder implements GifDecoder {
     }
 
     this.sampleSize = sampleSize;
-    downsampledWidth = header.width / sampleSize;
-    downsampledHeight = header.height / sampleSize;
+    int width = Math.max(0, header.width);
+    int height = Math.max(0, header.height);
+    downsampledWidth = width / sampleSize;
+    downsampledHeight = height / sampleSize;
     // Now that we know the size, init scratch arrays.
     // TODO Find a way to avoid this entirely or at least downsample it (either should be possible).
-    mainPixels = bitmapProvider.obtainByteArray(header.width * header.height);
+    mainPixels = bitmapProvider.obtainByteArray(width * height);
     mainScratch = bitmapProvider.obtainIntArray(downsampledWidth * downsampledHeight);
   }
 
@@ -398,10 +404,15 @@ public final class StandardGifDecoder implements GifDecoder {
   @Override
   @GifDecodeStatus
   public synchronized int read(@Nullable byte[] data) {
+    if (data == null) {
+      status = STATUS_OPEN_ERROR;
+      return status;
+    }
     this.header = getHeaderParser().setData(data).parseHeader();
-    if (data != null) {
+    if (header.status == STATUS_OK) {
       setData(header, data);
     }
+    this.status = header.status;
 
     return status;
   }

@@ -2,10 +2,12 @@ package com.bumptech.glide.integration.gifencoder;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -28,7 +30,9 @@ import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
 import com.bumptech.glide.load.resource.UnitTransformation;
 import com.bumptech.glide.load.resource.gif.GifDrawable;
 import com.bumptech.glide.util.ByteBufferUtil;
+import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -55,24 +59,29 @@ public class ReEncodingGifResourceEncoderTest {
   @Mock private Transformation<Bitmap> frameTransformation;
   @Mock private Resource<Bitmap> transformedResource;
 
+  private ReEncodingGifResourceEncoder.Factory factory;
   private ReEncodingGifResourceEncoder encoder;
   private Options options;
   private File file;
 
   @SuppressWarnings("unchecked")
   @Before
-  public void setUp() {
+  public void setUp() throws IOException {
     MockitoAnnotations.initMocks(this);
 
     Application context = ApplicationProvider.getApplicationContext();
 
-    ReEncodingGifResourceEncoder.Factory factory = mock(ReEncodingGifResourceEncoder.Factory.class);
+    factory = mock(ReEncodingGifResourceEncoder.Factory.class);
     when(decoder.getNextFrame()).thenReturn(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888));
     when(factory.buildDecoder(any(GifDecoder.BitmapProvider.class))).thenReturn(decoder);
     when(factory.buildParser()).thenReturn(parser);
     when(factory.buildEncoder()).thenReturn(gifEncoder);
     when(factory.buildFrameResource(anyBitmapOrNull(), any(BitmapPool.class)))
         .thenReturn(frameResource);
+    when(factory.buildOutputStream(any(File.class)))
+        .thenAnswer(
+            invocation ->
+                new BufferedOutputStream(new FileOutputStream((File) invocation.getArgument(0))));
 
     // TODO Util.anyResource once Util is moved to testutil module (remove unchecked above!)
     when(frameTransformation.transform(anyContext(), any(Resource.class), anyInt(), anyInt()))
@@ -318,6 +327,147 @@ public class ReEncodingGifResourceEncoderTest {
     verify(gifEncoder, never()).start(any(OutputStream.class));
     verify(parser, never()).setData(any(byte[].class));
     verify(parser, never()).parseHeader();
+  }
+
+  @Test
+  public void returnsFalseWhenOutputStreamCloseThrows() throws IOException {
+    OutputStream failingStream = mock(OutputStream.class);
+    doThrow(new IOException("close failed")).when(failingStream).close();
+    when(factory.buildOutputStream(file)).thenReturn(failingStream);
+    when(gifEncoder.start(failingStream)).thenReturn(true);
+    when(decoder.getFrameCount()).thenReturn(1);
+    when(gifEncoder.addFrame(anyBitmapOrNull())).thenReturn(true);
+    when(gifEncoder.finish()).thenReturn(true);
+
+    assertFalse(encoder.encode(resource, file, options));
+    verify(failingStream).close();
+    verify(decoder).clear();
+  }
+
+  @Test
+  public void returnsFalseWhenBufferedOutputStreamFlushOnCloseThrows() throws IOException {
+    OutputStream failingUnderlying =
+        new OutputStream() {
+          @Override
+          public void write(int b) throws IOException {
+            throw new IOException("flush failed");
+          }
+        };
+    BufferedOutputStream bufferedStream = new BufferedOutputStream(failingUnderlying);
+    when(factory.buildOutputStream(file)).thenReturn(bufferedStream);
+    when(gifEncoder.start(bufferedStream))
+        .thenAnswer(
+            invocation -> {
+              bufferedStream.write(1);
+              return true;
+            });
+    when(decoder.getFrameCount()).thenReturn(1);
+    when(gifEncoder.addFrame(anyBitmapOrNull())).thenReturn(true);
+    when(gifEncoder.finish()).thenReturn(true);
+
+    assertFalse(encoder.encode(resource, file, options));
+    verify(decoder).clear();
+  }
+
+  @Test
+  public void clearsDecoderOnNormalCompletion() {
+    when(gifEncoder.start(any(OutputStream.class))).thenReturn(true);
+    when(decoder.getFrameCount()).thenReturn(1);
+    when(gifEncoder.addFrame(anyBitmapOrNull())).thenReturn(true);
+    when(gifEncoder.finish()).thenReturn(true);
+
+    assertTrue(encoder.encode(resource, file, options));
+
+    InOrder order = inOrder(gifEncoder, decoder);
+    order.verify(gifEncoder).finish();
+    order.verify(decoder).clear();
+  }
+
+  @Test
+  public void clearsDecoderWhenEncoderFailsToStart() throws IOException {
+    OutputStream os = mock(OutputStream.class);
+    when(factory.buildOutputStream(file)).thenReturn(os);
+    when(gifEncoder.start(os)).thenReturn(false);
+
+    assertFalse(encoder.encode(resource, file, options));
+
+    verify(decoder).clear();
+    verify(os).close();
+  }
+
+  @Test
+  public void clearsDecoderWhenAddingFrameFails() {
+    when(decoder.getFrameCount()).thenReturn(1);
+    when(gifEncoder.start(any(OutputStream.class))).thenReturn(true);
+    when(gifEncoder.addFrame(anyBitmapOrNull())).thenReturn(false);
+
+    assertFalse(encoder.encode(resource, file, options));
+
+    verify(frameResource).recycle();
+    verify(decoder).clear();
+  }
+
+  @Test
+  public void clearsDecoderWhenFinishingFails() {
+    when(gifEncoder.start(any(OutputStream.class))).thenReturn(true);
+    when(gifEncoder.finish()).thenReturn(false);
+
+    assertFalse(encoder.encode(resource, file, options));
+
+    verify(decoder).clear();
+  }
+
+  @Test
+  public void clearsDecoderWhenTransformationThrows() {
+    when(decoder.getFrameCount()).thenReturn(1);
+    when(gifEncoder.start(any(OutputStream.class))).thenReturn(true);
+    when(frameTransformation.transform(anyContext(), eq(frameResource), anyInt(), anyInt()))
+        .thenThrow(new RuntimeException("transform failed"));
+
+    assertThrows(RuntimeException.class, () -> encoder.encode(resource, file, options));
+
+    verify(decoder).clear();
+  }
+
+  @Test
+  public void clearsDecoderWhenDecoderAdvanceThrowsDuringHeaderDecode() {
+    doThrow(new ArithmeticException("/ by zero")).when(decoder).advance();
+
+    assertThrows(ArithmeticException.class, () -> encoder.encode(resource, file, options));
+
+    verify(decoder).clear();
+  }
+
+  @Test
+  public void returnsFalseAndClearsDecoderWhenNextFrameIsNull() throws IOException {
+    OutputStream os = mock(OutputStream.class);
+    when(factory.buildOutputStream(file)).thenReturn(os);
+    when(decoder.getFrameCount()).thenReturn(1);
+    when(decoder.getNextFrame()).thenReturn(null);
+    when(gifEncoder.start(os)).thenReturn(true);
+
+    assertFalse(encoder.encode(resource, file, options));
+
+    verify(factory, never()).buildFrameResource(anyBitmapOrNull(), any(BitmapPool.class));
+    verify(gifEncoder, never()).addFrame(anyBitmapOrNull());
+    verify(gifEncoder, never()).finish();
+    verify(decoder).clear();
+    verify(os).close();
+  }
+
+  @Test
+  public void returnsFalseAndClearsDecoderWhenSubsequentFrameIsNull() {
+    Bitmap firstFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888);
+    when(decoder.getFrameCount()).thenReturn(2);
+    when(decoder.getNextFrame()).thenReturn(firstFrame, (Bitmap) null);
+    when(gifEncoder.start(any(OutputStream.class))).thenReturn(true);
+    when(gifEncoder.addFrame(anyBitmapOrNull())).thenReturn(true);
+
+    assertFalse(encoder.encode(resource, file, options));
+
+    verify(frameResource).recycle();
+    verify(gifEncoder, never()).finish();
+    verify(decoder).clear();
   }
 
   private String getEncodedData() {

@@ -47,6 +47,7 @@ import java.util.AbstractMap.SimpleImmutableEntry;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executor;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -336,10 +337,16 @@ public class ChromiumUrlFetcherTest {
 
   private void succeed(UrlResponseInfo info, Callback urlCallback, ByteBuffer byteBuffer)
       throws Exception {
+    succeed(request, info, urlCallback, byteBuffer);
+  }
+
+  private static void succeed(
+      UrlRequest targetRequest, UrlResponseInfo info, Callback urlCallback, ByteBuffer byteBuffer)
+      throws Exception {
     byteBuffer.position(byteBuffer.limit());
-    urlCallback.onResponseStarted(request, info);
-    urlCallback.onReadCompleted(request, info, byteBuffer);
-    urlCallback.onSucceeded(request, info);
+    urlCallback.onResponseStarted(targetRequest, info);
+    urlCallback.onReadCompleted(targetRequest, info, byteBuffer);
+    urlCallback.onSucceeded(targetRequest, info);
   }
 
   @Test
@@ -495,26 +502,17 @@ public class ChromiumUrlFetcherTest {
   public void
       testStartRequest_whenJobPooledAndCancelledBeforePostStartCheck_cancelsWithoutNullPointerException()
           throws Exception {
+    runPooledCancelBeforePublishCheck(Options.builder().setGuardActiveJobEviction(true).build());
+  }
+
+  private void runPooledCancelBeforePublishCheck(Options options) throws Exception {
     final AtomicReference<Thread> serializerWorker = new AtomicReference<>();
     DataLogger dataLogger =
-        new DataLogger() {
-          @Override
-          public void logNetworkData(
-              @Nullable UrlResponseInfo responseInfo,
-              long startTimeMs,
-              long responseStartTimeMs,
-              long endTimeMs) {
+        (responseInfo, startTimeMs, responseStartTimeMs, endTimeMs) ->
             serializerWorker.set(Thread.currentThread());
-          }
-        };
-    GlideExecutor customExecutor =
-        GlideExecutor.newSourceExecutor(1, "test-serializer", UncaughtThrowableStrategy.THROW);
+    GlideExecutor customExecutor = createManagedSingleThreadExecutor();
     final ChromiumRequestSerializer pooledSerializer =
-        new ChromiumRequestSerializer(
-            cronetRequestFactory,
-            dataLogger,
-            customExecutor,
-            Options.builder().setGuardActiveJobEviction(true).build());
+        new ChromiumRequestSerializer(cronetRequestFactory, dataLogger, customExecutor, options);
     final GlideUrl secondGlideUrl = new GlideUrl("http://www.example.com");
     final ChromiumUrlFetcher<ByteBuffer> firstFetcher =
         new ChromiumUrlFetcher<>(pooledSerializer, parser, glideUrl);
@@ -536,48 +534,31 @@ public class ChromiumUrlFetcherTest {
     final CountDownLatch allowSecondBuildToFinish = new CountDownLatch(1);
     when(secondBuilder.build())
         .thenAnswer(
-            new Answer<UrlRequest>() {
-              @Override
-              public UrlRequest answer(InvocationOnMock invocation) throws Throwable {
-                secondBuildEntered.countDown();
-                assertThat(allowSecondBuildToFinish.await(2, TimeUnit.SECONDS)).isTrue();
-                return secondRequest;
-              }
+            invocation -> {
+              secondBuildEntered.countDown();
+              assertThat(allowSecondBuildToFinish.await(2, TimeUnit.SECONDS)).isTrue();
+              return secondRequest;
             });
 
     final AtomicReference<Thread> secondThreadRef = new AtomicReference<>();
     doAnswer(
-            new Answer<Void>() {
-              @Override
-              public Void answer(InvocationOnMock invocation) throws Throwable {
-                Callback firstJobCallback = urlRequestListenerCaptor.getAllValues().get(0);
-                firstJobCallback.onCanceled(firstRequest, getInfo(0, 200));
-                long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-                while (serializerWorker.get() == null
-                    || serializerWorker.get().getState() != Thread.State.WAITING) {
-                  assertThat(System.nanoTime() < deadlineNanos).isTrue();
-                  Thread.sleep(1);
-                }
+            invocation -> {
+              Callback firstJobCallback = urlRequestListenerCaptor.getAllValues().get(0);
+              firstJobCallback.onCanceled(firstRequest, getInfo(0, 200));
+              awaitSerializerIdle(serializerWorker);
 
-                Thread secondThread =
-                    new Thread(
-                        new Runnable() {
-                          @Override
-                          public void run() {
-                            secondFetcher.loadData(Priority.HIGH, secondCallback);
-                          }
-                        });
-                secondThreadRef.set(secondThread);
-                secondThread.start();
-                assertThat(secondBuildEntered.await(2, TimeUnit.SECONDS)).isTrue();
-                assertThat(urlRequestListenerCaptor.getAllValues().get(1))
-                    .isSameInstanceAs(firstJobCallback);
+              Thread secondThread =
+                  new Thread(() -> secondFetcher.loadData(Priority.HIGH, secondCallback));
+              secondThreadRef.set(secondThread);
+              secondThread.start();
+              assertThat(secondBuildEntered.await(2, TimeUnit.SECONDS)).isTrue();
+              assertThat(urlRequestListenerCaptor.getAllValues().get(1))
+                  .isSameInstanceAs(firstJobCallback);
 
-                // Cancelling secondFetcher while secondBuilder.build() is still blocked sets
-                // job.isCancelled = true while job.request remains null on the reused pooled Job.
-                secondFetcher.cancel();
-                return null;
-              }
+              // Cancelling secondFetcher while secondBuilder.build() is still blocked sets
+              // job.isCancelled = true while job.request remains null on the reused pooled Job.
+              secondFetcher.cancel();
+              return null;
             })
         .when(firstRequest)
         .start();
@@ -598,7 +579,6 @@ public class ChromiumUrlFetcherTest {
       if (secondThread != null) {
         secondThread.join(1000);
       }
-      customExecutor.shutdownNow();
     }
   }
 
@@ -672,8 +652,27 @@ public class ChromiumUrlFetcherTest {
   }
 
   private GlideExecutor createManagedSingleThreadExecutor() {
-    managedExecutor = singleThreadExecutor();
+    return createManagedSingleThreadExecutor(UncaughtThrowableStrategy.THROW);
+  }
+
+  private GlideExecutor createManagedSingleThreadExecutor(
+      UncaughtThrowableStrategy uncaughtThrowableStrategy) {
+    managedExecutor =
+        GlideExecutor.newSourceBuilder()
+            .setThreadCount(1)
+            .setUncaughtThrowableStrategy(uncaughtThrowableStrategy)
+            .build();
     return managedExecutor;
+  }
+
+  private static void awaitSerializerIdle(AtomicReference<Thread> serializerWorker)
+      throws InterruptedException {
+    long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+    while (serializerWorker.get() == null
+        || serializerWorker.get().getState() != Thread.State.WAITING) {
+      assertThat(System.nanoTime() < deadlineNanos).isTrue();
+      Thread.sleep(1);
+    }
   }
 
   private static void drainExecutor(GlideExecutor executor) throws InterruptedException {
@@ -750,13 +749,6 @@ public class ChromiumUrlFetcherTest {
     secondFetcher.cancel();
 
     verify(secondRequest).cancel();
-  }
-
-  private static GlideExecutor singleThreadExecutor() {
-    return GlideExecutor.newSourceBuilder()
-        .setThreadCount(1)
-        .setUncaughtThrowableStrategy(UncaughtThrowableStrategy.THROW)
-        .build();
   }
 
   private static ByteBuffer directBufferAtPosition(int capacity, int position) {
@@ -1177,6 +1169,362 @@ public class ChromiumUrlFetcherTest {
 
     Callback secondJobCallback = startLoad(secondFetcher, secondCallback);
     assertThat(secondJobCallback).isNotSameInstanceAs(firstJobCallback);
+  }
+
+  private static final class PausedCancel implements AutoCloseable {
+    private final CountDownLatch lookupDone = new CountDownLatch(1);
+    private final CountDownLatch allowProceed = new CountDownLatch(1);
+    private final FutureTask<Void> task;
+    private final Thread thread;
+
+    PausedCancel(
+        ChromiumRequestSerializer serializer,
+        GlideUrl url,
+        ChromiumRequestSerializer.Listener listener)
+        throws InterruptedException {
+      task =
+          new FutureTask<>(
+              () -> {
+                serializer.cancelRequest(
+                    url,
+                    listener,
+                    () -> {
+                      lookupDone.countDown();
+                      assertThat(awaitUninterruptibly(allowProceed, 2, TimeUnit.SECONDS)).isTrue();
+                    });
+                return null;
+              });
+      thread = new Thread(task);
+      thread.start();
+      assertThat(lookupDone.await(2, TimeUnit.SECONDS)).isTrue();
+    }
+
+    void resumeAndAwait() throws Exception {
+      allowProceed.countDown();
+      task.get(2, TimeUnit.SECONDS);
+    }
+
+    @Override
+    public void close() {
+      allowProceed.countDown();
+      try {
+        thread.join(1000);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    }
+  }
+
+  @Test
+  public void
+      cancelRequest_concurrentWithNotifySuccess_underDefaultOptions_doesNotThrowOrCorruptListeners()
+          throws Exception {
+    AtomicReference<Throwable> uncaughtThrowable = new AtomicReference<>();
+    GlideExecutor executor =
+        createManagedSingleThreadExecutor(t -> uncaughtThrowable.compareAndSet(null, t));
+    ChromiumRequestSerializer defaultSerializer =
+        new ChromiumRequestSerializer(
+            cronetRequestFactory, /* dataLogger= */ null, executor, Options.DEFAULT);
+    ChromiumUrlFetcher<ByteBuffer> firstFetcher = createFetcher(defaultSerializer);
+    ChromiumUrlFetcher<ByteBuffer> secondFetcher = createFetcher(defaultSerializer);
+
+    Callback jobCallback = startLoad(firstFetcher, firstCallback);
+    secondFetcher.loadData(Priority.HIGH, secondCallback);
+
+    try (PausedCancel pausedCancel = new PausedCancel(defaultSerializer, glideUrl, secondFetcher)) {
+      doAnswer(
+              invocation -> {
+                pausedCancel.resumeAndAwait();
+                return null;
+              })
+          .when(firstCallback)
+          .onDataReady(any());
+
+      succeed(getInfo(4, HttpURLConnection.HTTP_OK), jobCallback, ByteBuffer.allocateDirect(4));
+      drainExecutor(executor);
+
+      assertThat(uncaughtThrowable.get()).isNull();
+      verify(firstCallback).onDataReady(any());
+      verify(secondCallback).onDataReady(any());
+      verify(request, never()).cancel();
+    }
+  }
+
+  @Test
+  public void
+      cancelRequest_concurrentWithNotifyFailure_underDefaultOptions_doesNotThrowOrCorruptListeners()
+          throws Exception {
+    AtomicReference<Throwable> uncaughtThrowable = new AtomicReference<>();
+    GlideExecutor executor =
+        createManagedSingleThreadExecutor(t -> uncaughtThrowable.compareAndSet(null, t));
+    ChromiumRequestSerializer defaultSerializer =
+        new ChromiumRequestSerializer(
+            cronetRequestFactory, /* dataLogger= */ null, executor, Options.DEFAULT);
+    ChromiumUrlFetcher<ByteBuffer> firstFetcher = createFetcher(defaultSerializer);
+    ChromiumUrlFetcher<ByteBuffer> secondFetcher = createFetcher(defaultSerializer);
+
+    Callback jobCallback = startLoad(firstFetcher, firstCallback);
+    secondFetcher.loadData(Priority.HIGH, secondCallback);
+
+    try (PausedCancel pausedCancel = new PausedCancel(defaultSerializer, glideUrl, secondFetcher)) {
+      doAnswer(
+              invocation -> {
+                pausedCancel.resumeAndAwait();
+                return null;
+              })
+          .when(firstCallback)
+          .onLoadFailed(any());
+
+      CronetException expectedException = createTestCronetException();
+      jobCallback.onFailed(
+          request, getInfo(0, HttpURLConnection.HTTP_INTERNAL_ERROR), expectedException);
+      drainExecutor(executor);
+
+      assertThat(uncaughtThrowable.get()).isNull();
+      verify(firstCallback).onLoadFailed(expectedException);
+      verify(secondCallback).onLoadFailed(expectedException);
+      verify(request, never()).cancel();
+    }
+  }
+
+  @Test
+  public void cancelRequest_afterJobReturnedToPool_underDefaultOptions_doesNotPoisonNextRequest()
+      throws Exception {
+    AtomicReference<Throwable> uncaughtThrowable = new AtomicReference<>();
+    AtomicReference<Thread> serializerWorker = new AtomicReference<>();
+    CountDownLatch firstLogged = new CountDownLatch(1);
+    DataLogger dataLogger =
+        (info, startTimeMs, responseStartTimeMs, endTimeMs) -> {
+          serializerWorker.set(Thread.currentThread());
+          firstLogged.countDown();
+        };
+    GlideExecutor executor =
+        createManagedSingleThreadExecutor(t -> uncaughtThrowable.compareAndSet(null, t));
+    ChromiumRequestSerializer defaultSerializer =
+        new ChromiumRequestSerializer(
+            cronetRequestFactory, dataLogger, executor, Options.DEFAULT);
+
+    UrlRequest firstRequest = mock(UrlRequest.class);
+    UrlRequest secondRequest = mock(UrlRequest.class);
+    when(builder.build()).thenReturn(firstRequest, secondRequest);
+
+    ChromiumUrlFetcher<ByteBuffer> firstFetcher = createFetcher(defaultSerializer);
+    Callback firstJobCallback = startLoad(firstFetcher, firstCallback);
+
+    try (PausedCancel pausedCancel = new PausedCancel(defaultSerializer, glideUrl, firstFetcher)) {
+      succeed(
+          firstRequest,
+          getInfo(4, HttpURLConnection.HTTP_OK),
+          firstJobCallback,
+          ByteBuffer.allocateDirect(4));
+      assertThat(firstLogged.await(2, TimeUnit.SECONDS)).isTrue();
+      awaitSerializerIdle(serializerWorker);
+
+      // Run the racing cancelRequest() while the Job sits in jobPool.
+      pausedCancel.resumeAndAwait();
+
+      GlideUrl secondUrl = new GlideUrl("http://www.example.com");
+      ChromiumUrlFetcher<ByteBuffer> secondFetcher =
+          new ChromiumUrlFetcher<>(defaultSerializer, parser, secondUrl);
+      Callback secondJobCallback = startLoad(secondFetcher, secondCallback);
+      assertThat(secondJobCallback).isSameInstanceAs(firstJobCallback);
+      verify(secondRequest, never()).cancel();
+
+      succeed(
+          secondRequest,
+          getInfo(4, HttpURLConnection.HTTP_OK),
+          secondJobCallback,
+          ByteBuffer.allocateDirect(4));
+      drainExecutor(executor);
+
+      assertThat(uncaughtThrowable.get()).isNull();
+      verify(secondCallback).onDataReady(any());
+      verify(secondRequest, never()).cancel();
+    }
+  }
+
+  @Test
+  public void
+      cancelRequest_afterJobPooledAndNewRequestForSameUrlStarted_underDefaultOptions_doesNotEvictActiveJob()
+          throws Exception {
+    AtomicReference<Thread> serializerWorker = new AtomicReference<>();
+    CountDownLatch dataLoggerEntered = new CountDownLatch(1);
+    CountDownLatch allowDataLoggerExit = new CountDownLatch(1);
+    AtomicInteger logCount = new AtomicInteger();
+    DataLogger dataLogger =
+        (info, startTimeMs, responseStartTimeMs, endTimeMs) -> {
+          serializerWorker.set(Thread.currentThread());
+          if (logCount.incrementAndGet() == 1) {
+            dataLoggerEntered.countDown();
+            assertThat(awaitUninterruptibly(allowDataLoggerExit, 2, TimeUnit.SECONDS)).isTrue();
+          }
+        };
+    GlideExecutor executor = createManagedSingleThreadExecutor();
+    ChromiumRequestSerializer defaultSerializer =
+        new ChromiumRequestSerializer(
+            cronetRequestFactory, dataLogger, executor, Options.DEFAULT);
+
+    UrlRequest firstRequest = mock(UrlRequest.class);
+    UrlRequest secondRequest = mock(UrlRequest.class);
+    when(builder.build()).thenReturn(firstRequest, secondRequest);
+
+    ChromiumUrlFetcher<ByteBuffer> firstFetcher = createFetcher(defaultSerializer);
+    Callback firstJobCallback = startLoad(firstFetcher, firstCallback);
+
+    try (PausedCancel pausedCancel = new PausedCancel(defaultSerializer, glideUrl, firstFetcher)) {
+      succeed(
+          firstRequest,
+          getInfo(4, HttpURLConnection.HTTP_OK),
+          firstJobCallback,
+          ByteBuffer.allocateDirect(4));
+      assertThat(dataLoggerEntered.await(2, TimeUnit.SECONDS)).isTrue();
+
+      // Start a new request for the same URL before firstJob returns to jobPool so secondFetcher
+      // gets a distinct Job while firstJob enters jobPool with isFinished == true.
+      ChromiumUrlFetcher<ByteBuffer> secondFetcher = createFetcher(defaultSerializer);
+      secondFetcher.loadData(Priority.HIGH, secondCallback);
+
+      allowDataLoggerExit.countDown();
+      awaitSerializerIdle(serializerWorker);
+
+      pausedCancel.resumeAndAwait();
+
+      secondFetcher.cancel();
+      verify(secondRequest).cancel();
+    } finally {
+      allowDataLoggerExit.countDown();
+    }
+  }
+
+  @Test
+  public void
+      cancelRequest_afterPooledJobReusedForAnotherUrl_underDefaultOptions_doesNotCancelReusedJob()
+          throws Exception {
+    AtomicReference<Thread> serializerWorker = new AtomicReference<>();
+    CountDownLatch firstLogged = new CountDownLatch(1);
+    DataLogger dataLogger =
+        (info, startTimeMs, responseStartTimeMs, endTimeMs) -> {
+          serializerWorker.set(Thread.currentThread());
+          firstLogged.countDown();
+        };
+    GlideExecutor executor = createManagedSingleThreadExecutor();
+    ChromiumRequestSerializer defaultSerializer =
+        new ChromiumRequestSerializer(
+            cronetRequestFactory, dataLogger, executor, Options.DEFAULT);
+
+    UrlRequest firstRequest = mock(UrlRequest.class);
+    UrlRequest secondRequest = mock(UrlRequest.class);
+    when(builder.build()).thenReturn(firstRequest, secondRequest);
+
+    ChromiumUrlFetcher<ByteBuffer> firstFetcher = createFetcher(defaultSerializer);
+    Callback firstJobCallback = startLoad(firstFetcher, firstCallback);
+
+    try (PausedCancel pausedCancel = new PausedCancel(defaultSerializer, glideUrl, firstFetcher)) {
+      succeed(
+          firstRequest,
+          getInfo(4, HttpURLConnection.HTTP_OK),
+          firstJobCallback,
+          ByteBuffer.allocateDirect(4));
+      assertThat(firstLogged.await(2, TimeUnit.SECONDS)).isTrue();
+      awaitSerializerIdle(serializerWorker);
+
+      GlideUrl secondUrl = new GlideUrl("http://www.example.com");
+      ChromiumUrlFetcher<ByteBuffer> secondFetcher =
+          new ChromiumUrlFetcher<>(defaultSerializer, parser, secondUrl);
+      Callback secondJobCallback = startLoad(secondFetcher, secondCallback);
+      assertThat(secondJobCallback).isSameInstanceAs(firstJobCallback);
+
+      // Run the stale cancelRequest() after the pooled Job has been reused for secondUrl.
+      pausedCancel.resumeAndAwait();
+
+      verify(secondRequest, never()).cancel();
+      secondFetcher.cancel();
+      verify(secondRequest).cancel();
+    }
+  }
+
+  @Test
+  public void
+      startRequest_whenJobPooledAndReusedBeforePublishCheck_underDefaultOptions_doesNotCancelOrOverwrite()
+          throws Exception {
+    runPooledCancelBeforePublishCheck(Options.DEFAULT);
+  }
+
+  @Test
+  public void
+      cancelRequest_concurrentStressWithNotification_underDefaultOptions_neverThrowsOrPoisonsPool()
+          throws Exception {
+    AtomicReference<Throwable> uncaughtThrowable = new AtomicReference<>();
+    AtomicReference<Thread> serializerWorker = new AtomicReference<>();
+    AtomicReference<CountDownLatch> iterationLogged = new AtomicReference<>();
+    DataLogger dataLogger =
+        (info, startTimeMs, responseStartTimeMs, endTimeMs) -> {
+          serializerWorker.set(Thread.currentThread());
+          iterationLogged.get().countDown();
+        };
+    GlideExecutor executor =
+        createManagedSingleThreadExecutor(t -> uncaughtThrowable.compareAndSet(null, t));
+    ChromiumRequestSerializer defaultSerializer =
+        new ChromiumRequestSerializer(
+            cronetRequestFactory, dataLogger, executor, Options.DEFAULT);
+
+    for (int i = 0; i < 50; i++) {
+      clearInvocations(request, firstCallback, secondCallback);
+      urlRequestListenerCaptor = ArgumentCaptor.forClass(UrlRequest.Callback.class);
+      when(cronetRequestFactory.newRequest(
+              anyString(), anyInt(), anyHeaders(), urlRequestListenerCaptor.capture()))
+          .thenReturn(builder);
+
+      CountDownLatch logged = new CountDownLatch(1);
+      iterationLogged.set(logged);
+
+      GlideUrl url = new GlideUrl("http://www.example.com/" + i);
+      ChromiumUrlFetcher<ByteBuffer> firstFetcher =
+          new ChromiumUrlFetcher<>(defaultSerializer, parser, url);
+      ChromiumUrlFetcher<ByteBuffer> secondFetcher =
+          new ChromiumUrlFetcher<>(defaultSerializer, parser, url);
+      Callback jobCallback = startLoad(firstFetcher, firstCallback);
+      secondFetcher.loadData(Priority.HIGH, secondCallback);
+
+      CyclicBarrier barrier = new CyclicBarrier(2);
+      FutureTask<Void> cancelTask =
+          new FutureTask<>(
+              () -> {
+                barrier.await(2, TimeUnit.SECONDS);
+                secondFetcher.cancel();
+                return null;
+              });
+      Thread cancelThread = new Thread(cancelTask);
+      cancelThread.start();
+      try {
+        barrier.await(2, TimeUnit.SECONDS);
+        succeed(getInfo(4, HttpURLConnection.HTTP_OK), jobCallback, ByteBuffer.allocateDirect(4));
+        cancelTask.get(2, TimeUnit.SECONDS);
+      } finally {
+        cancelThread.join(1000);
+      }
+      assertThat(logged.await(2, TimeUnit.SECONDS)).isTrue();
+      awaitSerializerIdle(serializerWorker);
+
+      assertThat(uncaughtThrowable.get()).isNull();
+      verify(firstCallback).onDataReady(any());
+      verify(request, never()).cancel();
+    }
+
+    // Verify a subsequent request reusing a pooled Job still completes without cancellation.
+    clearInvocations(request, secondCallback);
+    CountDownLatch finalLogged = new CountDownLatch(1);
+    iterationLogged.set(finalLogged);
+    ChromiumUrlFetcher<ByteBuffer> reusedFetcher =
+        new ChromiumUrlFetcher<>(defaultSerializer, parser, new GlideUrl("http://www.example.com"));
+    Callback reusedCallback = startLoad(reusedFetcher, secondCallback);
+    succeed(getInfo(4, HttpURLConnection.HTTP_OK), reusedCallback, ByteBuffer.allocateDirect(4));
+    assertThat(finalLogged.await(2, TimeUnit.SECONDS)).isTrue();
+    drainExecutor(executor);
+
+    assertThat(uncaughtThrowable.get()).isNull();
+    verify(request, never()).cancel();
+    verify(secondCallback).onDataReady(any());
   }
 
   private static Map<String, String> anyHeaders() {

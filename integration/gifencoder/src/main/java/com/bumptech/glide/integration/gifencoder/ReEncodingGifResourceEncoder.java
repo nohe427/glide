@@ -120,10 +120,15 @@ public class ReEncodingGifResourceEncoder implements ResourceEncoder<GifDrawable
     OutputStream os = null;
     boolean success = false;
     try {
-      os = new BufferedOutputStream(new FileOutputStream(file));
-      success = encodeTransformedToStream(drawable, os);
-      os.close();
+      os = factory.buildOutputStream(file);
+      if (encodeTransformedToStream(drawable, os)) {
+        OutputStream streamToClose = os;
+        os = null;
+        streamToClose.close();
+        success = true;
+      }
     } catch (IOException e) {
+      success = false;
       if (Log.isLoggable(TAG, Log.DEBUG)) {
         Log.d(TAG, "Failed to encode GIF", e);
       }
@@ -154,30 +159,40 @@ public class ReEncodingGifResourceEncoder implements ResourceEncoder<GifDrawable
   private boolean encodeTransformedToStream(GifDrawable drawable, OutputStream os) {
     Transformation<Bitmap> transformation = drawable.getFrameTransformation();
     GifDecoder decoder = decodeHeaders(drawable.getBuffer());
-    AnimatedGifEncoder encoder = factory.buildEncoder();
-    if (!encoder.start(os)) {
-      return false;
-    }
+    try {
+      AnimatedGifEncoder encoder = factory.buildEncoder();
+      if (!encoder.start(os)) {
+        return false;
+      }
 
-    for (int i = 0; i < decoder.getFrameCount(); i++) {
-      Bitmap currentFrame = decoder.getNextFrame();
-      Resource<Bitmap> transformedResource =
-          getTransformedFrame(currentFrame, transformation, drawable);
-      try {
-        if (!encoder.addFrame(transformedResource.get())) {
+      for (int i = 0; i < decoder.getFrameCount(); i++) {
+        Bitmap currentFrame = decoder.getNextFrame();
+        if (currentFrame == null) {
+          if (Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "Failed to decode frame " + i + " for GIF");
+          }
           return false;
         }
-        int currentFrameIndex = decoder.getCurrentFrameIndex();
-        int delay = decoder.getDelay(currentFrameIndex);
-        encoder.setDelay(delay);
+        Resource<Bitmap> transformedResource =
+            getTransformedFrame(currentFrame, transformation, drawable);
+        try {
+          if (!encoder.addFrame(transformedResource.get())) {
+            return false;
+          }
+          int currentFrameIndex = decoder.getCurrentFrameIndex();
+          int delay = decoder.getDelay(currentFrameIndex);
+          encoder.setDelay(delay);
 
-        decoder.advance();
-      } finally {
-        transformedResource.recycle();
+          decoder.advance();
+        } finally {
+          transformedResource.recycle();
+        }
       }
-    }
 
-    return encoder.finish();
+      return encoder.finish();
+    } finally {
+      decoder.clear();
+    }
   }
 
   private boolean writeDataDirect(ByteBuffer data, File file) {
@@ -198,15 +213,21 @@ public class ReEncodingGifResourceEncoder implements ResourceEncoder<GifDrawable
     GifHeader header = parser.parseHeader();
 
     GifDecoder decoder = factory.buildDecoder(provider);
-    decoder.setData(header, data);
-    decoder.advance();
+    try {
+      decoder.setData(header, data);
+      decoder.advance();
+    } catch (RuntimeException | Error e) {
+      decoder.clear();
+      throw e;
+    }
 
     return decoder;
   }
 
   private Resource<Bitmap> getTransformedFrame(
-      Bitmap currentFrame, Transformation<Bitmap> transformation, GifDrawable drawable) {
-    // TODO: what if current frame is null?
+      @NonNull Bitmap currentFrame,
+      Transformation<Bitmap> transformation,
+      GifDrawable drawable) {
     Resource<Bitmap> bitmapResource = factory.buildFrameResource(currentFrame, bitmapPool);
     Resource<Bitmap> transformedResource =
         transformation.transform(
@@ -235,6 +256,10 @@ public class ReEncodingGifResourceEncoder implements ResourceEncoder<GifDrawable
     @NonNull
     Resource<Bitmap> buildFrameResource(@NonNull Bitmap bitmap, @NonNull BitmapPool bitmapPool) {
       return new BitmapResource(bitmap, bitmapPool);
+    }
+
+    OutputStream buildOutputStream(File file) throws IOException {
+      return new BufferedOutputStream(new FileOutputStream(file));
     }
   }
 }

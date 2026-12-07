@@ -3,6 +3,7 @@ package com.bumptech.glide.integration.cronet;
 import android.util.Log;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import com.bumptech.glide.Priority;
 import com.bumptech.glide.integration.cronet.ChromiumUrlLoader.Options;
 import com.bumptech.glide.load.HttpException;
@@ -17,6 +18,7 @@ import java.net.HttpURLConnection;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
@@ -186,9 +188,18 @@ final class ChromiumRequestSerializer {
   }
 
   void cancelRequest(GlideUrl glideUrl, Listener listener) {
+    cancelRequest(glideUrl, listener, /* beforeRemoveListener= */ null);
+  }
+
+  @VisibleForTesting
+  void cancelRequest(
+      GlideUrl glideUrl, Listener listener, @Nullable Runnable beforeRemoveListener) {
     final Job job;
     synchronized (this) {
       job = jobs.get(glideUrl);
+    }
+    if (beforeRemoveListener != null) {
+      beforeRemoveListener.run();
     }
     // Jobs may be cancelled before they are started.
     if (job != null) {
@@ -255,7 +266,15 @@ final class ChromiumRequestSerializer {
     }
 
     void init(GlideUrl glideUrl) {
+      synchronized (ChromiumRequestSerializer.this) {
+        isCancelled = false;
+        isFinished = false;
+        request = null;
+        discardableBuilder = null;
+      }
       startTime = System.currentTimeMillis();
+      responseStartTimeMs = 0;
+      endTimeMs = 0;
       this.glideUrl = glideUrl;
     }
 
@@ -268,12 +287,9 @@ final class ChromiumRequestSerializer {
 
     boolean publishRequestOrShouldCancel(int expectedGeneration, UrlRequest cronetRequest) {
       synchronized (ChromiumRequestSerializer.this) {
-        if (isFinished) {
-          return false;
-        }
-        if (options.guardActiveJobEviction() && generation != expectedGeneration) {
-          // generation only increments in clearListeners() when onRequestFinished returns this Job
-          // to jobPool:
+        if (isFinished || generation != expectedGeneration) {
+          // isFinished is true once onRequestFinished() has run, and generation increments in
+          // clearListeners() when onRequestFinished() returns this Job to jobPool:
           // 1. cronetRequest has already completed, failed, or been cancelled, so we no longer need
           //    to retain a reference to it.
           // 2. We must not publish cronetRequest into this.request (which now belongs to the pooled
@@ -295,7 +311,7 @@ final class ChromiumRequestSerializer {
         // Note: multiple cancellation calls + a subsequent request for a url may mean we fail to
         // remove the listener here because that listener is actually for a previous request. Since
         // that race is harmless, we simply ignore it.
-        if (options.discardBuffersOnCancel() && (isFinished || isCancelled)) {
+        if (isFinished || isCancelled) {
           return;
         }
         boolean removed = listeners.remove(listener);
@@ -496,12 +512,16 @@ final class ChromiumRequestSerializer {
         @Nullable CronetException e,
         boolean wasCancelled,
         ByteBuffer buffer) {
+      final List<Listener> listenersToNotify;
       synchronized (ChromiumRequestSerializer.this) {
+        isFinished = true;
+        request = null;
         if (options.discardBuffersOnCancel()) {
-          isFinished = true;
-          request = null;
           wasCancelled = wasCancelled || isCancelled;
         }
+        listenersToNotify =
+            listeners.isEmpty() ? Collections.emptyList() : new ArrayList<>(listeners);
+        listeners.clear();
         // When a Job is cancelled, removeListener() removes glideUrl from jobs immediately on the
         // caller thread, while Cronet invokes onCanceled() (or a racing completion callback)
         // asynchronously later. If glideUrl was requested again in that window, jobs.get(glideUrl)
@@ -518,9 +538,9 @@ final class ChromiumRequestSerializer {
 
       maybeLogResult(isSuccess, exception, wasCancelled, buffer);
       if (isSuccess) {
-        notifySuccess(buffer);
+        notifySuccess(buffer, listenersToNotify);
       } else {
-        notifyFailure(exception);
+        notifyFailure(exception, listenersToNotify);
       }
 
       if (dataLogger != null) {
@@ -535,32 +555,30 @@ final class ChromiumRequestSerializer {
       jobPool.put(this);
     }
 
-    private void notifySuccess(ByteBuffer buffer) {
+    private void notifySuccess(ByteBuffer buffer, List<Listener> listenersToNotify) {
       ByteBuffer toNotify = buffer;
       /* Locking here isn't necessary and is potentially dangerous. There's an optimization in
        * Glide that avoids re-posting results if the callback onRequestComplete triggers is called
        * on the calling thread. If that were ever to happen here (the request is cached in memory?),
-       * this might block all requests for a while. Locking isn't necessary because the Job is
-       * removed from the serializer's job set at the beginning of onRequestFinished. After that
-       * point, whatever thread we're on is the only one that has access to the Job. Subsequent
-       * requests for the same image would trigger an additional RPC/Job. */
-      for (int i = 0, size = listeners.size(); i < size; i++) {
-        Listener listener = listeners.get(i);
+       * this might block all requests for a while. Snapshotting and clearing listeners under
+       * ChromiumRequestSerializer.this in onRequestFinished avoids holding the lock during
+       * callbacks while preventing concurrent removeListener() mutations from racing with iteration. */
+      for (int i = 0, size = listenersToNotify.size(); i < size; i++) {
+        Listener listener = listenersToNotify.get(i);
         listener.onRequestComplete(toNotify);
         toNotify = (ByteBuffer) toNotify.asReadOnlyBuffer().position(0);
       }
     }
 
-    private void notifyFailure(Exception exception) {
+    private void notifyFailure(Exception exception, List<Listener> listenersToNotify) {
       /* Locking here isn't necessary and is potentially dangerous. There's an optimization in
        * Glide that avoids re-posting results if the callback onRequestComplete triggers is called
        * on the calling thread. If that were ever to happen here (the request is cached in memory?),
-       * this might block all requests for a while. Locking isn't necessary because the Job is
-       * removed from the serializer's job set at the beginning of onRequestFinished. After that
-       * point, whatever thread we're on is the only one that has access to the Job. Subsequent
-       * requests for the same image would trigger an additional RPC/Job. */
-      for (int i = 0, size = listeners.size(); i < size; i++) {
-        Listener listener = listeners.get(i);
+       * this might block all requests for a while. Snapshotting and clearing listeners under
+       * ChromiumRequestSerializer.this in onRequestFinished avoids holding the lock during
+       * callbacks while preventing concurrent removeListener() mutations from racing with iteration. */
+      for (int i = 0, size = listenersToNotify.size(); i < size; i++) {
+        Listener listener = listenersToNotify.get(i);
         listener.onRequestFailed(exception);
       }
     }

@@ -64,12 +64,6 @@ constructor(
     private var currentJob: Job? = null
     private var animationLifecycleJob: Job? = null
 
-    init {
-        if (!clearOnStop) {
-            scope.launch { collectAnimatableLifecycle() }
-        }
-    }
-
     private suspend fun collectAnimatableLifecycle() {
         // If the Lifecycle state is at least STARTED, start the animation. Otherwise, stop the
         // animation.
@@ -87,21 +81,12 @@ constructor(
 
     override fun onAbandoned() {
         (delegate as? RememberObserver)?.onAbandoned()
-        if (clearOnStop) {
-            cancelAndClear()
-        }
+        cancelAndClear()
     }
 
     override fun onForgotten() {
         (delegate as? RememberObserver)?.onForgotten()
-        if (clearOnStop) {
-            cancelAndClear()
-            return
-        }
-        currentJob?.cancel()
-        currentJob = null
-        currentDrawable.value = null
-        delegate = null
+        cancelAndClear()
     }
 
     override fun onRemembered() {
@@ -134,7 +119,10 @@ constructor(
             }
             return
         }
-        if (currentJob == null) {
+        if (animationLifecycleJob?.isActive != true) {
+            animationLifecycleJob = scope.launch { collectAnimatableLifecycle() }
+        }
+        if (currentJob?.isActive != true) {
             currentJob = launchRequest()
         }
         // In case the onRemembered is called after the lifecycle onStop, it will start the
