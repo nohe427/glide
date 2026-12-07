@@ -36,7 +36,9 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -47,7 +49,7 @@ class AndroidGlideInteropTest {
     @Test
     fun createAndroidGlideCoreUsesIsolatedDiskCacheDirAndSharesInjectedCaches() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val sharedMemoryCache = LruCoreMemoryCache(SHARED_CACHE_BYTES)
+        val sharedMemoryCache = AwaitingCoreMemoryCache(LruCoreMemoryCache(SHARED_CACHE_BYTES))
         val sharedArrayPool = CoreLruArrayPool(SHARED_ARRAY_POOL_BYTES)
         val distinctDirName = "glide_compose_coexist_test_${System.nanoTime()}"
         val sharedDiskCache = createAndroidDiskCache(context, distinctDirName, SHARED_CACHE_BYTES)
@@ -68,7 +70,7 @@ class AndroidGlideInteropTest {
                 sharedDiskCache,
                 sharedArrayPool,
             )
-            assertSharedCacheMemoryHit(coreA, coreB, config)
+            assertSharedCacheMemoryHit(coreA, coreB, sharedMemoryCache, config)
         } finally {
             coreA.clearDiskCache()
             coreA.shutdown()
@@ -80,6 +82,7 @@ class AndroidGlideInteropTest {
     private suspend fun assertSharedCacheMemoryHit(
         coreA: com.bumptech.glide.core.GlideCore,
         coreB: com.bumptech.glide.core.GlideCore,
+        sharedMemoryCache: AwaitingCoreMemoryCache,
         config: RequestConfig,
     ) {
         val managerA = coreA.asRequestManager(config)
@@ -93,6 +96,9 @@ class AndroidGlideInteropTest {
                 coreA.execute(managerA.load(dataUrl).buildImageRequest())
             )
         firstSuccess.release()
+        // Wait for coreA's background CoreEngineJob to drop its pending-callback hold and move the
+        // released resource into the shared memory cache before querying from coreB.
+        sharedMemoryCache.awaitFirstPut()
 
         val secondSuccess =
             assertIs<GlideResult.Success<PlatformImage>>(
@@ -323,6 +329,23 @@ class AndroidGlideInteropTest {
         return "data:image/png;base64," + Base64.getEncoder().encodeToString(out.toByteArray())
     }
 
+    private class AwaitingCoreMemoryCache(private val delegate: CoreMemoryCache) :
+        CoreMemoryCache by delegate {
+        private val firstPut = CompletableDeferred<Unit>()
+
+        override fun put(key: CoreKey, resource: CoreResource<*>?): CoreResource<*>? {
+            val previous = delegate.put(key, resource)
+            if (resource != null) {
+                firstPut.complete(Unit)
+            }
+            return previous
+        }
+
+        suspend fun awaitFirstPut() {
+            withTimeout(CACHE_WAIT_TIMEOUT_MS) { firstPut.await() }
+        }
+    }
+
     private class RecordingCoreMemoryCache(private val events: MutableList<String>) :
         CoreMemoryCache {
         override val currentSize: Long = 0L
@@ -351,6 +374,7 @@ class AndroidGlideInteropTest {
 
     private companion object {
         private const val SHARED_CACHE_BYTES = 1024L * 1024L
+        private const val CACHE_WAIT_TIMEOUT_MS = 5_000L
         private const val SHARED_ARRAY_POOL_BYTES = 256 * 1024
         private const val SAMPLE_ARRAY_BYTES = 256
         private const val SAMPLE_WIDTH_A = 16
