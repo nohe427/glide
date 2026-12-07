@@ -343,7 +343,7 @@ jobs:
             :samples:kmp-gallery:shared:linkReleaseFrameworkIosArm64 \
             --configuration-cache
 
-      - name: Verify iOS arm64 Release Framework Size Gates (GlideCore <= 8.0 MB, KmpGalleryShared <= 50.0 MB)
+      - name: Verify iOS arm64 Release Framework Size Gates (GlideCore <= 8.0 MB, KmpGalleryShared <= 110.0 MB)
         run: |
           ./scripts/measure_footprint.sh \
             --current-json footprint-baseline.json \
