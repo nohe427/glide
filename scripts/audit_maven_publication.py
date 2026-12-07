@@ -82,6 +82,60 @@ KMP_VARIANT_TARGET_SUFFIX: Dict[str, str] = {
     "macosArm64MetadataElements-published": "macosarm64",
 }
 
+KMP_TARGET_RESOURCE_VARIANTS: Dict[str, str] = {
+    "wasm-js": "wasmJsResourcesElements-published",
+    "iosarm64": "iosArm64ResourcesElements-published",
+    "iossimulatorarm64": "iosSimulatorArm64ResourcesElements-published",
+    "macosarm64": "macosArm64ResourcesElements-published",
+}
+
+KMP_RESOURCE_VARIANT_TARGET_SUFFIX: Dict[str, str] = {
+    variant_name: suffix
+    for suffix, variant_name in KMP_TARGET_RESOURCE_VARIANTS.items()
+}
+
+KMP_TARGET_REQUIRED_VARIANTS: Dict[str, Tuple[str, ...]] = {
+    "android": (
+        "androidApiElements-published",
+        "androidRuntimeElements-published",
+        "androidSourcesElements-published",
+    ),
+    "jvm": (
+        "jvmApiElements-published",
+        "jvmRuntimeElements-published",
+        "jvmSourcesElements-published",
+    ),
+    "wasm-js": (
+        "wasmJsApiElements-published",
+        "wasmJsRuntimeElements-published",
+        "wasmJsSourcesElements-published",
+    ),
+    "iosarm64": (
+        "iosArm64ApiElements-published",
+        "iosArm64SourcesElements-published",
+        "iosArm64MetadataElements-published",
+    ),
+    "iossimulatorarm64": (
+        "iosSimulatorArm64ApiElements-published",
+        "iosSimulatorArm64SourcesElements-published",
+        "iosSimulatorArm64MetadataElements-published",
+    ),
+    "macosarm64": (
+        "macosArm64ApiElements-published",
+        "macosArm64SourcesElements-published",
+        "macosArm64MetadataElements-published",
+    ),
+}
+
+FORBIDDEN_KMP_GLIDE_ARTIFACTS = frozenset(
+    {"glide", "compose", "ktx", "recyclerview-integration"}
+)
+FORBIDDEN_KMP_DEP_GROUPS = (
+    "com.google.accompanist",
+    "org.robolectric",
+    "org.jetbrains.androidx.lifecycle",
+)
+
 NON_SIGNED_EXTENSIONS = (".asc", ".md5", ".sha1", ".sha256", ".sha512")
 
 
@@ -93,6 +147,10 @@ class CoordinateSpec:
     module_path: str
     is_apple: bool = False
     component_module: Optional[str] = None
+    target_suffix: Optional[str] = None
+    is_kmp: bool = False
+    has_compose_resources: bool = False
+    has_consumer_keep_rules: bool = False
 
     @property
     def expected_component_module(self) -> str:
@@ -196,6 +254,27 @@ def detect_module_kind(build_code: str, module_path: str) -> str:
     raise ValueError(f"Unable to determine publication kind for module {module_path}")
 
 
+def is_forbidden_non_publishable_module(module_path: str) -> bool:
+    return (
+        module_path == ":glide"
+        or module_path.startswith(":samples:")
+        or module_path == ":glide-parity-tests"
+        or module_path == ":benchmark"
+        or module_path.startswith(":benchmark-")
+        or module_path in {":testutil", ":instrumentation", ":compat-java-test", ":library:test"}
+        or (module_path.startswith(":annotation:") and module_path.endswith(":test"))
+    )
+
+
+def is_forbidden_kmp_dependency(group: str, artifact: str) -> bool:
+    if group == "com.github.bumptech.glide" and artifact in FORBIDDEN_KMP_GLIDE_ARTIFACTS:
+        return True
+    for prefix in FORBIDDEN_KMP_DEP_GROUPS:
+        if group == prefix or group.startswith(prefix + "."):
+            return True
+    return False
+
+
 def discover_expected_coordinates(
     repo_root: Path,
     default_version: str,
@@ -203,6 +282,10 @@ def discover_expected_coordinates(
     coords: List[CoordinateSpec] = []
     seen_artifact_ids: Set[str] = set()
     publish_plugin_re = re.compile(r'\bid\(\s*"glide\.maven\.publish"\s*\)')
+    compose_resources_plugin_re = re.compile(
+        r'\balias\(\s*libs\.plugins\.compose\.multiplatform\s*\)|\bid\(\s*"org\.jetbrains\.compose"\s*\)'
+    )
+    consumer_keep_rules_re = re.compile(r'\bconsumerKeepRules\.publish\s*=\s*true\b')
 
     for dirpath, dirnames, filenames in os.walk(repo_root):
         dirnames[:] = sorted(
@@ -222,6 +305,10 @@ def discover_expected_coordinates(
 
         rel_parts = dir_path.relative_to(repo_root).parts
         module_path = ":" + ":".join(rel_parts)
+        if is_forbidden_non_publishable_module(module_path):
+            raise ValueError(
+                f"Forbidden non-publishable module {module_path} must not apply id(\"glide.maven.publish\")"
+            )
         mod_props = parse_gradle_properties(dir_path / "gradle.properties")
         artifact_id = mod_props.get("POM_ARTIFACT_ID", "").strip()
         if not artifact_id:
@@ -230,6 +317,8 @@ def discover_expected_coordinates(
             )
         version = mod_props.get("VERSION_NAME", "").strip() or default_version
         kind = detect_module_kind(build_code, module_path)
+        has_compose_resources = bool(compose_resources_plugin_re.search(build_code))
+        has_consumer_keep_rules = bool(consumer_keep_rules_re.search(build_code))
 
         if artifact_id in seen_artifact_ids:
             raise ValueError(f"Duplicate POM_ARTIFACT_ID detected: {artifact_id}")
@@ -242,6 +331,8 @@ def discover_expected_coordinates(
                 kind="kmp-root",
                 module_path=module_path,
                 is_apple=False,
+                is_kmp=True,
+                has_compose_resources=has_compose_resources,
             )
             coords.append(root_spec)
             for suffix, target_kind, is_apple in KMP_TARGET_SPECS:
@@ -256,6 +347,12 @@ def discover_expected_coordinates(
                         module_path=module_path,
                         is_apple=is_apple,
                         component_module=artifact_id,
+                        target_suffix=suffix,
+                        is_kmp=True,
+                        has_compose_resources=has_compose_resources,
+                        has_consumer_keep_rules=(
+                            has_consumer_keep_rules and target_kind == "aar"
+                        ),
                     )
                 )
                 seen_artifact_ids.add(target_id)
@@ -267,6 +364,7 @@ def discover_expected_coordinates(
                     kind=kind,
                     module_path=module_path,
                     is_apple=False,
+                    has_consumer_keep_rules=(has_consumer_keep_rules and kind == "aar"),
                 )
             )
 
@@ -374,6 +472,19 @@ def validate_pom(
             f"{label} missing required non-empty <scm> (<url> and <connection>/<developerConnection>)"
         )
 
+    if spec.is_kmp:
+        deps_el = _find_first_child(root, "dependencies")
+        if deps_el is not None:
+            for dep_el in _find_direct_children(deps_el, "dependency"):
+                dg_el = _find_first_child(dep_el, "groupId")
+                da_el = _find_first_child(dep_el, "artifactId")
+                dep_group = (dg_el.text or "").strip() if dg_el is not None else ""
+                dep_art = (da_el.text or "").strip() if da_el is not None else ""
+                if is_forbidden_kmp_dependency(dep_group, dep_art):
+                    errors.append(
+                        f"{label} declares forbidden KMP dependency {dep_group}:{dep_art}"
+                    )
+
     return errors
 
 
@@ -383,6 +494,8 @@ def validate_zip_archive(
     require_non_meta_entry: bool = True,
     required_entries: Sequence[str] = (),
     require_non_empty_entries: Sequence[str] = (),
+    require_any_entry: bool = False,
+    required_entry_prefixes: Sequence[str] = (),
 ) -> List[str]:
     if not archive_path.is_file() or archive_path.stat().st_size == 0:
         return [f"{label} ({archive_path.name}) is missing or empty"]
@@ -397,6 +510,8 @@ def validate_zip_archive(
             infos = zf.infolist()
             names = {info.filename for info in infos}
             info_by_name = {info.filename: info for info in infos}
+            if require_any_entry and not infos:
+                errors.append(f"{label} ({archive_path.name}) contains no entries")
             if require_non_meta_entry:
                 non_meta_files = [
                     info.filename
@@ -411,6 +526,11 @@ def validate_zip_archive(
                 if req not in names:
                     errors.append(
                         f"{label} ({archive_path.name}) missing required archive entry {req!r}"
+                    )
+            for prefix in required_entry_prefixes:
+                if not any(name.startswith(prefix) for name in names):
+                    errors.append(
+                        f"{label} ({archive_path.name}) missing required archive entry prefix {prefix!r}"
                     )
             for req_non_empty in require_non_empty_entries:
                 info = info_by_name.get(req_non_empty)
@@ -431,12 +551,15 @@ def validate_primary_artifact(version_dir: Path, spec: CoordinateSpec) -> List[s
     prefix = f"{spec.artifact_id}-{spec.version}"
     label = f"{spec.artifact_id}:{spec.version} primary artifact"
     if spec.kind == "aar":
+        required = ["AndroidManifest.xml", "classes.jar"]
+        if spec.has_consumer_keep_rules:
+            required.append("proguard.txt")
         return validate_zip_archive(
             version_dir / f"{prefix}.aar",
             label=label,
             require_non_meta_entry=True,
-            required_entries=("AndroidManifest.xml", "classes.jar"),
-            require_non_empty_entries=("AndroidManifest.xml", "classes.jar"),
+            required_entries=tuple(required),
+            require_non_empty_entries=tuple(required),
         )
     if spec.kind == "jar":
         return validate_zip_archive(
@@ -445,13 +568,33 @@ def validate_primary_artifact(version_dir: Path, spec: CoordinateSpec) -> List[s
             require_non_meta_entry=True,
         )
     if spec.kind == "klib":
-        return validate_zip_archive(
+        errors = validate_zip_archive(
             version_dir / f"{prefix}.klib",
             label=label,
             require_non_meta_entry=True,
             required_entries=("default/manifest",),
             require_non_empty_entries=("default/manifest",),
         )
+        if spec.is_apple:
+            errors.extend(
+                validate_zip_archive(
+                    version_dir / f"{prefix}-metadata.jar",
+                    label=f"{spec.artifact_id}:{spec.version} Apple metadata jar",
+                    require_non_meta_entry=False,
+                    require_any_entry=True,
+                )
+            )
+        if spec.has_compose_resources and spec.target_suffix in KMP_TARGET_RESOURCE_VARIANTS:
+            errors.extend(
+                validate_zip_archive(
+                    version_dir / f"{prefix}-kotlin_resources.kotlin_resources.zip",
+                    label=f"{spec.artifact_id}:{spec.version} Compose resources zip",
+                    require_non_meta_entry=False,
+                    require_any_entry=True,
+                    required_entry_prefixes=("composeResources/",),
+                )
+            )
+        return errors
     if spec.kind == "kmp-root":
         errors = validate_zip_archive(
             version_dir / f"{prefix}.jar",
@@ -531,17 +674,84 @@ def validate_module_metadata(
         required_variants = list(KMP_COMMON_AND_LINUX_VARIANTS)
         if expect_apple:
             required_variants.extend(KMP_APPLE_VARIANTS)
+        suffix_map = dict(KMP_VARIANT_TARGET_SUFFIX)
+        if spec.has_compose_resources:
+            required_variants.append(KMP_TARGET_RESOURCE_VARIANTS["wasm-js"])
+            if expect_apple:
+                required_variants.extend(
+                    KMP_TARGET_RESOURCE_VARIANTS[s]
+                    for s in ("iosarm64", "iossimulatorarm64", "macosarm64")
+                )
+            suffix_map.update(KMP_RESOURCE_VARIANT_TARGET_SUFFIX)
         for req_var in required_variants:
             if req_var not in variant_by_name:
                 errors.append(f"{label} missing required KMP variant {req_var!r}")
                 continue
-            expected_suffix = KMP_VARIANT_TARGET_SUFFIX.get(req_var)
+            expected_suffix = suffix_map.get(req_var)
             if expected_suffix is not None:
                 avail = variant_by_name[req_var].get("available-at")
                 expected_mod = f"{spec.artifact_id}-{expected_suffix}"
-                if not isinstance(avail, dict) or avail.get("module") != expected_mod:
+                expected_url_suffix = f"/{expected_mod}-{spec.version}.module"
+                if (
+                    not isinstance(avail, dict)
+                    or avail.get("group") != expected_group
+                    or avail.get("module") != expected_mod
+                    or avail.get("version") != spec.version
+                    or not isinstance(avail.get("url"), str)
+                    or not avail["url"].endswith(expected_url_suffix)
+                ):
                     errors.append(
-                        f"{label} variant {req_var!r} available-at.module expected {expected_mod!r}, found {avail!r}"
+                        f"{label} variant {req_var!r} available-at expected {expected_group}:{expected_mod}:{spec.version} (...{expected_url_suffix}), found {avail!r}"
+                    )
+    elif spec.target_suffix is not None:
+        target_variants = list(KMP_TARGET_REQUIRED_VARIANTS.get(spec.target_suffix, ()))
+        if spec.has_compose_resources and spec.target_suffix in KMP_TARGET_RESOURCE_VARIANTS:
+            target_variants.append(KMP_TARGET_RESOURCE_VARIANTS[spec.target_suffix])
+        for req_var in target_variants:
+            if req_var not in variant_by_name:
+                errors.append(f"{label} missing required KMP target variant {req_var!r}")
+
+    for v in variants:
+        if not isinstance(v, dict):
+            continue
+        vname = v.get("name", "<unnamed>")
+        if spec.is_kmp and isinstance(v.get("dependencies"), list):
+            for dep in v["dependencies"]:
+                if not isinstance(dep, dict):
+                    continue
+                dep_group = str(dep.get("group") or "").strip()
+                dep_mod = str(dep.get("module") or "").strip()
+                if is_forbidden_kmp_dependency(dep_group, dep_mod):
+                    errors.append(
+                        f"{label} variant {vname!r} declares forbidden KMP dependency {dep_group}:{dep_mod}"
+                    )
+        if isinstance(v.get("files"), list):
+            for f_entry in v["files"]:
+                if not isinstance(f_entry, dict):
+                    errors.append(f"{label} variant {vname!r} contains non-object file entry {f_entry!r}")
+                    continue
+                f_url = f_entry.get("url")
+                if (
+                    not isinstance(f_url, str)
+                    or not f_url.strip()
+                    or "/" in f_url
+                    or "\\" in f_url
+                ):
+                    errors.append(
+                        f"{label} variant {vname!r} declares invalid file url {f_url!r}"
+                    )
+                    continue
+                file_path = module_path.parent / f_url
+                if not file_path.is_file() or file_path.stat().st_size == 0:
+                    errors.append(
+                        f"{label} variant {vname!r} references missing or empty file {f_url!r}"
+                    )
+                elif (
+                    isinstance(f_entry.get("size"), int)
+                    and file_path.stat().st_size != f_entry["size"]
+                ):
+                    errors.append(
+                        f"{label} variant {vname!r} file {f_url!r} size {file_path.stat().st_size} does not match metadata size {f_entry['size']}"
                     )
 
     return errors
@@ -569,6 +779,14 @@ def validate_signatures(
     }
     if spec.kind == "kmp-root":
         required_signed_files.add(f"{prefix}-kotlin-tooling-metadata.json")
+    if spec.kind == "klib" and spec.is_apple:
+        required_signed_files.add(f"{prefix}-metadata.jar")
+    if (
+        spec.kind == "klib"
+        and spec.has_compose_resources
+        and spec.target_suffix in KMP_TARGET_RESOURCE_VARIANTS
+    ):
+        required_signed_files.add(f"{prefix}-kotlin_resources.kotlin_resources.zip")
 
     actual_files_to_sign: Set[str] = set(required_signed_files)
     if version_dir.is_dir():

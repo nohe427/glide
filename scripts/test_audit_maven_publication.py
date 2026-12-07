@@ -30,11 +30,14 @@ DUMMY_PGP_SIGNATURE = (
 )
 
 
-def write_zip(path: Path, entries: Dict[str, bytes]) -> None:
+def write_zip(path: Path, entries: Dict[str, Optional[bytes]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for name, content in entries.items():
-            zf.writestr(name, content)
+            if content is None:
+                zf.writestr(zipfile.ZipInfo(name), b"")
+            else:
+                zf.writestr(name, content)
 
 
 def make_pom_xml(
@@ -87,14 +90,24 @@ def make_module_json(
     spec: amp.CoordinateSpec,
     include_apple: bool,
 ) -> Dict:
+    prefix = f"{spec.artifact_id}-{spec.version}"
     if spec.kind == "kmp-root":
         variant_names = list(amp.KMP_COMMON_AND_LINUX_VARIANTS)
         if include_apple:
             variant_names.extend(amp.KMP_APPLE_VARIANTS)
+        suffix_map = dict(amp.KMP_VARIANT_TARGET_SUFFIX)
+        if spec.has_compose_resources:
+            variant_names.append(amp.KMP_TARGET_RESOURCE_VARIANTS["wasm-js"])
+            if include_apple:
+                variant_names.extend(
+                    amp.KMP_TARGET_RESOURCE_VARIANTS[s]
+                    for s in ("iosarm64", "iossimulatorarm64", "macosarm64")
+                )
+            suffix_map.update(amp.KMP_RESOURCE_VARIANT_TARGET_SUFFIX)
         variants = []
         for vname in variant_names:
             entry: Dict = {"name": vname}
-            suffix = amp.KMP_VARIANT_TARGET_SUFFIX.get(vname)
+            suffix = suffix_map.get(vname)
             if suffix is not None:
                 entry["available-at"] = {
                     "url": f"../../{spec.artifact_id}-{suffix}/{spec.version}/{spec.artifact_id}-{suffix}-{spec.version}.module",
@@ -102,11 +115,35 @@ def make_module_json(
                     "module": f"{spec.artifact_id}-{suffix}",
                     "version": spec.version,
                 }
+            elif vname == "metadataApiElements":
+                entry["files"] = [{"name": f"{spec.artifact_id}-metadata.jar", "url": f"{prefix}.jar"}]
+            elif vname == "metadataSourcesElements":
+                entry["files"] = [{"name": f"{spec.artifact_id}-kotlin-sources.jar", "url": f"{prefix}-sources.jar"}]
             variants.append(entry)
+    elif spec.target_suffix is not None:
+        variant_names = list(amp.KMP_TARGET_REQUIRED_VARIANTS[spec.target_suffix])
+        if (
+            spec.has_compose_resources
+            and spec.target_suffix in amp.KMP_TARGET_RESOURCE_VARIANTS
+        ):
+            variant_names.append(amp.KMP_TARGET_RESOURCE_VARIANTS[spec.target_suffix])
+        primary_ext = {"aar": "aar", "jar": "jar", "klib": "klib"}[spec.kind]
+        variants = []
+        for vname in variant_names:
+            if vname.endswith("SourcesElements-published"):
+                file_url = f"{prefix}-sources.jar"
+            elif vname.endswith("MetadataElements-published"):
+                file_url = f"{prefix}-metadata.jar"
+            elif vname.endswith("ResourcesElements-published"):
+                file_url = f"{prefix}-kotlin_resources.kotlin_resources.zip"
+            else:
+                file_url = f"{prefix}.{primary_ext}"
+            variants.append({"name": vname, "files": [{"name": file_url, "url": file_url}]})
     else:
+        primary_ext = {"aar": "aar", "jar": "jar"}[spec.kind]
         variants = [
-            {"name": "apiElements"},
-            {"name": "runtimeElements"},
+            {"name": "apiElements", "files": [{"name": f"{prefix}.{primary_ext}", "url": f"{prefix}.{primary_ext}"}]},
+            {"name": "runtimeElements", "files": [{"name": f"{prefix}.{primary_ext}", "url": f"{prefix}.{primary_ext}"}]},
         ]
     return {
         "formatVersion": "1.1",
@@ -164,14 +201,14 @@ def build_valid_repo_fixture(
         )
 
         if spec.kind == "aar":
-            write_zip(
-                ver_dir / f"{prefix}.aar",
-                {
-                    "AndroidManifest.xml": b'<manifest package="com.bumptech.glide"/>',
-                    "classes.jar": b"PK\x03\x04dummy-classes-bytes",
-                    "R.txt": b"",
-                },
-            )
+            aar_entries: Dict[str, Optional[bytes]] = {
+                "AndroidManifest.xml": b'<manifest package="com.bumptech.glide"/>',
+                "classes.jar": b"PK\x03\x04dummy-classes-bytes",
+                "R.txt": b"",
+            }
+            if spec.has_consumer_keep_rules:
+                aar_entries["proguard.txt"] = b"-keep class com.bumptech.glide.compose.GlidePainter\n"
+            write_zip(ver_dir / f"{prefix}.aar", aar_entries)
         elif spec.kind == "jar":
             write_zip(
                 ver_dir / f"{prefix}.jar",
@@ -192,6 +229,17 @@ def build_valid_repo_fixture(
                 write_zip(
                     ver_dir / f"{prefix}-metadata.jar",
                     {"META-INF/MANIFEST.MF": b"Manifest-Version: 1.0\n"},
+                )
+            if (
+                spec.has_compose_resources
+                and spec.target_suffix in amp.KMP_TARGET_RESOURCE_VARIANTS
+            ):
+                write_zip(
+                    ver_dir / f"{prefix}-kotlin_resources.kotlin_resources.zip",
+                    {
+                        "composeResources/": None,
+                        "composeResources/glide_parent.glide_compose_resources.generated.resources/": None,
+                    },
                 )
         elif spec.kind == "kmp-root":
             write_zip(
@@ -236,6 +284,38 @@ def run_audit(
 
 
 class AuditMavenPublicationTests(unittest.TestCase):
+    def test_discovers_all_23_publishable_modules_and_47_coordinates(self) -> None:
+        root_props = amp.parse_gradle_properties(REPO_ROOT / "gradle.properties")
+        specs = amp.discover_expected_coordinates(REPO_ROOT, root_props["VERSION_NAME"])
+        discovered_modules = sorted({s.module_path for s in specs})
+        self.assertEqual(len(discovered_modules), 23, discovered_modules)
+        self.assertEqual(len(specs), 47, [s.artifact_id for s in specs])
+        self.assertEqual(sum(1 for s in specs if not s.is_apple), 35)
+        self.assertEqual(sum(1 for s in specs if s.is_apple), 12)
+
+        self.assertIn(":glide-compose", discovered_modules)
+        self.assertIn(":glide-compose-resources", discovered_modules)
+        for mod in discovered_modules:
+            self.assertFalse(mod.startswith(":samples:"), f"Forbidden sample module discovered: {mod}")
+
+        by_id = {s.artifact_id: s for s in specs}
+        for prefix, expect_resources, expect_keep_rules in (
+            ("glide-compose", False, True),
+            ("glide-compose-resources", True, False),
+        ):
+            self.assertEqual(by_id[prefix].kind, "kmp-root")
+            self.assertEqual(by_id[prefix].has_compose_resources, expect_resources)
+            self.assertEqual(by_id[f"{prefix}-android"].kind, "aar")
+            self.assertEqual(by_id[f"{prefix}-android"].has_consumer_keep_rules, expect_keep_rules)
+            self.assertEqual(by_id[f"{prefix}-jvm"].kind, "jar")
+            self.assertEqual(by_id[f"{prefix}-wasm-js"].kind, "klib")
+            self.assertFalse(by_id[f"{prefix}-wasm-js"].is_apple)
+            for apple_suffix in ("iosarm64", "iossimulatorarm64", "macosarm64"):
+                apple_id = f"{prefix}-{apple_suffix}"
+                self.assertEqual(by_id[apple_id].kind, "klib")
+                self.assertTrue(by_id[apple_id].is_apple)
+                self.assertEqual(by_id[apple_id].has_compose_resources, expect_resources)
+
     def test_happy_path_linux_subset_passes_without_apple_and_fails_with_expect_apple(
         self,
     ) -> None:
@@ -244,6 +324,8 @@ class AuditMavenPublicationTests(unittest.TestCase):
             specs = build_valid_repo_fixture(repo_dir, include_apple=False, with_signatures=False)[2]
             non_apple_count = sum(1 for s in specs if not s.is_apple)
             apple_count = sum(1 for s in specs if s.is_apple)
+            self.assertEqual(non_apple_count, 35)
+            self.assertEqual(apple_count, 12)
 
             res_linux = run_audit(["--repo-dir", str(repo_dir), "--no-expect-apple"])
             self.assertEqual(res_linux.returncode, 0, res_linux.stdout + "\n" + res_linux.stderr)
@@ -265,6 +347,7 @@ class AuditMavenPublicationTests(unittest.TestCase):
             summary_file = tmp_path / "summary.md"
             specs = build_valid_repo_fixture(repo_dir, include_apple=True, with_signatures=True)[2]
             total_count = len(specs)
+            self.assertEqual(total_count, 47)
 
             res = run_audit(
                 ["--repo-dir", str(repo_dir), "--expect-apple", "--require-signatures"],
@@ -278,7 +361,25 @@ class AuditMavenPublicationTests(unittest.TestCase):
             self.assertTrue(summary_file.is_file())
             summary_text = summary_file.read_text(encoding="utf-8")
             self.assertIn("## Maven Publication Artifact Audit", summary_text)
-            self.assertIn("| `glide-core` |", summary_text)
+            for coord in (
+                "glide-core",
+                "glide-ktor",
+                "glide-compose",
+                "glide-compose-android",
+                "glide-compose-jvm",
+                "glide-compose-wasm-js",
+                "glide-compose-iosarm64",
+                "glide-compose-iossimulatorarm64",
+                "glide-compose-macosarm64",
+                "glide-compose-resources",
+                "glide-compose-resources-android",
+                "glide-compose-resources-jvm",
+                "glide-compose-resources-wasm-js",
+                "glide-compose-resources-iosarm64",
+                "glide-compose-resources-iossimulatorarm64",
+                "glide-compose-resources-macosarm64",
+            ):
+                self.assertIn(f"| `{coord}` |", summary_text)
 
     def test_missing_expected_coordinate_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -421,12 +522,181 @@ class AuditMavenPublicationTests(unittest.TestCase):
             self.assertIn(f"missing or empty PGP signature annotations-{ver}.jar.asc", res.stderr)
             self.assertIn(f"invalid PGP signature format in glide-ktor-{ver}.module.asc", res.stderr)
 
+    def test_glide_compose_resources_variants_and_zip_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp) / "m2"
+            group, ver, _ = build_valid_repo_fixture(
+                repo_dir, include_apple=True, with_signatures=True
+            )
+            gdir = repo_dir.joinpath(*group.split("."))
+
+            # Drop Apple + wasmJs resource variants from root .module and delete wasmJs resources zip + sig
+            root_mod = gdir / "glide-compose-resources" / ver / f"glide-compose-resources-{ver}.module"
+            root_data = json.loads(root_mod.read_text(encoding="utf-8"))
+            root_data["variants"] = [
+                v
+                for v in root_data["variants"]
+                if v["name"]
+                not in ("wasmJsResourcesElements-published", "iosArm64ResourcesElements-published")
+            ]
+            root_mod.write_text(json.dumps(root_data), encoding="utf-8")
+
+            wasm_res_zip = (
+                gdir
+                / "glide-compose-resources-wasm-js"
+                / ver
+                / f"glide-compose-resources-wasm-js-{ver}-kotlin_resources.kotlin_resources.zip"
+            )
+            wasm_res_zip.unlink()
+            (
+                gdir
+                / "glide-compose-resources-wasm-js"
+                / ver
+                / f"glide-compose-resources-wasm-js-{ver}-kotlin_resources.kotlin_resources.zip.asc"
+            ).unlink()
+
+            # Corrupt macosarm64 resources zip (missing composeResources/ entry)
+            macos_res_zip = (
+                gdir
+                / "glide-compose-resources-macosarm64"
+                / ver
+                / f"glide-compose-resources-macosarm64-{ver}-kotlin_resources.kotlin_resources.zip"
+            )
+            write_zip(macos_res_zip, {"unexpected.txt": b"nope"})
+
+            res = run_audit(
+                ["--repo-dir", str(repo_dir), "--expect-apple", "--require-signatures"]
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("missing required KMP variant 'wasmJsResourcesElements-published'", res.stderr)
+            self.assertIn("missing required KMP variant 'iosArm64ResourcesElements-published'", res.stderr)
+            self.assertIn(
+                f"glide-compose-resources-wasm-js-{ver}-kotlin_resources.kotlin_resources.zip) is missing or empty",
+                res.stderr,
+            )
+            self.assertIn(
+                f"missing or empty PGP signature glide-compose-resources-wasm-js-{ver}-kotlin_resources.kotlin_resources.zip.asc",
+                res.stderr,
+            )
+            self.assertIn("missing required archive entry prefix 'composeResources/'", res.stderr)
+
+    def test_glide_compose_proguard_apple_metadata_and_module_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp) / "m2"
+            group, ver, _ = build_valid_repo_fixture(
+                repo_dir, include_apple=True, with_signatures=False
+            )
+            gdir = repo_dir.joinpath(*group.split("."))
+
+            # Remove proguard.txt from glide-compose-android AAR
+            write_zip(
+                gdir / "glide-compose-android" / ver / f"glide-compose-android-{ver}.aar",
+                {
+                    "AndroidManifest.xml": b"<manifest/>",
+                    "classes.jar": b"PK\x03\x04dummy",
+                },
+            )
+            # Delete Apple -metadata.jar from glide-compose-iosarm64
+            (
+                gdir
+                / "glide-compose-iosarm64"
+                / ver
+                / f"glide-compose-iosarm64-{ver}-metadata.jar"
+            ).unlink()
+            # Drop target variant in glide-compose-jvm .module and break files size
+            jvm_mod = gdir / "glide-compose-jvm" / ver / f"glide-compose-jvm-{ver}.module"
+            jvm_data = json.loads(jvm_mod.read_text(encoding="utf-8"))
+            jvm_data["variants"] = [
+                v for v in jvm_data["variants"] if v["name"] != "jvmRuntimeElements-published"
+            ]
+            jvm_data["variants"][0]["files"][0]["size"] = 999999999
+            jvm_mod.write_text(json.dumps(jvm_data), encoding="utf-8")
+
+            res = run_audit(["--repo-dir", str(repo_dir), "--expect-apple"])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("missing required archive entry 'proguard.txt'", res.stderr)
+            self.assertIn(
+                f"glide-compose-iosarm64:{ver} Apple metadata jar (glide-compose-iosarm64-{ver}-metadata.jar) is missing or empty",
+                res.stderr,
+            )
+            self.assertIn("missing required KMP target variant 'jvmRuntimeElements-published'", res.stderr)
+            self.assertIn("does not match metadata size 999999999", res.stderr)
+
+    def test_forbidden_kmp_dependencies_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp) / "m2"
+            group, ver, _ = build_valid_repo_fixture(repo_dir, include_apple=False)
+            gdir = repo_dir.joinpath(*group.split("."))
+
+            compose_pom = gdir / "glide-compose" / ver / f"glide-compose-{ver}.pom"
+            pom_xml = make_pom_xml(group, "glide-compose", ver).replace(
+                "</project>",
+                "  <dependencies><dependency><groupId>com.github.bumptech.glide</groupId>"
+                f"<artifactId>glide</artifactId><version>{ver}</version></dependency></dependencies>\n</project>",
+            )
+            compose_pom.write_text(pom_xml, encoding="utf-8")
+
+            res_mod = (
+                gdir
+                / "glide-compose-resources-wasm-js"
+                / ver
+                / f"glide-compose-resources-wasm-js-{ver}.module"
+            )
+            mod_data = json.loads(res_mod.read_text(encoding="utf-8"))
+            mod_data["variants"][0]["dependencies"] = [
+                {
+                    "group": "org.jetbrains.androidx.lifecycle",
+                    "module": "lifecycle-runtime",
+                    "version": {"requires": "2.8.0"},
+                }
+            ]
+            res_mod.write_text(json.dumps(mod_data), encoding="utf-8")
+
+            res = run_audit(["--repo-dir", str(repo_dir), "--no-expect-apple"])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn(
+                "declares forbidden KMP dependency com.github.bumptech.glide:glide",
+                res.stderr,
+            )
+            self.assertIn(
+                "declares forbidden KMP dependency org.jetbrains.androidx.lifecycle:lifecycle-runtime",
+                res.stderr,
+            )
+
+    def test_discovery_rejects_publish_plugin_in_forbidden_sample_module(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_repo = Path(tmp)
+            sample_dir = fake_repo / "samples" / "kmp-gallery" / "shared"
+            sample_dir.mkdir(parents=True)
+            (sample_dir / "build.gradle.kts").write_text(
+                'plugins {\n  id("glide.kmp.library")\n  id("glide.maven.publish")\n}\n',
+                encoding="utf-8",
+            )
+            (sample_dir / "gradle.properties").write_text(
+                "POM_ARTIFACT_ID=kmp-gallery-shared\n", encoding="utf-8"
+            )
+            with self.assertRaises(ValueError) as ctx:
+                amp.discover_expected_coordinates(fake_repo, "5.0.10")
+            self.assertIn(":samples:kmp-gallery:shared", str(ctx.exception))
+
     def test_forbidden_artifacts_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo_dir = Path(tmp) / "m2"
             group, ver, _ = build_valid_repo_fixture(repo_dir, include_apple=False)
             gdir = repo_dir.joinpath(*group.split("."))
-            for forbidden in ("glide-full", "glide-parity-tests", "kmp-gallery"):
+            forbidden_names = (
+                "glide-full",
+                "glide-parity-tests",
+                "kmp-gallery",
+                "kmp-gallery-shared",
+                "kmp-gallery-androidapp",
+                "kmp-gallery-wasmjsapp",
+                "shared",
+                "androidApp",
+                "wasmJsApp",
+                "samples",
+            )
+            for forbidden in forbidden_names:
                 (gdir / forbidden / ver).mkdir(parents=True, exist_ok=True)
 
             res = run_audit(
@@ -435,8 +705,11 @@ class AuditMavenPublicationTests(unittest.TestCase):
             )
             self.assertNotEqual(res.returncode, 0)
             combined = res.stdout + "\n" + res.stderr
-            for forbidden in ("glide-full", "glide-parity-tests", "kmp-gallery"):
-                self.assertIn(f"Forbidden or unexpected artifact directory present under {gdir}: {forbidden}", combined)
+            for forbidden in forbidden_names:
+                self.assertIn(
+                    f"Forbidden or unexpected artifact directory present under {gdir}: {forbidden}",
+                    combined,
+                )
             self.assertIn("::error::", combined)
 
 

@@ -155,13 +155,13 @@ private val publishableReleaseModules =
 
 tasks.register("publishAllReleaseModulesToMavenCentral") {
   group = "publishing"
-  description = "Publishes all 22 release modules (KMP, Android, JVM) to Maven Central."
+  description = "Publishes all 23 release modules (KMP, Android, JVM) to Maven Central."
   dependsOn(publishableReleaseModules.map { "$it:publishToMavenCentral" })
 }
 
 tasks.register("publishAllReleaseModulesToMavenLocal") {
   group = "publishing"
-  description = "Publishes all 22 release modules (KMP, Android, JVM) to Maven Local for staging and audit."
+  description = "Publishes all 23 release modules (KMP, Android, JVM) to Maven Local for staging and audit."
   dependsOn(publishableReleaseModules.map { "$it:publishToMavenLocal" })
 }
 
@@ -993,12 +993,21 @@ tasks.register("verifyBuildHygiene") {
         jobBlocks["dokka-and-gates"]?.let { linesList ->
           val body = linesList.joinToString("\n")
           dokkaAndGatesBody = body
-          dokkaAndGatesTokens = extractTokens(body)
+          val tokens = extractTokens(body)
+          dokkaAndGatesTokens = tokens
           failIf(
             !Pattern.compile("(?m)\\bruns-on\\s*:\\s*[\"']?ubuntu-latest[\"']?\\s*$")
               .matcher(body)
               .find(),
             "build.yml job dokka-and-gates must run on ubuntu-latest",
+          )
+          failIf(
+            !body.contains("./gradlew --stop"),
+            "build.yml job dokka-and-gates must run ./gradlew --stop between heavy phases",
+          )
+          failIf(
+            !tokens.contains("--configuration-cache"),
+            "build.yml job dokka-and-gates must pass --configuration-cache",
           )
         }
 
@@ -1042,6 +1051,8 @@ tasks.register("verifyBuildHygiene") {
               ":glide-core:checkAbi",
               ":glide-ktor:checkAbi",
               ":glide-compose:checkAbi",
+              ":glide-compose-resources:checkAbi",
+              "--configuration-cache",
             )
             .forEach { reqTask ->
               failIf(
@@ -1060,6 +1071,20 @@ tasks.register("verifyBuildHygiene") {
               .find(),
             "build.yml job linux-kmp must run on ubuntu-latest",
           )
+          failIf(
+            !Pattern.compile("(?m)\\bCHROME_BIN\\s*:\\s*[\"']?/usr/bin/google-chrome[\"']?\\s*$")
+              .matcher(body)
+              .find(),
+            "build.yml job linux-kmp must configure CHROME_BIN: /usr/bin/google-chrome",
+          )
+          failIf(
+            !body.contains("./gradlew --stop"),
+            "build.yml job linux-kmp must run ./gradlew --stop between phases",
+          )
+          failIf(
+            tokens.contains(":glide-compose-resources:wasmJsBrowserTest"),
+            "build.yml job linux-kmp must not invoke :glide-compose-resources:wasmJsBrowserTest alongside -PenableWasmBrowserTest=true",
+          )
           listOf(
               ":glide-core:jvmTest",
               ":glide-core:testAndroidHostTest",
@@ -1074,14 +1099,29 @@ tasks.register("verifyBuildHygiene") {
               ":glide-compose:jvmTest",
               ":glide-compose:testAndroidHostTest",
               ":glide-compose:wasmJsNodeTest",
+              ":glide-compose:wasmJsBrowserTest",
+              "-PenableWasmBrowserTest=true",
               ":glide-compose:verifyKmpClasspath",
+              ":glide-compose:verifyGlideComposeClasspathIsolation",
+              ":glide-compose:verifyComposeStability",
               ":glide-compose:checkAbi",
               ":glide-compose:dokkaGeneratePublicationHtml",
+              ":glide-compose-resources:jvmTest",
+              ":glide-compose-resources:testAndroidHostTest",
+              ":glide-compose-resources:wasmJsNodeTest",
+              ":glide-compose-resources:checkAbi",
+              ":glide-compose-resources:dokkaGeneratePublicationHtml",
               ":samples:kmp-gallery:shared:jvmTest",
               ":samples:kmp-gallery:shared:testAndroidHostTest",
+              ":samples:kmp-gallery:shared:wasmJsBrowserTest",
               ":samples:kmp-gallery:shared:verifyKmpClasspath",
               ":samples:kmp-gallery:androidApp:verifyKmpClasspath",
               ":samples:kmp-gallery:androidApp:assembleDebug",
+              ":samples:kmp-gallery:androidApp:assembleBenchmark",
+              ":samples:kmp-gallery:androidApp:assembleRelease",
+              ":samples:kmp-gallery:wasmJsApp:verifyKmpClasspath",
+              ":samples:kmp-gallery:wasmJsApp:wasmJsBrowserTest",
+              ":samples:kmp-gallery:wasmJsApp:wasmJsBrowserDistribution",
               "--configuration-cache",
             )
             .forEach { reqTask ->
@@ -1105,6 +1145,10 @@ tasks.register("verifyBuildHygiene") {
             !body.contains("actions/cache@v6") || !body.contains("~/.konan"),
             "build.yml job apple-kmp must cache ~/.konan with actions/cache@v6",
           )
+          failIf(
+            !body.contains("./gradlew --stop"),
+            "build.yml job apple-kmp must run ./gradlew --stop between phases",
+          )
           listOf(
               ":glide-core:iosSimulatorArm64Test",
               ":glide-core:macosArm64Test",
@@ -1119,14 +1163,31 @@ tasks.register("verifyBuildHygiene") {
               ":glide-compose:macosArm64Test",
               ":glide-compose:compileKotlinIosArm64",
               ":glide-compose:checkAbi",
+              ":glide-compose-resources:iosSimulatorArm64Test",
+              ":glide-compose-resources:macosArm64Test",
+              ":glide-compose-resources:compileKotlinIosArm64",
+              ":glide-compose-resources:checkAbi",
               ":samples:kmp-gallery:shared:compileKotlinIosArm64",
               ":samples:kmp-gallery:shared:linkDebugFrameworkIosSimulatorArm64",
+              ":samples:kmp-gallery:shared:linkReleaseFrameworkIosArm64",
               "--configuration-cache",
             )
             .forEach { reqTask ->
               failIf(
                 !tokens.contains(reqTask),
                 "build.yml job apple-kmp must invoke $reqTask",
+              )
+            }
+          listOf(
+              "./scripts/measure_footprint.sh",
+              "--ios-xcframework glide-core/build/bin/iosArm64/releaseFramework",
+              "--ios-kmp-gallery-xcframework samples/kmp-gallery/shared/build/bin/iosArm64/releaseFramework",
+              "--check",
+            )
+            .forEach { reqToken ->
+              failIf(
+                !body.contains(reqToken),
+                "build.yml job apple-kmp must invoke iOS framework footprint gate token: $reqToken",
               )
             }
         }
@@ -3109,8 +3170,12 @@ tasks.register("verifyBuildHygiene") {
           ":glide-compose:jvmTest",
           ":glide-compose:testAndroidHostTest",
           ":glide-compose:wasmJsNodeTest",
+          ":glide-compose:wasmJsBrowserTest",
           ":glide-compose:verifyKmpClasspath",
+          ":glide-compose:verifyGlideComposeClasspathIsolation",
+          ":glide-compose:verifyComposeStability",
           ":glide-compose:checkAbi",
+          ":glide-compose:dokkaGeneratePublicationHtml",
           ":glide-compose:iosSimulatorArm64Test",
           ":glide-compose:macosArm64Test",
           ":glide-compose:compileKotlinIosArm64",
@@ -3121,6 +3186,19 @@ tasks.register("verifyBuildHygiene") {
             ".github/workflows/build.yml must run $reqTask",
           )
         }
+    }
+
+    val kmpParityWorkflowFile = File(hygieneRootDir, ".github/workflows/kmp-parity.yml")
+    failIf(
+      !kmpParityWorkflowFile.isFile || kmpParityWorkflowFile.length() == 0L,
+      "Missing or empty .github/workflows/kmp-parity.yml",
+    )
+    if (kmpParityWorkflowFile.isFile) {
+      val parityCode = stripYamlComments(kmpParityWorkflowFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !parityCode.contains("glide-compose/**"),
+        ".github/workflows/kmp-parity.yml must include glide-compose/** in pull_request.paths",
+      )
     }
 
     // 25. Declarative Maven release publishing, atomic macOS workflow & artifact audit (P3-9)
@@ -3140,12 +3218,21 @@ tasks.register("verifyBuildHygiene") {
           !rootBuildCode.contains(":publishToMavenLocal"),
         "Root build.gradle.kts publish aggregate tasks must wire :publishToMavenCentral and :publishToMavenLocal",
       )
+      failIf(
+        rootBuildCode.contains("22 release modules") ||
+          !rootBuildCode.contains("23 release modules"),
+        "Root build.gradle.kts publishAllReleaseModulesToMaven* descriptions must reference 23 release modules (not 22)",
+      )
     }
 
     val configuredPublishSet = configuredPublishableModules.toSet()
     failIf(
       configuredPublishSet.size != configuredPublishableModules.size,
       "publishableReleaseModules in root build.gradle.kts must not contain duplicate entries",
+    )
+    failIf(
+      configuredPublishableModules.size != 23,
+      "publishableReleaseModules in root build.gradle.kts must list exactly 23 release modules, found ${configuredPublishableModules.size}",
     )
 
     val mavenPublishPluginPattern = Pattern.compile("\\bid\\(\\s*\"glide\\.maven\\.publish\"\\s*\\)")
@@ -3191,6 +3278,10 @@ tasks.register("verifyBuildHygiene") {
     failIf(
       extraInAggregate.isNotEmpty(),
       "Modules in publishableReleaseModules that do not apply id(\"glide.maven.publish\"): $extraInAggregate",
+    )
+    failIf(
+      discoveredPublishModules.size != 23,
+      "Expected 23 modules applying id(\"glide.maven.publish\"), found ${discoveredPublishModules.size}: $discoveredPublishModules",
     )
 
     discoveredPublishModules.forEach { pubMod ->
@@ -3281,6 +3372,7 @@ tasks.register("verifyBuildHygiene") {
           "~/.m2/repository/com/github/bumptech/glide",
           "publishAllReleaseModulesToMavenLocal",
           "publishAllReleaseModulesToMavenCentral",
+          "--configuration-cache",
           "scripts/audit_maven_publication.py",
           "--expect-apple",
           "--require-signatures",
@@ -3301,6 +3393,10 @@ tasks.register("verifyBuildHygiene") {
       failIf(
         Pattern.compile(":[a-zA-Z0-9_:-]+:publishToMavenCentral\\b").matcher(publishCode).find(),
         ".github/workflows/publish-manual.yml must not hardcode per-module :publishToMavenCentral task lists",
+      )
+      failIf(
+        Pattern.compile(":[a-zA-Z0-9_:-]+:publishToMavenLocal\\b").matcher(publishCode).find(),
+        ".github/workflows/publish-manual.yml must not hardcode per-module :publishToMavenLocal task lists",
       )
       val pubLines = publishCode.lines()
       val pubJobsIdx =
@@ -3333,6 +3429,168 @@ tasks.register("verifyBuildHygiene") {
           pubJobNames.size != 1,
           ".github/workflows/publish-manual.yml must define exactly 1 atomic job, found: $pubJobNames",
         )
+      }
+    }
+
+    // 26. :glide-compose-resources KMP Compose Multiplatform Resources module (#79 / #72)
+    if (settingsFile.isFile) {
+      val settingsCode = stripComments(settingsFile.readText(StandardCharsets.UTF_8))
+      failIf(
+        !Pattern.compile("\\binclude\\(\\s*\":glide-compose-resources\"\\s*\\)")
+          .matcher(settingsCode)
+          .find(),
+        "settings.gradle.kts must include(\":glide-compose-resources\")",
+      )
+    }
+
+    if (tomlFile.isFile) {
+      val tomlText = tomlFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        !tomlText.contains("compose-mp-components-resources"),
+        "gradle/libs.versions.toml must define compose-mp-components-resources library",
+      )
+    }
+
+    if (rootBuildWithoutVerify != null) {
+      val rootBuildCode = stripComments(rootBuildWithoutVerify!!)
+      failIf(
+        !Pattern.compile("\\bdokka\\(\\s*project\\(\\s*\":glide-compose-resources\"\\s*\\)\\s*\\)")
+          .matcher(rootBuildCode)
+          .find(),
+        "Root build.gradle.kts must aggregate dokka(project(\":glide-compose-resources\"))",
+      )
+    }
+
+    val glideComposeResourcesBuildFile =
+      File(hygieneRootDir, "glide-compose-resources/build.gradle.kts")
+    failIf(
+      !glideComposeResourcesBuildFile.isFile || glideComposeResourcesBuildFile.length() == 0L,
+      "Missing or empty glide-compose-resources/build.gradle.kts",
+    )
+    if (glideComposeResourcesBuildFile.isFile) {
+      val gcrCode = stripComments(glideComposeResourcesBuildFile.readText(StandardCharsets.UTF_8))
+      listOf(
+          "id(\"glide.kmp.library\")",
+          "id(\"org.jetbrains.kotlin.plugin.compose\")",
+          "alias(libs.plugins.compose.multiplatform)",
+          "id(\"glide.maven.publish\")",
+          "id(\"glide.dokka\")",
+          "explicitApi()",
+          "abiValidation",
+          "JvmTarget.JVM_11",
+          "namespace = \"com.bumptech.glide.compose.resources\"",
+          "withHostTest",
+          "jvm",
+          "iosArm64()",
+          "iosSimulatorArm64()",
+          "macosArm64()",
+          "wasmJs",
+          "api(project(\":glide-compose\"))",
+          "api(project(\":glide-core\"))",
+          "api(libs.compose.mp.components.resources)",
+          "generateResClass = never",
+        )
+        .forEach { reqToken ->
+          failIf(
+            !gcrCode.contains(reqToken),
+            "glide-compose-resources/build.gradle.kts must configure $reqToken",
+          )
+        }
+      failIf(
+        gcrCode.contains("binary-compatibility-validator"),
+        "glide-compose-resources/build.gradle.kts must not use standalone binary-compatibility-validator",
+      )
+      listOf(
+          "project(\":library\")",
+          "project(\":integration:compose\")",
+          "project(\":integration:ktx\")",
+          "org.jetbrains.androidx.lifecycle",
+        )
+        .forEach { forbiddenDep ->
+          failIf(
+            gcrCode.contains(forbiddenDep),
+            "glide-compose-resources/build.gradle.kts must not depend on $forbiddenDep",
+          )
+        }
+      val topLevelLegacyAndroid = Pattern.compile("(?m)^android\\s*\\{").matcher(gcrCode).find()
+      failIf(
+        topLevelLegacyAndroid,
+        "glide-compose-resources/build.gradle.kts must not declare a top-level legacy android {} block",
+      )
+    }
+
+    val glideComposeResourcesPropsFile =
+      File(hygieneRootDir, "glide-compose-resources/gradle.properties")
+    failIf(
+      !glideComposeResourcesPropsFile.isFile || glideComposeResourcesPropsFile.length() == 0L,
+      "Missing or empty glide-compose-resources/gradle.properties",
+    )
+    if (glideComposeResourcesPropsFile.isFile) {
+      val propsText = glideComposeResourcesPropsFile.readText(StandardCharsets.UTF_8)
+      failIf(
+        !Pattern.compile("(?m)^\\s*POM_ARTIFACT_ID\\s*=\\s*glide-compose-resources\\s*$")
+          .matcher(propsText)
+          .find(),
+        "glide-compose-resources/gradle.properties must set POM_ARTIFACT_ID=glide-compose-resources",
+      )
+    }
+
+    val glideComposeResourcesSrcDir = File(hygieneRootDir, "glide-compose-resources/src")
+    if (glideComposeResourcesSrcDir.isDirectory) {
+      val forbiddenGcrIdsXml = mutableListOf<String>()
+      val forbiddenGcrRefs = mutableListOf<String>()
+      Files.walkFileTree(
+        glideComposeResourcesSrcDir.toPath(),
+        object : SimpleFileVisitor<Path>() {
+          override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            val rel =
+              glideComposeResourcesSrcDir.toPath().relativize(file).toString().replace('\\', '/')
+            if (rel.endsWith("/res/values/ids.xml") || rel == "res/values/ids.xml") {
+              forbiddenGcrIdsXml.add("glide-compose-resources/src/$rel")
+            }
+            if (rel.endsWith(".kt") || rel.endsWith(".java")) {
+              val text = file.toFile().readText(StandardCharsets.UTF_8)
+              if (text.contains("com.google.accompanist", ignoreCase = true)) {
+                forbiddenGcrRefs.add("glide-compose-resources/src/$rel")
+              }
+            }
+            return FileVisitResult.CONTINUE
+          }
+        },
+      )
+      failIf(
+        forbiddenGcrIdsXml.isNotEmpty(),
+        ":glide-compose-resources must not define Android res/values/ids.xml, found: $forbiddenGcrIdsXml",
+      )
+      failIf(
+        forbiddenGcrRefs.isNotEmpty(),
+        ":glide-compose-resources must not reference com.google.accompanist, found: $forbiddenGcrRefs",
+      )
+    }
+
+    listOf(
+        "glide-compose-resources/api/android/glide-compose-resources.api",
+        "glide-compose-resources/api/jvm/glide-compose-resources.api",
+        "glide-compose-resources/api/glide-compose-resources.klib.api",
+      )
+      .forEach { abiRel ->
+        val abiFile = File(hygieneRootDir, abiRel)
+        failIf(
+          !abiFile.isFile || abiFile.length() == 0L,
+          "Missing or empty :glide-compose-resources KGP ABI validation dump: $abiRel",
+        )
+      }
+
+    if (kmpBaselineFile.isFile && kmpBaselineFile.length() > 0L) {
+      try {
+        val parsedEl = JsonParser.parseString(kmpBaselineFile.readText(StandardCharsets.UTF_8))
+        val kmpModsObj = parsedEl.takeIf { it.isJsonObject }?.asJsonObject?.objOrNull("kmpModules")
+        failIf(
+          kmpModsObj?.objOrNull(":glide-compose-resources") == null,
+          "kmp-baseline.json kmpModules must record :glide-compose-resources",
+        )
+      } catch (_: Exception) {
+        // Parse errors are already reported in section 15.
       }
     }
 
