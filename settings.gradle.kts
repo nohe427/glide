@@ -111,6 +111,8 @@ include(":samples:kmp-gallery:shared")
 
 include(":samples:kmp-gallery:androidApp")
 
+include(":samples:kmp-gallery:wasmJsApp")
+
 include(":integration")
 
 include(":integration:avif")
