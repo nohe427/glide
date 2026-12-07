@@ -5,6 +5,7 @@ package com.bumptech.glide.integration.compose.test
 import android.content.Context
 import android.content.res.Resources
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.util.TypedValue
@@ -27,7 +28,24 @@ fun Int.dpToPixels() =
         )
         .roundToInt()
 
-fun Int.bitmapSize() = context().resources.getDrawable(this, context().theme).size()
+fun Int.bitmapSize(): Size {
+    // Glide loads integer resource IDs via Resources.openRawResource and decodes the raw stream
+    // without density scaling, whereas Resources.getDrawable scales density-bucket assets (e.g.
+    // xhdpi 64x64 becomes 84x84 on 420dpi devices). Measure the unscaled resource bounds first
+    // and fall back to getDrawable for non-raster XML drawables.
+    val options =
+        BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+            inScaled = false
+        }
+    context().resources.openRawResource(this).use { inputStream ->
+        BitmapFactory.decodeStream(inputStream, /* outPadding= */ null, options)
+    }
+    if (options.outWidth > 0 && options.outHeight > 0) {
+        return Size(options.outWidth, options.outHeight)
+    }
+    return context().resources.getDrawable(this, context().theme).size()
+}
 
 fun Drawable.size() = (this as BitmapDrawable).bitmap.let { Size(it.width, it.height) }
 
