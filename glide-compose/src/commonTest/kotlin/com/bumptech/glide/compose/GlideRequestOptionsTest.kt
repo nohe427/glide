@@ -47,9 +47,11 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -984,6 +986,130 @@ class GlideThumbnailChainingTest {
             fixture.close()
         }
     }
+
+    @Test
+    fun loadScope_usesGlideCoreSourceDispatcherAndCancelsWithoutLeaking() = runTest {
+        val uiDispatcher = RecordingDispatcher(StandardTestDispatcher(testScheduler))
+        val sourceScheduler = TestCoroutineScheduler()
+        val sourceDispatcher = RecordingDispatcher(StandardTestDispatcher(sourceScheduler))
+        val uiScope = CoroutineScope(uiDispatcher + SupervisorJob())
+        val tracker = RequestTracker()
+        val core = createControllableGlideCore(sourceDispatcher, tracker)
+        val gate = CompletableDeferred<Unit>()
+        try {
+            val manager = GlideRequestManager(core)
+            val model = TestImageModel("src-disp", 48, 48, CoreDataSource.REMOTE, gate = gate)
+            val painter =
+                GlidePainter(
+                    requestBuilder =
+                        manager
+                            .load(model)
+                            .override(48, 48)
+                            .diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+                            .skipMemoryCache(true),
+                    size = ImmediateGlideSize(GlideSize(48, 48)),
+                    scope = uiScope,
+                    lifecycleState = GlideLifecycleState(GlideLifecycleStatus.STARTED),
+                )
+            painter.onRemembered()
+            testScheduler.runCurrent()
+            assertEquals(0, tracker.fetchCount)
+            assertEquals(0, sourceDispatcher.executedCount)
+            val uiExecAfterStart = uiDispatcher.executedCount
+
+            sourceScheduler.runCurrent()
+            assertTrue(sourceDispatcher.executedCount > 0)
+            assertEquals(1, tracker.fetchCount)
+            assertEquals(0, tracker.decodeCount)
+            assertEquals(uiExecAfterStart, uiDispatcher.executedCount)
+
+            gate.complete(Unit)
+            sourceScheduler.advanceUntilIdle()
+            assertEquals(1, tracker.decodeCount)
+            assertEquals(uiExecAfterStart, uiDispatcher.executedCount)
+
+            testScheduler.runCurrent()
+            assertEquals(GlidePainterStatus.SUCCEEDED, painter.status)
+            assertEquals(48, assertNotNull(painter.currentImage).width)
+
+            painter.onForgotten()
+            advanceUntilIdle()
+            sourceScheduler.advanceUntilIdle()
+            assertEquals(1, tracker.recycledCount)
+
+            verifySourceDispatcherCancellation(
+                manager = manager,
+                uiScope = uiScope,
+                uiScheduler = testScheduler,
+                sourceScheduler = sourceScheduler,
+                tracker = tracker,
+            )
+        } finally {
+            gate.complete(Unit)
+            uiScope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    private fun verifySourceDispatcherCancellation(
+        manager: GlideRequestManager,
+        uiScope: CoroutineScope,
+        uiScheduler: TestCoroutineScheduler,
+        sourceScheduler: TestCoroutineScheduler,
+        tracker: RequestTracker,
+    ) {
+        val cancelGate = CompletableDeferred<Unit>()
+        val decodesBefore = tracker.decodeCount
+        val cancelsBefore = tracker.cancelCount
+        try {
+            val model =
+                TestImageModel("src-cancel", 48, 48, CoreDataSource.REMOTE, gate = cancelGate)
+            val painter =
+                GlidePainter(
+                    requestBuilder =
+                        manager
+                            .load(model)
+                            .override(48, 48)
+                            .diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+                            .skipMemoryCache(true),
+                    size = ImmediateGlideSize(GlideSize(48, 48)),
+                    scope = uiScope,
+                    lifecycleState = GlideLifecycleState(GlideLifecycleStatus.STARTED),
+                )
+            painter.onRemembered()
+            uiScheduler.runCurrent()
+            sourceScheduler.runCurrent()
+            assertEquals(2, tracker.fetchCount)
+
+            painter.onForgotten()
+            assertTrue(tracker.cancelCount > cancelsBefore)
+            cancelGate.complete(Unit)
+            sourceScheduler.advanceUntilIdle()
+            uiScheduler.advanceUntilIdle()
+            assertEquals(decodesBefore, tracker.decodeCount)
+            assertEquals(GlidePainterStatus.CLEARED, painter.status)
+            assertEquals(0, uiScope.coroutineContext[Job]?.children?.count() ?: 0)
+        } finally {
+            cancelGate.complete(Unit)
+        }
+    }
+
+    private class RecordingDispatcher(private val delegate: CoroutineDispatcher) :
+        CoroutineDispatcher() {
+        var executedCount: Int = 0
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            delegate.dispatch(
+                context,
+                object : Runnable {
+                    override fun run() {
+                        executedCount++
+                        block.run()
+                    }
+                },
+            )
+        }
+    }
 }
 
 class GlideCrossFadeThumbnailLifecycleTest {
@@ -1471,7 +1597,7 @@ private class RequestTracker {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 private fun createControllableGlideCore(
-    dispatcher: TestDispatcher,
+    dispatcher: CoroutineDispatcher,
     tracker: RequestTracker,
 ): GlideCore =
     GlideCore.builder()
@@ -1525,6 +1651,7 @@ private class TestModelFetcher(
 ) : CoreDataFetcher<TestImageModel> {
     override val dataClass: KClass<TestImageModel> = TestImageModel::class
     override val dataSource: CoreDataSource = model.dataSource
+    private var isCancelled: Boolean = false
 
     override fun loadData(
         priority: CorePriority,
@@ -1534,10 +1661,12 @@ private class TestModelFetcher(
         tracker.requestedSizes.add(width to height)
         tracker.requestedPriorities.add(priority)
         val deliver: () -> Unit = {
-            if (model.shouldFail) {
-                callback.onLoadFailed(IllegalStateException("Failed: ${model.id}"))
-            } else {
-                callback.onDataReady(model)
+            if (!isCancelled) {
+                if (model.shouldFail) {
+                    callback.onLoadFailed(IllegalStateException("Failed: ${model.id}"))
+                } else {
+                    callback.onDataReady(model)
+                }
             }
         }
         val gate = model.gate
@@ -1551,6 +1680,7 @@ private class TestModelFetcher(
     override fun cleanup() = Unit
 
     override fun cancel() {
+        isCancelled = true
         tracker.cancelCount++
     }
 }

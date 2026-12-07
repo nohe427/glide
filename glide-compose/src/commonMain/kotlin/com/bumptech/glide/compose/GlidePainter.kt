@@ -258,6 +258,7 @@ internal constructor(
             }
 
         val activeScope = painterScope ?: parentScope
+        val requestScope = activeScope + requestBuilder.glideCore.dispatchers.sourceDispatcher
         val events = Channel<PainterLoadEvent>(Channel.UNLIMITED)
         val target = ComposeRequestTarget(resolvedSize)
         val rootRequest =
@@ -265,7 +266,7 @@ internal constructor(
                 builder = requestBuilder,
                 resolvedSize = resolvedSize,
                 target = target,
-                loadScope = activeScope,
+                loadScope = requestScope,
                 events = events,
             )
         target.request = rootRequest
