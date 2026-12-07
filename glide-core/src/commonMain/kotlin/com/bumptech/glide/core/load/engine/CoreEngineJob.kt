@@ -1,5 +1,6 @@
 package com.bumptech.glide.core.load.engine
 
+import com.bumptech.glide.core.concurrent.AtomicBoolean
 import com.bumptech.glide.core.concurrent.AtomicInt
 import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.concurrent.withLock
@@ -100,17 +101,18 @@ public class CoreEngineJob<R : Any>(
     ): (() -> Unit)? =
         lock.withLock {
             check(!isReleased) { "Cannot add callbacks to a released CoreEngineJob" }
-            cbs.add(cb, callbackExecutor)
+            val entry = CallbackEntry(cb, callbackExecutor)
+            cbs.add(entry)
             when {
                 hasResource -> {
+                    entry.pendingDelivery = true
                     incrementPendingCallbacksLocked(1)
-                    val action: () -> Unit = { callbackExecutor.execute { callResourceReady(cb) } }
-                    action
+                    createDispatchAction(entry) { callResourceReady(it) }
                 }
                 hasLoadFailed -> {
+                    entry.pendingDelivery = true
                     incrementPendingCallbacksLocked(1)
-                    val action: () -> Unit = { callbackExecutor.execute { callLoadFailed(cb) } }
-                    action
+                    createDispatchAction(entry) { callLoadFailed(it) }
                 }
                 else -> {
                     require(!isCancelledState) {
@@ -123,12 +125,27 @@ public class CoreEngineJob<R : Any>(
 
     /** Removes [cb] from this job, cancelling the in-flight decode if no callbacks remain. */
     public fun removeCallback(cb: CoreResourceCallback) {
+        removeCallbackDeferringResourceRelease(cb)?.release()
+    }
+
+    /**
+     * Removes [cb] under this job's lock (invoking [CoreEngineJobListener.onEngineJobCancelled] if
+     * the job was still active), returning any [CoreEngineResource] whose pending hold dropped to
+     * zero so callers can release it outside outer locks (`engineLock`).
+     */
+    internal fun removeCallbackDeferringResourceRelease(
+        cb: CoreResourceCallback
+    ): CoreEngineResource<R>? {
         var decodeJobToCancel: CoreDecodeJob<R>? = null
         var coroutineJobToCancel: Job? = null
         var notifyCancelled = false
+        var toRelease: CoreEngineResource<R>? = null
 
         lock.withLock {
-            cbs.remove(cb)
+            val removed = cbs.remove(cb)
+            if (removed != null && removed.pendingDelivery) {
+                toRelease = consumePendingDeliveryLocked(removed)
+            }
             if (cbs.isEmpty()) {
                 if (!isDoneLocked()) {
                     isCancelledState = true
@@ -146,6 +163,7 @@ public class CoreEngineJob<R : Any>(
             coroutineJobToCancel?.cancel()
             engineJobListener.onEngineJobCancelled(this, key)
         }
+        return toRelease
     }
 
     /** Cancels this job if it has not yet completed or been cancelled. */
@@ -181,20 +199,7 @@ public class CoreEngineJob<R : Any>(
      * lock) when the count reaches zero.
      */
     public fun decrementPendingCallbacks() {
-        val toRelease: CoreEngineResource<R>? =
-            lock.withLock {
-                require(isDoneLocked()) { "Not yet complete!" }
-                val decremented = pendingCallbacks.decrementAndGet()
-                require(decremented >= 0) { "Can't decrement below 0" }
-                if (decremented == 0) {
-                    val res = engineResource
-                    clearStateLocked()
-                    res
-                } else {
-                    null
-                }
-            }
-
+        val toRelease: CoreEngineResource<R>? = lock.withLock { decrementPendingCallbacksLocked(1) }
         toRelease?.release()
     }
 
@@ -228,8 +233,8 @@ public class CoreEngineJob<R : Any>(
                 engineResource = built
                 builtResource = built
                 hasResource = true
-                snapshot = cbs.copy()
-                incrementPendingCallbacksLocked(snapshot.size + 1)
+                snapshot = cbs.markPendingDeliveryAndCopy()
+                incrementPendingCallbacksLocked(snapshot.size)
             }
         }
 
@@ -239,11 +244,7 @@ public class CoreEngineJob<R : Any>(
         }
 
         engineJobListener.onEngineJobComplete(this, key, checkNotNull(builtResource))
-        for (i in snapshot.indices) {
-            val entry = snapshot[i]
-            entry.executor.execute { callResourceReady(entry.cb) }
-        }
-        decrementPendingCallbacks()
+        dispatchSnapshot(snapshot) { entry -> callResourceReady(entry) }
     }
 
     override fun onLoadFailed(e: CoreGlideException) {
@@ -259,8 +260,8 @@ public class CoreEngineJob<R : Any>(
                 check(!cbs.isEmpty()) { "Received an exception without any callbacks to notify" }
                 check(!hasLoadFailed) { "Already failed once" }
                 hasLoadFailed = true
-                snapshot = cbs.copy()
-                incrementPendingCallbacksLocked(snapshot.size + 1)
+                snapshot = cbs.markPendingDeliveryAndCopy()
+                incrementPendingCallbacksLocked(snapshot.size)
             }
         }
 
@@ -269,76 +270,161 @@ public class CoreEngineJob<R : Any>(
         }
 
         engineJobListener.onEngineJobComplete(this, key, resource = null)
-        for (i in snapshot.indices) {
-            val entry = snapshot[i]
-            entry.executor.execute { callLoadFailed(entry.cb) }
-        }
-        decrementPendingCallbacks()
+        dispatchSnapshot(snapshot) { entry -> callLoadFailed(entry) }
     }
 
     @Suppress("TooGenericExceptionCaught")
-    private fun callResourceReady(cb: CoreResourceCallback) {
+    private fun callResourceReady(entry: CallbackEntry) {
         // Always acquire cb.lock (requestLock) BEFORE engineJobLock to prevent deadlocks
         // (b/136032534).
-        cb.lock.withLock {
+        entry.cb.lock.withLock {
+            var toRelease: CoreEngineResource<R>? = null
             val delivery: ResourceDelivery<R>? =
                 lock.withLock {
-                    if (cbs.contains(cb)) {
+                    if (cbs.removeEntry(entry)) {
                         val res = checkNotNull(engineResource)
+                        // Transfer ownership of this callback's consumer hold before dropping
+                        // CoreEngineJob's pending hold so callers waking up inside onResourceReady
+                        // can synchronously release() + clearMemory() to zero cache bytes.
                         res.acquire()
-                        ResourceDelivery(
-                            resource = res,
-                            dataSource = checkNotNull(dataSource),
-                            isLoadedFromAlternateCacheKey = isLoadedFromAlternateCacheKey,
-                        )
+                        val data =
+                            ResourceDelivery(
+                                resource = res,
+                                dataSource = checkNotNull(dataSource),
+                                isLoadedFromAlternateCacheKey = isLoadedFromAlternateCacheKey,
+                            )
+                        toRelease = consumePendingDeliveryLocked(entry)
+                        data
                     } else {
                         null
                     }
                 }
-            try {
-                if (delivery != null) {
-                    try {
-                        cb.onResourceReady(
-                            resource = delivery.resource,
-                            dataSource = delivery.dataSource,
-                            isLoadedFromAlternateCacheKey = delivery.isLoadedFromAlternateCacheKey,
-                        )
-                    } catch (t: Throwable) {
-                        throw CoreCallbackException(t)
-                    } finally {
-                        removeCallback(cb)
-                    }
+            toRelease?.release()
+            if (delivery != null) {
+                try {
+                    entry.cb.onResourceReady(
+                        resource = delivery.resource,
+                        dataSource = delivery.dataSource,
+                        isLoadedFromAlternateCacheKey = delivery.isLoadedFromAlternateCacheKey,
+                    )
+                } catch (t: Throwable) {
+                    throw CoreCallbackException(t)
                 }
-            } finally {
-                decrementPendingCallbacks()
             }
         }
     }
 
     @Suppress("TooGenericExceptionCaught")
-    private fun callLoadFailed(cb: CoreResourceCallback) {
+    private fun callLoadFailed(entry: CallbackEntry) {
         // Always acquire cb.lock (requestLock) BEFORE engineJobLock to prevent deadlocks
         // (b/136032534).
-        cb.lock.withLock {
+        entry.cb.lock.withLock {
             val failure: CoreGlideException? =
                 lock.withLock {
-                    if (cbs.contains(cb)) {
-                        checkNotNull(exception)
+                    if (cbs.removeEntry(entry)) {
+                        val exc = checkNotNull(exception)
+                        consumePendingDeliveryLocked(entry)
+                        exc
                     } else {
                         null
                     }
                 }
-            try {
-                if (failure != null) {
-                    try {
-                        cb.onLoadFailed(failure)
-                    } catch (t: Throwable) {
-                        throw CoreCallbackException(t)
-                    }
+            if (failure != null) {
+                try {
+                    entry.cb.onLoadFailed(failure)
+                } catch (t: Throwable) {
+                    throw CoreCallbackException(t)
                 }
-            } finally {
-                decrementPendingCallbacks()
             }
+        }
+    }
+
+    private fun createDispatchAction(
+        entry: CallbackEntry,
+        deliver: (CallbackEntry) -> Unit,
+    ): () -> Unit = { executeDispatchedEntry(entry, deliver) }
+
+    private fun dispatchSnapshot(snapshot: List<CallbackEntry>, deliver: (CallbackEntry) -> Unit) {
+        var index = 0
+        try {
+            while (index < snapshot.size) {
+                val entry = snapshot[index]
+                index++
+                executeDispatchedEntry(entry, deliver)
+            }
+        } finally {
+            if (index < snapshot.size) {
+                cancelPendingEntries(snapshot, index)
+            }
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun executeDispatchedEntry(entry: CallbackEntry, deliver: (CallbackEntry) -> Unit) {
+        val entered = AtomicBoolean(false)
+        try {
+            entry.executor.execute {
+                entered.value = true
+                deliver(entry)
+            }
+        } catch (t: Throwable) {
+            if (!entered.value) {
+                cancelPendingEntry(entry)
+            }
+            throw t
+        }
+    }
+
+    private fun cancelPendingEntry(entry: CallbackEntry) {
+        val toRelease =
+            lock.withLock {
+                if (entry.pendingDelivery) {
+                    cbs.removeEntry(entry)
+                    consumePendingDeliveryLocked(entry)
+                } else {
+                    null
+                }
+            }
+        toRelease?.release()
+    }
+
+    private fun cancelPendingEntries(snapshot: List<CallbackEntry>, startIndex: Int) {
+        var toRelease: CoreEngineResource<R>? = null
+        lock.withLock {
+            var removedCount = 0
+            for (i in startIndex until snapshot.size) {
+                val entry = snapshot[i]
+                if (entry.pendingDelivery) {
+                    cbs.removeEntry(entry)
+                    entry.pendingDelivery = false
+                    removedCount++
+                }
+            }
+            if (removedCount > 0) {
+                toRelease = decrementPendingCallbacksLocked(removedCount)
+            }
+        }
+        toRelease?.release()
+    }
+
+    private fun consumePendingDeliveryLocked(entry: CallbackEntry): CoreEngineResource<R>? {
+        if (!entry.pendingDelivery) {
+            return null
+        }
+        entry.pendingDelivery = false
+        return decrementPendingCallbacksLocked(1)
+    }
+
+    private fun decrementPendingCallbacksLocked(count: Int): CoreEngineResource<R>? {
+        require(isDoneLocked()) { "Not yet complete!" }
+        val decremented = pendingCallbacks.addAndGet(-count)
+        require(decremented >= 0) { "Can't decrement below 0" }
+        return if (decremented == 0) {
+            val res = engineResource
+            clearStateLocked()
+            res
+        } else {
+            null
         }
     }
 
@@ -369,6 +455,8 @@ public class CoreEngineJob<R : Any>(
     )
 
     private class CallbackEntry(val cb: CoreResourceCallback, val executor: CoreCallbackExecutor) {
+        var pendingDelivery: Boolean = false
+
         override fun equals(other: Any?): Boolean = other is CallbackEntry && cb == other.cb
 
         override fun hashCode(): Int = cb.hashCode()
@@ -377,22 +465,23 @@ public class CoreEngineJob<R : Any>(
     private class CallbackEntries {
         private val entries = ArrayList<CallbackEntry>(2)
 
-        fun add(cb: CoreResourceCallback, executor: CoreCallbackExecutor) {
-            entries.add(CallbackEntry(cb, executor))
+        fun add(entry: CallbackEntry) {
+            entries.add(entry)
         }
 
-        fun remove(cb: CoreResourceCallback) {
+        fun remove(cb: CoreResourceCallback): CallbackEntry? {
             for (i in entries.indices) {
                 if (entries[i].cb == cb) {
-                    entries.removeAt(i)
-                    return
+                    return entries.removeAt(i)
                 }
             }
+            return null
         }
 
-        fun contains(cb: CoreResourceCallback): Boolean {
+        fun removeEntry(entry: CallbackEntry): Boolean {
             for (i in entries.indices) {
-                if (entries[i].cb == cb) {
+                if (entries[i] === entry) {
+                    entries.removeAt(i)
                     return true
                 }
             }
@@ -405,6 +494,11 @@ public class CoreEngineJob<R : Any>(
             entries.clear()
         }
 
-        fun copy(): List<CallbackEntry> = ArrayList(entries)
+        fun markPendingDeliveryAndCopy(): List<CallbackEntry> {
+            for (i in entries.indices) {
+                entries[i].pendingDelivery = true
+            }
+            return ArrayList(entries)
+        }
     }
 }

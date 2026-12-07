@@ -379,7 +379,9 @@ public class CoreEngine(
          * a cancelling [CoreEngineJob].
          */
         public fun cancel() {
-            engineLock.withLock { engineJob.removeCallback(callback) }
+            val toRelease =
+                engineLock.withLock { engineJob.removeCallbackDeferringResourceRelease(callback) }
+            toRelease?.release()
         }
     }
 }
