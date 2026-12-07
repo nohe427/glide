@@ -17,13 +17,16 @@ import com.bumptech.glide.core.ApplePlatformImage
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.concurrent.withLock
+import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
+import com.bumptech.glide.core.gifdecoder.CoreGifHeader
+import com.bumptech.glide.core.gifdecoder.CoreGifHeaderParser
 import com.bumptech.glide.core.gifdecoder.GifFrameBuffer
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.DoubleVar
 import kotlinx.cinterop.ExperimentalForeignApi
-import kotlinx.cinterop.IntVar
+import kotlinx.cinterop.LongVar
 import kotlinx.cinterop.UByteVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
@@ -35,6 +38,9 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.coroutines.CoroutineScope
+import okio.Buffer
+import okio.FileSystem
+import okio.IOException
 import okio.Path
 import org.jetbrains.skia.Bitmap as SkiaBitmap
 import org.jetbrains.skia.ColorAlphaType
@@ -64,7 +70,7 @@ import platform.CoreFoundation.kCFAllocatorDefault
 import platform.CoreFoundation.kCFBooleanFalse
 import platform.CoreFoundation.kCFBooleanTrue
 import platform.CoreFoundation.kCFNumberFloat64Type
-import platform.CoreFoundation.kCFNumberSInt32Type
+import platform.CoreFoundation.kCFNumberSInt64Type
 import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
 import platform.CoreFoundation.kCFTypeDictionaryValueCallBacks
 import platform.CoreGraphics.CGBitmapContextCreate
@@ -871,21 +877,7 @@ private constructor(
         if (disposed || currentIndex !in 0 until frameCount) {
             return null
         }
-        val decodeOptions = ImageIoMetadataReader.createFrameDecodeOptions()
-        val cgImage =
-            if (decodeOptions != null) {
-                try {
-                    CGImageSourceCreateImageAtIndex(
-                        imageSource,
-                        currentIndex.convert(),
-                        decodeOptions,
-                    )
-                } finally {
-                    CFRelease(decodeOptions)
-                }
-            } else {
-                null
-            }
+        val cgImage = decodeFrameCgImage(imageSource, currentIndex)
         val bitmap =
             if (cgImage != null) {
                 try {
@@ -926,6 +918,7 @@ private constructor(
     internal companion object {
         fun fromBytes(bytes: ByteArray): AppleImageIoAnimatedFrameSource? {
             ensurePlatformPainterMemoryWarningRegistered()
+            val gifIterationCount = GifHeaderLoopCountReader.resolveTotalIterationCount(bytes)
             val cfData: CFDataRef =
                 if (bytes.isEmpty()) {
                     null
@@ -940,7 +933,14 @@ private constructor(
                 } ?: return null
             return try {
                 val imageSource = CGImageSourceCreateWithData(cfData, null)
-                if (imageSource != null) createFromImageSource(imageSource) else null
+                if (imageSource != null) {
+                    createFromImageSource(
+                        imageSource = imageSource,
+                        gifIterationCountOverride = gifIterationCount,
+                    )
+                } else {
+                    null
+                }
             } finally {
                 CFRelease(cfData)
             }
@@ -948,6 +948,7 @@ private constructor(
 
         fun fromPath(path: Path): AppleImageIoAnimatedFrameSource? {
             ensurePlatformPainterMemoryWarningRegistered()
+            val gifIterationCount = GifHeaderLoopCountReader.resolveTotalIterationCount(path)
             val pathBytes = path.toString().encodeToByteArray()
             val cfUrl: CFURLRef =
                 if (pathBytes.isEmpty()) {
@@ -964,14 +965,22 @@ private constructor(
                 } ?: return null
             return try {
                 val imageSource = CGImageSourceCreateWithURL(cfUrl, null)
-                if (imageSource != null) createFromImageSource(imageSource) else null
+                if (imageSource != null) {
+                    createFromImageSource(
+                        imageSource = imageSource,
+                        gifIterationCountOverride = gifIterationCount,
+                    )
+                } else {
+                    null
+                }
             } finally {
                 CFRelease(cfUrl)
             }
         }
 
         private fun createFromImageSource(
-            imageSource: CGImageSourceRef
+            imageSource: CGImageSourceRef,
+            gifIterationCountOverride: Int? = null,
         ): AppleImageIoAnimatedFrameSource? {
             var adopted = false
             return try {
@@ -988,7 +997,8 @@ private constructor(
                         intrinsicWidth = metadata.width,
                         intrinsicHeight = metadata.height,
                         frameCount = count,
-                        totalIterationCount = metadata.totalIterationCount,
+                        totalIterationCount =
+                            gifIterationCountOverride ?: metadata.totalIterationCount,
                     )
                 }
             } finally {
@@ -997,87 +1007,126 @@ private constructor(
                 }
             }
         }
+
+        private fun decodeFrameCgImage(imageSource: CGImageSourceRef, index: Int): CGImageRef? {
+            val decodeOptions = ImageIoMetadataReader.createFrameDecodeOptions()
+            val withOptions =
+                if (decodeOptions != null) {
+                    try {
+                        CGImageSourceCreateImageAtIndex(imageSource, index.convert(), decodeOptions)
+                    } finally {
+                        CFRelease(decodeOptions)
+                    }
+                } else {
+                    null
+                }
+            return withOptions
+                ?: CGImageSourceCreateImageAtIndex(imageSource, index.convert(), null)
+        }
     }
 }
 
 internal object ImageIoMetadataReader {
     internal class ContainerMetadata(val width: Int, val height: Int, val totalIterationCount: Int)
 
+    private class FormatKeys(
+        val dictKey: CFStringRef?,
+        val widthKey: CFStringRef?,
+        val heightKey: CFStringRef?,
+        val loopKey: CFStringRef?,
+        val addInitialIteration: Boolean,
+    )
+
     internal fun readContainerMetadata(imageSource: CGImageSourceRef): ContainerMetadata? {
-        val fromContainer = readFromContainerProperties(imageSource)
+        val containerProps = CGImageSourceCopyProperties(imageSource, null)
+        val frame0Props = CGImageSourceCopyPropertiesAtIndex(imageSource, 0u, null)
+        return try {
+            buildContainerMetadata(containerProps = containerProps, frame0Props = frame0Props)
+        } finally {
+            if (frame0Props != null) {
+                CFRelease(frame0Props)
+            }
+            if (containerProps != null) {
+                CFRelease(containerProps)
+            }
+        }
+    }
+
+    private fun buildContainerMetadata(
+        containerProps: CFDictionaryRef?,
+        frame0Props: CFDictionaryRef?,
+    ): ContainerMetadata? {
+        val gifKeys =
+            FormatKeys(
+                dictKey = kCGImagePropertyGIFDictionary,
+                widthKey = kCGImagePropertyGIFCanvasPixelWidth,
+                heightKey = kCGImagePropertyGIFCanvasPixelHeight,
+                loopKey = kCGImagePropertyGIFLoopCount,
+                addInitialIteration = true,
+            )
+        val webpKeys =
+            FormatKeys(
+                dictKey = kCGImagePropertyWebPDictionary,
+                widthKey = kCGImagePropertyWebPCanvasPixelWidth,
+                heightKey = kCGImagePropertyWebPCanvasPixelHeight,
+                loopKey = kCGImagePropertyWebPLoopCount,
+                addInitialIteration = false,
+            )
+        val formatMeta =
+            readFormatContainerMetadata(containerProps, frame0Props, gifKeys)
+                ?: readFormatContainerMetadata(containerProps, frame0Props, webpKeys)
         val width =
-            if (fromContainer.width > 0) fromContainer.width
-            else readFrameZeroInt(imageSource, kCGImagePropertyPixelWidth)
+            formatMeta?.width?.takeIf { it > 0 }
+                ?: readMergedInt(containerProps, frame0Props, kCGImagePropertyPixelWidth)
+                ?: 0
         val height =
-            if (fromContainer.height > 0) fromContainer.height
-            else readFrameZeroInt(imageSource, kCGImagePropertyPixelHeight)
+            formatMeta?.height?.takeIf { it > 0 }
+                ?: readMergedInt(containerProps, frame0Props, kCGImagePropertyPixelHeight)
+                ?: 0
         return if (width > 0 && height > 0) {
             ContainerMetadata(
                 width = width,
                 height = height,
-                totalIterationCount = fromContainer.totalIterationCount,
+                totalIterationCount = formatMeta?.totalIterationCount ?: 1,
             )
         } else {
             null
         }
     }
 
-    private fun readFromContainerProperties(imageSource: CGImageSourceRef): ContainerMetadata {
-        val containerProps =
-            CGImageSourceCopyProperties(imageSource, null)
-                ?: return ContainerMetadata(width = 0, height = 0, totalIterationCount = 1)
-        return try {
-            val gifDict = readDictProperty(containerProps, kCGImagePropertyGIFDictionary)
-            val webpDict = readDictProperty(containerProps, kCGImagePropertyWebPDictionary)
-            when {
-                gifDict != null ->
-                    ContainerMetadata(
-                        width = readIntProperty(gifDict, kCGImagePropertyGIFCanvasPixelWidth) ?: 0,
-                        height =
-                            readIntProperty(gifDict, kCGImagePropertyGIFCanvasPixelHeight) ?: 0,
-                        totalIterationCount = parseGifLoopCount(gifDict),
-                    )
-                webpDict != null ->
-                    ContainerMetadata(
-                        width =
-                            readIntProperty(webpDict, kCGImagePropertyWebPCanvasPixelWidth) ?: 0,
-                        height =
-                            readIntProperty(webpDict, kCGImagePropertyWebPCanvasPixelHeight) ?: 0,
-                        totalIterationCount = parseWebpLoopCount(webpDict),
-                    )
-                else -> ContainerMetadata(width = 0, height = 0, totalIterationCount = 1)
-            }
-        } finally {
-            CFRelease(containerProps)
+    private fun readFormatContainerMetadata(
+        containerProps: CFDictionaryRef?,
+        frame0Props: CFDictionaryRef?,
+        keys: FormatKeys,
+    ): ContainerMetadata? {
+        val containerDict = readDictProperty(containerProps, keys.dictKey)
+        val frameDict = readDictProperty(frame0Props, keys.dictKey)
+        if (containerDict == null && frameDict == null) {
+            return null
         }
+        val width =
+            readMergedInt(containerDict, frameDict, keys.widthKey)
+                ?: readMergedInt(containerProps, frame0Props, kCGImagePropertyPixelWidth)
+                ?: 0
+        val height =
+            readMergedInt(containerDict, frameDict, keys.heightKey)
+                ?: readMergedInt(containerProps, frame0Props, kCGImagePropertyPixelHeight)
+                ?: 0
+        val rawLoop = readMergedInt(containerDict, frameDict, keys.loopKey)
+        return ContainerMetadata(
+            width = width,
+            height = height,
+            totalIterationCount = parseLoopCount(rawLoop, keys.addInitialIteration),
+        )
     }
 
-    private fun readFrameZeroInt(imageSource: CGImageSourceRef, key: CFStringRef?): Int {
-        val frameProps = CGImageSourceCopyPropertiesAtIndex(imageSource, 0u, null) ?: return 0
-        return try {
-            readIntProperty(frameProps, key) ?: 0
-        } finally {
-            CFRelease(frameProps)
-        }
-    }
-
-    private fun parseGifLoopCount(gifDict: CFDictionaryRef): Int {
-        val rawLoop = readIntProperty(gifDict, kCGImagePropertyGIFLoopCount) ?: return 1
-        return when {
+    internal fun parseLoopCount(rawLoop: Int?, addInitialIteration: Boolean): Int =
+        when {
+            rawLoop == null -> 1
             rawLoop == 0 -> AnimatedImagePainter.TOTAL_ITERATION_COUNT_FOREVER
-            rawLoop > 0 -> rawLoop + 1
+            rawLoop > 0 -> if (addInitialIteration) rawLoop + 1 else rawLoop
             else -> 1
         }
-    }
-
-    private fun parseWebpLoopCount(webpDict: CFDictionaryRef): Int {
-        val rawLoop = readIntProperty(webpDict, kCGImagePropertyWebPLoopCount) ?: return 1
-        return when {
-            rawLoop == 0 -> AnimatedImagePainter.TOTAL_ITERATION_COUNT_FOREVER
-            rawLoop > 0 -> rawLoop
-            else -> 1
-        }
-    }
 
     fun readFrameDelayMillis(imageSource: CGImageSourceRef, index: Int): Long {
         val props =
@@ -1118,8 +1167,16 @@ internal object ImageIoMetadataReader {
         return dict
     }
 
-    private fun readDictProperty(dict: CFDictionaryRef, key: CFStringRef?): CFDictionaryRef? {
-        val raw = if (key != null) CFDictionaryGetValue(dict, key) else null
+    private fun readMergedInt(
+        primary: CFDictionaryRef?,
+        fallback: CFDictionaryRef?,
+        key: CFStringRef?,
+    ): Int? =
+        (if (primary != null) readIntProperty(primary, key) else null)
+            ?: (if (fallback != null) readIntProperty(fallback, key) else null)
+
+    private fun readDictProperty(dict: CFDictionaryRef?, key: CFStringRef?): CFDictionaryRef? {
+        val raw = if (dict != null && key != null) CFDictionaryGetValue(dict, key) else null
         return if (raw != null && CFGetTypeID(raw) == CFDictionaryGetTypeID()) {
             raw.reinterpret()
         } else {
@@ -1132,8 +1189,15 @@ internal object ImageIoMetadataReader {
         return if (raw != null && CFGetTypeID(raw) == CFNumberGetTypeID()) {
             val cfNumber: CFNumberRef = raw.reinterpret()
             memScoped {
-                val out = alloc<IntVar>()
-                if (CFNumberGetValue(cfNumber, kCFNumberSInt32Type, out.ptr)) out.value else null
+                val out = alloc<LongVar>()
+                if (
+                    CFNumberGetValue(cfNumber, kCFNumberSInt64Type, out.ptr) &&
+                        out.value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
+                ) {
+                    out.value.toInt()
+                } else {
+                    null
+                }
             }
         } else {
             null
@@ -1151,6 +1215,80 @@ internal object ImageIoMetadataReader {
         } else {
             null
         }
+    }
+}
+
+private object GifHeaderLoopCountReader {
+    private val gif87aPrefix = "GIF87a".encodeToByteArray()
+    private val gif89aPrefix = "GIF89a".encodeToByteArray()
+    private const val MAX_GIF_PROBE_BYTES: Long = 1048576L
+
+    fun resolveTotalIterationCount(bytes: ByteArray): Int? {
+        if (!hasGifPrefix(bytes)) {
+            return null
+        }
+        val parser = CoreGifHeaderParser().setData(bytes)
+        return try {
+            val header = parser.parseHeader()
+            when {
+                header.loopCount != CoreGifHeader.NETSCAPE_LOOP_COUNT_DOES_NOT_EXIST ->
+                    ImageIoMetadataReader.parseLoopCount(
+                        rawLoop = header.loopCount,
+                        addInitialIteration = true,
+                    )
+                header.status == CoreGifDecoder.STATUS_OK ->
+                    ImageIoMetadataReader.parseLoopCount(
+                        rawLoop = header.loopCount,
+                        addInitialIteration = true,
+                    )
+                else -> null
+            }
+        } finally {
+            parser.clear()
+        }
+    }
+
+    fun resolveTotalIterationCount(path: Path): Int? {
+        val probeBytes = readGifProbeBytes(path) ?: return null
+        return resolveTotalIterationCount(probeBytes)
+    }
+
+    private fun readGifProbeBytes(path: Path): ByteArray? =
+        try {
+            FileSystem.SYSTEM.read(path) {
+                val prefixLen = gif89aPrefix.size.toLong()
+                val prefix = if (request(prefixLen)) peek().readByteArray(prefixLen) else null
+                if (prefix != null && hasGifPrefix(prefix)) {
+                    val probe = Buffer()
+                    var remaining = MAX_GIF_PROBE_BYTES
+                    while (remaining > 0L) {
+                        val bytesRead = read(probe, remaining)
+                        if (bytesRead < 0L) {
+                            remaining = 0L
+                        } else {
+                            remaining -= bytesRead
+                        }
+                    }
+                    probe.readByteArray()
+                } else {
+                    null
+                }
+            }
+        } catch (_: IOException) {
+            null
+        }
+
+    private fun hasGifPrefix(bytes: ByteArray): Boolean =
+        matchesPrefix(bytes, gif89aPrefix) || matchesPrefix(bytes, gif87aPrefix)
+
+    private fun matchesPrefix(bytes: ByteArray, prefix: ByteArray): Boolean {
+        var matches = bytes.size >= prefix.size
+        var index = 0
+        while (matches && index < prefix.size) {
+            matches = bytes[index] == prefix[index]
+            index++
+        }
+        return matches
     }
 }
 

@@ -552,19 +552,58 @@ class AppleAnimatedImagePainterTest {
             loadAppleTestFixture(
                 "third_party/gif_decoder/src/test/resources/gif_netscape_iteration_1.gif"
             )
+        val bytesSource =
+            assertNotNull(
+                AppleImageIoAnimatedFrameSource.fromBytes(finiteGifBytes),
+                "Expected ImageIO bytes frame source for gif_netscape_iteration_1.gif",
+            )
+        assertEquals(4, bytesSource.frameCount, "Unexpected GIF frameCount from bytes")
+        assertEquals(
+            2,
+            bytesSource.totalIterationCount,
+            "Unexpected GIF totalIterationCount from bytes",
+        )
+        bytesSource.dispose()
+
         val tempDir = NSTemporaryDirectory().toPath() / "glide-compose-anim-${NSUUID().UUIDString}"
         FileSystem.SYSTEM.createDirectories(tempDir)
         val gifPath: OkioPath = tempDir / "sample.gif"
         try {
             FileSystem.SYSTEM.write(gifPath) { write(finiteGifBytes) }
-            val pathSource = assertNotNull(AppleImageIoAnimatedFrameSource.fromPath(gifPath))
-            assertEquals(4, pathSource.frameCount)
-            assertEquals(2, pathSource.totalIterationCount)
-            pathSource.advance()
-            val frame0 = assertNotNull(pathSource.decodeCurrentFrameBitmap())
-            assertFalse(frame0.asSkiaBitmap().isClosed)
+            val pathSource =
+                assertNotNull(
+                    AppleImageIoAnimatedFrameSource.fromPath(gifPath),
+                    "Expected ImageIO path frame source at $gifPath",
+                )
+            assertEquals(4, pathSource.frameCount, "Unexpected GIF frameCount from path")
+            assertEquals(
+                2,
+                pathSource.totalIterationCount,
+                "Unexpected GIF totalIterationCount from path",
+            )
+            val decodedFrames =
+                List(4) { frameIdx ->
+                    pathSource.advance()
+                    val bitmap =
+                        assertNotNull(
+                            pathSource.decodeCurrentFrameBitmap(),
+                            "Expected decoded GIF frame $frameIdx",
+                        )
+                    assertFalse(
+                        bitmap.asSkiaBitmap().isClosed,
+                        "Expected GIF frame $frameIdx to remain open immediately after decode",
+                    )
+                    bitmap
+                }
+            assertTrue(
+                decodedFrames[0].asSkiaBitmap().isClosed,
+                "Expected earlier GIF frame 0 to be closed once transition window moved on",
+            )
             pathSource.dispose()
-            assertTrue(frame0.asSkiaBitmap().isClosed)
+            assertTrue(
+                decodedFrames.last().asSkiaBitmap().isClosed,
+                "Expected last decoded GIF frame to be closed after source dispose()",
+            )
         } finally {
             FileSystem.SYSTEM.deleteRecursively(tempDir, mustExist = false)
         }
