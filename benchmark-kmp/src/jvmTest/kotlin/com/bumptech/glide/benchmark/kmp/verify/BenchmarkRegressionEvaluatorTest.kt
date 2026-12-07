@@ -293,7 +293,7 @@ class BenchmarkRegressionEvaluatorTest {
             mutateMetric(
                 sampleBaselineJson,
                 benchmarkSuffix = "PreloadWindowTrackerBenchmark.slidingWindowScrollStep1000Items",
-                newAlloc = 2879.0, // +10.0% <= +12.0% preload lookahead EA bound
+                newAlloc = 2980.0, // +13.9% <= +16.0% preload lookahead EA bound
             )
         assertThat(
                 BenchmarkRegressionEvaluator.evaluateJson(
@@ -309,7 +309,7 @@ class BenchmarkRegressionEvaluatorTest {
             mutateMetric(
                 sampleBaselineJson,
                 benchmarkSuffix = "PreloadWindowTrackerBenchmark.slidingWindowScrollStep1000Items",
-                newAlloc = 3000.0, // +14.6% > +12.0%
+                newAlloc = 3090.0, // +18.1% > +16.0%
             )
         val preloadFail =
             BenchmarkRegressionEvaluator.evaluateJson(
