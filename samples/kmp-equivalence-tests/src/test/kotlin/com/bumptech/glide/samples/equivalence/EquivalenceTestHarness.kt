@@ -7,7 +7,6 @@ import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Looper
-import android.os.SystemClock
 import androidx.compose.ui.graphics.ImageBitmap
 import com.bumptech.glide.Glide
 import com.bumptech.glide.GlideBuilder
@@ -194,6 +193,7 @@ data class LegacyLoadOutcome<T>(
 object EquivalenceGlide {
     private const val DEFAULT_WAIT_TIMEOUT_MS = 10_000L
     private const val LOOPER_POLL_INTERVAL_MS = 5L
+    private const val NANOS_PER_MILLISECOND = 1_000_000L
 
     /**
      * Resets any previous [Glide] singleton, initializes a fresh instance via [Glide.init], and
@@ -293,8 +293,8 @@ object EquivalenceGlide {
         failureMessage: String = "Timed out waiting for Robolectric condition",
         condition: () -> Boolean,
     ) {
-        val deadline = SystemClock.uptimeMillis() + timeoutMillis
-        while (SystemClock.uptimeMillis() < deadline) {
+        val deadlineNanos = System.nanoTime() + timeoutMillis * NANOS_PER_MILLISECOND
+        while (System.nanoTime() < deadlineNanos) {
             drainMainLooper()
             if (condition()) {
                 return
