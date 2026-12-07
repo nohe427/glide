@@ -82,6 +82,7 @@ internal constructor(
     private val onStateProvider: State<((RequestState) -> Unit)?>? = null,
     private val onSuccessProvider: State<((RequestState.Success) -> Unit)?>? = null,
     private val onErrorProvider: State<((RequestState.Failure) -> Unit)?>? = null,
+    private val imageToPainter: (PlatformImage) -> Painter = { it.toPainter() },
 ) : Painter(), RememberObserver {
     private val clearOnStop: Boolean = requestBuilder.clearOnStop
     private val parentScope: CoroutineScope = scope
@@ -293,48 +294,84 @@ internal constructor(
 
     private fun handleReadyEvent(event: PainterLoadEvent.Ready, activeScope: CoroutineScope) {
         if (event.isThumbnail) {
-            // Late thumbnails must never regress a completed or already-failed primary load.
-            if (statusState != GlidePainterStatus.RUNNING) {
-                return
-            }
-            val thumbPainter = event.image.toPainter()
-            val transitionPlaceholder = lastThumbnailPainter ?: loadingPainter
-            val transitionedPainter =
-                transitionFactory
-                    .build()
-                    .createPainter(
-                        placeholder = transitionPlaceholder,
-                        target = thumbPainter,
-                        dataSource = event.dataSource,
-                        scope = activeScope,
-                    )
-            hasRenderedThumbnail = true
-            lastThumbnailPainter = thumbPainter
-            updateDelegate(
-                newDelegate = transitionedPainter,
-                image = event.image,
-                abandoned = false,
-            )
+            handleThumbnailReady(event = event, activeScope = activeScope)
+        } else {
+            handlePrimaryReady(event = event, activeScope = activeScope)
+        }
+    }
+
+    private fun handleThumbnailReady(event: PainterLoadEvent.Ready, activeScope: CoroutineScope) {
+        // Late thumbnails must never regress a completed or already-failed primary load.
+        if (statusState != GlidePainterStatus.RUNNING) {
             return
         }
-
-        val loadedPainter = event.image.toPainter()
-        val transitionPlaceholder = lastThumbnailPainter ?: loadingPainter
+        val thumbPainter = wrapThumbnailObserverPainter(imageToPainter(event.image))
+        val previousThumbnail = lastThumbnailPainter
         val transitionedPainter =
-            transitionFactory
-                .build()
-                .createPainter(
-                    placeholder = transitionPlaceholder,
-                    target = loadedPainter,
-                    dataSource = event.dataSource,
-                    scope = activeScope,
-                )
+            createTransitionPainter(
+                placeholder = previousThumbnail ?: loadingPainter,
+                target = thumbPainter,
+                dataSource = event.dataSource,
+                activeScope = activeScope,
+            )
+        hasRenderedThumbnail = true
+        lastThumbnailPainter = thumbPainter
+        updateDelegate(
+            newDelegate = transitionedPainter,
+            image = event.image,
+            abandoned = false,
+            rememberNewBeforeForgetOld =
+                reusesThumbnailAsPlaceholder(transitionedPainter, previousThumbnail),
+        )
+    }
+
+    private fun handlePrimaryReady(event: PainterLoadEvent.Ready, activeScope: CoroutineScope) {
+        val loadedPainter = imageToPainter(event.image)
+        val previousThumbnail = lastThumbnailPainter
+        val transitionedPainter =
+            createTransitionPainter(
+                placeholder = previousThumbnail ?: loadingPainter,
+                target = loadedPainter,
+                dataSource = event.dataSource,
+                activeScope = activeScope,
+            )
+        hasRenderedThumbnail = false
+        lastThumbnailPainter = null
         statusState = GlidePainterStatus.SUCCEEDED
-        updateDelegate(newDelegate = transitionedPainter, image = event.image, abandoned = false)
+        updateDelegate(
+            newDelegate = transitionedPainter,
+            image = event.image,
+            abandoned = false,
+            rememberNewBeforeForgetOld =
+                reusesThumbnailAsPlaceholder(transitionedPainter, previousThumbnail),
+        )
         dispatchRequestState(
             RequestState.Success(painter = loadedPainter, dataSource = event.dataSource)
         )
     }
+
+    private fun createTransitionPainter(
+        placeholder: Painter?,
+        target: Painter,
+        dataSource: CoreDataSource,
+        activeScope: CoroutineScope,
+    ): Painter =
+        transitionFactory
+            .build()
+            .createPainter(
+                placeholder = placeholder,
+                target = target,
+                dataSource = dataSource,
+                scope = activeScope,
+            )
+
+    private fun reusesThumbnailAsPlaceholder(
+        transitionedPainter: Painter,
+        previousThumbnail: Painter?,
+    ): Boolean =
+        previousThumbnail != null &&
+            transitionedPainter is CrossFadePainter &&
+            transitionedPainter.placeholder === previousThumbnail
 
     private fun handleFailedEvent(event: PainterLoadEvent.Failed) {
         if (statusState == GlidePainterStatus.SUCCEEDED) {
@@ -342,6 +379,8 @@ internal constructor(
         }
         statusState = GlidePainterStatus.FAILED
         if (!hasRenderedThumbnail || hasExplicitFailurePlaceholder) {
+            hasRenderedThumbnail = false
+            lastThumbnailPainter = null
             updateDelegate(newDelegate = failurePainter, image = null, abandoned = false)
         }
         dispatchRequestState(RequestState.Failure(event.exception))
@@ -360,18 +399,24 @@ internal constructor(
         }
     }
 
-    private fun updateDelegate(newDelegate: Painter?, image: PlatformImage?, abandoned: Boolean) {
+    private fun updateDelegate(
+        newDelegate: Painter?,
+        image: PlatformImage?,
+        abandoned: Boolean,
+        rememberNewBeforeForgetOld: Boolean = false,
+    ) {
         val oldDelegate = delegate
         if (newDelegate !== oldDelegate) {
             (oldDelegate as? GlideAnimatablePainter)?.stopAnimation()
-            if (abandoned) {
-                (oldDelegate as? RememberObserver)?.onAbandoned()
-            } else {
-                (oldDelegate as? RememberObserver)?.onForgotten()
-            }
             currentImageHolder.value = image
             delegate = newDelegate
-            (newDelegate as? RememberObserver)?.onRemembered()
+            if (rememberNewBeforeForgetOld) {
+                (newDelegate as? RememberObserver)?.onRemembered()
+                forgetOrAbandonDelegate(oldDelegate, abandoned)
+            } else {
+                forgetOrAbandonDelegate(oldDelegate, abandoned)
+                (newDelegate as? RememberObserver)?.onRemembered()
+            }
             if (lifecycleState.isAnimationStarted) {
                 (newDelegate as? GlideAnimatablePainter)?.startAnimation()
             } else {
@@ -379,6 +424,14 @@ internal constructor(
             }
         } else {
             currentImageHolder.value = image
+        }
+    }
+
+    private fun forgetOrAbandonDelegate(oldDelegate: Painter?, abandoned: Boolean) {
+        if (abandoned) {
+            (oldDelegate as? RememberObserver)?.onAbandoned()
+        } else {
+            (oldDelegate as? RememberObserver)?.onForgotten()
         }
     }
 
@@ -390,6 +443,116 @@ internal constructor(
             animatable.stopAnimation()
         }
     }
+}
+
+private fun wrapThumbnailObserverPainter(painter: Painter): Painter =
+    when {
+        painter !is RememberObserver -> painter
+        painter is GlideAnimatablePainter -> RefCountedAnimatableObserverPainter(painter, painter)
+        else -> RefCountedObserverPainter(painter)
+    }
+
+private open class RefCountedObserverPainter(private val target: Painter) :
+    Painter(), RememberObserver {
+    private val observer: RememberObserver = target as RememberObserver
+    private var currentAlpha: Float = DefaultAlpha
+    private var currentColorFilter: ColorFilter? = null
+    private var currentLayoutDirection: LayoutDirection = LayoutDirection.Ltr
+    private var activeCount: Int = 0
+    private var rememberedOnce: Boolean = false
+    protected var isDisposed: Boolean = false
+        private set
+
+    override val intrinsicSize: Size
+        get() = target.intrinsicSize
+
+    override fun applyAlpha(alpha: Float): Boolean {
+        currentAlpha = alpha
+        return true
+    }
+
+    override fun applyColorFilter(colorFilter: ColorFilter?): Boolean {
+        currentColorFilter = colorFilter
+        return true
+    }
+
+    override fun applyLayoutDirection(layoutDirection: LayoutDirection): Boolean {
+        currentLayoutDirection = layoutDirection
+        return true
+    }
+
+    override fun DrawScope.onDraw() {
+        if (isDisposed) {
+            return
+        }
+        val previousDirection = drawContext.layoutDirection
+        if (previousDirection != currentLayoutDirection) {
+            drawContext.layoutDirection = currentLayoutDirection
+            try {
+                with(target) { draw(size, currentAlpha, currentColorFilter) }
+            } finally {
+                drawContext.layoutDirection = previousDirection
+            }
+        } else {
+            with(target) { draw(size, currentAlpha, currentColorFilter) }
+        }
+    }
+
+    override fun onRemembered() {
+        if (isDisposed) {
+            return
+        }
+        activeCount++
+        if (!rememberedOnce) {
+            rememberedOnce = true
+            observer.onRemembered()
+        }
+    }
+
+    override fun onForgotten() {
+        release(abandoned = false)
+    }
+
+    override fun onAbandoned() {
+        release(abandoned = true)
+    }
+
+    private fun release(abandoned: Boolean) {
+        if (isDisposed) {
+            return
+        }
+        if (activeCount > 0) {
+            activeCount--
+        }
+        if (activeCount == 0) {
+            isDisposed = true
+            if (abandoned) {
+                observer.onAbandoned()
+            } else {
+                observer.onForgotten()
+            }
+        }
+    }
+}
+
+private class RefCountedAnimatableObserverPainter(
+    target: Painter,
+    private val animatable: GlideAnimatablePainter,
+) : RefCountedObserverPainter(target), GlideAnimatablePainter {
+    override fun startAnimation() {
+        if (!isDisposed) {
+            animatable.startAnimation()
+        }
+    }
+
+    override fun stopAnimation() {
+        if (!isDisposed) {
+            animatable.stopAnimation()
+        }
+    }
+
+    override val isAnimationRunning: Boolean
+        get() = !isDisposed && animatable.isAnimationRunning
 }
 
 private sealed interface PainterLoadEvent {

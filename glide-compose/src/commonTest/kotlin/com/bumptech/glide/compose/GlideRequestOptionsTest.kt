@@ -2,9 +2,13 @@
 
 package com.bumptech.glide.compose
 
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
@@ -30,6 +34,8 @@ import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
 import com.bumptech.glide.core.registry.MutableTypeHierarchy
 import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.core.signature.CoreObjectKey
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -45,9 +51,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 
@@ -978,6 +986,386 @@ class GlideThumbnailChainingTest {
     }
 }
 
+class GlideCrossFadeThumbnailLifecycleTest {
+    @Test
+    fun crossFade_remotePrimaryKeepsThumbnailAliveThroughFadeThenDisposes() = runTest {
+        val fixture = OptionsTestFixture(testScheduler, extraContext = SteppingFrameClock())
+        val thumbGate = CompletableDeferred<Unit>()
+        val primaryGate = CompletableDeferred<Unit>()
+        try {
+            val observers = linkedMapOf<Int, DisposableObserverPainter>()
+            val builder =
+                singleThumbCrossFadeBuilder(
+                    fixture = fixture,
+                    thumb = TestImageModel("cf-t", THUMB_DIM, THUMB_DIM, gate = thumbGate),
+                    primary =
+                        TestImageModel(
+                            "cf-f",
+                            OVERRIDE_W,
+                            OVERRIDE_H,
+                            CoreDataSource.REMOTE,
+                            gate = primaryGate,
+                        ),
+                )
+            val painter = createCrossFadePainter(fixture, builder, observers)
+            painter.onRemembered()
+            testScheduler.runCurrent()
+
+            thumbGate.complete(Unit)
+            advanceTimeBy(CROSSFADE_SETTLE_MS)
+            testScheduler.runCurrent()
+            val thumbObserver = assertNotNull(observers[THUMB_DIM])
+            assertFalse(thumbObserver.isDisposed)
+            assertTrue(thumbObserver.isAnimationRunning)
+
+            primaryGate.complete(Unit)
+            testScheduler.runCurrent()
+            val midFade = assertIs<CrossFadePainter>(painter.activeDelegatePainter)
+            assertTrue(
+                midFade.isRunning && !thumbObserver.isDisposed && thumbObserver.isAnimationRunning
+            )
+
+            advanceTimeBy(CROSSFADE_MID_MS)
+            testScheduler.runCurrent()
+            assertTrue(midFade.progress > 0f && midFade.progress < 1f)
+            assertFalse(thumbObserver.isDisposed)
+
+            advanceTimeBy(CROSSFADE_SETTLE_MS)
+            advanceUntilIdle()
+            assertEquals(1f, midFade.progress)
+            assertTrue(thumbObserver.isDisposed && thumbObserver.forgottenCount == 1)
+
+            val fullObserver = assertNotNull(observers[OVERRIDE_W])
+            assertFalse(fullObserver.isDisposed)
+            painter.onForgotten()
+            advanceUntilIdle()
+            assertTrue(fullObserver.isDisposed && fullObserver.forgottenCount == 1)
+            assertEquals(1, thumbObserver.forgottenCount)
+        } finally {
+            thumbGate.complete(Unit)
+            primaryGate.complete(Unit)
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun crossFade_chainedThumbnailsKeepActivePlaceholderAliveThroughTransitions() = runTest {
+        val fixture = OptionsTestFixture(testScheduler, extraContext = SteppingFrameClock())
+        val gateLow = CompletableDeferred<Unit>()
+        val gateHigh = CompletableDeferred<Unit>()
+        val gateFull = CompletableDeferred<Unit>()
+        try {
+            val observers = linkedMapOf<Int, DisposableObserverPainter>()
+            val painter =
+                createChainedCrossFadePainter(fixture, observers, gateLow, gateHigh, gateFull)
+            painter.onRemembered()
+            testScheduler.runCurrent()
+
+            gateLow.complete(Unit)
+            testScheduler.runCurrent()
+            val lowObserver = assertNotNull(observers[10])
+            assertFalse(lowObserver.isDisposed)
+
+            gateHigh.complete(Unit)
+            testScheduler.runCurrent()
+            val highObserver = assertNotNull(observers[50])
+            assertFalse(lowObserver.isDisposed)
+            assertFalse(highObserver.isDisposed)
+
+            // Primary completes while low -> high is still crossfading.
+            gateFull.complete(Unit)
+            testScheduler.runCurrent()
+            assertTrue(lowObserver.isDisposed && lowObserver.forgottenCount == 1)
+            assertFalse(highObserver.isDisposed)
+
+            advanceTimeBy(CROSSFADE_SETTLE_MS)
+            advanceUntilIdle()
+            assertTrue(highObserver.isDisposed && highObserver.forgottenCount == 1)
+
+            painter.onForgotten()
+            advanceUntilIdle()
+            assertTrue(assertNotNull(observers[LARGE_DIM]).isDisposed)
+        } finally {
+            gateLow.complete(Unit)
+            gateHigh.complete(Unit)
+            gateFull.complete(Unit)
+            fixture.close()
+        }
+    }
+
+    private fun createChainedCrossFadePainter(
+        fixture: OptionsTestFixture,
+        observers: MutableMap<Int, DisposableObserverPainter>,
+        gateLow: CompletableDeferred<Unit>,
+        gateHigh: CompletableDeferred<Unit>,
+        gateFull: CompletableDeferred<Unit>,
+    ): GlidePainter {
+        val low = TestImageModel("cf-low", 10, 10, CoreDataSource.LOCAL, false, gateLow)
+        val high = TestImageModel("cf-high", 50, 50, CoreDataSource.LOCAL, false, gateHigh)
+        val full =
+            TestImageModel("cf-full", LARGE_DIM, LARGE_DIM, CoreDataSource.REMOTE, false, gateFull)
+        val options = glideRequestOptions {
+            override(LARGE_DIM, LARGE_DIM)
+            diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+            skipMemoryCache(true)
+            thumbnail(
+                GlideThumbnail.request(high) {
+                    override(50, 50)
+                    diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+                    skipMemoryCache(true)
+                },
+                GlideThumbnail.request(low) {
+                    override(10, 10)
+                    diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+                    skipMemoryCache(true)
+                },
+            )
+        }
+        return createCrossFadePainter(fixture, fixture.manager.load(full).apply(options), observers)
+    }
+
+    @Test
+    fun crossFadeMemoryCache_and_doNotTransitionDisposeThumbnailImmediately() = runTest {
+        verifyImmediateDisposal(CoreDataSource.MEMORY_CACHE, CrossFade())
+        verifyImmediateDisposal(CoreDataSource.REMOTE, DoNotTransition)
+    }
+
+    private fun verifyImmediateDisposal(
+        primarySource: CoreDataSource,
+        transitionFactory: Transition.Factory,
+    ) {
+        val scheduler = TestCoroutineScheduler()
+        val fixture = OptionsTestFixture(scheduler, extraContext = SteppingFrameClock())
+        val thumbGate = CompletableDeferred<Unit>()
+        val primaryGate = CompletableDeferred<Unit>()
+        try {
+            val observers = linkedMapOf<Int, DisposableObserverPainter>()
+            val builder =
+                singleThumbCrossFadeBuilder(
+                    fixture = fixture,
+                    thumb = TestImageModel("imm-t", THUMB_DIM, THUMB_DIM, gate = thumbGate),
+                    primary =
+                        TestImageModel(
+                            "imm-p",
+                            LARGE_DIM,
+                            LARGE_DIM,
+                            primarySource,
+                            gate = primaryGate,
+                        ),
+                )
+            val painter = createCrossFadePainter(fixture, builder, observers, transitionFactory)
+            painter.onRemembered()
+            scheduler.runCurrent()
+
+            thumbGate.complete(Unit)
+            scheduler.advanceTimeBy(CROSSFADE_SETTLE_MS)
+            scheduler.runCurrent()
+            val thumbObserver = assertNotNull(observers[THUMB_DIM])
+            assertFalse(thumbObserver.isDisposed)
+
+            primaryGate.complete(Unit)
+            scheduler.runCurrent()
+            assertTrue(thumbObserver.isDisposed)
+            assertEquals(1, thumbObserver.forgottenCount)
+
+            painter.onForgotten()
+            scheduler.advanceUntilIdle()
+            assertTrue(assertNotNull(observers[LARGE_DIM]).isDisposed)
+        } finally {
+            thumbGate.complete(Unit)
+            primaryGate.complete(Unit)
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun crossFade_explicitFailureOverridesAndDisposesThumbnailImmediately() = runTest {
+        val fixture = OptionsTestFixture(testScheduler, extraContext = SteppingFrameClock())
+        val thumbGate = CompletableDeferred<Unit>()
+        val failGate = CompletableDeferred<Unit>()
+        try {
+            val observers = linkedMapOf<Int, DisposableObserverPainter>()
+            val builder =
+                singleThumbCrossFadeBuilder(
+                    fixture = fixture,
+                    thumb = TestImageModel("fail-t", THUMB_DIM, THUMB_DIM, gate = thumbGate),
+                    primary =
+                        TestImageModel(
+                            "fail-p",
+                            LARGE_DIM,
+                            LARGE_DIM,
+                            CoreDataSource.REMOTE,
+                            true,
+                            failGate,
+                        ),
+                )
+            val painter =
+                createCrossFadePainter(
+                    fixture = fixture,
+                    builder = builder,
+                    observers = observers,
+                    failurePainter = ColorPainter(Color.Red),
+                    hasExplicitFailurePlaceholder = true,
+                )
+            painter.onRemembered()
+            testScheduler.runCurrent()
+            thumbGate.complete(Unit)
+            advanceTimeBy(CROSSFADE_SETTLE_MS)
+            testScheduler.runCurrent()
+            val thumbObserver = assertNotNull(observers[THUMB_DIM])
+            assertFalse(thumbObserver.isDisposed)
+
+            failGate.complete(Unit)
+            advanceUntilIdle()
+            assertTrue(thumbObserver.isDisposed)
+            assertEquals(1, thumbObserver.forgottenCount)
+            painter.onForgotten()
+            advanceUntilIdle()
+        } finally {
+            thumbGate.complete(Unit)
+            failGate.complete(Unit)
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun crossFade_onAbandonedMidCrossFadeDisposesPlaceholderAndTargetCleanly() = runTest {
+        val fixture = OptionsTestFixture(testScheduler, extraContext = SteppingFrameClock())
+        val thumbGate = CompletableDeferred<Unit>()
+        val primaryGate = CompletableDeferred<Unit>()
+        try {
+            val observers = linkedMapOf<Int, DisposableObserverPainter>()
+            val builder =
+                singleThumbCrossFadeBuilder(
+                    fixture = fixture,
+                    thumb = TestImageModel("abd-t", THUMB_DIM, THUMB_DIM, gate = thumbGate),
+                    primary =
+                        TestImageModel(
+                            "abd-f",
+                            LARGE_DIM,
+                            LARGE_DIM,
+                            CoreDataSource.REMOTE,
+                            gate = primaryGate,
+                        ),
+                )
+            val painter = createCrossFadePainter(fixture, builder, observers)
+            painter.onRemembered()
+            testScheduler.runCurrent()
+            thumbGate.complete(Unit)
+            advanceTimeBy(CROSSFADE_SETTLE_MS)
+            testScheduler.runCurrent()
+            primaryGate.complete(Unit)
+            testScheduler.runCurrent()
+
+            val thumbObserver = assertNotNull(observers[THUMB_DIM])
+            val fullObserver = assertNotNull(observers[LARGE_DIM])
+            assertFalse(thumbObserver.isDisposed)
+
+            painter.onAbandoned()
+            advanceUntilIdle()
+            assertTrue(thumbObserver.isDisposed && thumbObserver.abandonedCount == 1)
+            assertTrue(fullObserver.isDisposed && fullObserver.abandonedCount == 1)
+        } finally {
+            thumbGate.complete(Unit)
+            primaryGate.complete(Unit)
+            fixture.close()
+        }
+    }
+
+    private fun singleThumbCrossFadeBuilder(
+        fixture: OptionsTestFixture,
+        thumb: TestImageModel,
+        primary: TestImageModel,
+    ): GlideRequestBuilder =
+        fixture.manager
+            .load(primary)
+            .override(primary.width, primary.height)
+            .diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+            .skipMemoryCache(true)
+            .thumbnail(
+                fixture.manager
+                    .load(thumb)
+                    .override(thumb.width, thumb.height)
+                    .diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+                    .skipMemoryCache(true)
+            )
+
+    @Suppress("LongParameterList")
+    private fun createCrossFadePainter(
+        fixture: OptionsTestFixture,
+        builder: GlideRequestBuilder,
+        observers: MutableMap<Int, DisposableObserverPainter>,
+        transitionFactory: Transition.Factory = CrossFade(),
+        failurePainter: Painter? = null,
+        hasExplicitFailurePlaceholder: Boolean = false,
+    ): GlidePainter =
+        GlidePainter(
+            requestBuilder = builder,
+            size = ImmediateGlideSize(builder.overrideSize() ?: GlideSize(LARGE_DIM, LARGE_DIM)),
+            scope = fixture.scope,
+            lifecycleState = fixture.lifecycleState,
+            failurePainter = failurePainter,
+            transitionFactory = transitionFactory,
+            hasExplicitFailurePlaceholder = hasExplicitFailurePlaceholder,
+            imageToPainter = { img ->
+                DisposableObserverPainter(img.width, img.height).also { observers[img.width] = it }
+            },
+        )
+
+    private class DisposableObserverPainter(width: Int, height: Int) :
+        Painter(), RememberObserver, GlideAnimatablePainter {
+        override val intrinsicSize: Size = Size(width.toFloat(), height.toFloat())
+        var rememberedCount: Int = 0
+        var forgottenCount: Int = 0
+        var abandonedCount: Int = 0
+        var isDisposed: Boolean = false
+        override var isAnimationRunning: Boolean = false
+            private set
+
+        override fun DrawScope.onDraw() = Unit
+
+        override fun onRemembered() {
+            rememberedCount++
+        }
+
+        override fun onForgotten() {
+            isDisposed = true
+            forgottenCount++
+        }
+
+        override fun onAbandoned() {
+            isDisposed = true
+            abandonedCount++
+        }
+
+        override fun startAnimation() {
+            assertFalse(isDisposed)
+            isAnimationRunning = true
+        }
+
+        override fun stopAnimation() {
+            isAnimationRunning = false
+        }
+    }
+
+    private class SteppingFrameClock : MonotonicFrameClock {
+        private var nowNanos: Long = 0L
+
+        override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+            delay(FRAME_STEP_MS)
+            nowNanos += FRAME_STEP_MS * NANOS_PER_MILLI
+            return onFrame(nowNanos)
+        }
+    }
+
+    private companion object {
+        private const val FRAME_STEP_MS = 16L
+        private const val NANOS_PER_MILLI = 1_000_000L
+        private const val CROSSFADE_MID_MS = 120L
+        private const val CROSSFADE_SETTLE_MS = 350L
+    }
+}
+
 private class PainterCallbacks(
     states: MutableList<RequestState>? = null,
     successes: MutableList<RequestState.Success>? = null,
@@ -992,9 +1380,12 @@ private class PainterCallbacks(
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
-private class OptionsTestFixture(val scheduler: TestCoroutineScheduler) {
+private class OptionsTestFixture(
+    val scheduler: TestCoroutineScheduler,
+    extraContext: CoroutineContext = EmptyCoroutineContext,
+) {
     val dispatcher: TestDispatcher = StandardTestDispatcher(scheduler)
-    val scope: CoroutineScope = CoroutineScope(dispatcher + SupervisorJob())
+    val scope: CoroutineScope = CoroutineScope(dispatcher + SupervisorJob() + extraContext)
     val tracker: RequestTracker = RequestTracker()
     val core: GlideCore = createControllableGlideCore(dispatcher, tracker)
     val manager: GlideRequestManager = GlideRequestManager(core)
