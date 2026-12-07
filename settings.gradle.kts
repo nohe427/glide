@@ -117,6 +117,10 @@ include(":samples:kmp-svg:shared")
 
 include(":samples:kmp-svg:androidApp")
 
+include(":samples:kmp-giphy:shared")
+
+include(":samples:kmp-giphy:androidApp")
+
 include(":integration")
 
 include(":integration:avif")
