@@ -1,0 +1,359 @@
+package com.bumptech.glide.samples.kmpsvg.svg
+
+import com.bumptech.glide.core.CorePriority
+import com.bumptech.glide.core.CoreRegistry
+import com.bumptech.glide.core.GlideCore
+import com.bumptech.glide.core.PlatformImage
+import com.bumptech.glide.core.load.CoreDataSource
+import com.bumptech.glide.core.load.CoreOptions
+import com.bumptech.glide.core.load.data.CoreDataFetcher
+import com.bumptech.glide.core.load.engine.cache.Sha256Digest
+import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
+import com.bumptech.glide.core.request.target.CoreTarget
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import okio.Buffer
+import okio.BufferedSource
+
+class SvgParserAndSizingTest {
+    @Test
+    fun parseAndroidToyHeaderCommentsAndSingleQuotedPaths() {
+        val doc = SvgParser.parse(ANDROID_TOY_EXCERPT)
+
+        assertEquals(640f, doc.intrinsicWidth)
+        assertEquals(960f, doc.intrinsicHeight)
+        assertNull(doc.viewBox)
+        assertEquals(640, doc.renderWidth)
+        assertEquals(960, doc.renderHeight)
+        assertEquals(2, doc.elements.size)
+
+        val firstPath = assertIs<SvgElement.Path>(doc.elements[0])
+        assertEquals(SvgFillRule.EVEN_ODD, firstPath.style.fillRule)
+        assertEquals(0xFF4E2A17.toInt(), firstPath.style.fillColor)
+        assertEquals(0xFF4E2A17.toInt(), firstPath.style.strokeColor)
+        assertEquals(0.5f, firstPath.style.strokeWidth)
+        assertEquals(SvgLineCap.BUTT, firstPath.style.strokeLineCap)
+        assertEquals(SvgLineJoin.MITER, firstPath.style.strokeLineJoin)
+        assertEquals(1f, firstPath.style.opacity)
+        assertEquals(1f, firstPath.style.strokeOpacity)
+        assertTrue(firstPath.commands.any { it is SvgPathCommand.MoveTo })
+        assertTrue(firstPath.commands.any { it is SvgPathCommand.LineTo })
+        assertTrue(firstPath.commands.any { it is SvgPathCommand.QuadTo })
+        assertTrue(firstPath.commands.any { it === SvgPathCommand.Close })
+    }
+
+    @Test
+    fun parseAllElementsGroupInheritanceAndDefsSkipping() {
+        val svg =
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!-- leading comment -->
+            <svg xmlns="http://www.w3.org/2000/svg"
+                 width="100pt" height="50px" viewBox="0 0 200 100">
+                <defs>
+                    <linearGradient id="ignored"><stop offset="0%"/></linearGradient>
+                    <rect id="defRect" x="0" y="0" width="99" height="99"/>
+                </defs>
+                <g opacity="0.5" fill="#ff0000" stroke="#00ff00" stroke-width="2"
+                   transform="translate(10, 20) scale(2)">
+                    <rect x="1" y="2" width="30" height="20" rx="4"/>
+                    <circle cx="50" cy="50" r="15" style="fill:blue;fill-opacity:0.4"/>
+                    <ellipse cx="80" cy="40" rx="12" ry="6"/>
+                    <line x1="0" y1="0" x2="10" y2="10"
+                          stroke-linecap="round" stroke-linejoin="bevel"/>
+                    <polygon points="0,0 10,0 10,10"/>
+                    <polyline points="0 0, 5 5, 10 0" fill="none" stroke-linejoin="round"/>
+                </g>
+            </svg>
+            """
+                .trimIndent()
+
+        val doc = SvgParser.parse(svg)
+        assertEquals(100f * (96f / 72f), doc.intrinsicWidth, 0.01f)
+        assertEquals(50f, doc.intrinsicHeight, 0.01f)
+        assertEquals(SvgViewBox(0f, 0f, 200f, 100f), doc.viewBox)
+        assertEquals(1, doc.elements.size)
+
+        val group = assertIs<SvgElement.Group>(doc.elements[0])
+        assertEquals(0.5f, group.opacity)
+        assertEquals(6, group.children.size)
+        assertEquals(SvgMatrix(a = 2f, d = 2f, e = 10f, f = 20f), group.transform)
+
+        val rect = assertIs<SvgElement.Rect>(group.children[0])
+        assertEquals(4f, rect.rx)
+        assertEquals(4f, rect.ry)
+        assertEquals(0xFFFF0000.toInt(), rect.style.fillColor)
+        assertEquals(0xFF00FF00.toInt(), rect.style.strokeColor)
+        assertEquals(2f, rect.style.strokeWidth)
+
+        val circle = assertIs<SvgElement.Circle>(group.children[1])
+        assertEquals(0xFF0000FF.toInt(), circle.style.fillColor)
+        assertEquals(0.4f, circle.style.fillOpacity)
+
+        assertIs<SvgElement.Ellipse>(group.children[2])
+
+        val line = assertIs<SvgElement.Line>(group.children[3])
+        assertEquals(SvgLineCap.ROUND, line.style.strokeLineCap)
+        assertEquals(SvgLineJoin.BEVEL, line.style.strokeLineJoin)
+
+        val polygon = assertIs<SvgElement.Polyline>(group.children[4])
+        assertTrue(polygon.closed)
+        assertEquals(6, polygon.points.size)
+
+        val polyline = assertIs<SvgElement.Polyline>(group.children[5])
+        assertFalse(polyline.closed)
+        assertNull(polyline.style.fillColor)
+        assertEquals(SvgLineJoin.ROUND, polyline.style.strokeLineJoin)
+    }
+
+    @Test
+    fun parseColorsVisibilityAndUnits() {
+        val svg =
+            """
+            <svg width="2in" height="2.54cm">
+                <rect width="10" height="10" fill="#abc"/>
+                <rect width="10" height="10" fill="#f008"/>
+                <rect width="10" height="10" fill="#11223344"/>
+                <rect width="10" height="10" fill="rgba(255, 0, 128, 0.5)"/>
+                <rect width="10" height="10" display="none"/>
+                <g visibility="hidden">
+                    <rect width="10" height="10"/>
+                    <rect width="10" height="10" visibility="visible"/>
+                </g>
+            </svg>
+            """
+                .trimIndent()
+
+        val doc = SvgParser.parse(svg)
+        assertEquals(192f, doc.intrinsicWidth, 0.01f)
+        assertEquals(96f, doc.intrinsicHeight, 0.01f)
+        assertEquals(5, doc.elements.size)
+
+        assertEquals(0xFFAABBCC.toInt(), assertIs<SvgElement.Rect>(doc.elements[0]).style.fillColor)
+        assertEquals(0x88FF0000.toInt(), assertIs<SvgElement.Rect>(doc.elements[1]).style.fillColor)
+        assertEquals(0x44112233, assertIs<SvgElement.Rect>(doc.elements[2]).style.fillColor)
+        assertEquals(0x80FF0080.toInt(), assertIs<SvgElement.Rect>(doc.elements[3]).style.fillColor)
+
+        val hiddenGroup = assertIs<SvgElement.Group>(doc.elements[4])
+        assertFalse(assertIs<SvgElement.Rect>(hiddenGroup.children[0]).style.visible)
+        assertTrue(assertIs<SvgElement.Rect>(hiddenGroup.children[1]).style.visible)
+    }
+
+    @Test
+    fun parseAllPathCommandsAndCompactNumberTokens() {
+        val d =
+            "M.5.5 10.5 20.5 m5-5 5,5 H50 h10 V80 v-10 " +
+                "C10 20 30 40 50 60 s10 10 20 0 Q10 10 20 20 t20 0 " +
+                "A30 30 0 0190 50 a10 20 45 1,0 10,10 z"
+        val svg = """<svg viewBox="0 0 200 200"><path d="$d"/></svg>"""
+
+        val doc = SvgParser.parse(svg)
+        val path = assertIs<SvgElement.Path>(doc.elements.single())
+        val cmds = path.commands
+
+        assertEquals(SvgPathCommand.MoveTo(0.5f, 0.5f), cmds[0])
+        assertEquals(SvgPathCommand.LineTo(10.5f, 20.5f), cmds[1])
+        assertEquals(SvgPathCommand.MoveTo(15.5f, 15.5f), cmds[2])
+        assertEquals(SvgPathCommand.LineTo(20.5f, 20.5f), cmds[3])
+        assertEquals(SvgPathCommand.LineTo(50f, 20.5f), cmds[4])
+        assertEquals(SvgPathCommand.LineTo(60f, 20.5f), cmds[5])
+        assertEquals(SvgPathCommand.LineTo(60f, 80f), cmds[6])
+        assertEquals(SvgPathCommand.LineTo(60f, 70f), cmds[7])
+        assertEquals(SvgPathCommand.CubicTo(10f, 20f, 30f, 40f, 50f, 60f), cmds[8])
+        assertEquals(SvgPathCommand.CubicTo(70f, 80f, 60f, 70f, 70f, 60f), cmds[9])
+        assertEquals(SvgPathCommand.QuadTo(10f, 10f, 20f, 20f), cmds[10])
+        assertEquals(SvgPathCommand.QuadTo(30f, 30f, 40f, 20f), cmds[11])
+        assertTrue(cmds.count { it is SvgPathCommand.CubicTo } > 2)
+        assertEquals(SvgPathCommand.Close, cmds.last())
+    }
+
+    @Test
+    fun parseTransformsRotateSkewAndMatrix() {
+        val svg =
+            """
+            <svg width="100" height="100">
+                <rect width="10" height="10" transform="rotate(90, 50, 50)"/>
+                <rect width="10" height="10" transform="skewX(45) skewY(0)"/>
+                <rect width="10" height="10" transform="matrix(1 0 0 1 12 -8)"/>
+            </svg>
+            """
+                .trimIndent()
+
+        val doc = SvgParser.parse(svg)
+        assertEquals(3, doc.elements.size)
+
+        val rotated = assertIs<SvgElement.Rect>(doc.elements[0])
+        assertEquals(0f, rotated.transform.a, 0.001f)
+        assertEquals(1f, rotated.transform.b, 0.001f)
+        assertEquals(-1f, rotated.transform.c, 0.001f)
+        assertEquals(0f, rotated.transform.d, 0.001f)
+        assertEquals(100f, rotated.transform.e, 0.001f)
+        assertEquals(0f, rotated.transform.f, 0.001f)
+
+        val skewed = assertIs<SvgElement.Rect>(doc.elements[1])
+        assertEquals(1f, skewed.transform.c, 0.001f)
+        assertEquals(0f, skewed.transform.b, 0.001f)
+
+        val matrixRect = assertIs<SvgElement.Rect>(doc.elements[2])
+        assertEquals(SvgMatrix(1f, 0f, 0f, 1f, 12f, -8f), matrixRect.transform)
+    }
+
+    @Test
+    fun resolveDimensionsPreservesAspectRatio() {
+        val doc = SvgParser.parse(ANDROID_TOY_EXCERPT)
+
+        assertEquals(
+            640 to 960,
+            SvgSizing.resolveDimensions(doc, CoreTarget.SIZE_ORIGINAL, CoreTarget.SIZE_ORIGINAL),
+        )
+        assertEquals(200 to 300, SvgSizing.resolveDimensions(doc, 300, 300))
+        assertEquals(320 to 480, SvgSizing.resolveDimensions(doc, 320, 480))
+        assertEquals(320 to 480, SvgSizing.resolveDimensions(doc, 320, CoreTarget.SIZE_ORIGINAL))
+        assertEquals(200 to 300, SvgSizing.resolveDimensions(doc, CoreTarget.SIZE_ORIGINAL, 300))
+
+        val resized = doc.withRenderSize(200, 300)
+        assertEquals(200, resized.renderWidth)
+        assertEquals(300, resized.renderHeight)
+        assertFailsWith<IllegalArgumentException> { doc.withRenderSize(0, 100) }
+    }
+
+    @Test
+    fun looksLikeSvgAndDecodersHandleStreamsWithoutConsumingNonSvg() {
+        assertTrue(SvgParser.looksLikeSvg("<svg width='10' height='10'/>"))
+        assertTrue(SvgParser.looksLikeSvg("<?xml version=\"1.0\"?><svg viewBox='0 0 10 10'/>"))
+        assertTrue(SvgParser.looksLikeSvg(ANDROID_TOY_EXCERPT.take(256)))
+
+        assertFalse(SvgParser.looksLikeSvg(""))
+        assertFalse(SvgParser.looksLikeSvg("<html><body>hi</body></html>"))
+        assertFalse(SvgParser.looksLikeSvg("<?xml version=\"1.0\"?><vector/>"))
+        assertFalse(SvgParser.looksLikeSvg("\u0089PNG\r\n\u001a\n"))
+
+        val decoder = SvgBufferedSourceDecoder()
+        val options = CoreOptions()
+        val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A)
+        val pngBuffer = Buffer().write(pngBytes)
+        assertFalse(decoder.handles(pngBuffer, options))
+        assertEquals(6L, pngBuffer.size)
+
+        val svgBuffer = Buffer().writeUtf8(ANDROID_TOY_EXCERPT)
+        assertTrue(decoder.handles(svgBuffer, options))
+        assertEquals(ANDROID_TOY_EXCERPT.encodeToByteArray().size.toLong(), svgBuffer.size)
+
+        val decoded = decoder.decode(svgBuffer, 300, 300, options)
+        assertEquals(200, decoded.get().renderWidth)
+        assertEquals(300, decoded.get().renderHeight)
+
+        val byteDecoder = SvgByteArrayDecoder()
+        assertFalse(byteDecoder.handles(pngBytes, options))
+        val svgBytes = ANDROID_TOY_EXCERPT.encodeToByteArray()
+        assertTrue(byteDecoder.handles(svgBytes, options))
+        val decodedBytes = byteDecoder.decode(svgBytes, 320, 480, options)
+        assertEquals(320, decodedBytes.get().renderWidth)
+        assertEquals(480, decodedBytes.get().renderHeight)
+    }
+
+    @Test
+    fun localSvgModelLoaderAndGlideModuleRegisterSvgComponents() {
+        val smallSvg = "<svg width='10' height='10'><rect width='10' height='10'/></svg>"
+        val model = LocalSvgModel("toy", "Toy", smallSvg)
+        val loader = LocalSvgModelLoader.Factory().build(CoreMultiModelLoaderFactory())
+        assertTrue(loader.handles(model))
+
+        val loadData = assertNotNull(loader.buildLoadData(model, 10, 10, CoreOptions()))
+        assertEquals(CoreDataSource.LOCAL, loadData.fetcher.dataSource)
+
+        val digest1 = Sha256Digest()
+        val digest2 = Sha256Digest()
+        loadData.sourceKey.updateDiskCacheKey(digest1)
+        LocalSvgKey("toy", "<svg width='20' height='20'/>").updateDiskCacheKey(digest2)
+        assertFalse(digest1.digest().contentEquals(digest2.digest()))
+        assertNotEquals(loadData.sourceKey, LocalSvgKey("toy", "<svg width='20' height='20'/>"))
+
+        var loadedSource: BufferedSource? = null
+        loadData.fetcher.loadData(
+            CorePriority.NORMAL,
+            object : CoreDataFetcher.DataCallback<BufferedSource> {
+                override fun onDataReady(data: BufferedSource?) {
+                    loadedSource = data
+                }
+
+                override fun onLoadFailed(e: Exception) {
+                    throw AssertionError("Unexpected failure", e)
+                }
+            },
+        )
+        assertEquals(model.svgContent, loadedSource?.readUtf8())
+        loadData.fetcher.cleanup()
+
+        val core = GlideCore.builder().registerModule(SvgGlideModule).build()
+        try {
+            val registry: CoreRegistry = core.registry
+            assertNotNull(
+                registry.getLoadPath(
+                    BufferedSource::class,
+                    SvgDocument::class,
+                    PlatformImage::class,
+                )
+            )
+            assertNotNull(
+                registry.getLoadPath(ByteArray::class, SvgDocument::class, PlatformImage::class)
+            )
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun malformedSvgInputsThrowSvgParseException() {
+        val invalidInputs =
+            listOf(
+                "",
+                "   \n\t  ",
+                "<html><body>not svg</body></html>",
+                "<svg width='100' height='100'><g></svg>",
+                "<svg width='100' height='100'><rect width=100/></svg>",
+                "<svg width='0' height='100'/>",
+                "<svg width='100' height='-5'/>",
+                "<svg/>",
+                "<svg viewBox='0 0 0 100'/>",
+                "<svg viewBox='0 0 100 100'><path d='M 0 0 INVALID_CMD'/></svg>",
+                "<svg viewBox='0 0 100 100'><path d='L 10 10'/></svg>",
+                "<svg viewBox='0 0 100 100'><polygon points='0 10 20'/></svg>",
+                "<svg viewBox='0 0 100 100'><rect width='10' height='10' fill='notacolor'/></svg>",
+                "<svg viewBox='0 0 100 100'>" +
+                    "<rect width='10' height='10' transform='bad(1)'/></svg>",
+            )
+        for (bad in invalidInputs) {
+            assertFailsWith<SvgParseException>("Expected SvgParseException for: $bad") {
+                SvgParser.parse(bad)
+            }
+        }
+    }
+
+    private companion object {
+        private const val ANDROID_TOY_EXCERPT =
+            """<!-- Created with clker.com Auto tracing tool http://www.clker.com) -->
+<!-- from: http://www.clker.com/clipart-android-toy-h.html -->
+<svg
+   xmlns='http://www.w3.org/2000/svg'
+   width='640.000000'
+   height='960.000000'>
+<path style='opacity:1;fill:#4E2A17;fill-rule:evenodd;stroke:#4E2A17;
+stroke-width:0.5px;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1;'
+d='M 379.0 721.0 L 381.0 721.5 Q 397.0 732.5 403.0 731.0 z
+M 152.2 831.2 Q 152.5 831.0 152.8 831.2 Q 153.0 831.5 152.5 831.5 z
+'/>
+<path style='opacity:1;fill:#86AC4C;fill-rule:evenodd;stroke:#86AC4C;
+stroke-width:0.5px;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1;'
+d='M 437.8 270.0 L 438.0 270.0 L 438.8 271.0 z'/>
+</svg>
+"""
+    }
+}
