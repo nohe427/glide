@@ -166,6 +166,30 @@ kotlin {
         compileSdk = libs.versions.compile.sdk.version.get().toInt()
         minSdk = libs.versions.min.sdk.version.get().toInt()
         withHostTest { isIncludeAndroidResources = true }
+        withDeviceTestBuilder { sourceSetTreeName = "test" }
+            .configure {
+                instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+                managedDevices {
+                    localDevices {
+                        create("pixel2Api26") {
+                            device = "Pixel 2"
+                            apiLevel = 26
+                            systemImageSource = "aosp"
+                        }
+                        create("pixel6Api34") {
+                            device = "Pixel 6"
+                            apiLevel = 34
+                            systemImageSource = "aosp-atd"
+                        }
+                    }
+                    groups {
+                        create("ciNightly") {
+                            targetDevices.add(localDevices.getByName("pixel2Api26"))
+                            targetDevices.add(localDevices.getByName("pixel6Api34"))
+                        }
+                    }
+                }
+            }
         optimization {
             consumerKeepRules.publish = true
             consumerKeepRules.files.add(file("consumer-rules.pro"))
@@ -235,6 +259,16 @@ kotlin {
             implementation(libs.junit)
             implementation(libs.kotlin.junit)
             implementation(libs.compose.ui.testmanifest)
+        }
+        getByName("androidDeviceTest").dependencies {
+            implementation(libs.androidx.test.core)
+            implementation(libs.androidx.junit)
+            implementation(libs.androidx.lifecycle.runtime.testing)
+            implementation(libs.junit)
+            implementation(libs.kotlin.junit)
+            implementation(libs.compose.ui.testmanifest)
+            implementation(libs.androidx.test.runner)
+            implementation(libs.androidx.espresso)
         }
     }
 }
@@ -1276,6 +1310,6 @@ tasks
     .matching { it.name.startsWith("dokkaGenerate") }
     .configureEach { dependsOn(samplesCompilation.compileTaskProvider) }
 
-detekt { source.from(glideComposeSamplesDir) }
+detekt { source.from(glideComposeSamplesDir, "src/androidDeviceTest/kotlin") }
 
 dokka { dokkaSourceSets.named("commonMain") { samples.from(glideComposeSamplesDir) } }
