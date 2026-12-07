@@ -1,5 +1,7 @@
+import com.ncorti.ktfmt.gradle.tasks.KtfmtBaseTask
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.Base64
 import java.util.zip.ZipFile
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
@@ -12,6 +14,7 @@ import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Provider
+import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.OutputDirectory
@@ -36,6 +39,118 @@ plugins {
     id("glide.maven.publish")
     id("glide.dokka")
 }
+
+@CacheableTask
+abstract class GeneratePixelTestFixturesTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val fixtureFiles: ConfigurableFileCollection
+
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val outRoot = outputDir.get().asFile
+        val pkgDir = File(outRoot, "com/bumptech/glide/compose/fixtures")
+        if (outRoot.exists()) {
+            outRoot.deleteRecursively()
+        }
+        pkgDir.mkdirs()
+
+        val sortedFiles = fixtureFiles.files.filter { it.isFile }.sortedBy { it.name }
+        if (sortedFiles.isEmpty()) {
+            throw GradleException("No pixel test fixture files configured for :glide-compose")
+        }
+
+        val encoder = Base64.getEncoder()
+        val entries = mutableListOf<Pair<String, String>>()
+        for (file in sortedFiles) {
+            val encoded = encoder.encodeToString(file.readBytes())
+            val objectName = "PixelFixture_${file.name.replace(Regex("[^A-Za-z0-9]"), "_")}"
+            entries.add(file.name to objectName)
+            writeFixtureSourceFile(pkgDir, objectName, encoded)
+        }
+        writeRegistryFile(pkgDir, entries)
+    }
+
+    private fun writeFixtureSourceFile(pkgDir: File, objectName: String, base64: String) {
+        val sb = StringBuilder(base64.length + 512)
+        sb.appendLine("package com.bumptech.glide.compose.fixtures")
+        sb.appendLine()
+        sb.appendLine("import okio.Buffer")
+        sb.appendLine("import okio.ByteString.Companion.decodeBase64")
+        sb.appendLine()
+        sb.appendLine("internal object $objectName {")
+        sb.appendLine("    fun bytes(): ByteArray {")
+        sb.appendLine("        val buffer = Buffer()")
+        var offset = 0
+        while (offset < base64.length) {
+            val end = minOf(offset + BASE64_CHUNK_CHARS, base64.length)
+            val chunk = base64.substring(offset, end)
+            sb.append("        buffer.write(requireNotNull(\"")
+            sb.append(chunk)
+            sb.appendLine("\".decodeBase64()))")
+            offset = end
+        }
+        sb.appendLine("        return buffer.readByteArray()")
+        sb.appendLine("    }")
+        sb.appendLine("}")
+        File(pkgDir, "$objectName.kt").writeText(sb.toString(), StandardCharsets.UTF_8)
+    }
+
+    private fun writeRegistryFile(pkgDir: File, entries: List<Pair<String, String>>) {
+        val sb = StringBuilder()
+        sb.appendLine("package com.bumptech.glide.compose.fixtures")
+        sb.appendLine()
+        sb.appendLine("internal object PixelTestFixtures {")
+        sb.appendLine("    fun load(fileName: String): ByteArray =")
+        sb.appendLine("        when (fileName) {")
+        for ((fileName, objectName) in entries) {
+            sb.appendLine("            \"$fileName\" -> $objectName.bytes()")
+        }
+        sb.appendLine(
+            "            else -> throw IllegalArgumentException(\"Unknown pixel fixture: \$fileName\")"
+        )
+        sb.appendLine("        }")
+        sb.appendLine("}")
+        File(pkgDir, "PixelTestFixtures.kt").writeText(sb.toString(), StandardCharsets.UTF_8)
+    }
+
+    companion object {
+        private const val BASE64_CHUNK_CHARS = 16_384
+    }
+}
+
+val repoRootDir = isolated.rootProject.projectDirectory
+
+val generatePixelTestFixtures =
+    tasks.register<GeneratePixelTestFixturesTask>("generatePixelTestFixtures") {
+        group = "build"
+        description =
+            "Generates Base64 commonTest fixture loaders for cross-platform pixel rendering tests."
+        fixtureFiles.from(
+            repoRootDir.file("exifsamples/Landscape_1.jpg"),
+            repoRootDir.file("exifsamples/Landscape_6.jpg"),
+            repoRootDir.file("exifsamples/Portrait_1.jpg"),
+            repoRootDir.file("exifsamples/Portrait_6.jpg"),
+            repoRootDir.file("exifsamples/Portrait_8.jpg"),
+            repoRootDir.file(
+                "third_party/gif_decoder/src/test/resources/transparent_disposal_background.gif"
+            ),
+            repoRootDir.file("third_party/gif_decoder/src/test/resources/white_black_row.gif"),
+        )
+        outputDir.set(layout.buildDirectory.dir("generated/pixelFixtures/commonTest/kotlin"))
+    }
+
+kotlin.sourceSets.configureEach {
+    if (name == "commonTest") {
+        kotlin.srcDir(generatePixelTestFixtures.flatMap { it.outputDir })
+    }
+}
+
+tasks.withType<KtfmtBaseTask>().configureEach { exclude("**/generated/**") }
+
+tasks.matching { it.name.startsWith("lint") }.configureEach { dependsOn(generatePixelTestFixtures) }
 
 kotlin {
     explicitApi()
@@ -64,7 +179,12 @@ kotlin {
     wasmJs {
         val enableWasmBrowserTest =
             providers.gradleProperty("enableWasmBrowserTest").map { it.toBoolean() }.orElse(false)
-        browser { testTask { onlyIf { enableWasmBrowserTest.get() } } }
+        browser {
+            testTask {
+                onlyIf { enableWasmBrowserTest.get() }
+                useKarma { useChromeHeadlessNoSandbox() }
+            }
+        }
         nodejs()
     }
 

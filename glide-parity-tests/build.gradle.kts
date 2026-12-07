@@ -1,7 +1,9 @@
 import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
 import com.ncorti.ktfmt.gradle.tasks.KtfmtBaseTask
 import java.io.File
+import java.nio.charset.StandardCharsets
 import java.util.Base64
+import java.util.zip.ZipFile
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
@@ -16,8 +18,15 @@ import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.testing.Test
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.targets.js.ir.DefaultIncrementalSyncTask
+import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
+import org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile
 
-plugins { id("glide.kmp.library") }
+plugins {
+    id("glide.kmp.library")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
 
 /**
  * Configuration-cache-safe generator that embeds all 31 binary Glide test fixtures (18 EXIF JPEGs,
@@ -229,12 +238,14 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(project(":glide-core"))
+            implementation(project(":glide-compose"))
             implementation(project(":glide-ktor"))
         }
         commonTest {
             kotlin.srcDir(generateParityFixtures.flatMap { it.outputDir })
             dependencies {
                 implementation(project(":glide-core"))
+                implementation(project(":glide-compose"))
                 implementation(project(":glide-ktor"))
                 implementation(libs.okio)
                 implementation(libs.coroutines.core)
@@ -242,19 +253,126 @@ kotlin {
                 implementation(libs.kotlin.test)
                 implementation(libs.ktor.client.core)
                 implementation(libs.ktor.client.mock)
+                implementation(libs.compose.mp.runtime)
+                implementation(libs.compose.mp.foundation)
+                implementation(libs.compose.mp.ui)
+                implementation(libs.compose.mp.animation.core)
+                implementation(libs.compose.mp.ui.test)
             }
         }
         getByName("jvmCommonTest").dependencies { implementation(libs.ktor.client.cio) }
+        jvmTest.dependencies {
+            val osName = providers.systemProperty("os.name").orElse("").get().lowercase()
+            val osArch = providers.systemProperty("os.arch").orElse("").get().lowercase()
+            val skikoOs =
+                when {
+                    osName.contains("mac") || osName.contains("darwin") -> "macos"
+                    osName.contains("win") -> "windows"
+                    else -> "linux"
+                }
+            val skikoArch =
+                when {
+                    osArch == "aarch64" || osArch == "arm64" -> "arm64"
+                    else -> "x64"
+                }
+            runtimeOnly(
+                "org.jetbrains.skiko:skiko-awt-runtime-$skikoOs-$skikoArch:${libs.versions.skiko.get()}"
+            )
+        }
         getByName("androidHostTest").dependencies {
             implementation(libs.robolectric)
             implementation(libs.androidx.test.core)
+            implementation(libs.androidx.lifecycle.runtime.testing)
             implementation(libs.junit)
             implementation(libs.kotlin.junit)
+            implementation(libs.compose.ui.testmanifest)
         }
     }
 }
 
-tasks.named<Test>("jvmTest").configure { systemProperty("java.awt.headless", "true") }
+tasks.withType<KotlinJvmCompile>().configureEach {
+    compilerOptions { jvmTarget.set(JvmTarget.JVM_11) }
+}
+
+// Compose Multiplatform 1.12.2 upstream metadataApiElements transitively exposes both
+// androidx.{lifecycle,savedstate,annotation,collection} and legacy org.jetbrains.* shim KLIBs
+// with identical unique_name entries during intermediate native metadata compilation.
+tasks.withType<KotlinNativeCompile>().configureEach {
+    if (name.endsWith("KotlinMetadata")) {
+        compilerOptions { allWarningsAsErrors.set(false) }
+    }
+}
+
+tasks.named<Test>("jvmTest").configure {
+    systemProperty("java.awt.headless", "true")
+    systemProperty("skiko.renderApi", "SOFTWARE")
+}
+
+abstract class UnpackParitySkikoWasmTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val runtimeArchives: ConfigurableFileCollection
+
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun unpack() {
+        val outDir = outputDirectory.get().asFile
+        outDir.mkdirs()
+        for (archive in runtimeArchives.files) {
+            if (!archive.isFile) continue
+            ZipFile(archive).use { zip ->
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory) continue
+                    val name = entry.name
+                    if (!name.endsWith(".mjs") && !name.endsWith(".wasm")) continue
+                    val dest = File(outDir, File(name).name)
+                    if (dest.name == "skiko.mjs") {
+                        val text =
+                            zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).use {
+                                it.readText()
+                            }
+                        dest.writeText(text, StandardCharsets.UTF_8)
+                    } else {
+                        zip.getInputStream(entry).use { input ->
+                            dest.outputStream().use { output -> input.copyTo(output) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+val skikoWasmRuntime by
+    configurations.creating {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+    }
+
+dependencies {
+    add(
+        skikoWasmRuntime.name,
+        "org.jetbrains.skiko:skiko-js-wasm-runtime:${libs.versions.skiko.get()}",
+    )
+}
+
+val unpackSkikoWasmRuntime by
+    tasks.registering(UnpackParitySkikoWasmTask::class) {
+        runtimeArchives.from(skikoWasmRuntime)
+        outputDirectory.set(layout.buildDirectory.dir("skiko-wasm-runtime"))
+    }
+
+tasks
+    .named<DefaultIncrementalSyncTask>("wasmJsTestTestDevelopmentExecutableCompileSync")
+    .configure { from.from(unpackSkikoWasmRuntime.flatMap { it.outputDirectory }) }
+
+val legacyJetbrainsLifecycleGroup =
+    listOf("org", "jetbrains", "androidx", "lifecycle").joinToString(".")
+
+configurations.configureEach { exclude(group = legacyJetbrainsLifecycleGroup) }
 
 // Exclude generated fixture files from ktfmt checks.
 tasks.withType<KtfmtBaseTask>().configureEach { exclude("**/generated/**") }
