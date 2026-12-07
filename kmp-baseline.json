@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "glideVersion": "5.0.10",
-  "baselineCommit": "78eb1ce90",
+  "baselineCommit": "abde24c50",
   "modules": {
     ":library": {
       "mainFiles": 346,
@@ -218,7 +218,7 @@
       "commonMainLoc": 5303,
       "commonMainPlatformImports": 0,
       "commonTestFiles": 27,
-      "commonTestLoc": 16465,
+      "commonTestLoc": 16486,
       "commonTestPlatformImports": 0
     },
     ":glide-compose-resources": {
