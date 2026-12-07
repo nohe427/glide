@@ -763,6 +763,8 @@ tasks.register("verifyBuildHygiene") {
 
     var buildLintSamplesTokens: List<String>? = null
     var buildLintSamplesBody: String? = null
+    var dokkaAndGatesTokens: List<String>? = null
+    var dokkaAndGatesBody: String? = null
     if (buildWorkflowFile.isFile) {
       val rawBuildWorkflow = buildWorkflowFile.readText(StandardCharsets.UTF_8)
       listOf(legacyGlideProjDouble, legacyGlideProjSingle, legacyGlideTaskPrefix).forEach {
@@ -775,8 +777,8 @@ tasks.register("verifyBuildHygiene") {
       val buildCode = stripYamlComments(rawBuildWorkflow)
       val totalJavaVersions = verifyJava21Only(".github/workflows/build.yml", buildCode)
       failIf(
-        totalJavaVersions < 4,
-        ".github/workflows/build.yml must pin java-version \"21\" across all 4 jobs",
+        totalJavaVersions < 7,
+        ".github/workflows/build.yml must pin java-version \"21\" across all 7 jobs",
       )
 
       val buildLines = buildCode.lines()
@@ -843,6 +845,7 @@ tasks.register("verifyBuildHygiene") {
         val requiredJobs =
           listOf(
             "build-lint-samples",
+            "dokka-and-gates",
             "unit-tests-core",
             "unit-tests-integrations",
             "api-abi-check",
@@ -857,16 +860,16 @@ tasks.register("verifyBuildHygiene") {
           jobBlocks[jobName]?.let { linesList ->
             val jobBody = linesList.joinToString("\n")
             failIf(
-              !jobBody.contains("actions/checkout@v4"),
-              "build.yml job $jobName must use actions/checkout@v4",
+              !jobBody.contains("actions/checkout@v7"),
+              "build.yml job $jobName must use actions/checkout@v7",
             )
             failIf(
-              !jobBody.contains("actions/setup-java@v4"),
-              "build.yml job $jobName must use actions/setup-java@v4",
+              !jobBody.contains("actions/setup-java@v6"),
+              "build.yml job $jobName must use actions/setup-java@v6",
             )
             failIf(
-              !jobBody.contains("gradle/actions/setup-gradle@v4"),
-              "build.yml job $jobName must use gradle/actions/setup-gradle@v4",
+              !jobBody.contains("gradle/actions/setup-gradle@v6"),
+              "build.yml job $jobName must use gradle/actions/setup-gradle@v6",
             )
             failIf(
               !Pattern.compile("(?m)\\bdistribution\\s*:\\s*[\"']?zulu[\"']?\\s*$")
@@ -985,6 +988,18 @@ tasks.register("verifyBuildHygiene") {
           )
         }
 
+        jobBlocks["dokka-and-gates"]?.let { linesList ->
+          val body = linesList.joinToString("\n")
+          dokkaAndGatesBody = body
+          dokkaAndGatesTokens = extractTokens(body)
+          failIf(
+            !Pattern.compile("(?m)\\bruns-on\\s*:\\s*[\"']?ubuntu-latest[\"']?\\s*$")
+              .matcher(body)
+              .find(),
+            "build.yml job dokka-and-gates must run on ubuntu-latest",
+          )
+        }
+
         jobBlocks["unit-tests-core"]?.let { linesList ->
           val tokens = extractTokens(linesList.joinToString("\n"))
           failIf(
@@ -1085,8 +1100,8 @@ tasks.register("verifyBuildHygiene") {
             "build.yml job apple-kmp must run on macos-15",
           )
           failIf(
-            !body.contains("actions/cache@v4") || !body.contains("~/.konan"),
-            "build.yml job apple-kmp must cache ~/.konan with actions/cache@v4",
+            !body.contains("actions/cache@v6") || !body.contains("~/.konan"),
+            "build.yml job apple-kmp must cache ~/.konan with actions/cache@v6",
           )
           listOf(
               ":glide-core:iosSimulatorArm64Test",
@@ -2141,7 +2156,7 @@ tasks.register("verifyBuildHygiene") {
       }
     }
 
-    buildLintSamplesBody?.let { body ->
+    dokkaAndGatesBody?.let { body ->
       listOf(
           "scripts/test_measure_footprint.py",
           "scripts/measure_footprint.sh --baseline footprint-baseline.json --check",
@@ -2150,7 +2165,7 @@ tasks.register("verifyBuildHygiene") {
         .forEach { reqCmd ->
           failIf(
             !body.contains(reqCmd),
-            ".github/workflows/build.yml job build-lint-samples must invoke '$reqCmd'",
+            ".github/workflows/build.yml job dokka-and-gates must invoke '$reqCmd'",
           )
         }
     }
@@ -2226,10 +2241,10 @@ tasks.register("verifyBuildHygiene") {
       )
     }
 
-    buildLintSamplesTokens?.let { tokens ->
+    dokkaAndGatesTokens?.let { tokens ->
       failIf(
         !tokens.contains(":dokkaGeneratePublicationHtml"),
-        "build.yml job build-lint-samples must invoke :dokkaGeneratePublicationHtml",
+        "build.yml job dokka-and-gates must invoke :dokkaGeneratePublicationHtml",
       )
     }
 
@@ -2462,10 +2477,10 @@ tasks.register("verifyBuildHygiene") {
       }
     }
 
-    buildLintSamplesBody?.let { body ->
+    dokkaAndGatesBody?.let { body ->
       failIf(
         !body.contains("scripts/test_verify_android_benchmarks.py"),
-        ".github/workflows/build.yml job build-lint-samples must invoke 'scripts/test_verify_android_benchmarks.py'",
+        ".github/workflows/build.yml job dokka-and-gates must invoke 'scripts/test_verify_android_benchmarks.py'",
       )
     }
 
@@ -3195,10 +3210,10 @@ tasks.register("verifyBuildHygiene") {
         }
       }
 
-    buildLintSamplesBody?.let { body ->
+    dokkaAndGatesBody?.let { body ->
       failIf(
         !body.contains("scripts/test_audit_maven_publication.py"),
-        ".github/workflows/build.yml job build-lint-samples must invoke 'scripts/test_audit_maven_publication.py'",
+        ".github/workflows/build.yml job dokka-and-gates must invoke 'scripts/test_audit_maven_publication.py'",
       )
     }
 
@@ -3221,14 +3236,14 @@ tasks.register("verifyBuildHygiene") {
         ".github/workflows/publish-manual.yml must configure distribution: \"zulu\"",
       )
       failIf(
-        !publishCode.contains("gradle/actions/setup-gradle@v4"),
-        ".github/workflows/publish-manual.yml must use gradle/actions/setup-gradle@v4",
+        !publishCode.contains("gradle/actions/setup-gradle@v6"),
+        ".github/workflows/publish-manual.yml must use gradle/actions/setup-gradle@v6",
       )
       failIf(
-        !publishCode.contains("actions/cache@v4") ||
+        !publishCode.contains("actions/cache@v6") ||
           !publishCode.contains("~/.konan") ||
           !publishCode.contains("gradle/libs.versions.toml"),
-        ".github/workflows/publish-manual.yml must cache ~/.konan with actions/cache@v4 keyed by gradle/libs.versions.toml",
+        ".github/workflows/publish-manual.yml must cache ~/.konan with actions/cache@v6 keyed by gradle/libs.versions.toml",
       )
       val pubJvmMatcher =
         Pattern.compile("(?m)^\\s*ORG_GRADLE_JVMARGS\\s*:\\s*([^\\n]+)").matcher(publishCode)

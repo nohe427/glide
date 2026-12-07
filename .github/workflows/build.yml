@@ -12,16 +12,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout project
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: "zulu"
           java-version: "21"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install CI Gradle init script
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cp .github/gradle/ci-init.gradle.kts "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-init.gradle.kts"
 
       - name: Build Libraries, Samples, Lint, and Static Analysis
         run: |
@@ -55,11 +60,33 @@ jobs:
             ktfmtCheck \
             lint \
             --parallel
+          ./gradlew --stop
 
       - name: Run KMP Metrics Plugin Tests and Ratchet Check
         run: |
           ./gradlew -p build-logic :kmp-metrics:test
+          ./gradlew --stop
           ./gradlew :kmpMetricsCheck
+
+  dokka-and-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v7
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: "zulu"
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install CI Gradle init script
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cp .github/gradle/ci-init.gradle.kts "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-init.gradle.kts"
 
       - name: Run Footprint, Configuration Cache, Benchmark KPI & Publication Audit Script Tests
         run: |
@@ -70,28 +97,38 @@ jobs:
       - name: Verify Android & KMP Binary Footprint Gate
         run: ./scripts/measure_footprint.sh --baseline footprint-baseline.json --check
 
+      - name: Verify Gradle Configuration Cache & Build Velocity Gate
+        run: |
+          ./gradlew :library:compileDebugJavaWithJavac
+          ./scripts/verify_config_cache.sh --baseline footprint-baseline.json
+
+      - name: Stop Gradle Daemons Before Dokka
+        run: ./gradlew --stop
+
       - name: Generate Dokka API Documentation
         # Note: Project Isolation (-Dorg.gradle.unsafe.isolated-projects=true) is omitted here
         # because KGP 2.4.20's upstream wasmJs plugins in :glide-core still touch rootProject/allprojects.
         run: ./gradlew :dokkaGeneratePublicationHtml --configuration-cache
 
-      - name: Verify Gradle Configuration Cache & Build Velocity Gate
-        run: ./scripts/verify_config_cache.sh --baseline footprint-baseline.json
-
   unit-tests-core:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout project
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: "zulu"
           java-version: "21"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install CI Gradle init script
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cp .github/gradle/ci-init.gradle.kts "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-init.gradle.kts"
 
       - name: Run Core Unit Tests
         run: |
@@ -110,16 +147,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout project
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: "zulu"
           java-version: "21"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install CI Gradle init script
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cp .github/gradle/ci-init.gradle.kts "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-init.gradle.kts"
 
       - name: Run Integration Unit Tests
         run: |
@@ -137,16 +179,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout project
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: "zulu"
           java-version: "21"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install CI Gradle init script
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cp .github/gradle/ci-init.gradle.kts "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-init.gradle.kts"
 
       - name: Check API Signatures and Binary ABI Compatibility
         run: |
@@ -162,16 +209,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout project
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: "zulu"
           java-version: "21"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install CI Gradle init script
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cp .github/gradle/ci-init.gradle.kts "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-init.gradle.kts"
 
       - name: Run Linux KMP Tests, Classpath Guards, ABI Validation, and Dokka
         run: |
@@ -203,19 +255,24 @@ jobs:
     runs-on: macos-15
     steps:
       - name: Checkout project
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: "zulu"
           java-version: "21"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install CI Gradle init script
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cp .github/gradle/ci-init.gradle.kts "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-init.gradle.kts"
 
       - name: Cache Kotlin/Native Konan Toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.konan
           key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}
