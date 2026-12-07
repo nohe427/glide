@@ -195,7 +195,12 @@ private fun LiveGlideImage(
     val (size, finalModifier) = rememberSizeAndModifier(overrideSize, modifier)
 
     val loadingPainter =
-        loading?.resolvePainter() ?: (requestBuilder.config.placeholderToken as? Painter)
+        when (loading) {
+            is Placeholder.OfPainter,
+            is Placeholder.OfComposablePainter -> loading.resolvePainter()
+            is Placeholder.OfComposable -> null
+            null -> requestBuilder.config.placeholderToken as? Painter
+        }
     val (failurePainter, hasExplicitFailure) =
         resolveFailurePainter(failure, requestBuilder, loadingPainter)
 

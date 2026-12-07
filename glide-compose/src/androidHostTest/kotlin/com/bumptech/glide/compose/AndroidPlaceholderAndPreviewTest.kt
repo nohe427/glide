@@ -1,6 +1,5 @@
 package com.bumptech.glide.compose
 
-import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -10,7 +9,6 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
-import android.os.Looper
 import android.view.View
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
@@ -26,24 +24,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.node.RootForTest
-import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.setViewTreeLifecycleOwner
-import androidx.lifecycle.testing.TestLifecycleOwner
-import androidx.savedstate.SavedStateRegistry
-import androidx.savedstate.SavedStateRegistryController
-import androidx.savedstate.SavedStateRegistryOwner
-import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import androidx.test.core.app.ApplicationProvider
 import com.bumptech.glide.core.GlideCore
 import kotlin.test.Test
@@ -55,9 +48,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.Dispatchers
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -277,46 +268,38 @@ class AndroidPlaceholderAndPreviewTest {
         }
     }
 
+    @OptIn(ExperimentalTestApi::class)
     private fun renderInComposeView(
         idleMainLooper: Boolean = false,
         content: @androidx.compose.runtime.Composable () -> Unit,
     ): List<SemanticsNode> {
-        val controller = Robolectric.buildActivity(Activity::class.java).setup()
-        val activity = controller.get()
-        val lifecycleOwner =
-            TestLifecycleOwner(
-                initialState = Lifecycle.State.INITIALIZED,
-                coroutineDispatcher = Dispatchers.Unconfined,
-            )
-        val savedStateOwner = TestSavedStateRegistryOwner(lifecycleOwner)
-        lifecycleOwner.currentState = Lifecycle.State.RESUMED
-        val decorView = activity.window.decorView
-        decorView.setViewTreeLifecycleOwner(lifecycleOwner)
-        decorView.setViewTreeSavedStateRegistryOwner(savedStateOwner)
-
-        val composeView = ComposeView(activity)
-        composeView.setContent(content)
-        activity.setContentView(composeView)
-
-        val widthSpec = View.MeasureSpec.makeMeasureSpec(CANVAS_DIM, View.MeasureSpec.EXACTLY)
-        val heightSpec = View.MeasureSpec.makeMeasureSpec(CANVAS_DIM, View.MeasureSpec.EXACTLY)
-        val bitmap = Bitmap.createBitmap(CANVAS_DIM, CANVAS_DIM, Bitmap.Config.ARGB_8888)
-        composeView.measure(widthSpec, heightSpec)
-        composeView.layout(0, 0, CANVAS_DIM, CANVAS_DIM)
-        composeView.draw(Canvas(bitmap))
-
-        if (idleMainLooper) {
-            Snapshot.sendApplyNotifications()
-            shadowOf(Looper.getMainLooper()).idle()
-            Snapshot.sendApplyNotifications()
-            shadowOf(Looper.getMainLooper()).idle()
-            composeView.measure(widthSpec, heightSpec)
-            composeView.layout(0, 0, CANVAS_DIM, CANVAS_DIM)
-            composeView.draw(Canvas(bitmap))
+        var semanticsNodes: List<SemanticsNode> = emptyList()
+        runComposeUiTest {
+            lateinit var hostView: View
+            setContent {
+                hostView = LocalView.current
+                content()
+            }
+            waitForIdle()
+            if (idleMainLooper) {
+                mainClock.advanceTimeByFrame()
+                waitForIdle()
+            }
+            val drawW = hostView.width.coerceAtLeast(CANVAS_DIM)
+            val drawH = hostView.height.coerceAtLeast(CANVAS_DIM)
+            if (hostView.width == 0 || hostView.height == 0) {
+                hostView.measure(
+                    View.MeasureSpec.makeMeasureSpec(drawW, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(drawH, View.MeasureSpec.EXACTLY),
+                )
+                hostView.layout(0, 0, drawW, drawH)
+            }
+            val bitmap = Bitmap.createBitmap(drawW, drawH, Bitmap.Config.ARGB_8888)
+            hostView.draw(Canvas(bitmap))
+            semanticsNodes =
+                collectSemanticsNodes(onRoot(useUnmergedTree = true).fetchSemanticsNode())
         }
-
-        val rootForTest = composeView.getChildAt(0) as RootForTest
-        return collectSemanticsNodes(rootForTest.semanticsOwner.unmergedRootSemanticsNode)
+        return semanticsNodes
     }
 
     private fun collectSemanticsNodes(root: SemanticsNode): List<SemanticsNode> {
@@ -334,21 +317,6 @@ class AndroidPlaceholderAndPreviewTest {
     private fun <T> androidx.compose.ui.semantics.SemanticsConfiguration.getOrNull(
         key: androidx.compose.ui.semantics.SemanticsPropertyKey<T>
     ): T? = getOrElseNullable(key) { null }
-
-    private class TestSavedStateRegistryOwner(private val lifecycleOwner: TestLifecycleOwner) :
-        SavedStateRegistryOwner {
-        private val registryController = SavedStateRegistryController.create(this)
-
-        init {
-            registryController.performRestore(null)
-        }
-
-        override val lifecycle: Lifecycle
-            get() = lifecycleOwner.lifecycle
-
-        override val savedStateRegistry: SavedStateRegistry
-            get() = registryController.savedStateRegistry
-    }
 
     private class RecordingDrawable(private val width: Int, private val height: Int) : Drawable() {
         var drawCount: Int = 0
