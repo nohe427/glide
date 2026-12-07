@@ -70,7 +70,7 @@ data class BenchmarkThresholds(
     }
 
     companion object {
-        const val DEFAULT_COMPOSE_HIT_ALLOC_MAX_BYTES: Double = 320.0
+        const val DEFAULT_COMPOSE_HIT_ALLOC_MAX_BYTES: Double = 64.0
         const val DEFAULT_PRELOAD_ALLOC_MAX_PCT: Double = 16.0
         const val DEFAULT_MIN_LATENCY_DELTA_NS: Double = 1.0
     }
@@ -88,7 +88,7 @@ data class BenchmarkMetricRecord(
 
 enum class GateKind(val label: String) {
     HIT_ZERO_ALLOC("hit (0 B/op)"),
-    HIT_COMPOSE_BOUNDED("hit (<320 B/op)"),
+    HIT_COMPOSE_BOUNDED("hit (<64 B/op)"),
     PRELOAD_LOOKAHEAD("preload (<=+16%)"),
     THROUGHPUT("throughput"),
 }

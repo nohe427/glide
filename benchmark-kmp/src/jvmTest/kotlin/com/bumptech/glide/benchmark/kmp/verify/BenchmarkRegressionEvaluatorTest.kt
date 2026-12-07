@@ -69,8 +69,8 @@ class BenchmarkRegressionEvaluatorTest {
           {
             "benchmark": "com.bumptech.glide.benchmark.kmp.GlideComposeMemoryHitBenchmark.glidePainterMemoryCacheHit",
             "mode": "avgt",
-            "primaryMetric": { "score": 8000.0, "scoreUnit": "ns/op" },
-            "secondaryMetrics": { "gc.alloc.rate.norm": { "score": 3672.0, "scoreUnit": "B/op" } }
+            "primaryMetric": { "score": 540.0, "scoreUnit": "ns/op" },
+            "secondaryMetrics": { "gc.alloc.rate.norm": { "score": 160.0, "scoreUnit": "B/op" } }
           },
           {
             "benchmark": "com.bumptech.glide.benchmark.kmp.PreloadWindowTrackerBenchmark.slidingWindowScrollStep1000Items",
@@ -225,23 +225,22 @@ class BenchmarkRegressionEvaluatorTest {
             mutateMetric(
                 sampleBaselineJson,
                 benchmarkSuffix = "GlideComposeMemoryHitBenchmark.glidePainterMemoryCacheHit",
-                newAlloc = 3880.0, // +208 B/op < +320 B/op Compose hit EA bound
+                newAlloc = 192.0, // +32 B/op < +64 B/op Compose hit EA bound
             )
-        assertThat(
-                BenchmarkRegressionEvaluator.evaluateJson(
-                        sampleBaselineJson,
-                        painterNoiseOk,
-                        BenchmarkProfileMode.SMOKE,
-                    )
-                    .passed
+        val painterNoiseResult =
+            BenchmarkRegressionEvaluator.evaluateJson(
+                sampleBaselineJson,
+                painterNoiseOk,
+                BenchmarkProfileMode.SMOKE,
             )
-            .isTrue()
+        assertThat(painterNoiseResult.passed).isTrue()
+        assertThat(painterNoiseResult.markdownSummary).contains("hit (<64 B/op)")
 
         val painterRegressed =
             mutateMetric(
                 sampleBaselineJson,
                 benchmarkSuffix = "GlideComposeMemoryHitBenchmark.glidePainterMemoryCacheHit",
-                newAlloc = 3992.0, // +320 B/op >= +320 B/op Compose hit gate
+                newAlloc = 224.0, // +64 B/op >= +64 B/op Compose hit gate
             )
         val painterFail =
             BenchmarkRegressionEvaluator.evaluateJson(
