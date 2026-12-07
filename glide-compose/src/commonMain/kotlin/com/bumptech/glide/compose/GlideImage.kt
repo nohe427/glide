@@ -96,7 +96,7 @@ public fun placeholder(composable: @Composable () -> Unit): Placeholder =
  * observes layout [androidx.compose.ui.unit.Constraints] safely (ignoring invalid zero-width or
  * zero-height constraints without crashing).
  *
- * When [LocalInspectionMode.current] is `true`, [GlideImage] short-circuits before creating any
+ * When [LocalInspectionMode] is `true`, [GlideImage] short-circuits before creating any
  * [GlideRequestManager] or [GlidePainter], rendering [loading] (or [failure], or an empty sized
  * container) cleanly without initializing `GlideCore`.
  */

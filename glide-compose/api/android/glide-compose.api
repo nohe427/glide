@@ -1,3 +1,26 @@
+public final class com/bumptech/glide/compose/AndroidGlideInteropKt {
+	public static final field DEFAULT_GLIDE_COMPOSE_DISK_CACHE_DIR Ljava/lang/String;
+	public static final fun asBitmapOrNull (Lcom/bumptech/glide/core/PlatformImage;)Landroid/graphics/Bitmap;
+	public static final fun asDrawableOrNull (Lcom/bumptech/glide/core/PlatformImage;Landroid/content/res/Resources;)Landroid/graphics/drawable/Drawable;
+	public static synthetic fun asDrawableOrNull$default (Lcom/bumptech/glide/core/PlatformImage;Landroid/content/res/Resources;ILjava/lang/Object;)Landroid/graphics/drawable/Drawable;
+	public static final fun asRequestManager (Lcom/bumptech/glide/core/GlideCore;Lcom/bumptech/glide/core/request/RequestConfig;)Lcom/bumptech/glide/compose/GlideRequestManager;
+	public static synthetic fun asRequestManager$default (Lcom/bumptech/glide/core/GlideCore;Lcom/bumptech/glide/core/request/RequestConfig;ILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestManager;
+	public static final fun clearMemory (Lcom/bumptech/glide/compose/GlideRequestManager;)V
+	public static final fun createAndroidGlideCore (Landroid/content/Context;Lcom/bumptech/glide/core/load/engine/cache/CoreMemoryCache;Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;Ljava/lang/String;JZLcom/bumptech/glide/core/request/RequestConfig;Ljava/util/List;Lkotlin/jvm/functions/Function1;)Lcom/bumptech/glide/core/GlideCore;
+	public static synthetic fun createAndroidGlideCore$default (Landroid/content/Context;Lcom/bumptech/glide/core/load/engine/cache/CoreMemoryCache;Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;Ljava/lang/String;JZLcom/bumptech/glide/core/request/RequestConfig;Ljava/util/List;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lcom/bumptech/glide/core/GlideCore;
+	public static final fun createAndroidGlideRequestManager (Landroid/content/Context;Lcom/bumptech/glide/core/load/engine/cache/CoreMemoryCache;Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;Ljava/lang/String;JZLcom/bumptech/glide/core/request/RequestConfig;Ljava/util/List;Lkotlin/jvm/functions/Function1;)Lcom/bumptech/glide/compose/GlideRequestManager;
+	public static synthetic fun createAndroidGlideRequestManager$default (Landroid/content/Context;Lcom/bumptech/glide/core/load/engine/cache/CoreMemoryCache;Lcom/bumptech/glide/core/load/engine/cache/CoreDiskCache;Lcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;Ljava/lang/String;JZLcom/bumptech/glide/core/request/RequestConfig;Ljava/util/List;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestManager;
+	public static final fun onTrimMemory (Lcom/bumptech/glide/compose/GlideRequestManager;I)V
+	public static final fun onTrimMemory (Lcom/bumptech/glide/core/GlideCore;I)V
+	public static final fun registerMemoryTrimCallbacks (Lcom/bumptech/glide/compose/GlideRequestManager;Landroid/content/Context;)Lcom/bumptech/glide/core/AndroidMemoryPressureBridge;
+	public static final fun registerMemoryTrimCallbacks (Lcom/bumptech/glide/core/GlideCore;Landroid/content/Context;)Lcom/bumptech/glide/core/AndroidMemoryPressureBridge;
+	public static final fun rememberGlideRequestManager (Lcom/bumptech/glide/core/GlideCore;Lcom/bumptech/glide/core/request/RequestConfig;Landroidx/compose/runtime/Composer;II)Lcom/bumptech/glide/compose/GlideRequestManager;
+	public static final fun toPlatformImage (Landroid/graphics/Bitmap;)Lcom/bumptech/glide/core/AndroidPlatformImage$BitmapImage;
+	public static final fun toPlatformImage (Landroid/graphics/drawable/Drawable;)Lcom/bumptech/glide/core/AndroidPlatformImage$DrawableImage;
+	public static final fun withAndroidCoexistenceDefaults (Lcom/bumptech/glide/core/GlideCore$Builder;Landroid/content/Context;Ljava/lang/String;JZ)Lcom/bumptech/glide/core/GlideCore$Builder;
+	public static synthetic fun withAndroidCoexistenceDefaults$default (Lcom/bumptech/glide/core/GlideCore$Builder;Landroid/content/Context;Ljava/lang/String;JZILjava/lang/Object;)Lcom/bumptech/glide/core/GlideCore$Builder;
+}
+
 public final class com/bumptech/glide/compose/AnimatedFramesPainter : androidx/compose/ui/graphics/painter/Painter, androidx/compose/runtime/RememberObserver, com/bumptech/glide/compose/GlideAnimatablePainter {
 	public static final field $stable I
 	public static final field Companion Lcom/bumptech/glide/compose/AnimatedFramesPainter$Companion;
@@ -31,10 +54,68 @@ public final class com/bumptech/glide/compose/AnimatedImageFrame {
 	public fun toString ()Ljava/lang/String;
 }
 
+public abstract interface class com/bumptech/glide/compose/AnimatedImageFrameSource {
+	public abstract fun advance ()V
+	public abstract fun decodeCurrentFrameBitmap ()Landroidx/compose/ui/graphics/ImageBitmap;
+	public abstract fun dispose ()V
+	public abstract fun getCurrentFrameIndex ()I
+	public abstract fun getFrameCount ()I
+	public abstract fun getIntrinsicHeight ()I
+	public abstract fun getIntrinsicWidth ()I
+	public abstract fun getTotalIterationCount ()I
+	public abstract fun nextDelayMillis ()J
+	public abstract fun reset ()V
+}
+
+public final class com/bumptech/glide/compose/AnimatedImagePainter : androidx/compose/ui/graphics/painter/Painter, androidx/compose/runtime/RememberObserver, com/bumptech/glide/compose/GlideAnimatablePainter {
+	public static final field $stable I
+	public static final field Companion Lcom/bumptech/glide/compose/AnimatedImagePainter$Companion;
+	public static final field MIN_FRAME_DELAY_MS J
+	public static final field TOTAL_ITERATION_COUNT_FOREVER I
+	public synthetic fun <init> (Lcom/bumptech/glide/compose/AnimatedImageFrameSource;Lkotlinx/coroutines/CoroutineScope;Lcom/bumptech/glide/compose/GlideLifecycleState;ILkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Lcom/bumptech/glide/compose/AnimatedImageFrameSource;Lkotlinx/coroutines/CoroutineScope;Lcom/bumptech/glide/compose/GlideLifecycleState;ILkotlin/jvm/functions/Function0;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getCompletedLoops ()I
+	public final fun getCurrentFrameIndex ()I
+	public fun getIntrinsicSize-NH-jbRc ()J
+	public fun isAnimationRunning ()Z
+	public final fun isDisposed ()Z
+	public fun onAbandoned ()V
+	public fun onForgotten ()V
+	public fun onRemembered ()V
+	public final fun restart ()V
+	public fun startAnimation ()V
+	public fun stopAnimation ()V
+}
+
+public final class com/bumptech/glide/compose/AnimatedImagePainter$Companion {
+}
+
 public final class com/bumptech/glide/compose/AsyncGlideSize : com/bumptech/glide/compose/ResolvableGlideSize {
 	public static final field $stable I
 	public fun <init> (Lkotlin/jvm/functions/Function1;)V
 	public final fun getSize (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/bumptech/glide/compose/CoreGifFrameSource : com/bumptech/glide/compose/AnimatedImageFrameSource {
+	public static final field $stable I
+	public static final field Companion Lcom/bumptech/glide/compose/CoreGifFrameSource$Companion;
+	public fun <init> (Lcom/bumptech/glide/core/gifdecoder/CoreGifDecoder;Z)V
+	public synthetic fun <init> (Lcom/bumptech/glide/core/gifdecoder/CoreGifDecoder;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun advance ()V
+	public fun decodeCurrentFrameBitmap ()Landroidx/compose/ui/graphics/ImageBitmap;
+	public fun dispose ()V
+	public fun getCurrentFrameIndex ()I
+	public fun getFrameCount ()I
+	public fun getIntrinsicHeight ()I
+	public fun getIntrinsicWidth ()I
+	public fun getTotalIterationCount ()I
+	public fun nextDelayMillis ()J
+	public fun reset ()V
+}
+
+public final class com/bumptech/glide/compose/CoreGifFrameSource$Companion {
+	public final fun fromBytes ([BILcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;)Lcom/bumptech/glide/compose/CoreGifFrameSource;
+	public static synthetic fun fromBytes$default (Lcom/bumptech/glide/compose/CoreGifFrameSource$Companion;[BILcom/bumptech/glide/core/load/engine/bitmap_recycle/CoreLruArrayPool;ILjava/lang/Object;)Lcom/bumptech/glide/compose/CoreGifFrameSource;
 }
 
 public final class com/bumptech/glide/compose/CrossFade : com/bumptech/glide/compose/Transition$Factory {
@@ -98,8 +179,14 @@ public final class com/bumptech/glide/compose/GlideLifecycleState {
 	public fun <init> (Lcom/bumptech/glide/compose/GlideLifecycleStatus;)V
 	public synthetic fun <init> (Lcom/bumptech/glide/compose/GlideLifecycleStatus;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getStatus ()Lcom/bumptech/glide/compose/GlideLifecycleStatus;
+	public final fun isAnimationStarted ()Z
+	public final fun isAnimationStartedFlow ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun isClearScopeStarted ()Z
+	public final fun isClearScopeStartedFlow ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun isStarted ()Z
 	public final fun isStartedFlow ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun setAnimationStatus (Lcom/bumptech/glide/compose/GlideLifecycleStatus;)V
+	public final fun setClearScopeStatus (Lcom/bumptech/glide/compose/GlideLifecycleStatus;)V
 	public final fun setStatus (Lcom/bumptech/glide/compose/GlideLifecycleStatus;)V
 	public final fun start ()V
 	public final fun stop ()V
@@ -189,6 +276,15 @@ public final class com/bumptech/glide/compose/GlideRequestManager {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class com/bumptech/glide/compose/GlideSemanticsKt {
+	public static final fun getDisplayedImage (Landroidx/compose/ui/semantics/SemanticsPropertyReceiver;)Landroidx/compose/runtime/MutableState;
+	public static final fun getDisplayedImageKey ()Landroidx/compose/ui/semantics/SemanticsPropertyKey;
+	public static final fun getGlideRequestState (Landroidx/compose/ui/semantics/SemanticsPropertyReceiver;)Landroidx/compose/runtime/MutableState;
+	public static final fun getGlideRequestStateKey ()Landroidx/compose/ui/semantics/SemanticsPropertyKey;
+	public static final fun setDisplayedImage (Landroidx/compose/ui/semantics/SemanticsPropertyReceiver;Landroidx/compose/runtime/MutableState;)V
+	public static final fun setGlideRequestState (Landroidx/compose/ui/semantics/SemanticsPropertyReceiver;Landroidx/compose/runtime/MutableState;)V
+}
+
 public final class com/bumptech/glide/compose/GlideSize {
 	public static final field $stable I
 	public fun <init> (II)V
@@ -232,8 +328,14 @@ public abstract class com/bumptech/glide/compose/Placeholder {
 	public static final field $stable I
 }
 
-public final class com/bumptech/glide/compose/PlatformImagePainter_androidKt {
+public final class com/bumptech/glide/compose/Placeholder_androidKt {
+	public static final fun placeholder (I)Lcom/bumptech/glide/compose/Placeholder;
+	public static final fun placeholder (Landroid/graphics/drawable/Drawable;)Lcom/bumptech/glide/compose/Placeholder;
+}
+
+public final class com/bumptech/glide/compose/PlatformImagePainterKt {
 	public static final fun toPainter (Lcom/bumptech/glide/core/PlatformImage;)Landroidx/compose/ui/graphics/painter/Painter;
+	public static final fun toPainter-50PEsBU (Lcom/bumptech/glide/core/PlatformImage;I)Landroidx/compose/ui/graphics/painter/Painter;
 }
 
 public final class com/bumptech/glide/compose/PreloadKey {

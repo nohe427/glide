@@ -40,9 +40,12 @@ import com.bumptech.glide.core.signature.CoreObjectKey
 import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -266,6 +269,98 @@ class GlidePainterTest {
         }
     }
 
+    @Test
+    fun dualLifecycleSignals_clearOnStopUsesClearScopeAndAnimationUsesAnimationStarted() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(dispatcher + SupervisorJob())
+        val core = createGatedGlideCore(dispatcher)
+        val gate = CompletableDeferred<Unit>()
+        try {
+            val animatable = RecordingAnimatablePainter(Size(LOADED_W, LOADED_H))
+            val lifecycle =
+                GlideLifecycleState(GlideLifecycleStatus.STARTED).apply {
+                    setAnimationStatus(GlideLifecycleStatus.STOPPED)
+                }
+            val painter = createDualSignalPainter(core, gate, scope, lifecycle, animatable)
+
+            painter.onRemembered()
+            gate.complete(Unit)
+            advanceUntilIdle()
+
+            // clearScope is STARTED while animation is STOPPED: image loads & stays paused.
+            assertEquals(GlidePainterStatus.SUCCEEDED, painter.status)
+            assertNotNull(painter.currentImage)
+            assertIs<RequestState.Success>(painter.requestState)
+            assertFalse(animatable.isAnimationRunning)
+
+            // Flipping animation to STARTED starts playback without reloading.
+            lifecycle.setAnimationStatus(GlideLifecycleStatus.STARTED)
+            advanceUntilIdle()
+            assertTrue(animatable.isAnimationRunning)
+            assertEquals(GlidePainterStatus.SUCCEEDED, painter.status)
+
+            // Flipping animation back to STOPPED pauses playback while retaining the image.
+            lifecycle.setAnimationStatus(GlideLifecycleStatus.STOPPED)
+            advanceUntilIdle()
+            assertFalse(animatable.isAnimationRunning)
+            assertEquals(GlidePainterStatus.SUCCEEDED, painter.status)
+            assertNotNull(painter.currentImage)
+
+            // Flipping clearScope to STOPPED clears the image & resets state.
+            lifecycle.setClearScopeStatus(GlideLifecycleStatus.STOPPED)
+            advanceUntilIdle()
+            assertEquals(GlidePainterStatus.CLEARED, painter.status)
+            assertNull(painter.currentImage)
+            assertNull(painter.activeDelegatePainter)
+            assertIs<RequestState.Loading>(painter.requestState)
+            assertFalse(animatable.isAnimationRunning)
+
+            // Restarting clearScope reloads while keeping animation paused.
+            lifecycle.setClearScopeStatus(GlideLifecycleStatus.STARTED)
+            advanceUntilIdle()
+            assertEquals(GlidePainterStatus.SUCCEEDED, painter.status)
+            assertNotNull(painter.currentImage)
+            assertFalse(animatable.isAnimationRunning)
+
+            painter.onForgotten()
+            advanceUntilIdle()
+        } finally {
+            gate.complete(Unit)
+            scope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    private fun createDualSignalPainter(
+        core: GlideCore,
+        gate: CompletableDeferred<Unit>,
+        scope: CoroutineScope,
+        lifecycle: GlideLifecycleState,
+        animatable: RecordingAnimatablePainter,
+    ): GlidePainter =
+        GlidePainter(
+            requestBuilder =
+                GlideRequestManager(core)
+                    .load(GatedModel("dual-lifecycle", gate))
+                    .skipMemoryCache(true)
+                    .clearOnStop(true),
+            size = ImmediateGlideSize(GlideSize(LOADED_W.toInt(), LOADED_H.toInt())),
+            scope = scope,
+            lifecycleState = lifecycle,
+            transitionFactory =
+                object : Transition.Factory {
+                    override fun build(): Transition =
+                        object : Transition {
+                            override fun createPainter(
+                                placeholder: Painter?,
+                                target: Painter,
+                                dataSource: CoreDataSource,
+                                scope: CoroutineScope,
+                            ): Painter = animatable
+                        }
+                },
+        )
+
     private fun drawPainter(
         painter: Painter,
         size: Size,
@@ -328,6 +423,35 @@ class GlidePainterTest {
 
         override fun onAbandoned() {
             abandonedCount++
+        }
+    }
+
+    private class RecordingAnimatablePainter(override val intrinsicSize: Size) :
+        Painter(), RememberObserver, GlideAnimatablePainter {
+        override var isAnimationRunning: Boolean = false
+            private set
+
+        override fun DrawScope.onDraw() = Unit
+
+        override fun onRemembered() {
+            // Simulate delegates like AndroidDrawablePainter that start on remember unless paused.
+            startAnimation()
+        }
+
+        override fun onForgotten() {
+            stopAnimation()
+        }
+
+        override fun onAbandoned() {
+            stopAnimation()
+        }
+
+        override fun startAnimation() {
+            isAnimationRunning = true
+        }
+
+        override fun stopAnimation() {
+            isAnimationRunning = false
         }
     }
 

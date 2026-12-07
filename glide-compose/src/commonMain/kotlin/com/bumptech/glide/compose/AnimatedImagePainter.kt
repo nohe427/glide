@@ -357,8 +357,7 @@ internal constructor(
         if (state != null && lifecycleJob?.isActive != true) {
             lifecycleJob =
                 scope.launch {
-                    // INTEGRATOR: switch isStartedFlow -> isAnimationStartedFlow when merging #85.
-                    state.isStartedFlow.collect { isStarted ->
+                    state.isAnimationStartedFlow.collect { isStarted ->
                         if (isStarted) {
                             startAnimation()
                         } else {
@@ -368,8 +367,7 @@ internal constructor(
                 }
         }
 
-        // INTEGRATOR: switch isStarted -> isAnimationStarted when merging #85.
-        val canStart = state?.isStarted ?: true
+        val canStart = state?.isAnimationStarted ?: true
         if (canStart) {
             startAnimation()
         } else {
@@ -386,8 +384,7 @@ internal constructor(
     }
 
     override fun startAnimation() {
-        // INTEGRATOR: switch isStarted -> isAnimationStarted when merging #85.
-        val lifecycleAllowed = lifecycleState?.isStarted ?: true
+        val lifecycleAllowed = lifecycleState?.isAnimationStarted ?: true
         val canStart = !disposed && !animationCompleted && lifecycleAllowed
         if (!canStart || frameSource.frameCount <= 1 || running) {
             return
@@ -445,8 +442,7 @@ internal constructor(
         frameSource.reset()
         ensureInitialFrame()
         drawInvalidateTick++
-        // INTEGRATOR: switch isStarted -> isAnimationStarted when merging #85.
-        if (lifecycleState?.isStarted != false) {
+        if (lifecycleState?.isAnimationStarted != false) {
             startAnimation()
         }
     }

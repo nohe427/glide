@@ -670,11 +670,6 @@ class AnimatedImagePainterTest {
         assertNull(bgSource.decodeCurrentFrameBuffer())
     }
 
-    private fun TestScope.advanceAndRun(clock: ManualMonotonicFrameClock, millis: Long) {
-        clock.advanceByMillis(millis)
-        testScheduler.runCurrent()
-    }
-
     private fun assertBitmapPixel(
         painter: AnimatedImagePainter,
         drawer: RecordingFrameDrawer,
@@ -686,18 +681,78 @@ class AnimatedImagePainterTest {
         val bmp = assertIs<FakeImageBitmap>(drawer.lastImage)
         assertEquals(expectedArgb, bmp.pixelAt(x, y))
     }
-
-    private fun createThreeUniformFrames(
-        delayMillis: Long,
-        width: Int = 16,
-        height: Int = 16,
-    ): List<FakeFrame> =
-        listOf(
-            FakeFrame(FakeImageBitmap(width, height, tag = 0), delayMillis),
-            FakeFrame(FakeImageBitmap(width, height, tag = 1), delayMillis),
-            FakeFrame(FakeImageBitmap(width, height, tag = 2), delayMillis),
-        )
 }
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AnimatedImagePainterLifecycleTest {
+    @Test
+    fun dualLifecycleSignals_ignoresClearScopeAndTracksIsAnimationStarted() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val frameClock = ManualMonotonicFrameClock()
+        val scope = CoroutineScope(dispatcher + SupervisorJob() + frameClock)
+        try {
+            val frames = createThreeUniformFrames(delayMillis = 100L)
+            val lifecycle = GlideLifecycleState(GlideLifecycleStatus.STARTED)
+            val painter =
+                AnimatedImagePainter(
+                    frameSource = FakeAnimatedImageFrameSource(frames, totalIterationCount = 0),
+                    scope = scope,
+                    lifecycleState = lifecycle,
+                )
+
+            painter.onRemembered()
+            testScheduler.runCurrent()
+            frameClock.sendFrame()
+            testScheduler.runCurrent()
+            assertTrue(painter.isAnimationRunning)
+
+            // Stopping clearScope alone must not pause AnimatedImagePainter.
+            lifecycle.setClearScopeStatus(GlideLifecycleStatus.STOPPED)
+            testScheduler.runCurrent()
+            assertTrue(painter.isAnimationRunning)
+            advanceAndRun(frameClock, 100L)
+            assertEquals(1, painter.currentFrameIndex)
+
+            // Stopping animation signal pauses playback and keeps restart() paused.
+            lifecycle.setAnimationStatus(GlideLifecycleStatus.STOPPED)
+            testScheduler.runCurrent()
+            assertFalse(painter.isAnimationRunning)
+
+            painter.restart()
+            testScheduler.runCurrent()
+            assertFalse(painter.isAnimationRunning)
+
+            lifecycle.setClearScopeStatus(GlideLifecycleStatus.STARTED)
+            testScheduler.runCurrent()
+            assertFalse(painter.isAnimationRunning)
+
+            // Starting animation signal resumes playback.
+            lifecycle.setAnimationStatus(GlideLifecycleStatus.STARTED)
+            testScheduler.runCurrent()
+            assertTrue(painter.isAnimationRunning)
+
+            painter.onForgotten()
+        } finally {
+            scope.coroutineContext[Job]?.cancel()
+        }
+    }
+}
+
+private fun TestScope.advanceAndRun(clock: ManualMonotonicFrameClock, millis: Long) {
+    clock.advanceByMillis(millis)
+    testScheduler.runCurrent()
+}
+
+private fun createThreeUniformFrames(
+    delayMillis: Long,
+    width: Int = 16,
+    height: Int = 16,
+): List<FakeFrame> =
+    listOf(
+        FakeFrame(FakeImageBitmap(width, height, tag = 0), delayMillis),
+        FakeFrame(FakeImageBitmap(width, height, tag = 1), delayMillis),
+        FakeFrame(FakeImageBitmap(width, height, tag = 2), delayMillis),
+    )
 
 private fun drawPainter(
     painter: AnimatedImagePainter,

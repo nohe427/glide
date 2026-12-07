@@ -48,6 +48,25 @@ abstract interface <#A: kotlin/Any> com.bumptech.glide.compose/GlidePreloadingDa
     abstract fun get(kotlin/Int, androidx.compose.runtime/Composer?, kotlin/Int): kotlin/Pair<#A, com.bumptech.glide.compose/GlideRequestBuilder> // com.bumptech.glide.compose/GlidePreloadingData.get|get(kotlin.Int;androidx.compose.runtime.Composer?;kotlin.Int){}[0]
 }
 
+abstract interface com.bumptech.glide.compose/AnimatedImageFrameSource { // com.bumptech.glide.compose/AnimatedImageFrameSource|null[0]
+    abstract val currentFrameIndex // com.bumptech.glide.compose/AnimatedImageFrameSource.currentFrameIndex|{}currentFrameIndex[0]
+        abstract fun <get-currentFrameIndex>(): kotlin/Int // com.bumptech.glide.compose/AnimatedImageFrameSource.currentFrameIndex.<get-currentFrameIndex>|<get-currentFrameIndex>(){}[0]
+    abstract val frameCount // com.bumptech.glide.compose/AnimatedImageFrameSource.frameCount|{}frameCount[0]
+        abstract fun <get-frameCount>(): kotlin/Int // com.bumptech.glide.compose/AnimatedImageFrameSource.frameCount.<get-frameCount>|<get-frameCount>(){}[0]
+    abstract val intrinsicHeight // com.bumptech.glide.compose/AnimatedImageFrameSource.intrinsicHeight|{}intrinsicHeight[0]
+        abstract fun <get-intrinsicHeight>(): kotlin/Int // com.bumptech.glide.compose/AnimatedImageFrameSource.intrinsicHeight.<get-intrinsicHeight>|<get-intrinsicHeight>(){}[0]
+    abstract val intrinsicWidth // com.bumptech.glide.compose/AnimatedImageFrameSource.intrinsicWidth|{}intrinsicWidth[0]
+        abstract fun <get-intrinsicWidth>(): kotlin/Int // com.bumptech.glide.compose/AnimatedImageFrameSource.intrinsicWidth.<get-intrinsicWidth>|<get-intrinsicWidth>(){}[0]
+    abstract val totalIterationCount // com.bumptech.glide.compose/AnimatedImageFrameSource.totalIterationCount|{}totalIterationCount[0]
+        abstract fun <get-totalIterationCount>(): kotlin/Int // com.bumptech.glide.compose/AnimatedImageFrameSource.totalIterationCount.<get-totalIterationCount>|<get-totalIterationCount>(){}[0]
+
+    abstract fun advance() // com.bumptech.glide.compose/AnimatedImageFrameSource.advance|advance(){}[0]
+    abstract fun decodeCurrentFrameBitmap(): androidx.compose.ui.graphics/ImageBitmap? // com.bumptech.glide.compose/AnimatedImageFrameSource.decodeCurrentFrameBitmap|decodeCurrentFrameBitmap(){}[0]
+    abstract fun dispose() // com.bumptech.glide.compose/AnimatedImageFrameSource.dispose|dispose(){}[0]
+    abstract fun nextDelayMillis(): kotlin/Long // com.bumptech.glide.compose/AnimatedImageFrameSource.nextDelayMillis|nextDelayMillis(){}[0]
+    abstract fun reset() // com.bumptech.glide.compose/AnimatedImageFrameSource.reset|reset(){}[0]
+}
+
 abstract interface com.bumptech.glide.compose/GlideAnimatablePainter { // com.bumptech.glide.compose/GlideAnimatablePainter|null[0]
     abstract val isAnimationRunning // com.bumptech.glide.compose/GlideAnimatablePainter.isAnimationRunning|{}isAnimationRunning[0]
         abstract fun <get-isAnimationRunning>(): kotlin/Boolean // com.bumptech.glide.compose/GlideAnimatablePainter.isAnimationRunning.<get-isAnimationRunning>|<get-isAnimationRunning>(){}[0]
@@ -168,10 +187,64 @@ final class com.bumptech.glide.compose/AnimatedImageFrame { // com.bumptech.glid
     final fun toString(): kotlin/String // com.bumptech.glide.compose/AnimatedImageFrame.toString|toString(){}[0]
 }
 
+final class com.bumptech.glide.compose/AnimatedImagePainter : androidx.compose.runtime/RememberObserver, androidx.compose.ui.graphics.painter/Painter, com.bumptech.glide.compose/GlideAnimatablePainter { // com.bumptech.glide.compose/AnimatedImagePainter|null[0]
+    constructor <init>(com.bumptech.glide.compose/AnimatedImageFrameSource, kotlinx.coroutines/CoroutineScope, com.bumptech.glide.compose/GlideLifecycleState? = ..., androidx.compose.ui.graphics/FilterQuality = ..., kotlin/Function0<kotlin/Unit>? = ...) // com.bumptech.glide.compose/AnimatedImagePainter.<init>|<init>(com.bumptech.glide.compose.AnimatedImageFrameSource;kotlinx.coroutines.CoroutineScope;com.bumptech.glide.compose.GlideLifecycleState?;androidx.compose.ui.graphics.FilterQuality;kotlin.Function0<kotlin.Unit>?){}[0]
+
+    final val completedLoops // com.bumptech.glide.compose/AnimatedImagePainter.completedLoops|{}completedLoops[0]
+        final fun <get-completedLoops>(): kotlin/Int // com.bumptech.glide.compose/AnimatedImagePainter.completedLoops.<get-completedLoops>|<get-completedLoops>(){}[0]
+    final val currentFrameIndex // com.bumptech.glide.compose/AnimatedImagePainter.currentFrameIndex|{}currentFrameIndex[0]
+        final fun <get-currentFrameIndex>(): kotlin/Int // com.bumptech.glide.compose/AnimatedImagePainter.currentFrameIndex.<get-currentFrameIndex>|<get-currentFrameIndex>(){}[0]
+    final val intrinsicSize // com.bumptech.glide.compose/AnimatedImagePainter.intrinsicSize|{}intrinsicSize[0]
+        final fun <get-intrinsicSize>(): androidx.compose.ui.geometry/Size // com.bumptech.glide.compose/AnimatedImagePainter.intrinsicSize.<get-intrinsicSize>|<get-intrinsicSize>(){}[0]
+    final val isAnimationRunning // com.bumptech.glide.compose/AnimatedImagePainter.isAnimationRunning|{}isAnimationRunning[0]
+        final fun <get-isAnimationRunning>(): kotlin/Boolean // com.bumptech.glide.compose/AnimatedImagePainter.isAnimationRunning.<get-isAnimationRunning>|<get-isAnimationRunning>(){}[0]
+    final val isDisposed // com.bumptech.glide.compose/AnimatedImagePainter.isDisposed|{}isDisposed[0]
+        final fun <get-isDisposed>(): kotlin/Boolean // com.bumptech.glide.compose/AnimatedImagePainter.isDisposed.<get-isDisposed>|<get-isDisposed>(){}[0]
+
+    final fun onAbandoned() // com.bumptech.glide.compose/AnimatedImagePainter.onAbandoned|onAbandoned(){}[0]
+    final fun onForgotten() // com.bumptech.glide.compose/AnimatedImagePainter.onForgotten|onForgotten(){}[0]
+    final fun onRemembered() // com.bumptech.glide.compose/AnimatedImagePainter.onRemembered|onRemembered(){}[0]
+    final fun restart() // com.bumptech.glide.compose/AnimatedImagePainter.restart|restart(){}[0]
+    final fun startAnimation() // com.bumptech.glide.compose/AnimatedImagePainter.startAnimation|startAnimation(){}[0]
+    final fun stopAnimation() // com.bumptech.glide.compose/AnimatedImagePainter.stopAnimation|stopAnimation(){}[0]
+
+    final object Companion { // com.bumptech.glide.compose/AnimatedImagePainter.Companion|null[0]
+        final const val MIN_FRAME_DELAY_MS // com.bumptech.glide.compose/AnimatedImagePainter.Companion.MIN_FRAME_DELAY_MS|{}MIN_FRAME_DELAY_MS[0]
+            final fun <get-MIN_FRAME_DELAY_MS>(): kotlin/Long // com.bumptech.glide.compose/AnimatedImagePainter.Companion.MIN_FRAME_DELAY_MS.<get-MIN_FRAME_DELAY_MS>|<get-MIN_FRAME_DELAY_MS>(){}[0]
+        final const val TOTAL_ITERATION_COUNT_FOREVER // com.bumptech.glide.compose/AnimatedImagePainter.Companion.TOTAL_ITERATION_COUNT_FOREVER|{}TOTAL_ITERATION_COUNT_FOREVER[0]
+            final fun <get-TOTAL_ITERATION_COUNT_FOREVER>(): kotlin/Int // com.bumptech.glide.compose/AnimatedImagePainter.Companion.TOTAL_ITERATION_COUNT_FOREVER.<get-TOTAL_ITERATION_COUNT_FOREVER>|<get-TOTAL_ITERATION_COUNT_FOREVER>(){}[0]
+    }
+}
+
 final class com.bumptech.glide.compose/AsyncGlideSize : com.bumptech.glide.compose/ResolvableGlideSize { // com.bumptech.glide.compose/AsyncGlideSize|null[0]
     constructor <init>(kotlin.coroutines/SuspendFunction0<com.bumptech.glide.compose/GlideSize>) // com.bumptech.glide.compose/AsyncGlideSize.<init>|<init>(kotlin.coroutines.SuspendFunction0<com.bumptech.glide.compose.GlideSize>){}[0]
 
     final suspend fun getSize(): com.bumptech.glide.compose/GlideSize // com.bumptech.glide.compose/AsyncGlideSize.getSize|getSize(){}[0]
+}
+
+final class com.bumptech.glide.compose/CoreGifFrameSource : com.bumptech.glide.compose/AnimatedImageFrameSource { // com.bumptech.glide.compose/CoreGifFrameSource|null[0]
+    constructor <init>(com.bumptech.glide.core.gifdecoder/CoreGifDecoder, kotlin/Boolean = ...) // com.bumptech.glide.compose/CoreGifFrameSource.<init>|<init>(com.bumptech.glide.core.gifdecoder.CoreGifDecoder;kotlin.Boolean){}[0]
+
+    final val currentFrameIndex // com.bumptech.glide.compose/CoreGifFrameSource.currentFrameIndex|{}currentFrameIndex[0]
+        final fun <get-currentFrameIndex>(): kotlin/Int // com.bumptech.glide.compose/CoreGifFrameSource.currentFrameIndex.<get-currentFrameIndex>|<get-currentFrameIndex>(){}[0]
+    final val frameCount // com.bumptech.glide.compose/CoreGifFrameSource.frameCount|{}frameCount[0]
+        final fun <get-frameCount>(): kotlin/Int // com.bumptech.glide.compose/CoreGifFrameSource.frameCount.<get-frameCount>|<get-frameCount>(){}[0]
+    final val intrinsicHeight // com.bumptech.glide.compose/CoreGifFrameSource.intrinsicHeight|{}intrinsicHeight[0]
+        final fun <get-intrinsicHeight>(): kotlin/Int // com.bumptech.glide.compose/CoreGifFrameSource.intrinsicHeight.<get-intrinsicHeight>|<get-intrinsicHeight>(){}[0]
+    final val intrinsicWidth // com.bumptech.glide.compose/CoreGifFrameSource.intrinsicWidth|{}intrinsicWidth[0]
+        final fun <get-intrinsicWidth>(): kotlin/Int // com.bumptech.glide.compose/CoreGifFrameSource.intrinsicWidth.<get-intrinsicWidth>|<get-intrinsicWidth>(){}[0]
+    final val totalIterationCount // com.bumptech.glide.compose/CoreGifFrameSource.totalIterationCount|{}totalIterationCount[0]
+        final fun <get-totalIterationCount>(): kotlin/Int // com.bumptech.glide.compose/CoreGifFrameSource.totalIterationCount.<get-totalIterationCount>|<get-totalIterationCount>(){}[0]
+
+    final fun advance() // com.bumptech.glide.compose/CoreGifFrameSource.advance|advance(){}[0]
+    final fun decodeCurrentFrameBitmap(): androidx.compose.ui.graphics/ImageBitmap? // com.bumptech.glide.compose/CoreGifFrameSource.decodeCurrentFrameBitmap|decodeCurrentFrameBitmap(){}[0]
+    final fun dispose() // com.bumptech.glide.compose/CoreGifFrameSource.dispose|dispose(){}[0]
+    final fun nextDelayMillis(): kotlin/Long // com.bumptech.glide.compose/CoreGifFrameSource.nextDelayMillis|nextDelayMillis(){}[0]
+    final fun reset() // com.bumptech.glide.compose/CoreGifFrameSource.reset|reset(){}[0]
+
+    final object Companion { // com.bumptech.glide.compose/CoreGifFrameSource.Companion|null[0]
+        final fun fromBytes(kotlin/ByteArray, kotlin/Int = ..., com.bumptech.glide.core.load.engine.bitmap_recycle/CoreLruArrayPool = ...): com.bumptech.glide.compose/CoreGifFrameSource? // com.bumptech.glide.compose/CoreGifFrameSource.Companion.fromBytes|fromBytes(kotlin.ByteArray;kotlin.Int;com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool){}[0]
+    }
 }
 
 final class com.bumptech.glide.compose/CrossFade : com.bumptech.glide.compose/Transition.Factory { // com.bumptech.glide.compose/CrossFade|null[0]
@@ -221,6 +294,14 @@ final class com.bumptech.glide.compose/CrossFadePainter : androidx.compose.runti
 final class com.bumptech.glide.compose/GlideLifecycleState { // com.bumptech.glide.compose/GlideLifecycleState|null[0]
     constructor <init>(com.bumptech.glide.compose/GlideLifecycleStatus = ...) // com.bumptech.glide.compose/GlideLifecycleState.<init>|<init>(com.bumptech.glide.compose.GlideLifecycleStatus){}[0]
 
+    final val isAnimationStarted // com.bumptech.glide.compose/GlideLifecycleState.isAnimationStarted|{}isAnimationStarted[0]
+        final fun <get-isAnimationStarted>(): kotlin/Boolean // com.bumptech.glide.compose/GlideLifecycleState.isAnimationStarted.<get-isAnimationStarted>|<get-isAnimationStarted>(){}[0]
+    final val isAnimationStartedFlow // com.bumptech.glide.compose/GlideLifecycleState.isAnimationStartedFlow|{}isAnimationStartedFlow[0]
+        final fun <get-isAnimationStartedFlow>(): kotlinx.coroutines.flow/StateFlow<kotlin/Boolean> // com.bumptech.glide.compose/GlideLifecycleState.isAnimationStartedFlow.<get-isAnimationStartedFlow>|<get-isAnimationStartedFlow>(){}[0]
+    final val isClearScopeStarted // com.bumptech.glide.compose/GlideLifecycleState.isClearScopeStarted|{}isClearScopeStarted[0]
+        final fun <get-isClearScopeStarted>(): kotlin/Boolean // com.bumptech.glide.compose/GlideLifecycleState.isClearScopeStarted.<get-isClearScopeStarted>|<get-isClearScopeStarted>(){}[0]
+    final val isClearScopeStartedFlow // com.bumptech.glide.compose/GlideLifecycleState.isClearScopeStartedFlow|{}isClearScopeStartedFlow[0]
+        final fun <get-isClearScopeStartedFlow>(): kotlinx.coroutines.flow/StateFlow<kotlin/Boolean> // com.bumptech.glide.compose/GlideLifecycleState.isClearScopeStartedFlow.<get-isClearScopeStartedFlow>|<get-isClearScopeStartedFlow>(){}[0]
     final val isStarted // com.bumptech.glide.compose/GlideLifecycleState.isStarted|{}isStarted[0]
         final fun <get-isStarted>(): kotlin/Boolean // com.bumptech.glide.compose/GlideLifecycleState.isStarted.<get-isStarted>|<get-isStarted>(){}[0]
     final val isStartedFlow // com.bumptech.glide.compose/GlideLifecycleState.isStartedFlow|{}isStartedFlow[0]
@@ -228,6 +309,8 @@ final class com.bumptech.glide.compose/GlideLifecycleState { // com.bumptech.gli
     final val status // com.bumptech.glide.compose/GlideLifecycleState.status|{}status[0]
         final fun <get-status>(): com.bumptech.glide.compose/GlideLifecycleStatus // com.bumptech.glide.compose/GlideLifecycleState.status.<get-status>|<get-status>(){}[0]
 
+    final fun setAnimationStatus(com.bumptech.glide.compose/GlideLifecycleStatus) // com.bumptech.glide.compose/GlideLifecycleState.setAnimationStatus|setAnimationStatus(com.bumptech.glide.compose.GlideLifecycleStatus){}[0]
+    final fun setClearScopeStatus(com.bumptech.glide.compose/GlideLifecycleStatus) // com.bumptech.glide.compose/GlideLifecycleState.setClearScopeStatus|setClearScopeStatus(com.bumptech.glide.compose.GlideLifecycleStatus){}[0]
     final fun setStatus(com.bumptech.glide.compose/GlideLifecycleStatus) // com.bumptech.glide.compose/GlideLifecycleState.setStatus|setStatus(com.bumptech.glide.compose.GlideLifecycleStatus){}[0]
     final fun start() // com.bumptech.glide.compose/GlideLifecycleState.start|start(){}[0]
     final fun stop() // com.bumptech.glide.compose/GlideLifecycleState.stop|stop(){}[0]
@@ -354,11 +437,17 @@ final object com.bumptech.glide.compose/DoNotTransition : com.bumptech.glide.com
 final const val com.bumptech.glide.compose/DEFAULT_MAX_PRELOAD // com.bumptech.glide.compose/DEFAULT_MAX_PRELOAD|{}DEFAULT_MAX_PRELOAD[0]
     final fun <get-DEFAULT_MAX_PRELOAD>(): kotlin/Int // com.bumptech.glide.compose/DEFAULT_MAX_PRELOAD.<get-DEFAULT_MAX_PRELOAD>|<get-DEFAULT_MAX_PRELOAD>(){}[0]
 
+final val com.bumptech.glide.compose/DisplayedImageKey // com.bumptech.glide.compose/DisplayedImageKey|{}DisplayedImageKey[0]
+    final fun <get-DisplayedImageKey>(): androidx.compose.ui.semantics/SemanticsPropertyKey<androidx.compose.runtime/MutableState<com.bumptech.glide.core/PlatformImage?>> // com.bumptech.glide.compose/DisplayedImageKey.<get-DisplayedImageKey>|<get-DisplayedImageKey>(){}[0]
+final val com.bumptech.glide.compose/GlideRequestStateKey // com.bumptech.glide.compose/GlideRequestStateKey|{}GlideRequestStateKey[0]
+    final fun <get-GlideRequestStateKey>(): androidx.compose.ui.semantics/SemanticsPropertyKey<androidx.compose.runtime/MutableState<com.bumptech.glide.compose/RequestState>> // com.bumptech.glide.compose/GlideRequestStateKey.<get-GlideRequestStateKey>|<get-GlideRequestStateKey>(){}[0]
 final val com.bumptech.glide.compose/LocalGlideRequestManager // com.bumptech.glide.compose/LocalGlideRequestManager|{}LocalGlideRequestManager[0]
     final fun <get-LocalGlideRequestManager>(): androidx.compose.runtime/ProvidableCompositionLocal<com.bumptech.glide.compose/GlideRequestManager?> // com.bumptech.glide.compose/LocalGlideRequestManager.<get-LocalGlideRequestManager>|<get-LocalGlideRequestManager>(){}[0]
 final val com.bumptech.glide.compose/com_bumptech_glide_compose_AnimatedFramesPainter$stableprop // com.bumptech.glide.compose/com_bumptech_glide_compose_AnimatedFramesPainter$stableprop|#static{}com_bumptech_glide_compose_AnimatedFramesPainter$stableprop[0]
 final val com.bumptech.glide.compose/com_bumptech_glide_compose_AnimatedImageFrame$stableprop // com.bumptech.glide.compose/com_bumptech_glide_compose_AnimatedImageFrame$stableprop|#static{}com_bumptech_glide_compose_AnimatedImageFrame$stableprop[0]
+final val com.bumptech.glide.compose/com_bumptech_glide_compose_AnimatedImagePainter$stableprop // com.bumptech.glide.compose/com_bumptech_glide_compose_AnimatedImagePainter$stableprop|#static{}com_bumptech_glide_compose_AnimatedImagePainter$stableprop[0]
 final val com.bumptech.glide.compose/com_bumptech_glide_compose_AsyncGlideSize$stableprop // com.bumptech.glide.compose/com_bumptech_glide_compose_AsyncGlideSize$stableprop|#static{}com_bumptech_glide_compose_AsyncGlideSize$stableprop[0]
+final val com.bumptech.glide.compose/com_bumptech_glide_compose_CoreGifFrameSource$stableprop // com.bumptech.glide.compose/com_bumptech_glide_compose_CoreGifFrameSource$stableprop|#static{}com_bumptech_glide_compose_CoreGifFrameSource$stableprop[0]
 final val com.bumptech.glide.compose/com_bumptech_glide_compose_CrossFade$stableprop // com.bumptech.glide.compose/com_bumptech_glide_compose_CrossFade$stableprop|#static{}com_bumptech_glide_compose_CrossFade$stableprop[0]
 final val com.bumptech.glide.compose/com_bumptech_glide_compose_CrossFadePainter$stableprop // com.bumptech.glide.compose/com_bumptech_glide_compose_CrossFadePainter$stableprop|#static{}com_bumptech_glide_compose_CrossFadePainter$stableprop[0]
 final val com.bumptech.glide.compose/com_bumptech_glide_compose_DoNotTransition$stableprop // com.bumptech.glide.compose/com_bumptech_glide_compose_DoNotTransition$stableprop|#static{}com_bumptech_glide_compose_DoNotTransition$stableprop[0]
@@ -376,7 +465,15 @@ final val com.bumptech.glide.compose/com_bumptech_glide_compose_RequestState_Loa
 final val com.bumptech.glide.compose/com_bumptech_glide_compose_RequestState_Success$stableprop // com.bumptech.glide.compose/com_bumptech_glide_compose_RequestState_Success$stableprop|#static{}com_bumptech_glide_compose_RequestState_Success$stableprop[0]
 final val com.bumptech.glide.compose/com_bumptech_glide_compose_ResolvableGlideSize$stableprop // com.bumptech.glide.compose/com_bumptech_glide_compose_ResolvableGlideSize$stableprop|#static{}com_bumptech_glide_compose_ResolvableGlideSize$stableprop[0]
 
+final var com.bumptech.glide.compose/displayedImage // com.bumptech.glide.compose/displayedImage|@androidx.compose.ui.semantics.SemanticsPropertyReceiver{}displayedImage[0]
+    final fun (androidx.compose.ui.semantics/SemanticsPropertyReceiver).<get-displayedImage>(): androidx.compose.runtime/MutableState<com.bumptech.glide.core/PlatformImage?> // com.bumptech.glide.compose/displayedImage.<get-displayedImage>|<get-displayedImage>@androidx.compose.ui.semantics.SemanticsPropertyReceiver(){}[0]
+    final fun (androidx.compose.ui.semantics/SemanticsPropertyReceiver).<set-displayedImage>(androidx.compose.runtime/MutableState<com.bumptech.glide.core/PlatformImage?>) // com.bumptech.glide.compose/displayedImage.<set-displayedImage>|<set-displayedImage>@androidx.compose.ui.semantics.SemanticsPropertyReceiver(androidx.compose.runtime.MutableState<com.bumptech.glide.core.PlatformImage?>){}[0]
+final var com.bumptech.glide.compose/glideRequestState // com.bumptech.glide.compose/glideRequestState|@androidx.compose.ui.semantics.SemanticsPropertyReceiver{}glideRequestState[0]
+    final fun (androidx.compose.ui.semantics/SemanticsPropertyReceiver).<get-glideRequestState>(): androidx.compose.runtime/MutableState<com.bumptech.glide.compose/RequestState> // com.bumptech.glide.compose/glideRequestState.<get-glideRequestState>|<get-glideRequestState>@androidx.compose.ui.semantics.SemanticsPropertyReceiver(){}[0]
+    final fun (androidx.compose.ui.semantics/SemanticsPropertyReceiver).<set-glideRequestState>(androidx.compose.runtime/MutableState<com.bumptech.glide.compose/RequestState>) // com.bumptech.glide.compose/glideRequestState.<set-glideRequestState>|<set-glideRequestState>@androidx.compose.ui.semantics.SemanticsPropertyReceiver(androidx.compose.runtime.MutableState<com.bumptech.glide.compose.RequestState>){}[0]
+
 final fun (com.bumptech.glide.core/PlatformImage).com.bumptech.glide.compose/toPainter(): androidx.compose.ui.graphics.painter/Painter // com.bumptech.glide.compose/toPainter|toPainter@com.bumptech.glide.core.PlatformImage(){}[0]
+final fun (com.bumptech.glide.core/PlatformImage).com.bumptech.glide.compose/toPainter(androidx.compose.ui.graphics/FilterQuality): androidx.compose.ui.graphics.painter/Painter // com.bumptech.glide.compose/toPainter|toPainter@com.bumptech.glide.core.PlatformImage(androidx.compose.ui.graphics.FilterQuality){}[0]
 final fun (kotlin/Int).com.bumptech.glide.compose/isValidGlideDimension(): kotlin/Boolean // com.bumptech.glide.compose/isValidGlideDimension|isValidGlideDimension@kotlin.Int(){}[0]
 final fun <#A: kotlin/Any> com.bumptech.glide.compose/rememberGlideLazyGridPreloader(androidx.compose.foundation.lazy.grid/LazyGridState, kotlin.collections/List<#A>, com.bumptech.glide.compose/GlideSize, kotlin/Int, kotlin/Int, kotlin/Function1<kotlin/Int, kotlin/Int?>?, kotlin/Function2<#A, kotlin/Int, kotlin/Any>?, com.bumptech.glide.compose/GlideRequestManager?, kotlin/Function2<#A, com.bumptech.glide.compose/GlideRequestBuilder, com.bumptech.glide.compose/GlideRequestBuilder>, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int): com.bumptech.glide.compose/PreloadWindowTracker<#A> // com.bumptech.glide.compose/rememberGlideLazyGridPreloader|rememberGlideLazyGridPreloader(androidx.compose.foundation.lazy.grid.LazyGridState;kotlin.collections.List<0:0>;com.bumptech.glide.compose.GlideSize;kotlin.Int;kotlin.Int;kotlin.Function1<kotlin.Int,kotlin.Int?>?;kotlin.Function2<0:0,kotlin.Int,kotlin.Any>?;com.bumptech.glide.compose.GlideRequestManager?;kotlin.Function2<0:0,com.bumptech.glide.compose.GlideRequestBuilder,com.bumptech.glide.compose.GlideRequestBuilder>;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){0§<kotlin.Any>}[0]
 final fun <#A: kotlin/Any> com.bumptech.glide.compose/rememberGlideLazyListPreloader(androidx.compose.foundation.lazy/LazyListState, kotlin.collections/List<#A>, com.bumptech.glide.compose/GlideSize, kotlin/Int, kotlin/Int, kotlin/Function1<kotlin/Int, kotlin/Int?>?, kotlin/Function2<#A, kotlin/Int, kotlin/Any>?, com.bumptech.glide.compose/GlideRequestManager?, kotlin/Function2<#A, com.bumptech.glide.compose/GlideRequestBuilder, com.bumptech.glide.compose/GlideRequestBuilder>, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int): com.bumptech.glide.compose/PreloadWindowTracker<#A> // com.bumptech.glide.compose/rememberGlideLazyListPreloader|rememberGlideLazyListPreloader(androidx.compose.foundation.lazy.LazyListState;kotlin.collections.List<0:0>;com.bumptech.glide.compose.GlideSize;kotlin.Int;kotlin.Int;kotlin.Function1<kotlin.Int,kotlin.Int?>?;kotlin.Function2<0:0,kotlin.Int,kotlin.Any>?;com.bumptech.glide.compose.GlideRequestManager?;kotlin.Function2<0:0,com.bumptech.glide.compose.GlideRequestBuilder,com.bumptech.glide.compose.GlideRequestBuilder>;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){0§<kotlin.Any>}[0]
@@ -386,7 +483,9 @@ final fun com.bumptech.glide.compose/GlideImage(kotlin/Any?, kotlin/String?, and
 final fun com.bumptech.glide.compose/GlideSubcomposition(kotlin/Any?, androidx.compose.ui/Modifier?, com.bumptech.glide.compose/GlideRequestManager?, kotlin/Function1<com.bumptech.glide.compose/GlideRequestBuilder, com.bumptech.glide.compose/GlideRequestBuilder>?, com.bumptech.glide.compose/Transition.Factory?, kotlin/Function3<com.bumptech.glide.compose/GlideSubcompositionScope, androidx.compose.runtime/Composer, kotlin/Int, kotlin/Unit>, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int) // com.bumptech.glide.compose/GlideSubcomposition|GlideSubcomposition(kotlin.Any?;androidx.compose.ui.Modifier?;com.bumptech.glide.compose.GlideRequestManager?;kotlin.Function1<com.bumptech.glide.compose.GlideRequestBuilder,com.bumptech.glide.compose.GlideRequestBuilder>?;com.bumptech.glide.compose.Transition.Factory?;kotlin.Function3<com.bumptech.glide.compose.GlideSubcompositionScope,androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){}[0]
 final fun com.bumptech.glide.compose/com_bumptech_glide_compose_AnimatedFramesPainter$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose/com_bumptech_glide_compose_AnimatedFramesPainter$stableprop_getter|com_bumptech_glide_compose_AnimatedFramesPainter$stableprop_getter(){}[0]
 final fun com.bumptech.glide.compose/com_bumptech_glide_compose_AnimatedImageFrame$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose/com_bumptech_glide_compose_AnimatedImageFrame$stableprop_getter|com_bumptech_glide_compose_AnimatedImageFrame$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose/com_bumptech_glide_compose_AnimatedImagePainter$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose/com_bumptech_glide_compose_AnimatedImagePainter$stableprop_getter|com_bumptech_glide_compose_AnimatedImagePainter$stableprop_getter(){}[0]
 final fun com.bumptech.glide.compose/com_bumptech_glide_compose_AsyncGlideSize$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose/com_bumptech_glide_compose_AsyncGlideSize$stableprop_getter|com_bumptech_glide_compose_AsyncGlideSize$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose/com_bumptech_glide_compose_CoreGifFrameSource$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose/com_bumptech_glide_compose_CoreGifFrameSource$stableprop_getter|com_bumptech_glide_compose_CoreGifFrameSource$stableprop_getter(){}[0]
 final fun com.bumptech.glide.compose/com_bumptech_glide_compose_CrossFade$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose/com_bumptech_glide_compose_CrossFade$stableprop_getter|com_bumptech_glide_compose_CrossFade$stableprop_getter(){}[0]
 final fun com.bumptech.glide.compose/com_bumptech_glide_compose_CrossFadePainter$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose/com_bumptech_glide_compose_CrossFadePainter$stableprop_getter|com_bumptech_glide_compose_CrossFadePainter$stableprop_getter(){}[0]
 final fun com.bumptech.glide.compose/com_bumptech_glide_compose_DoNotTransition$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose/com_bumptech_glide_compose_DoNotTransition$stableprop_getter|com_bumptech_glide_compose_DoNotTransition$stableprop_getter(){}[0]

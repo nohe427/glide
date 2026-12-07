@@ -152,7 +152,7 @@ internal constructor(
             if (currentJob?.isActive != true) {
                 currentJob =
                     activeScope.launch {
-                        lifecycleState.isStartedFlow.collectLatest { isStarted ->
+                        lifecycleState.isClearScopeStartedFlow.collectLatest { isStarted ->
                             if (isStarted) {
                                 try {
                                     collectRequest()
@@ -166,21 +166,19 @@ internal constructor(
                         }
                     }
             }
-            return
+        } else if (currentJob?.isActive != true) {
+            currentJob = activeScope.launch { collectRequest() }
         }
 
         if (animationLifecycleJob?.isActive != true) {
             animationLifecycleJob =
                 activeScope.launch {
-                    lifecycleState.isStartedFlow.collect { isStarted ->
+                    lifecycleState.isAnimationStartedFlow.collect { isStarted ->
                         setAnimatableRunning(isStarted)
                     }
                 }
         }
-        if (currentJob?.isActive != true) {
-            currentJob = activeScope.launch { collectRequest() }
-        }
-        if (!lifecycleState.isStarted) {
+        if (!lifecycleState.isAnimationStarted) {
             setAnimatableRunning(false)
         }
     }
@@ -273,7 +271,7 @@ internal constructor(
             currentImageHolder.value = image
             delegate = newDelegate
             (newDelegate as? RememberObserver)?.onRemembered()
-            if (lifecycleState.isStarted) {
+            if (lifecycleState.isAnimationStarted) {
                 (newDelegate as? GlideAnimatablePainter)?.startAnimation()
             } else {
                 (newDelegate as? GlideAnimatablePainter)?.stopAnimation()
