@@ -95,6 +95,7 @@ jobs:
             :integration:compose:ciNightlyGroupCheck \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
             -Pandroid.testInstrumentationRunnerArguments.glide_fail_on_missing_golden=true \
+            --continue \
             --stacktrace
 
       - name: Upload Android Device Test Reports
