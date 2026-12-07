@@ -13,9 +13,14 @@ import java.util.concurrent.Executors
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import okio.FileSystem
 import okio.Path.Companion.toOkioPath
 
@@ -124,4 +129,62 @@ class JvmCacheAndExecutorTest {
             animPool.shutdown()
         }
     }
+
+    @Test
+    fun wrapperClearRacesWithConcurrentGetPutDeleteOnSystemFileSystemWithoutExceptions() =
+        runBlocking {
+            val tempDir = Files.createTempDirectory("glide-wrapper-clear-race").toFile()
+            try {
+                val wrapper =
+                    CoreDiskLruCacheWrapper(
+                        fileSystem = FileSystem.SYSTEM,
+                        directory = tempDir.toOkioPath(),
+                        maxSize = 256L * 1024L,
+                        dispatcher = Dispatchers.IO,
+                    )
+                val keys = (0 until 8).map { CoreObjectKey("https://example.com/race-$it.jpg") }
+
+                val jobs =
+                    (0 until 12).map { worker ->
+                        launch(Dispatchers.Default) {
+                            repeat(40) { step ->
+                                val key = keys[(worker + step) % keys.size]
+                                when ((worker + step) % 5) {
+                                    0,
+                                    1 ->
+                                        wrapper.put(key) { sink ->
+                                            sink.writeUtf8("value-$worker-$step")
+                                            if (step % 4 == 0) {
+                                                yield()
+                                            }
+                                            true
+                                        }
+                                    2 -> wrapper.get(key)?.close()
+                                    3 -> wrapper.delete(key)
+                                    else -> wrapper.clear()
+                                }
+                            }
+                        }
+                    }
+
+                jobs.forEach { it.join() }
+
+                wrapper.clear()
+                val postClearReads = keys.map { async { wrapper.get(it) } }.awaitAll()
+                postClearReads.forEach { snap ->
+                    snap?.close()
+                    assertNull(snap)
+                }
+
+                val recoveryKey = CoreObjectKey("https://example.com/post-stress.jpg")
+                wrapper.put(recoveryKey) { sink ->
+                    sink.writeUtf8("recovered-after-stress")
+                    true
+                }
+                val recovered = assertNotNull(wrapper.get(recoveryKey))
+                recovered.use { assertEquals("recovered-after-stress", it.openSource().readUtf8()) }
+            } finally {
+                tempDir.deleteRecursively()
+            }
+        }
 }

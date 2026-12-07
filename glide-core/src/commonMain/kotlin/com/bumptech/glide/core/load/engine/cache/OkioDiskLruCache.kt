@@ -253,8 +253,22 @@ public class OkioDiskLruCache(
     public suspend fun delete() {
         withContext(dispatcher) {
             mutex.withLock {
-                closeLocked()
-                deleteDirectoryContents()
+                var firstFailure: IOException? = null
+                try {
+                    closeLocked()
+                } catch (e: IOException) {
+                    firstFailure = e
+                }
+                try {
+                    deleteDirectoryContents()
+                } catch (e: IOException) {
+                    if (firstFailure == null) {
+                        firstFailure = e
+                    }
+                }
+                if (firstFailure != null) {
+                    throw firstFailure
+                }
             }
         }
     }
@@ -620,8 +634,18 @@ public class OkioDiskLruCache(
         if (!fileSystem.exists(directory)) {
             return
         }
+        var firstFailure: IOException? = null
         for (child in fileSystem.list(directory)) {
-            fileSystem.deleteRecursively(child)
+            try {
+                fileSystem.deleteRecursively(child)
+            } catch (e: IOException) {
+                if (firstFailure == null) {
+                    firstFailure = e
+                }
+            }
+        }
+        if (firstFailure != null) {
+            throw firstFailure
         }
     }
 
