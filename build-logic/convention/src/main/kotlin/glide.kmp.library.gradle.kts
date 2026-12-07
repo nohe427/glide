@@ -42,6 +42,12 @@ kotlin {
   }
 }
 
+tasks.register("checkAbi") {
+  group = "verification"
+  description = "Checks Kotlin Multiplatform public ABI dumps via checkKotlinAbi."
+  dependsOn("checkKotlinAbi")
+}
+
 plugins.withType<WasmNodeJsPlugin> {
   extensions.configure<WasmNodeJsEnvSpec> {
     downloadBaseUrl.set(null as String?)

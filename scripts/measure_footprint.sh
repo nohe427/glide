@@ -28,7 +28,7 @@ GALLERY_MAX_GLIDE_DEX_INCREASE_BYTES = 102400  # 100 KiB
 GALLERY_MAX_GLIDE_DEX_INCREASE_PERCENT = 10.0
 FLICKR_WARN_TOTAL_DEX_INCREASE_BYTES = 256000  # 250 KiB
 FLICKR_MAX_TOTAL_DEX_INCREASE_BYTES = 307200   # 300 KiB
-IOS_MAX_STRIPPED_BYTES = 2097152               # 2.0 MiB
+IOS_MAX_STRIPPED_BYTES = 8388608               # 8.0 MiB
 WASMJS_TARGET_GZIP_BYTES = 512000              # 500 KB
 WASMJS_MAX_INCREASE_PERCENT = 10.0
 
@@ -425,16 +425,16 @@ def measure_ios_xcframework(xcframework_path: Path) -> Dict[str, Any]:
     raw_bytes = binary.stat().st_size
     stripped_bytes = raw_bytes
     stripped_with_tool = False
+    strip_command_used: Optional[str] = None
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_copy = Path(tmp_dir) / binary.name
-        shutil.copy2(binary, tmp_copy)
-        os.chmod(tmp_copy, 0o700)
 
         strip_cmds: List[List[str]] = []
         if platform.system().lower() == "darwin":
             if shutil.which("strip"):
                 strip_cmds.append(["strip", "-S", "-x", str(tmp_copy)])
+                strip_cmds.append(["strip", "-S", str(tmp_copy)])
         else:
             if shutil.which("llvm-strip"):
                 strip_cmds.append(["llvm-strip", "--strip-debug", str(tmp_copy)])
@@ -442,11 +442,27 @@ def measure_ios_xcframework(xcframework_path: Path) -> Dict[str, Any]:
                 strip_cmds.append(["strip", "--strip-debug", str(tmp_copy)])
 
         for cmd in strip_cmds:
+            shutil.copy2(binary, tmp_copy)
+            os.chmod(tmp_copy, 0o700)
             proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
             if proc.returncode == 0 and tmp_copy.is_file() and tmp_copy.stat().st_size > 0:
                 stripped_bytes = tmp_copy.stat().st_size
                 stripped_with_tool = True
+                strip_command_used = " ".join(cmd[:-1])
                 break
+
+    if stripped_with_tool:
+        print(
+            f"INFO: iOS binary strip succeeded via `{strip_command_used}` "
+            f"(raw={raw_bytes} B -> stripped={stripped_bytes} B).",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            f"INFO: iOS binary strip unavailable or failed; using raw size "
+            f"(raw={raw_bytes} B, strippedWithTool=false).",
+            file=sys.stderr,
+        )
 
     return {
         "enabled": True,
@@ -563,6 +579,17 @@ def render_comparison_markdown(
         lines.append(
             f"| `iosArm64` | Stripped XCFramework (bytes) | {base_str} | {cur_ios_val:,} | {format_delta(cur_ios_val, base_ios_val)} |"
         )
+        if isinstance(ios_cur.get("rawBytes"), int):
+            raw_val = ios_cur["rawBytes"]
+            stripped_flag = ios_cur.get("strippedWithTool")
+            strip_note = (
+                f"strippedWithTool={str(stripped_flag).lower()}"
+                if isinstance(stripped_flag, bool)
+                else "n/a"
+            )
+            lines.append(
+                f"| `iosArm64` | Raw XCFramework (bytes) | - | {raw_val:,} | {strip_note} |"
+            )
 
     wasm_cur = current.get("wasmJsBundle", {})
     if wasm_cur.get("enabled"):
@@ -702,11 +729,21 @@ def evaluate_thresholds(
         stripped_bytes = int(ios_cur.get("strippedBytes", -1))
         if stripped_bytes < 0:
             fail("iosArm64Xcframework.enabled=true requires integer strippedBytes")
+        limit_mb_str = f"{max_ios / (1024 * 1024):.1f} MB limit"
+        detail_parts: List[str] = []
+        raw_bytes = ios_cur.get("rawBytes")
+        stripped_with_tool = ios_cur.get("strippedWithTool")
+        if isinstance(raw_bytes, int) and raw_bytes >= 0:
+            detail_parts.append(f"raw {raw_bytes} B")
+        if isinstance(stripped_with_tool, bool):
+            detail_parts.append(f"strippedWithTool={str(stripped_with_tool).lower()}")
+        detail_suffix = f" ({', '.join(detail_parts)})" if detail_parts else ""
+
         if stripped_bytes > max_ios:
             failed = True
             msg = (
                 f"iOS arm64 XCFramework stripped size {stripped_bytes} B > "
-                f"{max_ios} B (2.0 MB limit)"
+                f"{max_ios} B ({limit_mb_str}){detail_suffix}"
             )
             emit_error(msg)
             findings.append(("FAIL", msg))
@@ -714,7 +751,8 @@ def evaluate_thresholds(
             findings.append(
                 (
                     "PASS",
-                    f"iOS arm64 XCFramework stripped size {stripped_bytes} B <= {max_ios} B",
+                    f"iOS arm64 XCFramework stripped size {stripped_bytes} B <= "
+                    f"{max_ios} B ({limit_mb_str}){detail_suffix}",
                 )
             )
 

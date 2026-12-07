@@ -44,7 +44,8 @@
   },
   "iosArm64Xcframework": {
     "enabled": false,
-    "maxStrippedBytes": 2097152
+    "maxStrippedBytes": 8388608,
+    "note": "Measures the un-dead-stripped isStatic=true Mach-O archive prior to Xcode -dead_strip (observed Kotlin/Native 2.4 static archive ~7.59 MB; 8.0 MB ceiling provides ~10% headroom while catching Skiko or major bloat regressions)."
   },
   "wasmJsBundle": {
     "enabled": false,

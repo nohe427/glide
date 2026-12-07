@@ -7,7 +7,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -103,6 +105,18 @@ def run_cmd(
         text=True,
         check=False,
     )
+
+
+def load_measure_footprint_module() -> types.ModuleType:
+    script_text = MEASURE_SCRIPT.read_text(encoding="utf-8")
+    start_marker = "<<'PYEOF'\n"
+    end_marker = "\nPYEOF"
+    start_idx = script_text.index(start_marker) + len(start_marker)
+    end_idx = script_text.rindex(end_marker)
+    py_source = script_text[start_idx:end_idx]
+    mod = types.ModuleType("measure_footprint_embedded")
+    exec(compile(py_source, str(MEASURE_SCRIPT), "exec"), mod.__dict__)
+    return mod
 
 
 class MeasureFootprintTests(unittest.TestCase):
@@ -433,6 +447,140 @@ class MeasureFootprintTests(unittest.TestCase):
                 ]
             )
             self.assertEqual(res_file_pass.returncode, 0, res_file_pass.stdout + "\n" + res_file_pass.stderr)
+
+    def test_ios_dynamic_limit_message_and_8mb_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Custom 8.0 MB limit (8388608 B): pass at 7,586,680 B, fail at 8,388,609 B
+            base = make_synthetic_baseline()
+            base["iosArm64Xcframework"] = {
+                "enabled": False,
+                "maxStrippedBytes": 8388608,
+            }
+            bpath = Path(tmp) / "base8m.json"
+            cpath = Path(tmp) / "cur8m.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+
+            cur_pass = copy.deepcopy(base)
+            cur_pass["iosArm64Xcframework"] = {
+                "enabled": True,
+                "maxStrippedBytes": 8388608,
+                "strippedBytes": 7_586_680,
+                "rawBytes": 7_900_000,
+                "strippedWithTool": True,
+            }
+            cpath.write_text(json.dumps(cur_pass), encoding="utf-8")
+            res_pass = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--check",
+                ]
+            )
+            combined_pass = res_pass.stdout + "\n" + res_pass.stderr
+            self.assertEqual(res_pass.returncode, 0, combined_pass)
+            self.assertIn("8.0 MB limit", combined_pass)
+            self.assertNotIn("2.0 MB limit", combined_pass)
+            self.assertIn("strippedWithTool=true", combined_pass)
+
+            cur_fail = copy.deepcopy(base)
+            cur_fail["iosArm64Xcframework"] = {
+                "enabled": True,
+                "maxStrippedBytes": 8388608,
+                "strippedBytes": 8_388_609,
+                "rawBytes": 8_500_000,
+                "strippedWithTool": True,
+            }
+            cpath.write_text(json.dumps(cur_fail), encoding="utf-8")
+            res_fail = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--check",
+                ]
+            )
+            combined_fail = res_fail.stdout + "\n" + res_fail.stderr
+            self.assertNotEqual(res_fail.returncode, 0, combined_fail)
+            self.assertIn("8388609 B > 8388608 B (8.0 MB limit)", combined_fail)
+            self.assertNotIn("2.0 MB limit", combined_fail)
+
+            # 2. Custom 2.0 MB limit still formats dynamically as "2.0 MB limit"
+            base_2m = make_synthetic_baseline()
+            base_2m["iosArm64Xcframework"]["maxStrippedBytes"] = 2097152
+            bpath2 = Path(tmp) / "base2m.json"
+            bpath2.write_text(json.dumps(base_2m), encoding="utf-8")
+            cur_fail_2m = copy.deepcopy(base_2m)
+            cur_fail_2m["iosArm64Xcframework"] = {
+                "enabled": True,
+                "maxStrippedBytes": 2097152,
+                "strippedBytes": 2_097_153,
+            }
+            cpath2 = Path(tmp) / "cur2m.json"
+            cpath2.write_text(json.dumps(cur_fail_2m), encoding="utf-8")
+            res_fail_2m = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath2),
+                    "--current-json",
+                    str(cpath2),
+                    "--check",
+                ]
+            )
+            combined_2m = res_fail_2m.stdout + "\n" + res_fail_2m.stderr
+            self.assertNotEqual(res_fail_2m.returncode, 0, combined_2m)
+            self.assertIn("2097153 B > 2097152 B (2.0 MB limit)", combined_2m)
+
+    def test_ios_darwin_strip_static_archive_fallback(self) -> None:
+        mod = load_measure_footprint_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fw_bin = tmp_path / "releaseFramework" / "GlideCore.framework" / "GlideCore"
+            fw_bin.parent.mkdir(parents=True, exist_ok=True)
+            original_payload = b"!<arch>\n" + (b"X" * 100_000)
+            fw_bin.write_bytes(original_payload)
+
+            invocations: List[List[str]] = []
+            seen_sizes_before_strip: List[int] = []
+
+            def fake_subprocess_run(cmd, capture_output=False, text=False, check=False):
+                invocations.append(list(cmd))
+                target = Path(cmd[-1])
+                seen_sizes_before_strip.append(target.stat().st_size)
+                if cmd[:3] == ["strip", "-S", "-x"]:
+                    # Simulate Darwin strip rejecting -x on a Mach-O static archive and
+                    # leaving a partially truncated temp file behind.
+                    target.write_bytes(b"corrupted")
+                    return subprocess.CompletedProcess(
+                        cmd, returncode=1, stdout="", stderr="strip: -x not allowed on archive"
+                    )
+                if cmd[:2] == ["strip", "-S"]:
+                    # Verify clean re-copy restored original payload before fallback ran.
+                    self.assertEqual(target.read_bytes(), original_payload)
+                    target.write_bytes(original_payload[:75_000])
+                    return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+                raise AssertionError(f"Unexpected strip command: {cmd}")
+
+            with (
+                mock.patch.object(mod.platform, "system", return_value="Darwin"),
+                mock.patch.object(mod.shutil, "which", side_effect=lambda name: "/usr/bin/strip" if name == "strip" else None),
+                mock.patch.object(mod.subprocess, "run", side_effect=fake_subprocess_run),
+            ):
+                result = mod.measure_ios_xcframework(tmp_path / "releaseFramework")
+
+            self.assertEqual(len(invocations), 2)
+            self.assertEqual(invocations[0][:3], ["strip", "-S", "-x"])
+            self.assertEqual(invocations[1][:2], ["strip", "-S"])
+            self.assertEqual(seen_sizes_before_strip, [len(original_payload), len(original_payload)])
+            self.assertTrue(result["strippedWithTool"])
+            self.assertEqual(result["rawBytes"], len(original_payload))
+            self.assertEqual(result["strippedBytes"], 75_000)
+            self.assertEqual(result["maxStrippedBytes"], 8388608)
 
     def test_wasmjs_bundle_thresholds_and_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

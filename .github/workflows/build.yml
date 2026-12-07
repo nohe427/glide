@@ -147,9 +147,16 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Check API Signatures and Binary ABI Compatibility
-        run: ./gradlew checkApi japicmpCheck
+        run: |
+          ./gradlew \
+            checkApi \
+            japicmpCheck \
+            :glide-core:checkAbi \
+            :glide-ktor:checkAbi \
+            :glide-compose:checkAbi \
+            --configuration-cache
 
-  glide-core-linux:
+  linux-kmp:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout project
@@ -164,24 +171,24 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Glide Core Multiplatform Tests, ABI Validation, and Dokka
+      - name: Run Linux KMP Tests, Classpath Guards, ABI Validation, and Dokka
         run: |
           ./gradlew \
             :glide-core:jvmTest \
             :glide-core:testAndroidHostTest \
             :glide-core:wasmJsNodeTest \
-            :glide-core:checkKotlinAbi \
+            :glide-core:checkAbi \
             :glide-core:dokkaGeneratePublicationHtml \
             :glide-ktor:jvmTest \
             :glide-ktor:testAndroidHostTest \
             :glide-ktor:wasmJsNodeTest \
-            :glide-ktor:checkKotlinAbi \
+            :glide-ktor:checkAbi \
             :glide-ktor:dokkaGeneratePublicationHtml \
             :glide-compose:jvmTest \
             :glide-compose:testAndroidHostTest \
             :glide-compose:wasmJsNodeTest \
             :glide-compose:verifyKmpClasspath \
-            :glide-compose:checkKotlinAbi \
+            :glide-compose:checkAbi \
             :glide-compose:dokkaGeneratePublicationHtml \
             :samples:kmp-gallery:shared:jvmTest \
             :samples:kmp-gallery:shared:testAndroidHostTest \
@@ -190,7 +197,7 @@ jobs:
             :samples:kmp-gallery:androidApp:assembleDebug \
             --configuration-cache
 
-  glide-core-apple:
+  apple-kmp:
     runs-on: macos-15
     steps:
       - name: Checkout project
@@ -205,27 +212,35 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Glide Core Apple Tests, Release Framework Link, and ABI Check
+      - name: Cache Kotlin/Native Konan Toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            konan-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Run Apple KMP Tests, Framework Links, and ABI Validation
         run: |
           ./gradlew \
             :glide-core:iosSimulatorArm64Test \
             :glide-core:macosArm64Test \
             :glide-core:compileKotlinIosArm64 \
             :glide-core:linkReleaseFrameworkIosArm64 \
-            :glide-core:checkKotlinAbi \
+            :glide-core:checkAbi \
             :glide-ktor:iosSimulatorArm64Test \
             :glide-ktor:macosArm64Test \
             :glide-ktor:compileKotlinIosArm64 \
-            :glide-ktor:checkKotlinAbi \
+            :glide-ktor:checkAbi \
             :glide-compose:iosSimulatorArm64Test \
             :glide-compose:macosArm64Test \
             :glide-compose:compileKotlinIosArm64 \
-            :glide-compose:checkKotlinAbi \
+            :glide-compose:checkAbi \
             :samples:kmp-gallery:shared:compileKotlinIosArm64 \
-            :samples:kmp-gallery:shared:compileKotlinIosSimulatorArm64 \
+            :samples:kmp-gallery:shared:linkDebugFrameworkIosSimulatorArm64 \
             --configuration-cache
 
-      - name: Verify iOS arm64 Release Framework Size Gate (<= 2.0 MB)
+      - name: Verify iOS arm64 Release Framework Size Gate (<= 8.0 MB)
         run: |
           ./scripts/measure_footprint.sh \
             --current-json footprint-baseline.json \

@@ -106,7 +106,9 @@ tasks.withType<KotlinNativeCompile>().configureEach {
 tasks.named<Test>("desktopTest").configure { systemProperty("java.awt.headless", "true") }
 
 // Sample modules are not published libraries and do not maintain checked-in ABI dump files.
-tasks.matching { it.name == "checkKotlinAbi" }.configureEach { enabled = false }
+tasks
+    .matching { it.name == "checkKotlinAbi" || it.name == "checkAbi" }
+    .configureEach { enabled = false }
 
 tasks.register("jvmTest") {
     group = "verification"

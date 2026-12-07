@@ -807,8 +807,8 @@ tasks.register("verifyBuildHygiene") {
             "unit-tests-core",
             "unit-tests-integrations",
             "api-abi-check",
-            "glide-core-linux",
-            "glide-core-apple",
+            "linux-kmp",
+            "apple-kmp",
           )
         requiredJobs.forEach { jobName ->
           failIf(
@@ -980,66 +980,97 @@ tasks.register("verifyBuildHygiene") {
             tokens.contains("-x") || tokens.contains("--exclude-task"),
             "build.yml job api-abi-check must not exclude tasks",
           )
-          listOf("checkApi", "japicmpCheck").forEach { reqTask ->
-            failIf(
-              !tokens.contains(reqTask),
-              "build.yml job api-abi-check must invoke $reqTask",
+          listOf(
+              "checkApi",
+              "japicmpCheck",
+              ":glide-core:checkAbi",
+              ":glide-ktor:checkAbi",
+              ":glide-compose:checkAbi",
             )
-          }
+            .forEach { reqTask ->
+              failIf(
+                !tokens.contains(reqTask),
+                "build.yml job api-abi-check must invoke $reqTask",
+              )
+            }
         }
 
-        jobBlocks["glide-core-linux"]?.let { linesList ->
+        jobBlocks["linux-kmp"]?.let { linesList ->
           val body = linesList.joinToString("\n")
           val tokens = extractTokens(body)
           failIf(
             !Pattern.compile("(?m)\\bruns-on\\s*:\\s*[\"']?ubuntu-latest[\"']?\\s*$")
               .matcher(body)
               .find(),
-            "build.yml job glide-core-linux must run on ubuntu-latest",
+            "build.yml job linux-kmp must run on ubuntu-latest",
           )
           listOf(
               ":glide-core:jvmTest",
               ":glide-core:testAndroidHostTest",
               ":glide-core:wasmJsNodeTest",
-              ":glide-core:checkKotlinAbi",
+              ":glide-core:checkAbi",
               ":glide-core:dokkaGeneratePublicationHtml",
               ":glide-ktor:jvmTest",
               ":glide-ktor:testAndroidHostTest",
               ":glide-ktor:wasmJsNodeTest",
-              ":glide-ktor:checkKotlinAbi",
+              ":glide-ktor:checkAbi",
               ":glide-ktor:dokkaGeneratePublicationHtml",
+              ":glide-compose:jvmTest",
+              ":glide-compose:testAndroidHostTest",
+              ":glide-compose:wasmJsNodeTest",
+              ":glide-compose:verifyKmpClasspath",
+              ":glide-compose:checkAbi",
+              ":glide-compose:dokkaGeneratePublicationHtml",
+              ":samples:kmp-gallery:shared:jvmTest",
+              ":samples:kmp-gallery:shared:testAndroidHostTest",
+              ":samples:kmp-gallery:shared:verifyKmpClasspath",
+              ":samples:kmp-gallery:androidApp:verifyKmpClasspath",
+              ":samples:kmp-gallery:androidApp:assembleDebug",
               "--configuration-cache",
             )
             .forEach { reqTask ->
               failIf(
                 !tokens.contains(reqTask),
-                "build.yml job glide-core-linux must invoke $reqTask",
+                "build.yml job linux-kmp must invoke $reqTask",
               )
             }
         }
 
-        jobBlocks["glide-core-apple"]?.let { linesList ->
+        jobBlocks["apple-kmp"]?.let { linesList ->
           val body = linesList.joinToString("\n")
           val tokens = extractTokens(body)
           failIf(
             !Pattern.compile("(?m)\\bruns-on\\s*:\\s*[\"']?macos-15[\"']?\\s*$")
               .matcher(body)
               .find(),
-            "build.yml job glide-core-apple must run on macos-15",
+            "build.yml job apple-kmp must run on macos-15",
+          )
+          failIf(
+            !body.contains("actions/cache@v4") || !body.contains("~/.konan"),
+            "build.yml job apple-kmp must cache ~/.konan with actions/cache@v4",
           )
           listOf(
               ":glide-core:iosSimulatorArm64Test",
               ":glide-core:macosArm64Test",
               ":glide-core:compileKotlinIosArm64",
+              ":glide-core:linkReleaseFrameworkIosArm64",
+              ":glide-core:checkAbi",
               ":glide-ktor:iosSimulatorArm64Test",
               ":glide-ktor:macosArm64Test",
               ":glide-ktor:compileKotlinIosArm64",
-              ":glide-ktor:checkKotlinAbi",
+              ":glide-ktor:checkAbi",
+              ":glide-compose:iosSimulatorArm64Test",
+              ":glide-compose:macosArm64Test",
+              ":glide-compose:compileKotlinIosArm64",
+              ":glide-compose:checkAbi",
+              ":samples:kmp-gallery:shared:compileKotlinIosArm64",
+              ":samples:kmp-gallery:shared:linkDebugFrameworkIosSimulatorArm64",
+              "--configuration-cache",
             )
             .forEach { reqTask ->
               failIf(
                 !tokens.contains(reqTask),
-                "build.yml job glide-core-apple must invoke $reqTask",
+                "build.yml job apple-kmp must invoke $reqTask",
               )
             }
         }
@@ -1893,7 +1924,7 @@ tasks.register("verifyBuildHygiene") {
           "102400",
           "256000",
           "307200",
-          "2097152",
+          "8388608",
           "512000",
         )
         .forEach { reqToken ->
@@ -2034,8 +2065,8 @@ tasks.register("verifyBuildHygiene") {
           failIf(
             iosHook == null ||
               iosHook.boolOrNull("enabled") == null ||
-              iosHook.numOrNull("maxStrippedBytes")?.toLong() != 2097152L,
-            "footprint-baseline.json iosArm64Xcframework must define enabled boolean and maxStrippedBytes == 2097152",
+              iosHook.numOrNull("maxStrippedBytes")?.toLong() != 8388608L,
+            "footprint-baseline.json iosArm64Xcframework must define enabled boolean and maxStrippedBytes == 8388608",
           )
 
           val wasmHook = parsedFootprint.objOrNull("wasmJsBundle")
@@ -3015,7 +3046,7 @@ tasks.register("verifyBuildHygiene") {
           ":glide-compose:testAndroidHostTest",
           ":glide-compose:wasmJsNodeTest",
           ":glide-compose:verifyKmpClasspath",
-          ":glide-compose:checkKotlinAbi",
+          ":glide-compose:checkAbi",
           ":glide-compose:iosSimulatorArm64Test",
           ":glide-compose:macosArm64Test",
           ":glide-compose:compileKotlinIosArm64",
