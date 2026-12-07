@@ -9,10 +9,6 @@ public object HttpRedirectPolicy {
     /** Maximum number of HTTP redirects followed before aborting. */
     public const val MAX_REDIRECTS: Int = 5
 
-    private const val DEFAULT_HTTP_PORT = 80
-    private const val DEFAULT_HTTPS_PORT = 443
-    private const val MIN_PORT = 1
-    private const val MAX_PORT = 65535
     private const val SCHEME_SEPARATOR = "://"
     private const val SCHEME_SEPARATOR_LENGTH = 3
 
@@ -70,6 +66,9 @@ public object HttpRedirectPolicy {
         }
 
         val authority = url.substring(authorityStart, authorityEnd)
+        if (authority.any(::isInvalidAuthorityChar)) {
+            return null
+        }
         val atIndex = authority.lastIndexOf('@')
         val hostPort = if (atIndex >= 0) authority.substring(atIndex + 1) else authority
         if (hostPort.isEmpty()) {
@@ -148,73 +147,99 @@ public object HttpRedirectPolicy {
         return RedirectDecision.Follow(nextHeaders)
     }
 
-    private fun isValidScheme(scheme: String): Boolean =
-        scheme.isNotEmpty() &&
-            scheme[0] in 'a'..'z' &&
-            scheme.all { ch ->
-                ch in 'a'..'z' || ch in '0'..'9' || ch == '+' || ch == '-' || ch == '.'
-            }
-
-    private fun findAuthorityEnd(url: String, start: Int): Int {
-        for (i in start until url.length) {
-            val ch = url[i]
-            if (ch == '/' || ch == '?' || ch == '#') {
-                return i
-            }
-        }
-        return url.length
-    }
-
-    @Suppress("ReturnCount")
-    private fun parseHostAndPort(scheme: String, hostPort: String): ParsedOrigin? {
-        val defaultPort = defaultPortForScheme(scheme)
-        if (hostPort[0] == '[') {
-            val closeBracket = hostPort.indexOf(']')
-            if (closeBracket <= 1) {
-                return null
-            }
-            val host = hostPort.substring(0, closeBracket + 1).lowercase()
-            val remainder = hostPort.substring(closeBracket + 1)
-            val port =
-                when {
-                    remainder.isEmpty() -> defaultPort
-                    remainder[0] == ':' -> parsePort(remainder.substring(1), defaultPort)
-                    else -> null
-                } ?: return null
-            return ParsedOrigin(scheme = scheme, host = host, port = port)
-        }
-
-        val colonIndex = hostPort.indexOf(':')
-        val host: String
-        val port: Int
-        if (colonIndex < 0) {
-            host = hostPort.lowercase()
-            port = defaultPort
-        } else {
-            if (hostPort.indexOf(':', colonIndex + 1) >= 0) {
-                return null
-            }
-            host = hostPort.substring(0, colonIndex).lowercase()
-            port = parsePort(hostPort.substring(colonIndex + 1), defaultPort) ?: return null
-        }
-
-        if (host.isEmpty() || host.any { it <= ' ' }) {
-            return null
-        }
-        return ParsedOrigin(scheme = scheme, host = host, port = port)
-    }
-
-    private fun parsePort(portString: String, defaultPort: Int): Int? =
-        if (portString.isEmpty()) {
-            defaultPort
-        } else {
-            portString.toIntOrNull()?.takeIf { it in MIN_PORT..MAX_PORT }
-        }
-
-    private fun defaultPortForScheme(scheme: String): Int =
-        when (scheme) {
-            "http" -> DEFAULT_HTTP_PORT
-            "https" -> DEFAULT_HTTPS_PORT
-            else -> -1
+    private fun parseHostAndPort(scheme: String, hostPort: String): ParsedOrigin? =
+        when {
+            hostPort.any(::isInvalidAuthorityChar) -> null
+            hostPort[0] == '[' -> parseIpv6HostAndPort(scheme, hostPort)
+            else -> parseDomainHostAndPort(scheme, hostPort)
         }
 }
+
+private const val DEFAULT_HTTP_PORT = 80
+private const val DEFAULT_HTTPS_PORT = 443
+private const val MIN_PORT = 1
+private const val MAX_PORT = 65535
+
+private fun isValidScheme(scheme: String): Boolean =
+    scheme.isNotEmpty() &&
+        scheme[0] in 'a'..'z' &&
+        scheme.all { ch -> ch in 'a'..'z' || ch in '0'..'9' || ch == '+' || ch == '-' || ch == '.' }
+
+private fun findAuthorityEnd(url: String, start: Int): Int {
+    var index = start
+    var end = url.length
+    while (index < url.length && end == url.length) {
+        when (url[index]) {
+            '/',
+            '?',
+            '#' -> end = index
+            '\\' -> end = -1
+            else -> index++
+        }
+    }
+    return end
+}
+
+@Suppress("ReturnCount")
+private fun parseIpv6HostAndPort(
+    scheme: String,
+    hostPort: String,
+): HttpRedirectPolicy.ParsedOrigin? {
+    val closeBracket = hostPort.indexOf(']')
+    if (closeBracket <= 1 || hostPort.indexOf('[', 1) in 1 until closeBracket) {
+        return null
+    }
+    val defaultPort = defaultPortForScheme(scheme)
+    val host = hostPort.substring(0, closeBracket + 1).lowercase()
+    val remainder = hostPort.substring(closeBracket + 1)
+    val port =
+        when {
+            remainder.isEmpty() -> defaultPort
+            remainder[0] == ':' -> parsePort(remainder.substring(1), defaultPort)
+            else -> null
+        } ?: return null
+    return HttpRedirectPolicy.ParsedOrigin(scheme = scheme, host = host, port = port)
+}
+
+@Suppress("ReturnCount")
+private fun parseDomainHostAndPort(
+    scheme: String,
+    hostPort: String,
+): HttpRedirectPolicy.ParsedOrigin? {
+    val defaultPort = defaultPortForScheme(scheme)
+    val colonIndex = hostPort.indexOf(':')
+    val host: String
+    val port: Int
+    if (colonIndex < 0) {
+        host = hostPort.lowercase()
+        port = defaultPort
+    } else {
+        if (hostPort.indexOf(':', colonIndex + 1) >= 0) {
+            return null
+        }
+        host = hostPort.substring(0, colonIndex).lowercase()
+        port = parsePort(hostPort.substring(colonIndex + 1), defaultPort) ?: return null
+    }
+
+    if (host.isEmpty() || host.indexOf('[') >= 0 || host.indexOf(']') >= 0) {
+        return null
+    }
+    return HttpRedirectPolicy.ParsedOrigin(scheme = scheme, host = host, port = port)
+}
+
+private fun isInvalidAuthorityChar(ch: Char): Boolean =
+    ch == '\\' || ch <= ' ' || ch in '\u007f'..'\u009f' || ch.isWhitespace()
+
+private fun parsePort(portString: String, defaultPort: Int): Int? =
+    when {
+        portString.isEmpty() -> defaultPort
+        !portString.all { it in '0'..'9' } -> null
+        else -> portString.toIntOrNull()?.takeIf { it in MIN_PORT..MAX_PORT }
+    }
+
+private fun defaultPortForScheme(scheme: String): Int =
+    when (scheme) {
+        "http" -> DEFAULT_HTTP_PORT
+        "https" -> DEFAULT_HTTPS_PORT
+        else -> -1
+    }

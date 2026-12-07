@@ -10,11 +10,24 @@ import com.bumptech.glide.core.load.data.CoreDataFetcher
 import com.bumptech.glide.core.load.data.HttpRedirectPolicy
 import com.bumptech.glide.core.load.model.CoreGlideUrl
 import io.ktor.client.HttpClient
+import io.ktor.client.call.HttpClientCall
 import io.ktor.client.plugins.HttpRedirect
+import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.plugins.pluginOrNull
+import io.ktor.client.request.HttpRequestPipeline
+import io.ktor.client.request.HttpSendPipeline
 import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.readRawBytes
+import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpProtocolVersion
+import io.ktor.http.HttpStatusCode
+import io.ktor.util.date.GMTDate
+import io.ktor.util.pipeline.PipelinePhase
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.InternalAPI
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.reflect.KClass
 import kotlinx.coroutines.CoroutineScope
@@ -36,25 +49,36 @@ import okio.BufferedSource
  * for a [CoreGlideUrl].
  *
  * Enforces strict security and redirect parity with Android Glide's `HttpUrlFetcher`:
- * - Always executes with automatic redirect following disabled (`followRedirects = false`),
- *   deriving a lightweight non-redirecting client copy sharing the underlying engine when the
- *   supplied [HttpClient] has `followRedirects = true` (never closing the caller's [HttpClient]).
+ * - On non-JS engines (and `MockEngine`), always executes with automatic redirect following
+ *   disabled (`followRedirects = false` and Ktor's [HttpRedirect] plugin neutralized even when
+ *   explicitly installed), deriving a lightweight client copy sharing the underlying engine when
+ *   [HttpRedirect] is installed (never mutating or closing the caller's [HttpClient]). Always sets
+ *   `expectSuccess = false` per request so 3xx redirects and 4xx/5xx responses produce exact
+ *   [CoreHttpException] status codes instead of throwing Ktor response validation exceptions.
  * - Enforces [KtorFetcherConfig.maxRedirects] (default `5`), rejecting the `(maxRedirects + 1)`-th
  *   redirect hop with [CoreHttpException].
  * - Detects immediate self-loops and multi-hop redirect cycles and rejects empty/blank, malformed,
  *   or non-`http`/`https` `Location` headers with [CoreHttpException].
  * - On every 3xx hop (`301`, `302`, `303`, `307`, `308`, etc.), compares `(scheme, host,
- *   effectivePort)` via [HttpRedirectPolicy.isSameOrigin] (`http` -> `80`, `https` -> `443`). When
- *   crossing origins and [KtorFetcherConfig.stripSensitiveHeadersOnCrossOriginRedirects] is `true`,
- *   strips `Authorization`, `Proxy-Authorization`, `Cookie`, and `Cookie2` (case-insensitive) while
+ *   effectivePort)` via [HttpRedirectPolicy.isSameOrigin] and cross-checks via `io.ktor.http.Url`
+ *   (`protocol`, normalized `host`, `port`, rejecting authority backslashes). When crossing origins
+ *   and [KtorFetcherConfig.stripSensitiveHeadersOnCrossOriginRedirects] is `true`, strips
+ *   `Authorization`, `Proxy-Authorization`, `Cookie`, and `Cookie2` (case-insensitive) while
  *   retaining non-sensitive headers; on same-origin redirects, retains all headers.
  * - Releases Ktor response bodies promptly on redirects, errors, [cleanup], and [cancel], and lets
  *   [CancellationException] propagate cleanly without wrapping it in [CoreHttpException].
  *
- * **Browser `wasmJs` CORS redirect opacity note:** In browser environments using the Fetch API with
- * manual redirects, cross-origin redirects whose CORS policy disallows exposing redirect metadata
- * return an opaque response (status `0` and no readable `Location` header). [KtorFetcher]
- * translates such opaque responses into a descriptive [CoreHttpException] rather than crashing.
+ * **Browser/Node `wasmJs` Fetch redirect note:** On `wasmJs` targets backed by Ktor's JS Fetch
+ * engine (`JsClientEngineConfig`), automatic redirect following is kept enabled (`redirect =
+ * "follow"`) per request via `fetchOptions` because Fetch with `redirect = "manual"` returns
+ * unreadable opaque responses (`status = 0` with no readable `Location` header) in browsers. Even
+ * if the supplied `JsClientEngineConfig` client set `followRedirects = false` (with or without
+ * explicit [HttpRedirect]), [KtorFetcher] leaves the caller's [HttpClient] unmutated and ensures
+ * `redirect = "follow"` on each Fetch request. In that mode, the browser/Fetch runtime follows
+ * redirects natively using browser CORS and credential rules, while non-JS engines and `MockEngine`
+ * retain manual per-hop redirect enforcement and cross-origin header stripping. If Fetch still
+ * returns status `0` (for example on a CORS-blocked or network failure), [KtorFetcher] translates
+ * it into a descriptive [CoreHttpException] rather than crashing.
  */
 public class KtorFetcher
 internal constructor(
@@ -68,9 +92,10 @@ internal constructor(
     /**
      * Creates a standalone [KtorFetcher] for [glideUrl] using [httpClient] and [config].
      *
-     * If [httpClient] has `followRedirects == true`, an internal derived client with
-     * `followRedirects = false` (sharing the same engine) is created and closed during [cleanup] or
-     * [cancel]; the caller's [httpClient] is never closed.
+     * If [httpClient] has [HttpRedirect] installed on a non-Fetch engine, an internal derived
+     * client with manual redirect enforcement and `expectSuccess = false` (sharing the same engine)
+     * is created and closed during [cleanup] or [cancel]; the caller's [httpClient] is never
+     * mutated or closed.
      */
     public constructor(
         httpClient: HttpClient,
@@ -333,9 +358,9 @@ internal constructor(
                     visitedUrls.add(normalizedCurrent)
                     currentHeaders =
                         if (config.stripSensitiveHeadersOnCrossOriginRedirects) {
-                            HttpRedirectPolicy.filterRedirectHeaders(
+                            filterRedirectHeadersForHop(
                                 currentUrl = currentUrl,
-                                redirectUrl = nextUrl,
+                                nextUrl = nextUrl,
                                 headers = currentHeaders,
                             )
                         } else {
@@ -356,6 +381,8 @@ internal constructor(
         try {
             effectiveClient
                 .prepareGet(url) {
+                    expectSuccess = false
+                    configurePlatformSingleHopRequest(this, effectiveClient)
                     for ((name, value) in requestHeaders) {
                         headers[name] = value
                     }
@@ -410,15 +437,107 @@ internal constructor(
     }
 }
 
+private val MaskRedirectSendPhase = PipelinePhase("GlideMaskRedirect")
+private val UnmaskRedirectRequestPhase = PipelinePhase("GlideUnmaskRedirect")
+
 internal fun needsNoRedirectDerivation(httpClient: HttpClient): Boolean =
-    httpClient.pluginOrNull(HttpRedirect) != null
+    !isBrowserFetchEngine(httpClient) && httpClient.pluginOrNull(HttpRedirect) != null
 
 internal fun deriveNoRedirectClientIfNeeded(httpClient: HttpClient): HttpClient =
-    if (needsNoRedirectDerivation(httpClient)) {
-        httpClient.config { followRedirects = false }
+    if (!needsNoRedirectDerivation(httpClient)) {
+        httpClient
     } else {
         httpClient
+            .config {
+                followRedirects = false
+                expectSuccess = false
+            }
+            .also { derived ->
+                if (derived.pluginOrNull(HttpRedirect) != null) {
+                    neutralizeHttpRedirectPlugin(derived)
+                }
+            }
     }
+
+internal fun filterRedirectHeadersForHop(
+    currentUrl: String,
+    nextUrl: String,
+    headers: Map<String, String>,
+): Map<String, String> {
+    val policyFiltered =
+        HttpRedirectPolicy.filterRedirectHeaders(
+            currentUrl = currentUrl,
+            redirectUrl = nextUrl,
+            headers = headers,
+        )
+    return if (KtorUrlUtils.isSameOrigin(currentUrl, nextUrl)) {
+        policyFiltered
+    } else {
+        policyFiltered.filterKeys { name -> !HttpRedirectPolicy.isSensitiveHeader(name) }
+    }
+}
+
+private fun neutralizeHttpRedirectPlugin(client: HttpClient) {
+    client.sendPipeline.insertPhaseAfter(HttpSendPipeline.Phases.Receive, MaskRedirectSendPhase)
+    client.sendPipeline.intercept(MaskRedirectSendPhase) { subject ->
+        if (subject is HttpClientCall && isKtorRedirectStatus(subject.response.status.value)) {
+            proceedWith(RedirectMaskedHttpClientCall(client, subject))
+        }
+    }
+
+    client.requestPipeline.insertPhaseAfter(
+        HttpRequestPipeline.Phases.Send,
+        UnmaskRedirectRequestPhase,
+    )
+    client.requestPipeline.intercept(UnmaskRedirectRequestPhase) { subject ->
+        if (subject is RedirectMaskedHttpClientCall) {
+            proceedWith(subject.originalCall)
+        }
+    }
+}
+
+private fun isKtorRedirectStatus(statusCode: Int): Boolean =
+    statusCode == HttpStatusCode.MovedPermanently.value ||
+        statusCode == HttpStatusCode.Found.value ||
+        statusCode == HttpStatusCode.SeeOther.value ||
+        statusCode == HttpStatusCode.TemporaryRedirect.value ||
+        statusCode == HttpStatusCode.PermanentRedirect.value
+
+private class RedirectMaskedHttpClientCall(client: HttpClient, val originalCall: HttpClientCall) :
+    HttpClientCall(client) {
+    init {
+        request = originalCall.request
+        response = RedirectMaskedHttpResponse(this, originalCall.response)
+    }
+
+    override val coroutineContext: CoroutineContext
+        get() = originalCall.coroutineContext
+}
+
+@OptIn(InternalAPI::class)
+private class RedirectMaskedHttpResponse(
+    override val call: HttpClientCall,
+    private val originalResponse: HttpResponse,
+) : HttpResponse() {
+    override val status: HttpStatusCode = HttpStatusCode.OK
+    override val version: HttpProtocolVersion
+        get() = originalResponse.version
+
+    override val requestTime: GMTDate
+        get() = originalResponse.requestTime
+
+    override val responseTime: GMTDate
+        get() = originalResponse.responseTime
+
+    override val rawContent: ByteReadChannel
+        get() = originalResponse.rawContent
+
+    override val headers: Headers
+        get() = originalResponse.headers
+
+    override val coroutineContext: CoroutineContext
+        get() = originalResponse.coroutineContext
+}
 
 private const val HTTP_OK_CLASS = 2
 private const val HTTP_REDIRECT_CLASS = 3

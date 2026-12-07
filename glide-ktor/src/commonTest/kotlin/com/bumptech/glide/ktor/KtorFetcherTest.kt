@@ -12,10 +12,12 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpRedirect
 import io.ktor.client.plugins.pluginOrNull
 import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.get
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.coroutines.resume
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -595,6 +597,394 @@ public class KtorFetcherTest {
         } finally {
             fetcher.cleanup()
             client.close()
+        }
+    }
+}
+
+private const val REGRESSION_STATUS_NOT_FOUND = 404
+private const val REGRESSION_STATUS_SERVER_ERROR = 500
+private const val REGRESSION_STATUS_UNAVAILABLE = 503
+
+private fun createTwoHopRedirectEngine(
+    capturedHeaders: MutableList<Map<String, String>>? = null
+): io.ktor.client.engine.mock.MockEngine =
+    io.ktor.client.engine.mock.MockEngine { request ->
+        capturedHeaders?.add(
+            request.headers.entries().associate { (k, v) -> k to v.joinToString(",") }
+        )
+        when (request.url.toString()) {
+            "https://origin.example/start" ->
+                respond(
+                    content = "",
+                    status = io.ktor.http.HttpStatusCode.Found,
+                    headers =
+                        io.ktor.http.headersOf(
+                            io.ktor.http.HttpHeaders.Location,
+                            "https://cdn.example/hop2",
+                        ),
+                )
+            "https://cdn.example/hop2" ->
+                respond(
+                    content = "",
+                    status = io.ktor.http.HttpStatusCode.Found,
+                    headers =
+                        io.ktor.http.headersOf(
+                            io.ktor.http.HttpHeaders.Location,
+                            "https://cdn.example/final",
+                        ),
+                )
+            else -> respond(content = "final-payload", status = io.ktor.http.HttpStatusCode.OK)
+        }
+    }
+
+private fun createStatusMatrixEngine(): io.ktor.client.engine.mock.MockEngine =
+    io.ktor.client.engine.mock.MockEngine { request ->
+        when (request.url.encodedPath) {
+            "/redirect-ok" ->
+                respond(
+                    content = "",
+                    status = io.ktor.http.HttpStatusCode.Found,
+                    headers =
+                        io.ktor.http.headersOf(
+                            io.ktor.http.HttpHeaders.Location,
+                            "https://cdn.example/ok",
+                        ),
+                )
+            "/ok" -> respond(content = "ok-after-redirect", status = io.ktor.http.HttpStatusCode.OK)
+            "/redirect-404" ->
+                respond(
+                    content = "",
+                    status = io.ktor.http.HttpStatusCode.Found,
+                    headers =
+                        io.ktor.http.headersOf(
+                            io.ktor.http.HttpHeaders.Location,
+                            "https://cdn.example/missing",
+                        ),
+                )
+            "/missing" ->
+                respond(content = "missing", status = io.ktor.http.HttpStatusCode.NotFound)
+            "/boom" ->
+                respond(content = "boom", status = io.ktor.http.HttpStatusCode.InternalServerError)
+            else ->
+                respond(
+                    content = "unavailable",
+                    status = io.ktor.http.HttpStatusCode.ServiceUnavailable,
+                )
+        }
+    }
+
+private fun buildTestCoreHeaders(
+    entries: Map<String, String>
+): com.bumptech.glide.core.load.model.CoreHeaders =
+    com.bumptech.glide.core.load.model.CoreLazyHeaders.Builder()
+        .apply {
+            for ((key, value) in entries) {
+                setHeader(key, value)
+            }
+        }
+        .build()
+
+private suspend fun fetchSingleUrl(
+    client: io.ktor.client.HttpClient,
+    url: String,
+    config: KtorFetcherConfig = KtorFetcherConfig(),
+    headers: com.bumptech.glide.core.load.model.CoreHeaders =
+        com.bumptech.glide.core.load.model.CoreHeaders.DEFAULT,
+): Result<ByteArray> {
+    val glideUrl = com.bumptech.glide.core.load.model.CoreGlideUrl(url, headers)
+    val fetcher = KtorFetcher(client, glideUrl, config)
+    return try {
+        runFetch(fetcher)
+    } finally {
+        fetcher.cleanup()
+    }
+}
+
+private suspend fun runFetch(fetcher: KtorFetcher): Result<ByteArray> =
+    kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        fetcher.loadData(
+            priority = com.bumptech.glide.core.CorePriority.NORMAL,
+            callback =
+                object :
+                    com.bumptech.glide.core.load.data.CoreDataFetcher.DataCallback<
+                        okio.BufferedSource
+                    > {
+                    override fun onDataReady(data: okio.BufferedSource?) {
+                        if (cont.isActive) {
+                            val bytes = if (data != null) data.readByteArray() else ByteArray(0)
+                            cont.resume(Result.success(bytes))
+                        }
+                    }
+
+                    override fun onLoadFailed(e: Exception) {
+                        if (cont.isActive) {
+                            cont.resume(Result.failure(e))
+                        }
+                    }
+                },
+        )
+    }
+
+class KtorFetcherSecurityRegressionTest {
+    @kotlin.test.Test
+    fun explicitHttpRedirectEnforcesMaxRedirectsAndStripsCrossOriginCredentials() =
+        kotlinx.coroutines.test.runTest {
+            val capturedHeadersByHop = mutableListOf<Map<String, String>>()
+            val callerClient =
+                io.ktor.client.HttpClient(createTwoHopRedirectEngine(capturedHeadersByHop)) {
+                    install(io.ktor.client.plugins.HttpRedirect) {
+                        checkHttpMethod = false
+                        allowHttpsDowngrade = true
+                    }
+                }
+            try {
+                kotlin.test.assertTrue(needsNoRedirectDerivation(callerClient))
+                val headers =
+                    buildTestCoreHeaders(
+                        mapOf(
+                            "Authorization" to "Bearer secret",
+                            "Proxy-Authorization" to "Basic abc",
+                            "Cookie" to "sid=1",
+                            "Cookie2" to "sid2=2",
+                            "X-Custom" to "keep-me",
+                        )
+                    )
+                val failure =
+                    kotlin.test.assertIs<com.bumptech.glide.core.load.CoreHttpException>(
+                        fetchSingleUrl(
+                                client = callerClient,
+                                url = "https://origin.example/start",
+                                config = KtorFetcherConfig(maxRedirects = 1),
+                                headers = headers,
+                            )
+                            .exceptionOrNull()
+                    )
+                kotlin.test.assertTrue(
+                    failure.message?.contains("redirect", ignoreCase = true) == true,
+                    "Expected redirect limit failure message, got: ${failure.message}",
+                )
+                kotlin.test.assertEquals(2, capturedHeadersByHop.size)
+                kotlin.test.assertEquals("Bearer secret", capturedHeadersByHop[0]["Authorization"])
+                kotlin.test.assertNull(capturedHeadersByHop[1]["Authorization"])
+                kotlin.test.assertNull(capturedHeadersByHop[1]["Proxy-Authorization"])
+                kotlin.test.assertNull(capturedHeadersByHop[1]["Cookie"])
+                kotlin.test.assertNull(capturedHeadersByHop[1]["Cookie2"])
+                kotlin.test.assertEquals("keep-me", capturedHeadersByHop[1]["X-Custom"])
+            } finally {
+                callerClient.close()
+            }
+        }
+
+    @kotlin.test.Test
+    fun explicitHttpRedirectLeavesCallerClientOpenAndUnmutated() =
+        kotlinx.coroutines.test.runTest {
+            val callerClient =
+                io.ktor.client.HttpClient(createTwoHopRedirectEngine()) {
+                    install(io.ktor.client.plugins.HttpRedirect)
+                }
+            try {
+                val okResult = fetchSingleUrl(callerClient, "https://origin.example/start")
+                kotlin.test.assertEquals("final-payload", okResult.getOrThrow().decodeToString())
+                kotlin.test.assertNotNull(
+                    callerClient.pluginOrNull(io.ktor.client.plugins.HttpRedirect)
+                )
+                val callerResponse = callerClient.get("https://origin.example/start")
+                kotlin.test.assertEquals(io.ktor.http.HttpStatusCode.OK, callerResponse.status)
+            } finally {
+                callerClient.close()
+            }
+        }
+
+    @kotlin.test.Test
+    fun explicitHttpRedirectEnforcesLoopDetectionWithoutInfiniteKtorRedirects() =
+        kotlinx.coroutines.test.runTest {
+            var requestCount = 0
+            val mockEngine =
+                io.ktor.client.engine.mock.MockEngine { request ->
+                    requestCount++
+                    val next =
+                        if (request.url.toString().endsWith("/a")) {
+                            "https://origin.example/b"
+                        } else {
+                            "https://origin.example/a"
+                        }
+                    respond(
+                        content = "",
+                        status = io.ktor.http.HttpStatusCode.Found,
+                        headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.Location, next),
+                    )
+                }
+            val callerClient =
+                io.ktor.client.HttpClient(mockEngine) {
+                    install(io.ktor.client.plugins.HttpRedirect)
+                }
+            try {
+                val failure =
+                    kotlin.test.assertIs<com.bumptech.glide.core.load.CoreHttpException>(
+                        fetchSingleUrl(callerClient, "https://origin.example/a").exceptionOrNull()
+                    )
+                kotlin.test.assertTrue(failure.message?.contains("loop", ignoreCase = true) == true)
+                kotlin.test.assertEquals(2, requestCount)
+            } finally {
+                callerClient.close()
+            }
+        }
+
+    @kotlin.test.Test
+    fun followRedirectsFalseWithExplicitHttpRedirectStillEnforcesPolicy() =
+        kotlinx.coroutines.test.runTest {
+            val capturedHeadersByHop = mutableListOf<Map<String, String>>()
+            val callerClient =
+                io.ktor.client.HttpClient(createTwoHopRedirectEngine(capturedHeadersByHop)) {
+                    followRedirects = false
+                    install(io.ktor.client.plugins.HttpRedirect)
+                }
+            try {
+                kotlin.test.assertTrue(needsNoRedirectDerivation(callerClient))
+                val failure =
+                    kotlin.test.assertIs<com.bumptech.glide.core.load.CoreHttpException>(
+                        fetchSingleUrl(
+                                client = callerClient,
+                                url = "https://origin.example/start",
+                                config = KtorFetcherConfig(maxRedirects = 1),
+                            )
+                            .exceptionOrNull()
+                    )
+                kotlin.test.assertTrue(
+                    failure.message?.contains("redirect", ignoreCase = true) == true,
+                    "Expected redirect limit failure message, got: ${failure.message}",
+                )
+                kotlin.test.assertEquals(2, capturedHeadersByHop.size)
+            } finally {
+                callerClient.close()
+            }
+        }
+
+    @kotlin.test.Test
+    fun expectSuccessTruePreserves3xxRedirectsAndExact4xx5xxStatuses() =
+        kotlinx.coroutines.test.runTest {
+            val matrixEngine = createStatusMatrixEngine()
+            val clientConfigurations =
+                listOf(
+                    io.ktor.client.HttpClient(matrixEngine) { expectSuccess = true },
+                    io.ktor.client.HttpClient(matrixEngine) {
+                        followRedirects = false
+                        expectSuccess = true
+                    },
+                    io.ktor.client.HttpClient(matrixEngine) {
+                        expectSuccess = true
+                        install(io.ktor.client.plugins.HttpRedirect)
+                    },
+                )
+            try {
+                for (client in clientConfigurations) {
+                    assertExpectSuccessClientBehavior(client)
+                }
+            } finally {
+                clientConfigurations.forEach { client -> client.close() }
+            }
+        }
+
+    @kotlin.test.Test
+    fun filterRedirectHeadersForHopCrossChecksKtorUrlAndBackslashAuthority() {
+        val headers =
+            mapOf(
+                "Authorization" to "Bearer top-secret",
+                "Proxy-Authorization" to "Basic xyz",
+                "Cookie" to "a=1",
+                "Cookie2" to "b=2",
+                "Accept" to "image/*",
+                "X-Trace" to "123",
+            )
+        val nonSensitive = mapOf("Accept" to "image/*", "X-Trace" to "123")
+
+        val backslashUserInfo =
+            filterRedirectHeadersForHop(
+                currentUrl = "https://trusted.com/start",
+                nextUrl = "https://evil.com\\@trusted.com/avatar.png",
+                headers = headers,
+            )
+        kotlin.test.assertEquals(nonSensitive, backslashUserInfo)
+
+        val backslashPath =
+            filterRedirectHeadersForHop(
+                currentUrl = "https://trusted.com/start",
+                nextUrl = "https://evil.com\\trusted.com/avatar.png",
+                headers = headers,
+            )
+        kotlin.test.assertEquals(nonSensitive, backslashPath)
+
+        val sameOriginNormalized =
+            filterRedirectHeadersForHop(
+                currentUrl = "https://Trusted.COM:443/a",
+                nextUrl = "https://trusted.com/b",
+                headers = headers,
+            )
+        kotlin.test.assertEquals(headers, sameOriginNormalized)
+
+        val portMismatch =
+            filterRedirectHeadersForHop(
+                currentUrl = "https://trusted.com:8443/a",
+                nextUrl = "https://trusted.com/b",
+                headers = headers,
+            )
+        kotlin.test.assertEquals(nonSensitive, portMismatch)
+
+        val schemeUpgrade =
+            filterRedirectHeadersForHop(
+                currentUrl = "http://trusted.com/a",
+                nextUrl = "https://trusted.com/b",
+                headers = headers,
+            )
+        kotlin.test.assertEquals(nonSensitive, schemeUpgrade)
+    }
+
+    @kotlin.test.Test
+    fun ktorUrlUtilsIsSameOriginNormalizesCaseAndPortsAndRejectsBackslashes() {
+        kotlin.test.assertTrue(
+            KtorUrlUtils.isSameOrigin("http://[2001:DB8::1]/a", "http://[2001:db8::1]:80/b")
+        )
+        kotlin.test.assertFalse(
+            KtorUrlUtils.isSameOrigin("http://[2001:DB8::1]/a", "http://[2001:db8::1]:8080/b")
+        )
+        kotlin.test.assertFalse(
+            KtorUrlUtils.isSameOrigin("https://trusted.com/a", "https://evil.com\\@trusted.com/b")
+        )
+        kotlin.test.assertFalse(
+            KtorUrlUtils.isSameOrigin("http://trusted.com/a", "https://trusted.com/b")
+        )
+    }
+
+    private suspend fun assertExpectSuccessClientBehavior(client: io.ktor.client.HttpClient) {
+        val redirectOk = fetchSingleUrl(client, "https://origin.example/redirect-ok")
+        kotlin.test.assertEquals("ok-after-redirect", redirectOk.getOrThrow().decodeToString())
+
+        val missing =
+            kotlin.test.assertIs<com.bumptech.glide.core.load.CoreHttpException>(
+                fetchSingleUrl(client, "https://origin.example/missing").exceptionOrNull()
+            )
+        kotlin.test.assertEquals(REGRESSION_STATUS_NOT_FOUND, missing.statusCode)
+
+        val redirectMissing =
+            kotlin.test.assertIs<com.bumptech.glide.core.load.CoreHttpException>(
+                fetchSingleUrl(client, "https://origin.example/redirect-404").exceptionOrNull()
+            )
+        kotlin.test.assertEquals(REGRESSION_STATUS_NOT_FOUND, redirectMissing.statusCode)
+
+        val boom =
+            kotlin.test.assertIs<com.bumptech.glide.core.load.CoreHttpException>(
+                fetchSingleUrl(client, "https://origin.example/boom").exceptionOrNull()
+            )
+        kotlin.test.assertEquals(REGRESSION_STATUS_SERVER_ERROR, boom.statusCode)
+
+        val unavailable =
+            kotlin.test.assertIs<com.bumptech.glide.core.load.CoreHttpException>(
+                fetchSingleUrl(client, "https://origin.example/unavailable").exceptionOrNull()
+            )
+        kotlin.test.assertEquals(REGRESSION_STATUS_UNAVAILABLE, unavailable.statusCode)
+
+        kotlin.test.assertFailsWith<io.ktor.client.plugins.ClientRequestException> {
+            client.get("https://origin.example/missing")
         }
     }
 }

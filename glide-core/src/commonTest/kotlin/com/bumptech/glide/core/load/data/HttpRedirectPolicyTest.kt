@@ -186,4 +186,123 @@ public class HttpRedirectPolicyTest {
             )
         assertEquals(headers, preserved.headers)
     }
+
+    @Test
+    public fun parseOriginRejectsBackslashControlCharsAndMalformedAuthorityVariants() {
+        val malformedUrls =
+            listOf(
+                "https://evil.com\\@trusted.com/avatar.png",
+                "https://user:pass@evil.com\\@trusted.com/a.png",
+                "https://trusted.com\\@evil.com/a.png",
+                "https://trusted.com\\path",
+                "https://trusted.com\\foo",
+                "https://user\\pass@trusted.com/a.png",
+                "https://evil.com:443\\@trusted.com/a.png",
+                "https://evil.com\\:443@trusted.com/a.png",
+                "https://[::1]\\@trusted.com/a.png",
+                "https://[::1]\\path",
+                "https://[2001:db8::1\\2]/a.png",
+                "https://evil.com\\@[::1]:8443/a.png",
+                "https://user pass@trusted.com/a.png",
+                "https://user\npass@trusted.com/a.png",
+                "https://[:: 1]/a.png",
+                "https://trusted.com\u0000/a.png",
+                "https://trusted.com\u007f/a.png",
+                "https://trusted.com:+443/a.png",
+                "https://trusted.com:0/a.png",
+                "https://evil[::1]/a.png",
+                "https://evil[1]/a.png",
+                "https://evil]1/a.png",
+                "https://[[::1]]/a.png",
+            )
+        for (url in malformedUrls) {
+            assertNull(HttpRedirectPolicy.parseOrigin(url), "Expected null origin for '$url'")
+        }
+
+        // Backslashes or '@' after the authority (in path, query, or fragment) remain valid.
+        assertEquals(
+            HttpRedirectPolicy.ParsedOrigin(scheme = "https", host = "trusted.com", port = 443),
+            HttpRedirectPolicy.parseOrigin("https://trusted.com/path\\with\\backslash"),
+        )
+        assertEquals(
+            HttpRedirectPolicy.ParsedOrigin(scheme = "https", host = "trusted.com", port = 443),
+            HttpRedirectPolicy.parseOrigin("https://trusted.com?q=a\\b"),
+        )
+        assertEquals(
+            HttpRedirectPolicy.ParsedOrigin(scheme = "https", host = "trusted.com", port = 443),
+            HttpRedirectPolicy.parseOrigin("https://trusted.com#frag\\x"),
+        )
+        assertEquals(
+            HttpRedirectPolicy.ParsedOrigin(scheme = "https", host = "trusted.com", port = 443),
+            HttpRedirectPolicy.parseOrigin("https://trusted.com?@evil.com"),
+        )
+        assertEquals(
+            HttpRedirectPolicy.ParsedOrigin(scheme = "https", host = "trusted.com", port = 443),
+            HttpRedirectPolicy.parseOrigin("https://trusted.com#@evil.com"),
+        )
+    }
+
+    @Test
+    public fun backslashAuthorityAttacksAreNeverSameOriginAndStripSensitiveHeaders() {
+        val headers =
+            mapOf(
+                "authorization" to "Bearer secret-token",
+                "PROXY-AUTHORIZATION" to "Basic cHJveHk=",
+                "cOoKiE" to "session=abc",
+                "cookie2" to "legacy=xyz",
+                "X-Custom" to "keep-me",
+                "Accept" to "image/png",
+            )
+        val expectedStripped = mapOf("X-Custom" to "keep-me", "Accept" to "image/png")
+
+        val attackPairs =
+            listOf(
+                "https://trusted.com/start.png" to "https://evil.com\\@trusted.com/avatar.png",
+                "https://trusted.com/start.png" to "https://user:pass@evil.com\\@trusted.com/a.png",
+                "https://trusted.com/start.png" to "https://trusted.com\\@evil.com/a.png",
+                "https://trusted.com/start.png" to "https://trusted.com\\path",
+                "https://TRUSTED.COM:443/start.png" to
+                    "https://evil.com\\@trusted.com:443/avatar.png",
+                "http://trusted.com:8080/start.png" to
+                    "http://evil.com\\@trusted.com:8080/avatar.png",
+                "https://[::1]/start.png" to "https://[::1]\\@trusted.com/avatar.png",
+                "https://[::1]/start.png" to "https://evil.com\\@[::1]/avatar.png",
+                "https://[::1]/start.png" to "https://[::1]\\path",
+                "https://trusted.com\\foo" to "https://trusted.com\\bar",
+            )
+
+        for ((currentUrl, redirectUrl) in attackPairs) {
+            assertFalse(
+                HttpRedirectPolicy.isSameOrigin(currentUrl, redirectUrl),
+                "Expected cross-origin for '$currentUrl' -> '$redirectUrl'",
+            )
+            assertEquals(
+                expectedStripped,
+                HttpRedirectPolicy.filterRedirectHeaders(currentUrl, redirectUrl, headers),
+                "Expected sensitive headers stripped for '$currentUrl' -> '$redirectUrl'",
+            )
+            val decision =
+                assertIs<HttpRedirectPolicy.RedirectDecision.Follow>(
+                    HttpRedirectPolicy.evaluateRedirect(
+                        currentUrl = currentUrl,
+                        redirectUrl = redirectUrl,
+                        redirectCount = 0,
+                        headers = headers,
+                    )
+                )
+            assertEquals(expectedStripped, decision.headers)
+        }
+
+        assertFalse(
+            HttpRedirectPolicy.isSameOrigin("https://trusted.com\\foo", "https://trusted.com\\foo")
+        )
+        assertEquals(
+            expectedStripped,
+            HttpRedirectPolicy.filterRedirectHeaders(
+                "https://trusted.com\\foo",
+                "https://trusted.com\\foo",
+                headers,
+            ),
+        )
+    }
 }
