@@ -3,6 +3,7 @@ package com.bumptech.glide.core.load.engine
 import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.load.CoreKey
+import kotlin.concurrent.Volatile
 import kotlin.reflect.KClass
 
 /**
@@ -36,6 +37,12 @@ public class CoreEngineResource<Z : Any>(
      * resource's lifetime. Remains `null` on JVM, Android, and Apple.
      */
     internal var platformWeakRefAnchor: Any? = null
+
+    /**
+     * Internal tracking token managed by [CoreActiveResources] under its lock to verify entry
+     * identity and detect superseded activations across release or GC reaper races (`#104`).
+     */
+    @Volatile internal var activeResourceToken: Any? = null
 
     /** Returns the current active reference count. */
     public val acquiredCount: Int

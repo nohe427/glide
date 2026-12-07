@@ -77,6 +77,72 @@ public class CoreActiveResourcesTest {
         }
     }
 
+    private fun createEngineResource(
+        key: CoreKey,
+        value: String,
+        listener: CoreEngineResource.ResourceListener,
+        isMemoryCacheable: Boolean = true,
+    ): CoreEngineResource<String> =
+        CoreEngineResource(
+            resource = SimpleResource(value),
+            isMemoryCacheable = isMemoryCacheable,
+            isRecyclable = true,
+            key = key,
+            listener = listener,
+        )
+
+    @Test
+    public fun deactivateIfCurrentPreservesReplacementsAndDetectsSupersededEntries() {
+        val listener = CoreEngineResource.ResourceListener { _, _ -> }
+        val activeResources =
+            CoreActiveResources(isActiveResourceRetentionAllowed = true, listener = listener)
+        try {
+            val key = CoreObjectKey("k-identity")
+            val res1 = createEngineResource(key, "first", listener)
+            val res2 = createEngineResource(key, "second", listener)
+            val untracked =
+                createEngineResource(key, "untracked", listener, isMemoryCacheable = false)
+
+            assertEquals(
+                ActiveDeactivationOutcome.DEACTIVATED,
+                activeResources.deactivateIfCurrent(key, untracked),
+            )
+
+            activeResources.activate(key, res1)
+            activeResources.activate(key, res2)
+            assertSame(res2, activeResources.get(key))
+
+            assertEquals(
+                ActiveDeactivationOutcome.SUPERSEDED,
+                activeResources.deactivateIfCurrent(key, res1),
+            )
+            assertEquals(
+                ActiveDeactivationOutcome.SUPERSEDED,
+                activeResources.deactivateIfCurrent(key, untracked),
+            )
+            assertSame(res2, activeResources.get(key))
+
+            assertEquals(
+                ActiveDeactivationOutcome.DEACTIVATED,
+                activeResources.deactivateIfCurrent(key, res2),
+            )
+            assertNull(activeResources.get(key))
+
+            activeResources.activate(key, res1)
+            activeResources.activate(key, res2)
+            assertEquals(
+                ActiveDeactivationOutcome.DEACTIVATED,
+                activeResources.deactivateIfCurrent(key, res2),
+            )
+            assertEquals(
+                ActiveDeactivationOutcome.SUPERSEDED,
+                activeResources.deactivateIfCurrent(key, res1),
+            )
+        } finally {
+            activeResources.shutdown()
+        }
+    }
+
     @Test
     public fun shutdownClearsTrackedResources() {
         val listener = CoreEngineResource.ResourceListener { _, _ -> }

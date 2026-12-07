@@ -15,6 +15,7 @@ actual constructor(
 ) {
     private val lock = ReentrantLock()
     private val activeEngineResources = HashMap<CoreKey, ResourceWeakReference>()
+    private val inFlightReclaims = HashMap<CoreKey, ReclaimTicket>()
     private val resourceReferenceQueue = ReferenceQueue<CoreEngineResource<*>>()
     private val isShutdown = AtomicBoolean(false)
 
@@ -32,12 +33,44 @@ actual constructor(
                 queue = resourceReferenceQueue,
                 isActiveResourceRetentionAllowed = isActiveResourceRetentionAllowed,
             )
-        lock.withLock { activeEngineResources.put(key, toPut)?.reset() }
+        lock.withLock {
+            activateActiveEntry(
+                key = key,
+                resource = resource,
+                newEntry = toPut,
+                activeEngineResources = activeEngineResources,
+                inFlightReclaims = inFlightReclaims,
+                getEntryResource = { it.get() },
+                onDeactivatePrevious = { it.markDeactivated() },
+                onSupersedePrevious = { it.markSuperseded() },
+            )
+        }
     }
 
     public actual fun deactivate(key: CoreKey) {
-        lock.withLock { activeEngineResources.remove(key)?.reset() }
+        lock.withLock {
+            deactivateActiveEntry(
+                key = key,
+                activeEngineResources = activeEngineResources,
+                inFlightReclaims = inFlightReclaims,
+                onDeactivate = { it.markDeactivated() },
+            )
+        }
     }
+
+    internal actual fun deactivateIfCurrent(
+        key: CoreKey,
+        resource: CoreEngineResource<*>,
+    ): ActiveDeactivationOutcome =
+        lock.withLock {
+            deactivateIfCurrentEntry(
+                key = key,
+                resource = resource,
+                activeEngineResources = activeEngineResources,
+                inFlightReclaims = inFlightReclaims,
+                onDeactivate = { it.markDeactivated() },
+            )
+        }
 
     public actual fun get(key: CoreKey): CoreEngineResource<*>? {
         var active: CoreEngineResource<*>? = null
@@ -61,10 +94,11 @@ actual constructor(
         }
         reaperThread.interrupt()
         lock.withLock {
-            for (ref in activeEngineResources.values) {
-                ref.reset()
-            }
-            activeEngineResources.clear()
+            clearAllActiveEntries(
+                activeEngineResources = activeEngineResources,
+                inFlightReclaims = inFlightReclaims,
+                onDeactivate = { it.markDeactivated() },
+            )
         }
     }
 
@@ -84,25 +118,42 @@ actual constructor(
     }
 
     private fun cleanupActiveReference(ref: ResourceWeakReference) {
-        val retained: CoreResource<*> =
-            lock.withLock {
-                if (activeEngineResources[ref.key] === ref) {
-                    activeEngineResources.remove(ref.key)
-                }
-                val candidate = if (ref.isCacheable) ref.resource else null
-                ref.resource = null
-                candidate ?: return
+        var retained: CoreResource<*>? = null
+        var ticket: ReclaimTicket? = null
+        lock.withLock {
+            if (activeEngineResources[ref.key] === ref) {
+                activeEngineResources.remove(ref.key)
             }
+            val candidate = if (ref.isCacheable && !isShutdown.value) ref.resource else null
+            ref.reset()
+            if (candidate != null) {
+                val createdTicket = ReclaimTicket()
+                inFlightReclaims[ref.key] = createdTicket
+                retained = candidate
+                ticket = createdTicket
+            }
+        }
 
+        val retainedResource = retained ?: return
+        val reclaimTicket = checkNotNull(ticket)
         val newResource =
             CoreEngineResource(
-                resource = retained,
+                resource = retainedResource,
                 isMemoryCacheable = true,
                 isRecyclable = false,
                 key = ref.key,
                 listener = listener,
             )
-        listener.onResourceReleased(ref.key, newResource)
+        newResource.activeResourceToken = reclaimTicket
+        try {
+            listener.onResourceReleased(ref.key, newResource)
+        } finally {
+            lock.withLock {
+                if (inFlightReclaims[ref.key] === reclaimTicket) {
+                    inFlightReclaims.remove(ref.key)
+                }
+            }
+        }
     }
 
     private class ResourceWeakReference(
@@ -110,7 +161,8 @@ actual constructor(
         referent: CoreEngineResource<*>,
         queue: ReferenceQueue<CoreEngineResource<*>>,
         isActiveResourceRetentionAllowed: Boolean,
-    ) : WeakReference<CoreEngineResource<*>>(referent, queue) {
+    ) : WeakReference<CoreEngineResource<*>>(referent, queue), ActiveResourceEntry {
+        override var state: ActiveEntryState = ActiveEntryState.ACTIVE
         val isCacheable: Boolean = referent.isMemoryCacheable
 
         @Volatile
@@ -120,6 +172,16 @@ actual constructor(
             } else {
                 null
             }
+
+        fun markDeactivated() {
+            state = ActiveEntryState.DEACTIVATED
+            reset()
+        }
+
+        fun markSuperseded() {
+            state = ActiveEntryState.SUPERSEDED
+            reset()
+        }
 
         fun reset() {
             resource = null

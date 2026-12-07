@@ -25,8 +25,10 @@ import kotlinx.coroutines.CoroutineScope
  * - **Structured async slow path:** On a memory miss, [load] joins an in-flight [CoreEngineJob] in
  *   [CoreJobs] or starts a new [CoreEngineJob] + [CoreDecodeJob] on the provided [CoroutineScope],
  *   returning a [JobHandle] whose [JobHandle.cancel] acquires [engineLock] atomically.
- * - **Lock-ordering invariants (`b/136032534`):** `requestLock -> engineLock -> engineJobLock`;
- *   [CoreResourceCallback] methods are never invoked while holding [engineLock].
+ * - **Lock-ordering invariants (`b/136032534`):** `requestLock -> engineLock -> { engineJobLock,
+ *   activeResources.lock, memoryCache.lock }`; [CoreResourceCallback] methods are never invoked
+ *   while holding [engineLock], and [CoreActiveResources] never holds its lock when invoking
+ *   [CoreEngineResource.ResourceListener.onResourceReleased].
  * - **Eviction recycling (`b/145519760`):** [onResourceRemoved] delegates to [CoreResourceRecycler]
  *   with `forceNextFrame = true`.
  */
@@ -295,10 +297,18 @@ public class CoreEngine(
     }
 
     override fun onResourceReleased(key: CoreKey, resource: CoreEngineResource<*>) {
-        activeResources.deactivate(key)
-        if (resource.isMemoryCacheable) {
-            memoryCache.put(key, resource)
-        } else {
+        var shouldRecycle = false
+        engineLock.withLock {
+            val outcome = activeResources.deactivateIfCurrent(key, resource)
+            if (outcome == ActiveDeactivationOutcome.SUPERSEDED) {
+                shouldRecycle = resource.acquiredCount <= 0
+            } else if (resource.isMemoryCacheable) {
+                memoryCache.put(key, resource)
+            } else {
+                shouldRecycle = true
+            }
+        }
+        if (shouldRecycle) {
             resourceRecycler.recycle(resource, forceNextFrame = false)
         }
     }

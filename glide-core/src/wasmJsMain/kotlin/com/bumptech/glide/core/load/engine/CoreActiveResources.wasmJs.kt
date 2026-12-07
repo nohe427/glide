@@ -41,6 +41,7 @@ actual constructor(
     private val listener: CoreEngineResource.ResourceListener,
 ) {
     private val activeEngineResources = HashMap<CoreKey, ActiveEntry>()
+    private val inFlightReclaims = HashMap<CoreKey, ReclaimTicket>()
     private val entriesByToken = HashMap<Int, ActiveEntry>()
     private var nextTokenId: Int = 1
     private var isShutdown: Boolean = false
@@ -53,11 +54,6 @@ actual constructor(
         }
 
     public actual fun activate(key: CoreKey, resource: CoreEngineResource<*>) {
-        val existing = activeEngineResources.remove(key)
-        if (existing != null) {
-            resetEntry(existing)
-        }
-
         val anchor =
             (resource.platformWeakRefAnchor as? JsWeakAnchor)
                 ?: JsWeakAnchor(resource.toJsReference()).also {
@@ -79,7 +75,16 @@ actual constructor(
                         null
                     },
             )
-        activeEngineResources[key] = entry
+        activateActiveEntry(
+            key = key,
+            resource = resource,
+            newEntry = entry,
+            activeEngineResources = activeEngineResources,
+            inFlightReclaims = inFlightReclaims,
+            getEntryResource = { it.deref() },
+            onDeactivatePrevious = { resetEntry(it, ActiveEntryState.DEACTIVATED) },
+            onSupersedePrevious = { resetEntry(it, ActiveEntryState.SUPERSEDED) },
+        )
         entriesByToken[tokenId] = entry
         finalizationRegistry?.let { registry ->
             jsRegisterFinalizer(registry, anchor.jsRef, tokenId, unregisterToken)
@@ -90,13 +95,27 @@ actual constructor(
     }
 
     public actual fun deactivate(key: CoreKey) {
-        val removed = activeEngineResources.remove(key)
-        if (removed != null) {
-            resetEntry(removed)
-        }
+        deactivateActiveEntry(
+            key = key,
+            activeEngineResources = activeEngineResources,
+            inFlightReclaims = inFlightReclaims,
+            onDeactivate = { resetEntry(it, ActiveEntryState.DEACTIVATED) },
+        )
         val cleared = collectClearedEntries()
         notifyReleased(cleared)
     }
+
+    internal actual fun deactivateIfCurrent(
+        key: CoreKey,
+        resource: CoreEngineResource<*>,
+    ): ActiveDeactivationOutcome =
+        deactivateIfCurrentEntry(
+            key = key,
+            resource = resource,
+            activeEngineResources = activeEngineResources,
+            inFlightReclaims = inFlightReclaims,
+            onDeactivate = { resetEntry(it, ActiveEntryState.DEACTIVATED) },
+        )
 
     public actual fun get(key: CoreKey): CoreEngineResource<*>? {
         val entry = activeEngineResources[key]
@@ -108,12 +127,12 @@ actual constructor(
 
     public actual fun shutdown() {
         isShutdown = true
-        val allEntries = activeEngineResources.values.toList()
-        activeEngineResources.clear()
+        clearAllActiveEntries(
+            activeEngineResources = activeEngineResources,
+            inFlightReclaims = inFlightReclaims,
+            onDeactivate = { resetEntry(it, ActiveEntryState.DEACTIVATED) },
+        )
         entriesByToken.clear()
-        for (entry in allEntries) {
-            resetEntry(entry)
-        }
     }
 
     private fun onFinalized(tokenId: Int) {
@@ -127,46 +146,72 @@ actual constructor(
         val retained = if (entry.isCacheable) entry.resource else null
         entry.resource = null
         if (retained != null) {
-            notifySingleReleased(entry.key, retained)
+            val ticket = ReclaimTicket()
+            inFlightReclaims[entry.key] = ticket
+            try {
+                notifySingleReleased(entry.key, retained, ticket)
+            } finally {
+                if (inFlightReclaims[entry.key] === ticket) {
+                    inFlightReclaims.remove(entry.key)
+                }
+            }
         }
     }
 
-    private fun collectClearedEntries(): List<Pair<CoreKey, CoreResource<*>>> {
-        var released: MutableList<Pair<CoreKey, CoreResource<*>>>? = null
+    private fun collectClearedEntries(): List<ReclaimedEntry> {
+        var released: MutableList<ReclaimedEntry>? = null
         val iterator = activeEngineResources.entries.iterator()
         while (iterator.hasNext()) {
             val mapEntry = iterator.next()
             val entry = mapEntry.value
             if (entry.deref() == null) {
                 iterator.remove()
-                entriesByToken.remove(entry.tokenId)
-                finalizationRegistry?.let { jsUnregisterFinalizer(it, entry.unregisterToken) }
                 val retained = if (entry.isCacheable) entry.resource else null
-                entry.resource = null
+                resetEntry(entry)
                 if (retained != null) {
+                    val ticket = ReclaimTicket()
+                    inFlightReclaims[entry.key] = ticket
                     if (released == null) {
                         released = ArrayList()
                     }
-                    released.add(entry.key to retained)
+                    released.add(ReclaimedEntry(entry.key, retained, ticket))
                 }
             }
         }
         return released ?: emptyList()
     }
 
-    private fun resetEntry(entry: ActiveEntry) {
+    private fun resetEntry(entry: ActiveEntry, newState: ActiveEntryState? = null) {
+        if (newState != null) {
+            entry.state = newState
+        }
         entriesByToken.remove(entry.tokenId)
         finalizationRegistry?.let { jsUnregisterFinalizer(it, entry.unregisterToken) }
         entry.resource = null
     }
 
-    private fun notifyReleased(released: List<Pair<CoreKey, CoreResource<*>>>) {
-        for ((key, retained) in released) {
-            notifySingleReleased(key, retained)
+    private fun notifyReleased(released: List<ReclaimedEntry>) {
+        if (released.isEmpty()) {
+            return
+        }
+        try {
+            for (item in released) {
+                notifySingleReleased(item.key, item.retained, item.ticket)
+            }
+        } finally {
+            for (item in released) {
+                if (inFlightReclaims[item.key] === item.ticket) {
+                    inFlightReclaims.remove(item.key)
+                }
+            }
         }
     }
 
-    private fun notifySingleReleased(key: CoreKey, retained: CoreResource<*>) {
+    private fun notifySingleReleased(
+        key: CoreKey,
+        retained: CoreResource<*>,
+        ticket: ReclaimTicket,
+    ) {
         val newResource =
             CoreEngineResource(
                 resource = retained,
@@ -175,8 +220,15 @@ actual constructor(
                 key = key,
                 listener = listener,
             )
+        newResource.activeResourceToken = ticket
         listener.onResourceReleased(key, newResource)
     }
+
+    private class ReclaimedEntry(
+        val key: CoreKey,
+        val retained: CoreResource<*>,
+        val ticket: ReclaimTicket,
+    )
 
     private class ActiveEntry(
         val key: CoreKey,
@@ -185,7 +237,9 @@ actual constructor(
         val unregisterToken: JsAny,
         val isCacheable: Boolean,
         var resource: CoreResource<*>?,
-    ) {
+    ) : ActiveResourceEntry {
+        override var state: ActiveEntryState = ActiveEntryState.ACTIVE
+
         fun deref(): CoreEngineResource<*>? {
             val raw = jsDerefWeakRef(weakRef) ?: return null
             return raw.unsafeCast<JsReference<CoreEngineResource<*>>>().get()

@@ -2,13 +2,16 @@ package com.bumptech.glide.core.load.engine
 
 import com.bumptech.glide.core.CorePriority
 import com.bumptech.glide.core.CoreRegistry
+import com.bumptech.glide.core.concurrent.AtomicBoolean
 import com.bumptech.glide.core.concurrent.AtomicInt
 import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.load.CoreDataSource
+import com.bumptech.glide.core.load.CoreKey
 import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.CoreResourceDecoder
 import com.bumptech.glide.core.load.data.CoreDataFetcher
+import com.bumptech.glide.core.load.engine.cache.CoreMemoryCache
 import com.bumptech.glide.core.load.engine.cache.LruCoreMemoryCache
 import com.bumptech.glide.core.load.engine.cache.NoOpDiskCache
 import com.bumptech.glide.core.load.engine.executor.GlideDispatchers
@@ -27,6 +30,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +48,40 @@ class JvmCoreEngineConcurrencyAndGcTest {
 
         override fun recycle() {
             // No-op test resource.
+        }
+    }
+
+    private class TrackedPayloadResource(
+        private val payload: String,
+        override val size: Int = TRACKED_SIZE,
+    ) : CoreResource<String> {
+        val recycleCount = AtomicInt(0)
+
+        override val resourceClass: KClass<String> = String::class
+
+        override fun get(): String = payload
+
+        override fun recycle() {
+            recycleCount.incrementAndGet()
+        }
+    }
+
+    private class RecordingCallback : CoreResourceCallback {
+        override val lock: ReentrantLock = ReentrantLock()
+        val readyLatch = CountDownLatch(1)
+        val resourceRef = AtomicReference<CoreResource<*>?>(null)
+
+        override fun onResourceReady(
+            resource: CoreResource<*>,
+            dataSource: CoreDataSource,
+            isLoadedFromAlternateCacheKey: Boolean,
+        ) {
+            resourceRef.set(resource)
+            readyLatch.countDown()
+        }
+
+        override fun onLoadFailed(e: CoreGlideException) {
+            readyLatch.countDown()
         }
     }
 
@@ -397,7 +435,384 @@ class JvmCoreEngineConcurrencyAndGcTest {
         }
     }
 
+    @Test
+    @Suppress("LongMethod")
+    fun multithreadedReleaseLoadRacePreservesReplacementAndMemoryCache5782() {
+        runMultithreadedReleaseLoadRace(releaseReplacementBeforeStaleResumes = false)
+        runMultithreadedReleaseLoadRace(releaseReplacementBeforeStaleResumes = true)
+    }
+
+    @Suppress("LongMethod")
+    private fun runMultithreadedReleaseLoadRace(releaseReplacementBeforeStaleResumes: Boolean) {
+        val workerExecutor = Executors.newSingleThreadExecutor()
+        val coroutineDispatcher = workerExecutor.asCoroutineDispatcher()
+        val dispatchers =
+            GlideDispatchers(
+                diskDispatcher = coroutineDispatcher,
+                sourceDispatcher = coroutineDispatcher,
+                sourceUnlimitedDispatcher = coroutineDispatcher,
+                animationDispatcher = coroutineDispatcher,
+            )
+        val memoryCache = LruCoreMemoryCache(size = STRESS_CACHE_BYTES)
+        val engine =
+            CoreEngine(
+                memoryCache = memoryCache,
+                diskCache = NoOpDiskCache(),
+                dispatchers = dispatchers,
+            )
+        val scope = CoroutineScope(SupervisorJob() + coroutineDispatcher)
+        val releaserPool = Executors.newSingleThreadExecutor()
+        try {
+            val model =
+                if (releaseReplacementBeforeStaleResumes) {
+                    "mt-race-cached-r2"
+                } else {
+                    "mt-race-active-r2"
+                }
+            val key =
+                CoreEngineKey(
+                    model = model,
+                    signature = CoreEmptySignature,
+                    width = TARGET_DIM,
+                    height = TARGET_DIM,
+                    resourceClass = String::class,
+                    transcodeClass = String::class,
+                    transformations = emptyMap(),
+                    options = CoreOptions(),
+                )
+            val r1Raw = TrackedPayloadResource("stale-r1")
+            val beforeOnResourceReleased = CountDownLatch(1)
+            val proceedOnResourceReleased = CountDownLatch(1)
+            val releaseFinished = CountDownLatch(1)
+
+            val r1 =
+                CoreEngineResource(
+                    resource = r1Raw,
+                    isMemoryCacheable = true,
+                    isRecyclable = true,
+                    key = key,
+                    listener =
+                        CoreEngineResource.ResourceListener { k, res ->
+                            beforeOnResourceReleased.countDown()
+                            assertTrue(
+                                proceedOnResourceReleased.await(
+                                    PROBE_TIMEOUT_SECONDS,
+                                    TimeUnit.SECONDS,
+                                )
+                            )
+                            engine.onResourceReleased(k, res)
+                        },
+                )
+            r1.acquire()
+            engine.activeResources.activate(key, r1)
+
+            // Thread 1 drops r1's refcount to 0 and pauses before entering onResourceReleased.
+            releaserPool.execute {
+                engine.release(r1)
+                releaseFinished.countDown()
+            }
+            assertTrue(beforeOnResourceReleased.await(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            assertEquals(0, r1.acquiredCount)
+
+            // Thread 2 (test thread) loads the same key -> #5782 miss -> decodes & activates r2.
+            val registry = createStressRegistry()
+            val cb2 = RecordingCallback()
+            engine.load(
+                registry = registry,
+                model = model,
+                signature = CoreEmptySignature,
+                width = TARGET_DIM,
+                height = TARGET_DIM,
+                resourceClass = String::class,
+                transcodeClass = String::class,
+                priority = CorePriority.NORMAL,
+                diskCacheStrategy = CoreDiskCacheStrategy.NONE,
+                transformations = emptyMap(),
+                isTransformationRequired = false,
+                isScaleOnlyOrNoTransform = true,
+                options = CoreOptions(),
+                isMemoryCacheable = true,
+                useUnlimitedSourcePool = false,
+                useAnimationPool = false,
+                onlyRetrieveFromCache = false,
+                callback = cb2,
+                callbackExecutor = CoreCallbackExecutor.DIRECT,
+                scope = scope,
+            )
+            assertTrue(cb2.readyLatch.await(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            val r2 = assertNotNull(cb2.resourceRef.get()) as CoreEngineResource<*>
+            assertSame(r2, engine.activeResources.get(key))
+
+            if (releaseReplacementBeforeStaleResumes) {
+                engine.release(r2)
+                assertNull(engine.activeResources.get(key))
+                assertEquals(r2.size.toLong(), memoryCache.currentSize)
+            }
+
+            // Resume Thread 1 into synchronized CoreEngine.onResourceReleased(key, r1).
+            proceedOnResourceReleased.countDown()
+            assertTrue(releaseFinished.await(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+
+            assertEquals(1, r1Raw.recycleCount.value)
+            if (releaseReplacementBeforeStaleResumes) {
+                assertEquals(r2.size.toLong(), memoryCache.currentSize)
+                val cachedHit = engine.tryLoadFromMemory(key)
+                assertSame(r2, cachedHit)
+                engine.release(cachedHit!!)
+            } else {
+                assertSame(r2, engine.activeResources.get(key))
+                assertEquals(0L, memoryCache.currentSize)
+                val activeHit = engine.tryLoadFromMemory(key)
+                assertSame(r2, activeHit)
+                engine.release(activeHit!!)
+                engine.release(r2)
+                val cachedHit = engine.tryLoadFromMemory(key)
+                assertSame(r2, cachedHit)
+                engine.release(cachedHit!!)
+            }
+        } finally {
+            scope.cancel()
+            releaserPool.shutdownNow()
+            workerExecutor.shutdownNow()
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    @Suppress("ExplicitGarbageCollectionCall", "LongMethod")
+    fun multithreadedGcReaperRacePreservesReplacementInActiveResourcesAndMemoryCache() {
+        runGcReaperRace(releaseReplacementBeforeReaperResumes = false)
+        runGcReaperRace(releaseReplacementBeforeReaperResumes = true)
+    }
+
+    @Suppress("ExplicitGarbageCollectionCall", "LongMethod")
+    private fun runGcReaperRace(releaseReplacementBeforeReaperResumes: Boolean) {
+        val workerExecutor = Executors.newSingleThreadExecutor()
+        val coroutineDispatcher = workerExecutor.asCoroutineDispatcher()
+        val dispatchers =
+            GlideDispatchers(
+                diskDispatcher = coroutineDispatcher,
+                sourceDispatcher = coroutineDispatcher,
+                sourceUnlimitedDispatcher = coroutineDispatcher,
+                animationDispatcher = coroutineDispatcher,
+            )
+        val memoryCache = LruCoreMemoryCache(size = STRESS_CACHE_BYTES)
+        val scope = CoroutineScope(SupervisorJob() + coroutineDispatcher)
+
+        val model =
+            if (releaseReplacementBeforeReaperResumes) {
+                "gc-reaper-race-cached-r2"
+            } else {
+                "gc-reaper-race-active-r2"
+            }
+        val key =
+            CoreEngineKey(
+                model = model,
+                signature = CoreEmptySignature,
+                width = TARGET_DIM,
+                height = TARGET_DIM,
+                resourceClass = String::class,
+                transcodeClass = String::class,
+                transformations = emptyMap(),
+                options = CoreOptions(),
+            )
+
+        val reaperAtListener = CountDownLatch(1)
+        val proceedReaper = CountDownLatch(1)
+        val reaperCompleted = CountDownLatch(1)
+        val intercepted = AtomicBoolean(false)
+        lateinit var engine: CoreEngine
+
+        val activeResources =
+            CoreActiveResources(
+                isActiveResourceRetentionAllowed = true,
+                listener =
+                    CoreEngineResource.ResourceListener { k, resource ->
+                        if (
+                            k == key &&
+                                !resource.isRecyclable &&
+                                intercepted.compareAndSet(false, true)
+                        ) {
+                            reaperAtListener.countDown()
+                            assertTrue(proceedReaper.await(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                            engine.onResourceReleased(k, resource)
+                            reaperCompleted.countDown()
+                        } else {
+                            engine.onResourceReleased(k, resource)
+                        }
+                    },
+            )
+        engine =
+            CoreEngine(
+                memoryCache = memoryCache,
+                diskCache = NoOpDiskCache(),
+                dispatchers = dispatchers,
+                activeResources = activeResources,
+            )
+
+        try {
+            val retained1 = TrackedPayloadResource("gc-retained-1")
+            fun activateTransient() {
+                val transient =
+                    CoreEngineResource(
+                        resource = retained1,
+                        isMemoryCacheable = true,
+                        isRecyclable = true,
+                        key = key,
+                        listener = engine,
+                    )
+                transient.acquire()
+                activeResources.activate(key, transient)
+            }
+            activateTransient()
+
+            var reclaimed = false
+            for (attempt in 0 until GC_MAX_ATTEMPTS) {
+                System.gc()
+                if (reaperAtListener.await(GC_POLL_MILLIS, TimeUnit.MILLISECONDS)) {
+                    reclaimed = true
+                    break
+                }
+            }
+            assertTrue(reclaimed, "Expected reaperThread to enter listener for GC'd resource")
+
+            // While reaperThread is paused after cleanupActiveReference dropped its lock,
+            // load a replacement r2 for the same key.
+            val registry = createStressRegistry()
+            val cb2 = RecordingCallback()
+            engine.load(
+                registry = registry,
+                model = model,
+                signature = CoreEmptySignature,
+                width = TARGET_DIM,
+                height = TARGET_DIM,
+                resourceClass = String::class,
+                transcodeClass = String::class,
+                priority = CorePriority.NORMAL,
+                diskCacheStrategy = CoreDiskCacheStrategy.NONE,
+                transformations = emptyMap(),
+                isTransformationRequired = false,
+                isScaleOnlyOrNoTransform = true,
+                options = CoreOptions(),
+                isMemoryCacheable = true,
+                useUnlimitedSourcePool = false,
+                useAnimationPool = false,
+                onlyRetrieveFromCache = false,
+                callback = cb2,
+                callbackExecutor = CoreCallbackExecutor.DIRECT,
+                scope = scope,
+            )
+            assertTrue(cb2.readyLatch.await(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            val r2 = assertNotNull(cb2.resourceRef.get()) as CoreEngineResource<*>
+            assertSame(r2, activeResources.get(key))
+
+            if (releaseReplacementBeforeReaperResumes) {
+                engine.release(r2)
+                assertNull(activeResources.get(key))
+                assertEquals(r2.size.toLong(), memoryCache.currentSize)
+            }
+
+            // Let reaperThread proceed into engine.onResourceReleased(key, newResource1).
+            proceedReaper.countDown()
+            assertTrue(reaperCompleted.await(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+
+            assertEquals(0, retained1.recycleCount.value)
+            if (releaseReplacementBeforeReaperResumes) {
+                assertEquals(r2.size.toLong(), memoryCache.currentSize)
+                val cachedHit = engine.tryLoadFromMemory(key)
+                assertSame(r2, cachedHit)
+                engine.release(cachedHit!!)
+            } else {
+                assertSame(r2, activeResources.get(key))
+                assertEquals(0L, memoryCache.currentSize)
+                val activeHit = engine.tryLoadFromMemory(key)
+                assertSame(r2, activeHit)
+                engine.release(activeHit!!)
+                engine.release(r2)
+                val cachedHit = engine.tryLoadFromMemory(key)
+                assertSame(r2, cachedHit)
+                engine.release(cachedHit!!)
+            }
+        } finally {
+            proceedReaper.countDown()
+            scope.cancel()
+            workerExecutor.shutdownNow()
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    @Suppress("LongMethod")
+    fun onResourceReleasedHoldsEngineLockWithoutDeadlockingConcurrentMemoryChecks() {
+        val enteredPut = CountDownLatch(1)
+        val proceedPut = CountDownLatch(1)
+        val backingCache = LruCoreMemoryCache(size = STRESS_CACHE_BYTES)
+        val blockingCache =
+            object : CoreMemoryCache by backingCache {
+                override fun put(key: CoreKey, resource: CoreResource<*>?): CoreResource<*>? {
+                    enteredPut.countDown()
+                    assertTrue(proceedPut.await(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                    return backingCache.put(key, resource)
+                }
+            }
+        val engine = CoreEngine(memoryCache = blockingCache)
+        val releasePool = Executors.newSingleThreadExecutor()
+        val probeCompleted = CountDownLatch(1)
+        try {
+            val key = CoreObjectKey("lock-proof-key")
+            val res =
+                CoreEngineResource(
+                    resource = PayloadResource("lock-proof"),
+                    isMemoryCacheable = true,
+                    isRecyclable = true,
+                    key = key,
+                    listener = engine,
+                )
+            res.acquire()
+            engine.activeResources.activate(key, res)
+
+            val releaseDone = CountDownLatch(1)
+            releasePool.execute {
+                engine.release(res)
+                releaseDone.countDown()
+            }
+            assertTrue(enteredPut.await(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+
+            val probeThread =
+                Thread {
+                        engine.tryLoadFromMemory(CoreObjectKey("other-key"))
+                        probeCompleted.countDown()
+                    }
+                    .apply { start() }
+
+            // Wait until probeThread parks waiting on engineLock inside tryLoadFromMemory.
+            val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(PROBE_TIMEOUT_SECONDS)
+            while (
+                probeThread.state != Thread.State.WAITING &&
+                    probeThread.state != Thread.State.TIMED_WAITING &&
+                    System.nanoTime() < deadlineNanos
+            ) {
+                Thread.yield()
+            }
+            assertEquals(
+                1L,
+                probeCompleted.count,
+                "tryLoadFromMemory must block on engineLock while onResourceReleased is running",
+            )
+
+            proceedPut.countDown()
+            assertTrue(releaseDone.await(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            assertTrue(probeCompleted.await(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            probeThread.join(TimeUnit.SECONDS.toMillis(PROBE_TIMEOUT_SECONDS))
+        } finally {
+            proceedPut.countDown()
+            releasePool.shutdownNow()
+            engine.shutdown()
+        }
+    }
+
     private companion object {
+        private const val TRACKED_SIZE = 64
         private const val GC_MAX_ATTEMPTS = 40
         private const val GC_POLL_MILLIS = 50L
         private const val WORKER_THREADS = 4
