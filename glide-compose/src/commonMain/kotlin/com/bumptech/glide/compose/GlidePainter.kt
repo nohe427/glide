@@ -24,6 +24,8 @@ import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.engine.CoreCallbackExecutor
+import com.bumptech.glide.core.load.engine.CoreEngineKey
+import com.bumptech.glide.core.load.engine.CoreEngineResource
 import com.bumptech.glide.core.load.engine.CoreGlideException
 import com.bumptech.glide.core.request.CoreErrorRequestCoordinator
 import com.bumptech.glide.core.request.CoreRequest
@@ -35,6 +37,7 @@ import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.core.request.target.CoreSizeReadyCallback
 import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.core.request.transition.CoreTransition
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
@@ -107,6 +110,9 @@ internal constructor(
     private var currentJob: Job? = null
     private var animationLifecycleJob: Job? = null
     private var activeRootRequest: CoreRequest? = null
+    private var activeSyncResource: CoreEngineResource<*>? = null
+    private var cachedSyncEngineKey: CoreEngineKey? = null
+    private var isRemembered: Boolean = false
     private var hasRenderedThumbnail: Boolean = false
     private var lastThumbnailPainter: Painter? = null
     private var lastDispatchedState: RequestState? = null
@@ -168,40 +174,89 @@ internal constructor(
     }
 
     override fun onRemembered() {
-        val existingScope = painterScope
-        val activeScope =
-            if (painterJob?.isActive == true && existingScope != null) {
-                existingScope
-            } else {
-                val newJob = SupervisorJob(parent = parentScope.coroutineContext[Job])
-                val newScope = parentScope + newJob
-                painterJob = newJob
-                painterScope = newScope
-                newScope
+        if (isRemembered) {
+            if (!lifecycleState.isAnimationStarted) {
+                setAnimatableRunning(false)
             }
+            return
+        }
+        isRemembered = true
+
         if (clearOnStop) {
-            if (currentJob?.isActive != true) {
-                currentJob =
-                    activeScope.launch {
-                        lifecycleState.isClearScopeStartedFlow.collectLatest { isStarted ->
-                            if (isStarted) {
-                                try {
-                                    collectRequest()
-                                } catch (e: CancellationException) {
-                                    clearImageAndDelegate(abandoned = false)
-                                    throw e
-                                }
-                            } else {
-                                clearImageAndDelegate(abandoned = false)
-                            }
-                        }
-                    }
+            if (lifecycleState.isClearScopeStarted && trySyncMemoryCacheHit()) {
+                if (isRemembered) {
+                    ensureClearOnStopJob(skipInitialStarted = true)
+                }
+            } else {
+                ensureClearOnStopJob(skipInitialStarted = false)
             }
-        } else if (currentJob?.isActive != true) {
+        } else if (!trySyncMemoryCacheHit()) {
+            startAsyncImmediatePipeline()
+        }
+    }
+
+    override fun onForgotten() {
+        cancelAndClear(abandoned = false)
+    }
+
+    override fun onAbandoned() {
+        cancelAndClear(abandoned = true)
+    }
+
+    private fun getOrCreatePainterScope(): CoroutineScope {
+        val existingScope = painterScope
+        return if (painterJob?.isActive == true && existingScope != null) {
+            existingScope
+        } else {
+            val newJob = SupervisorJob(parent = parentScope.coroutineContext[Job])
+            val newScope = parentScope + newJob
+            painterJob = newJob
+            painterScope = newScope
+            newScope
+        }
+    }
+
+    private fun startAsyncImmediatePipeline() {
+        val activeScope = getOrCreatePainterScope()
+        if (currentJob?.isActive != true) {
             currentJob = activeScope.launch { collectRequest() }
         }
+    }
 
+    private fun ensureClearOnStopJob(skipInitialStarted: Boolean) {
+        if (currentJob?.isActive == true) {
+            return
+        }
+        val activeScope = getOrCreatePainterScope()
+        currentJob =
+            activeScope.launch {
+                var awaitingInitialStopped = skipInitialStarted
+                lifecycleState.isClearScopeStartedFlow.collectLatest { isStarted ->
+                    if (isStarted) {
+                        if (awaitingInitialStopped) {
+                            awaitingInitialStopped = false
+                        } else if (!trySyncMemoryCacheHit()) {
+                            try {
+                                collectRequest()
+                            } catch (e: CancellationException) {
+                                clearActiveLoad(abandoned = false)
+                                throw e
+                            }
+                        }
+                    } else {
+                        awaitingInitialStopped = false
+                        clearActiveLoad(abandoned = false)
+                    }
+                }
+            }
+    }
+
+    private fun ensureAnimationLifecycleJobIfNeeded() {
+        if (!isRemembered || !delegate.needsAnimationLifecycle()) {
+            return
+        }
         if (animationLifecycleJob?.isActive != true) {
+            val activeScope = getOrCreatePainterScope()
             animationLifecycleJob =
                 activeScope.launch {
                     lifecycleState.isAnimationStartedFlow.collect { isStarted ->
@@ -214,15 +269,8 @@ internal constructor(
         }
     }
 
-    override fun onForgotten() {
-        cancelAndClear(abandoned = false)
-    }
-
-    override fun onAbandoned() {
-        cancelAndClear(abandoned = true)
-    }
-
     private fun cancelAndClear(abandoned: Boolean) {
+        isRemembered = false
         currentJob?.cancel()
         currentJob = null
         animationLifecycleJob?.cancel()
@@ -230,14 +278,22 @@ internal constructor(
         painterJob?.cancel()
         painterJob = null
         painterScope = null
-        clearActiveRequest()
-        clearImageAndDelegate(abandoned = abandoned)
+        clearActiveLoad(abandoned = abandoned)
     }
 
-    private fun clearActiveRequest() {
+    private fun clearActiveLoad(abandoned: Boolean) {
         val rootToClear = activeRootRequest
         activeRootRequest = null
+        val syncToRelease = activeSyncResource
+        activeSyncResource = null
         rootToClear?.clear()
+        try {
+            clearImageAndDelegate(abandoned = abandoned)
+        } finally {
+            if (syncToRelease != null) {
+                requestBuilder.glideCore.engine.release(syncToRelease)
+            }
+        }
     }
 
     private fun clearImageAndDelegate(abandoned: Boolean) {
@@ -249,6 +305,93 @@ internal constructor(
         statusState = GlidePainterStatus.CLEARED
         requestStateHolder.value = RequestState.Loading
     }
+
+    private fun trySyncMemoryCacheHit(resolvedSizeOverride: GlideSize? = null): Boolean {
+        val model = requestBuilder.model
+        val resolvedSize = resolvedSizeOverride ?: (size as? ImmediateGlideSize)?.size
+        val effectiveConfig = resolveEffectiveConfig(requestBuilder)
+        if (model == null || resolvedSize == null || !isSyncMemoryHitEligible(effectiveConfig)) {
+            return false
+        }
+        val engine = requestBuilder.glideCore.engine
+        val engineKey = getOrCreateSyncEngineKey(model, resolvedSize, effectiveConfig)
+        val memoryHit = engine.tryLoadFromMemory(engineKey, isMemoryCacheable = true)
+        val received = memoryHit?.get()
+        return if (received is PlatformImage) {
+            deliverSyncMemoryCacheHit(memoryHit, received)
+            true
+        } else {
+            if (memoryHit != null) {
+                engine.release(memoryHit)
+            }
+            false
+        }
+    }
+
+    private fun isSyncMemoryHitEligible(effectiveConfig: RequestConfig): Boolean =
+        requestBuilder.thumbnailBuilder == null &&
+            requestBuilder.thumbnailSizeMultiplier == null &&
+            effectiveConfig.isMemoryCacheable &&
+            effectiveConfig.requestListeners.isEmpty()
+
+    private fun deliverSyncMemoryCacheHit(
+        memoryHit: CoreEngineResource<*>,
+        received: PlatformImage,
+    ) {
+        activeSyncResource = memoryHit
+        var handedOff = false
+        try {
+            val activeScope = painterScope ?: resolveTransitionScope(CoreDataSource.MEMORY_CACHE)
+            applyPrimaryReady(
+                image = received,
+                dataSource = CoreDataSource.MEMORY_CACHE,
+                activeScope = activeScope,
+            )
+            handedOff = true
+        } finally {
+            if (!handedOff && activeSyncResource === memoryHit) {
+                activeSyncResource = null
+                requestBuilder.glideCore.engine.release(memoryHit)
+            }
+        }
+    }
+
+    private fun getOrCreateSyncEngineKey(
+        model: Any,
+        resolvedSize: GlideSize,
+        config: RequestConfig,
+    ): CoreEngineKey {
+        val effectiveWidth = maybeApplySizeMultiplier(resolvedSize.width, config.sizeMultiplier)
+        val effectiveHeight = maybeApplySizeMultiplier(resolvedSize.height, config.sizeMultiplier)
+        val existing = cachedSyncEngineKey
+        return if (
+            existing != null &&
+                existing.width == effectiveWidth &&
+                existing.height == effectiveHeight
+        ) {
+            existing
+        } else {
+            CoreEngineKey(
+                    model = model,
+                    signature = config.signature,
+                    width = effectiveWidth,
+                    height = effectiveHeight,
+                    resourceClass = Any::class,
+                    transcodeClass = PlatformImage::class,
+                    transformations = config.transformations,
+                    options = config.options,
+                )
+                .also { cachedSyncEngineKey = it }
+        }
+    }
+
+    private fun resolveTransitionScope(dataSource: CoreDataSource): CoroutineScope =
+        when {
+            transitionFactory === DoNotTransition -> parentScope
+            transitionFactory is CrossFade && dataSource == CoreDataSource.MEMORY_CACHE ->
+                parentScope
+            else -> getOrCreatePainterScope()
+        }
 
     private suspend fun collectRequest() {
         statusState = GlidePainterStatus.RUNNING
@@ -263,7 +406,11 @@ internal constructor(
                 is AsyncGlideSize -> size.getSize()
             }
 
-        val activeScope = painterScope ?: parentScope
+        if (trySyncMemoryCacheHit(resolvedSizeOverride = resolvedSize)) {
+            return
+        }
+
+        val activeScope = getOrCreatePainterScope()
         val requestScope = activeScope + requestBuilder.glideCore.dispatchers.sourceDispatcher
         val events = Channel<PainterLoadEvent>(Channel.UNLIMITED)
         val target = ComposeRequestTarget(resolvedSize)
@@ -333,13 +480,25 @@ internal constructor(
     }
 
     private fun handlePrimaryReady(event: PainterLoadEvent.Ready, activeScope: CoroutineScope) {
-        val loadedPainter = imageToPainter(event.image)
+        applyPrimaryReady(
+            image = event.image,
+            dataSource = event.dataSource,
+            activeScope = activeScope,
+        )
+    }
+
+    private fun applyPrimaryReady(
+        image: PlatformImage,
+        dataSource: CoreDataSource,
+        activeScope: CoroutineScope,
+    ) {
+        val loadedPainter = imageToPainter(image)
         val previousThumbnail = lastThumbnailPainter
         val transitionedPainter =
             createTransitionPainter(
                 placeholder = previousThumbnail ?: loadingPainter,
                 target = loadedPainter,
-                dataSource = event.dataSource,
+                dataSource = dataSource,
                 activeScope = activeScope,
             )
         hasRenderedThumbnail = false
@@ -347,14 +506,12 @@ internal constructor(
         statusState = GlidePainterStatus.SUCCEEDED
         updateDelegate(
             newDelegate = transitionedPainter,
-            image = event.image,
+            image = image,
             abandoned = false,
             rememberNewBeforeForgetOld =
                 reusesThumbnailAsPlaceholder(transitionedPainter, previousThumbnail),
         )
-        dispatchRequestState(
-            RequestState.Success(painter = loadedPainter, dataSource = event.dataSource)
-        )
+        dispatchRequestState(RequestState.Success(painter = loadedPainter, dataSource = dataSource))
     }
 
     private fun createTransitionPainter(
@@ -363,14 +520,18 @@ internal constructor(
         dataSource: CoreDataSource,
         activeScope: CoroutineScope,
     ): Painter =
-        transitionFactory
-            .build()
-            .createPainter(
-                placeholder = placeholder,
-                target = target,
-                dataSource = dataSource,
-                scope = activeScope,
-            )
+        if (transitionFactory === DoNotTransition) {
+            target
+        } else {
+            transitionFactory
+                .build()
+                .createPainter(
+                    placeholder = placeholder,
+                    target = target,
+                    dataSource = dataSource,
+                    scope = activeScope,
+                )
+        }
 
     private fun reusesThumbnailAsPlaceholder(
         transitionedPainter: Painter,
@@ -429,6 +590,9 @@ internal constructor(
             } else {
                 (newDelegate as? GlideAnimatablePainter)?.stopAnimation()
             }
+            if (isRemembered && newDelegate.needsAnimationLifecycle()) {
+                ensureAnimationLifecycleJobIfNeeded()
+            }
         } else {
             currentImageHolder.value = image
         }
@@ -451,6 +615,30 @@ internal constructor(
         }
     }
 }
+
+private fun Painter?.needsAnimationLifecycle(): Boolean =
+    when (this) {
+        null -> false
+        is CrossFadePainter ->
+            target is GlideAnimatablePainter ||
+                (dataSource != CoreDataSource.MEMORY_CACHE && placeholder is GlideAnimatablePainter)
+        is GlideAnimatablePainter -> true
+        else -> false
+    }
+
+private fun resolveEffectiveConfig(builder: GlideRequestBuilder): RequestConfig =
+    if (builder.config === RequestConfig.DEFAULT) {
+        builder.glideCore.defaultRequestConfig
+    } else {
+        builder.config
+    }
+
+private fun maybeApplySizeMultiplier(dimension: Int, sizeMultiplier: Float): Int =
+    if (dimension == CoreTarget.SIZE_ORIGINAL) {
+        dimension
+    } else {
+        (sizeMultiplier * dimension).roundToInt()
+    }
 
 private fun wrapThumbnailObserverPainter(painter: Painter): Painter =
     when {
@@ -890,13 +1078,6 @@ private object CoordinatedRequestFactory {
             callbackExecutor = CoreCallbackExecutor.DIRECT,
         )
     }
-
-    private fun resolveEffectiveConfig(builder: GlideRequestBuilder): RequestConfig =
-        if (builder.config === RequestConfig.DEFAULT) {
-            builder.glideCore.defaultRequestConfig
-        } else {
-            builder.config
-        }
 
     private fun resolveNodeSize(
         builder: GlideRequestBuilder,

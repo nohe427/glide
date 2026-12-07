@@ -2,6 +2,7 @@ package com.bumptech.glide.compose
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.MonotonicFrameClock
@@ -88,13 +89,15 @@ public class CrossFade(
     /** [AnimationSpec] driving the `0f -> 1f` fade progress. */
     public val animationSpec: AnimationSpec<Float> = tween(durationMillis),
 ) : Transition.Factory {
+    private val cachedTransition: Transition = CrossFadeTransition(animationSpec)
+
     init {
         require(durationMillis >= 0) {
             "CrossFade durationMillis must be non-negative, got $durationMillis"
         }
     }
 
-    override fun build(): Transition = CrossFadeTransition(animationSpec)
+    override fun build(): Transition = cachedTransition
 
     override fun equals(other: Any?): Boolean =
         this === other ||
@@ -157,7 +160,8 @@ public class CrossFadePainter(
     private val animationSpec: AnimationSpec<Float> = tween(CrossFade.DEFAULT_DURATION_MILLIS),
 ) : Painter(), RememberObserver, GlideAnimatablePainter {
     private val shouldAnimate: Boolean = dataSource != CoreDataSource.MEMORY_CACHE
-    private val animatable = Animatable(if (shouldAnimate) 0f else 1f)
+    private val animatable: Animatable<Float, AnimationVector1D>? =
+        if (shouldAnimate) Animatable(0f) else null
 
     private var alpha by mutableFloatStateOf(DefaultAlpha)
     private var colorFilter by mutableStateOf<ColorFilter?>(null)
@@ -170,7 +174,7 @@ public class CrossFadePainter(
 
     /** Current normalized cross-fade progress in `[0f, 1f]`. */
     public val progress: Float
-        get() = animatable.value.coerceIn(0f, 1f)
+        get() = (animatable?.value ?: 1f).coerceIn(0f, 1f)
 
     /** Returns `true` while the cross-fade animation is actively running. */
     public val isRunning: Boolean
@@ -228,7 +232,8 @@ public class CrossFadePainter(
             targetRemembered = true
         }
 
-        if (!shouldAnimate || animatable.value >= 1f) {
+        val activeAnimatable = animatable
+        if (activeAnimatable == null || activeAnimatable.value >= 1f) {
             runningState = false
             return
         }
@@ -244,14 +249,14 @@ public class CrossFadePainter(
             scope.launch {
                 try {
                     if (coroutineContext[MonotonicFrameClock] != null) {
-                        animatable.animateTo(targetValue = 1f, animationSpec = animationSpec)
+                        activeAnimatable.animateTo(targetValue = 1f, animationSpec = animationSpec)
                     } else {
-                        animatable.snapTo(1f)
+                        activeAnimatable.snapTo(1f)
                     }
                 } finally {
                     runningState = false
                     animationJob = null
-                    if (animatable.value >= 1f) {
+                    if (activeAnimatable.value >= 1f) {
                         releasePlaceholder(abandoned = false)
                     }
                 }
