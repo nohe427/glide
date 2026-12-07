@@ -27,4 +27,6 @@ dependencies {
     implementation(libs.androidx.recyclerview)
     implementation(libs.androidx.fragment)
     annotationProcessor(project(":annotation:compiler"))
+
+    testImplementation(libs.junit)
 }

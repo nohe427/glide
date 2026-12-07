@@ -54,11 +54,14 @@ class MainActivity : FragmentActivity() {
     when (requestCode) {
       REQUEST_READ_STORAGE -> {
         // If request is cancelled, the result arrays are empty.
-        if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+        if (
+          grantResults.size == PERMISSIONS_REQUEST.size &&
+            grantResults.isNotEmpty() &&
+            grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+        ) {
           replaceFragment()
         } else {
           Toast.makeText(this, "Storage permission is required", Toast.LENGTH_LONG).show()
-          requestStoragePermission()
         }
       }
     }

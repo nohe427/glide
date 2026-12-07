@@ -16,6 +16,7 @@ import android.view.ViewGroup;
 import android.widget.SearchView;
 import android.widget.TextView;
 import androidx.annotation.NonNull;
+import androidx.annotation.VisibleForTesting;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentManager;
@@ -35,6 +36,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 
 /**
@@ -177,11 +179,35 @@ public class FlickrSearchActivity extends AppCompatActivity
     super.onDestroy();
     Api.get(this).unregisterSearchListener(queryListener);
     if (backgroundThumbnailFetcher != null) {
+      if (backgroundHandler != null) {
+        backgroundHandler.removeCallbacks(backgroundThumbnailFetcher);
+      }
       backgroundThumbnailFetcher.cancel();
       backgroundThumbnailFetcher = null;
+    }
+    if (backgroundHandler != null) {
+      backgroundHandler.removeCallbacksAndMessages(null);
+      backgroundHandler = null;
+    }
+    if (backgroundThread != null) {
       backgroundThread.quit();
       backgroundThread = null;
     }
+  }
+
+  @VisibleForTesting
+  HandlerThread getBackgroundThreadForTest() {
+    return backgroundThread;
+  }
+
+  @VisibleForTesting
+  BackgroundThumbnailFetcher getBackgroundThumbnailFetcherForTest() {
+    return backgroundThumbnailFetcher;
+  }
+
+  @VisibleForTesting
+  Api.QueryListener getQueryListenerForTest() {
+    return queryListener;
   }
 
   private void executeSearch(String searchString) {
@@ -220,12 +246,18 @@ public class FlickrSearchActivity extends AppCompatActivity
       }
 
       if (backgroundThumbnailFetcher != null) {
+        if (backgroundHandler != null) {
+          backgroundHandler.removeCallbacks(backgroundThumbnailFetcher);
+        }
         backgroundThumbnailFetcher.cancel();
+        backgroundThumbnailFetcher = null;
       }
 
-      backgroundThumbnailFetcher =
-          new BackgroundThumbnailFetcher(FlickrSearchActivity.this, photos);
-      backgroundHandler.post(backgroundThumbnailFetcher);
+      if (backgroundHandler != null) {
+        backgroundThumbnailFetcher =
+            new BackgroundThumbnailFetcher(FlickrSearchActivity.this, photos);
+        backgroundHandler.post(backgroundThumbnailFetcher);
+      }
 
       currentPhotos = photos;
     }
@@ -311,19 +343,31 @@ public class FlickrSearchActivity extends AppCompatActivity
     }
   }
 
-  private static class BackgroundThumbnailFetcher implements Runnable {
+  @VisibleForTesting
+  static class BackgroundThumbnailFetcher implements Runnable {
     private final Context context;
     private final List<Photo> photos;
 
-    private boolean isCancelled;
+    private volatile boolean isCancelled;
+    private volatile FutureTarget<File> currentTarget;
 
     BackgroundThumbnailFetcher(Context context, List<Photo> photos) {
-      this.context = context;
-      this.photos = photos;
+      Context appContext = context.getApplicationContext();
+      this.context = appContext != null ? appContext : context;
+      this.photos = new ArrayList<>(photos);
     }
 
     void cancel() {
       isCancelled = true;
+      FutureTarget<File> target = currentTarget;
+      if (target != null) {
+        target.cancel(false);
+      }
+    }
+
+    @VisibleForTesting
+    boolean isCancelled() {
+      return isCancelled;
     }
 
     @Override
@@ -339,19 +383,35 @@ public class FlickrSearchActivity extends AppCompatActivity
                 .downloadOnly()
                 .load(photo)
                 .submit(Api.SQUARE_THUMB_SIZE, Api.SQUARE_THUMB_SIZE);
+        currentTarget = futureTarget;
+        if (isCancelled) {
+          futureTarget.cancel(false);
+          currentTarget = null;
+          GlideApp.with(context).clear(futureTarget);
+          return;
+        }
 
         try {
           futureTarget.get();
         } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
           if (Log.isLoggable(TAG, Log.DEBUG)) {
             Log.d(TAG, "Interrupted waiting for background downloadOnly", e);
           }
+          return;
+        } catch (CancellationException e) {
+          if (Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "Cancelled waiting for background downloadOnly", e);
+          }
+          return;
         } catch (ExecutionException e) {
           if (Log.isLoggable(TAG, Log.DEBUG)) {
             Log.d(TAG, "Got ExecutionException waiting for background downloadOnly", e);
           }
+        } finally {
+          currentTarget = null;
+          GlideApp.with(context).clear(futureTarget);
         }
-        GlideApp.with(context).clear(futureTarget);
       }
     }
   }

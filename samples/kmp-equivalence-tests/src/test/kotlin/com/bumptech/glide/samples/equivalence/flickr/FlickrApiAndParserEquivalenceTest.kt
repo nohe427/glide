@@ -37,7 +37,6 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import okio.BufferedSource
@@ -101,40 +100,48 @@ class FlickrApiAndParserEquivalenceTest {
     }
 
     @Test
-    fun jsonParserDocumentsKnownEdgeCaseImprovementsInKmpOverLegacyOrgJson() {
-        // 1. Android org.json optString("title", "") coerces JSON null to literal "null"; KMP
-        // normalizes null to "".
+    fun jsonParserEdgeCasesMatchBetweenLegacyAndKmp() {
+        // 1. Both legacy Photo and KMP normalize JSON "title": null to "" rather than "null".
         val nullTitlePayload =
             """jsonFlickrApi({"photos":{"photo":[{"id":"103","owner":"u3","secret":"s3","server":"12","farm":"3","title":null}]},"stat":"ok"})"""
         val legacyNullTitle = LegacyFlickrBridge.parsePhotos(nullTitlePayload).single()
         val kmpNullTitle = kmpParser.parse(nullTitlePayload).single()
-        assertEquals("null", legacyNullTitle.title)
-        assertEquals("", kmpNullTitle.title)
+        assertEquals("", legacyNullTitle.title)
+        LegacyFlickrBridge.assertPhotoParity(legacyNullTitle, kmpNullTitle)
 
-        // 2. Trailing semicolon JSONP accidentally parses in legacy because Android org.json
-        // JSONTokener ignores trailing ')' after '}', while raw JSON (without jsonFlickrApi(...))
-        // fails legacy substring(14, length - 1) and parses cleanly in KMP.
+        // 2. Both trailing-semicolon JSONP and raw JSON {...} parse identically across legacy &
+        // KMP.
         val semicolonJsonp =
             """jsonFlickrApi({"photos":{"photo":[{"id":"1","owner":"o","secret":"s","server":"2","farm":5,"title":"T"}]},"stat":"ok"});"""
-        assertEquals("1", LegacyFlickrBridge.parsePhotos(semicolonJsonp).single().id)
-        assertEquals("1", kmpParser.parse(semicolonJsonp).single().id)
+        val legacySemicolon = LegacyFlickrBridge.parsePhotos(semicolonJsonp)
+        val kmpSemicolon = kmpParser.parse(semicolonJsonp)
+        assertEquals(1, legacySemicolon.size)
+        assertEquals(1, kmpSemicolon.size)
+        LegacyFlickrBridge.assertPhotoParity(legacySemicolon.single(), kmpSemicolon.single())
 
         val rawJson =
             """{"photos":{"photo":[{"id":"2","owner":"o","secret":"s","server":"2","farm":5,"title":"T"}]},"stat":"ok"}"""
-        assertFailsWith<JSONException> { LegacyFlickrBridge.parsePhotos(rawJson) }
-        assertEquals("2", kmpParser.parse(rawJson).single().id)
+        val legacyRaw = LegacyFlickrBridge.parsePhotos(rawJson)
+        val kmpRaw = kmpParser.parse(rawJson)
+        assertEquals(1, legacyRaw.size)
+        assertEquals(1, kmpRaw.size)
+        LegacyFlickrBridge.assertPhotoParity(legacyRaw.single(), kmpRaw.single())
 
-        // 3. Flickr stat=fail returns structured FlickrApiException in KMP vs generic JSONException
-        // in legacy.
+        // 3. Flickr stat=fail throws JSONException in legacy (with API message) and structured
+        // FlickrApiException in KMP.
         val statFail = """jsonFlickrApi({"stat":"fail","code":100,"message":"Invalid API Key"})"""
-        assertFailsWith<JSONException> { LegacyFlickrBridge.parsePhotos(statFail) }
+        val legacyFail = assertFailsWith<JSONException> { LegacyFlickrBridge.parsePhotos(statFail) }
+        assertTrue(legacyFail.message.orEmpty().contains("Invalid API Key"))
         val apiErr = assertFailsWith<FlickrApiException> { kmpParser.parse(statFail) }
         assertEquals(EXPECTED_FAIL_CODE, apiErr.apiErrorCode)
         assertEquals("Invalid API Key", apiErr.message)
 
-        // 4. Completely empty/malformed payloads fail in both implementations.
-        assertFailsWith<StringIndexOutOfBoundsException> { LegacyFlickrBridge.parsePhotos("") }
-        assertFailsWith<FlickrApiException> { kmpParser.parse("") }
+        // 4. Empty, short, and malformed payloads throw JSONException in legacy (never
+        // StringIndexOutOfBoundsException) and FlickrApiException in KMP.
+        for (invalid in listOf("", "   ", "short", "jsonFlickrApi({}", "jsonFlickrApi()")) {
+            assertFailsWith<JSONException> { LegacyFlickrBridge.parsePhotos(invalid) }
+            assertFailsWith<FlickrApiException> { kmpParser.parse(invalid) }
+        }
     }
 
     @Test
@@ -145,16 +152,9 @@ class FlickrApiAndParserEquivalenceTest {
         for ((width, height) in BUCKET_TEST_DIMENSIONS) {
             val legacyUrl = LegacyApi.getPhotoURL(legacyPhoto, width, height)
             val kmpUrl = KmpFlickrApi.getPhotoUrl(kmpPhoto, width, height)
-            assertEquals(
-                legacyUrl.replaceFirst("http://", "https://"),
-                kmpUrl,
-                "Primary photo URL mismatch for ${width}x$height",
-            )
+            assertEquals(legacyUrl, kmpUrl, "Primary photo URL mismatch for ${width}x$height")
 
-            val legacyAlternates =
-                LegacyApi.getAlternateUrls(legacyPhoto, width, height).map {
-                    it.replaceFirst("http://", "https://")
-                }
+            val legacyAlternates = LegacyApi.getAlternateUrls(legacyPhoto, width, height)
             val kmpAlternates = KmpFlickrApi.getAlternateUrls(kmpPhoto, width, height)
             assertEquals(
                 legacyAlternates,
@@ -175,17 +175,13 @@ class FlickrApiAndParserEquivalenceTest {
         assertTrue(legacyLoader.handles(legacyPhoto))
         assertTrue(kmpLoader.handles(kmpPhoto))
 
-        for ((width, height) in
-            listOf(75 to 75, 240 to 120, 320 to 320, 640 to 640, 1024 to 1024)) {
+        for ((width, height) in MODEL_LOADER_DIMENSIONS) {
             val legacyLoadData =
                 assertNotNull(legacyLoader.buildLoadData(legacyPhoto, width, height, Options()))
             val kmpLoadData =
                 assertNotNull(kmpLoader.buildLoadData(kmpPhoto, width, height, CoreOptions()))
 
-            val legacyPrimary =
-                (legacyLoadData.sourceKey as GlideUrl)
-                    .toStringUrl()
-                    .replaceFirst("http://", "https://")
+            val legacyPrimary = (legacyLoadData.sourceKey as GlideUrl).toStringUrl()
             val kmpPrimary = (kmpLoadData.sourceKey as CoreGlideUrl).toStringUrl()
             assertEquals(
                 legacyPrimary,
@@ -193,60 +189,52 @@ class FlickrApiAndParserEquivalenceTest {
                 "LoadData sourceKey mismatch at ${width}x$height",
             )
 
-            val legacyAlts =
-                legacyLoadData.alternateKeys.map {
-                    (it as GlideUrl).toStringUrl().replaceFirst("http://", "https://")
-                }
+            val legacyAlts = legacyLoadData.alternateKeys.map { (it as GlideUrl).toStringUrl() }
             val kmpAlts = kmpLoadData.alternateKeys.map { (it as CoreGlideUrl).toStringUrl() }
             assertEquals(legacyAlts, kmpAlts, "LoadData alternateKeys mismatch at ${width}x$height")
         }
     }
 
     @Test
-    fun sizeOriginalAndZeroFarmDocumentLegacyBugFixAndHttpsModernizationInKmp() {
+    fun sizeOriginalNonPositiveAndZeroFarmMatchBetweenLegacyAndKmp() {
         val kmpPhoto = FlickrFixtures.PRIMARY_PHOTO
         val legacyPhoto = LegacyFlickrBridge.toLegacyPhoto(kmpPhoto)
 
-        // Legacy Api.getSizeKey compares Target.SIZE_ORIGINAL (Int.MIN_VALUE) <= 75 and wrongly
-        // picks "s" (75px) + 6 larger alternates, whereas KMP fixes SIZE_ORIGINAL -> "b" (1024px)
-        // with no larger alternates.
         assertEquals(Target.SIZE_ORIGINAL, CoreTarget.SIZE_ORIGINAL)
-        assertEquals(
-            "http://farm66.staticflickr.com/65535/5001001_a1b2c3_s.jpg",
-            LegacyApi.getPhotoURL(legacyPhoto, Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL),
-        )
-        val legacyOriginalAlternates =
-            LegacyApi.getAlternateUrls(legacyPhoto, Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL)
-        assertEquals(6, legacyOriginalAlternates.size)
-        assertEquals(
-            "https://farm66.staticflickr.com/65535/5001001_a1b2c3_b.jpg",
-            KmpFlickrApi.getPhotoUrl(kmpPhoto, CoreTarget.SIZE_ORIGINAL, CoreTarget.SIZE_ORIGINAL),
-        )
-        assertTrue(
-            KmpFlickrApi.getAlternateUrls(
-                    kmpPhoto,
-                    CoreTarget.SIZE_ORIGINAL,
-                    CoreTarget.SIZE_ORIGINAL,
-                )
-                .isEmpty()
-        )
+        for ((width, height) in UNBOUNDED_TEST_DIMENSIONS) {
+            assertEquals(
+                "https://farm66.staticflickr.com/65535/5001001_a1b2c3_b.jpg",
+                LegacyApi.getPhotoURL(legacyPhoto, width, height),
+            )
+            assertEquals(
+                KmpFlickrApi.getPhotoUrl(kmpPhoto, width, height),
+                LegacyApi.getPhotoURL(legacyPhoto, width, height),
+            )
+            assertEquals(
+                KmpFlickrApi.getAlternateUrls(kmpPhoto, width, height),
+                LegacyApi.getAlternateUrls(legacyPhoto, width, height),
+            )
+            assertTrue(LegacyApi.getAlternateUrls(legacyPhoto, width, height).isEmpty())
+        }
 
-        // Legacy uses http://farm0.staticflickr.com/... for farm="0"; KMP uses
-        // https://live.staticflickr.com/... matching Flickr's modern static CDN.
         val zeroFarmKmp = kmpPhoto.copy(farm = "0")
         val zeroFarmLegacy = LegacyFlickrBridge.toLegacyPhoto(zeroFarmKmp)
         assertEquals(
-            "http://farm0.staticflickr.com/65535/5001001_a1b2c3_",
+            "https://live.staticflickr.com/65535/5001001_a1b2c3_",
             LegacyFlickrBridge.getCacheableUrl(zeroFarmLegacy),
         )
         assertEquals(
-            "https://live.staticflickr.com/65535/5001001_a1b2c3_",
             KmpFlickrApi.getCacheableUrl(zeroFarmKmp),
+            LegacyFlickrBridge.getCacheableUrl(zeroFarmLegacy),
+        )
+        assertEquals(
+            KmpFlickrApi.getPhotoUrl(zeroFarmKmp, Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL),
+            LegacyApi.getPhotoURL(zeroFarmLegacy, Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL),
         )
     }
 
     @Test
-    fun searchAndRecentQueriesMatchSemanticsWithUrlEncodingAndParamOrderDifferences() {
+    fun searchAndRecentQueriesMatchUrlsAndEncodingBetweenLegacyAndKmp() {
         val legacySafe = LegacySearchQuery("airplane").requireSafeOverQuality()
         val kmpSafe = KmpSearchQuery("airplane").requireSafeOverQuality()
         assertEquals(legacySafe.description, kmpSafe.description)
@@ -256,23 +244,20 @@ class FlickrApiAndParserEquivalenceTest {
         val kmpUnsafe = KmpSearchQuery("airplane")
         assertEquals(legacyUnsafe.url, kmpUnsafe.url)
 
-        // KMP percent-encodes spaces/ampersands/UTF-8 while legacy concatenates raw text.
         val legacyEncodedCheck = LegacyFlickrBridge.getSearchUrl("a & b", false)
         val kmpEncodedCheck = KmpFlickrApi.getSearchUrl("a & b", requireSafeOverQuality = false)
-        assertNotEquals(legacyEncodedCheck, kmpEncodedCheck)
-        assertTrue(kmpEncodedCheck.contains("&text=a%20%26%20b"))
+        assertEquals(kmpEncodedCheck, legacyEncodedCheck)
+        assertTrue(legacyEncodedCheck.contains("&text=a%20%26%20b"))
 
-        // Legacy getRecentUrl embeds &per_page=300 inside method=%s; KMP places &per_page=300
-        // after &format=json&api_key=...
+        val legacyUtf8Safe = LegacySearchQuery("vintage plane & café").requireSafeOverQuality()
+        val kmpUtf8Safe = KmpSearchQuery("vintage plane & café").requireSafeOverQuality()
+        assertEquals(kmpUtf8Safe.url, legacyUtf8Safe.url)
+        assertTrue(legacyUtf8Safe.url.contains("&text=vintage%20plane%20%26%20caf%C3%A9"))
+
         val legacyRecent = LegacyRecentQuery.get()
         val kmpRecent = KmpRecentQuery.get()
         assertEquals(legacyRecent.description, kmpRecent.description)
-        assertTrue(legacyRecent.url.contains("method=flickr.photos.getRecent"))
-        assertTrue(kmpRecent.url.contains("method=flickr.photos.getRecent"))
-        assertTrue(legacyRecent.url.contains("per_page=300"))
-        assertTrue(kmpRecent.url.contains("per_page=300"))
-        assertTrue(legacyRecent.url.contains("api_key=${KmpFlickrApi.API_KEY}"))
-        assertTrue(kmpRecent.url.contains("api_key=${KmpFlickrApi.API_KEY}"))
+        assertEquals(kmpRecent.url, legacyRecent.url)
     }
 
     private fun createLegacyModelLoader(): LegacyFlickrModelLoader {
@@ -371,6 +356,29 @@ class FlickrApiAndParserEquivalenceTest {
 
     private companion object {
         private const val EXPECTED_FAIL_CODE = 100
+        private const val EDGE_75 = 75
+        private const val EDGE_120 = 120
+        private const val EDGE_240 = 240
+        private const val EDGE_320 = 320
+        private const val EDGE_640 = 640
+        private const val EDGE_1024 = 1024
+        private val MODEL_LOADER_DIMENSIONS =
+            listOf(
+                EDGE_75 to EDGE_75,
+                EDGE_240 to EDGE_120,
+                EDGE_320 to EDGE_320,
+                EDGE_640 to EDGE_640,
+                EDGE_1024 to EDGE_1024,
+                Target.SIZE_ORIGINAL to Target.SIZE_ORIGINAL,
+            )
+        private val UNBOUNDED_TEST_DIMENSIONS =
+            listOf(
+                Target.SIZE_ORIGINAL to Target.SIZE_ORIGINAL,
+                Target.SIZE_ORIGINAL to EDGE_75,
+                EDGE_75 to Target.SIZE_ORIGINAL,
+                0 to 0,
+                -1 to -1,
+            )
         private val BUCKET_TEST_DIMENSIONS =
             listOf(
                 50 to 50,

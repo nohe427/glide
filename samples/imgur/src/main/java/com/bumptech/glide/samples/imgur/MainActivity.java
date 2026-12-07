@@ -8,6 +8,8 @@ import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.TextView;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -20,6 +22,7 @@ import javax.inject.Inject;
 import javax.inject.Named;
 import rx.Observable;
 import rx.Observer;
+import rx.Subscription;
 import rx.android.schedulers.AndroidSchedulers;
 import rx.schedulers.Schedulers;
 
@@ -31,6 +34,7 @@ public final class MainActivity extends AppCompatActivity {
   Observable<List<Image>> fetchImagesObservable;
 
   private ImgurImageAdapter adapter;
+  @VisibleForTesting @Nullable Subscription subscription;
 
   @Override
   protected void onCreate(Bundle savedInstanceState) {
@@ -45,28 +49,32 @@ public final class MainActivity extends AppCompatActivity {
     adapter = new ImgurImageAdapter();
     recyclerView.setAdapter(adapter);
 
-    fetchImagesObservable
-        .subscribeOn(Schedulers.newThread())
-        .observeOn(AndroidSchedulers.mainThread())
-        .subscribe(
-            new Observer<List<Image>>() {
-              @Override
-              public void onCompleted() {}
+    subscription =
+        fetchImagesObservable
+            .subscribeOn(Schedulers.newThread())
+            .observeOn(AndroidSchedulers.mainThread())
+            .subscribe(
+                new Observer<List<Image>>() {
+                  @Override
+                  public void onCompleted() {}
 
-              @Override
-              public void onError(Throwable e) {}
+                  @Override
+                  public void onError(Throwable e) {}
 
-              @Override
-              public void onNext(List<Image> images) {
-                adapter.setData(images);
-              }
-            });
+                  @Override
+                  public void onNext(List<Image> images) {
+                    adapter.setData(images);
+                  }
+                });
   }
 
   @Override
   protected void onDestroy() {
     super.onDestroy();
-    fetchImagesObservable.unsubscribeOn(AndroidSchedulers.mainThread());
+    if (subscription != null && !subscription.isUnsubscribed()) {
+      subscription.unsubscribe();
+    }
+    subscription = null;
   }
 
   private final class ImgurImageAdapter extends RecyclerView.Adapter<ViewHolder> {

@@ -19,6 +19,8 @@ import java.io.File;
 /** Displays an SVG image loaded from an android raw resource. */
 public class MainActivity extends Activity {
   private static final String TAG = "SVGActivity";
+  static final String NET_SVG_URL =
+      "https://www.clker.com/cliparts/u/Z/2/b/a/6/android-toy-h.svg";
 
   private ImageView imageViewRes;
   private ImageView imageViewNet;
@@ -96,7 +98,7 @@ public class MainActivity extends Activity {
   }
 
   private void loadNet() {
-    Uri uri = Uri.parse("http://www.clker.com/cliparts/u/Z/2/b/a/6/android-toy-h.svg");
+    Uri uri = Uri.parse(NET_SVG_URL);
     requestBuilder.load(uri).into(imageViewNet);
   }
 }

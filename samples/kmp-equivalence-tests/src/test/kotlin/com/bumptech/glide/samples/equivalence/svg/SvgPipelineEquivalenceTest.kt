@@ -218,27 +218,26 @@ class SvgPipelineEquivalenceTest {
     }
 
     @Test
-    fun overrideScalingMatchesOnAspectMatchedRequestsAndDocumentsMissingViewBoxBugInLegacy() =
-        runBlocking {
-            val rawToyBytes = EquivalenceFixtures.loadResourceBytes(ANDROID_TOY_RESOURCE_NAME)
-            initLegacySvgGlide(
-                context,
-                LegacySvgUrlLoaderFactory(
-                    mapOf(
-                        SvgFixtures.REMOTE_VALID_URL to rawToyBytes,
-                        SvgFixtures.REMOTE_GEOMETRIC_URL to
-                            SvgFixtures.GEOMETRIC_SVG.encodeToByteArray(),
-                    )
-                ),
-            )
-            val harness =
-                createKmpSvgTestHarness(context, toySvgBytes = rawToyBytes).also {
-                    harnessesToDispose.add(it)
-                }
+    fun overrideScalingPreservesAspectRatioAndMatchesAcrossLegacyAndKmp() = runBlocking {
+        val rawToyBytes = EquivalenceFixtures.loadResourceBytes(ANDROID_TOY_RESOURCE_NAME)
+        initLegacySvgGlide(
+            context,
+            LegacySvgUrlLoaderFactory(
+                mapOf(
+                    SvgFixtures.REMOTE_VALID_URL to rawToyBytes,
+                    SvgFixtures.REMOTE_GEOMETRIC_URL to
+                        SvgFixtures.GEOMETRIC_SVG.encodeToByteArray(),
+                )
+            ),
+        )
+        val harness =
+            createKmpSvgTestHarness(context, toySvgBytes = rawToyBytes).also {
+                harnessesToDispose.add(it)
+            }
 
-            assertGeometricHalfScaleParity(harness.core)
-            assertToySquareAspectDivergence(harness.core, rawToyBytes)
-        }
+        assertGeometricScalingParity(harness.core)
+        assertToyScalingParity(harness.core, rawToyBytes)
+    }
 
     @Test
     fun malformedXmlAndHttp500FailInBothWhileInvalidPathCommandProbesStrictness() = runBlocking {
@@ -411,69 +410,102 @@ class SvgPipelineEquivalenceTest {
             }
     }
 
-    private suspend fun assertGeometricHalfScaleParity(core: GlideCore) {
-        val legacyHalf =
-            EquivalenceGlide.awaitLegacyLoad(
-                Glide.with(context)
-                    .`as`(PictureDrawable::class.java)
-                    .load(SvgFixtures.REMOTE_GEOMETRIC_URL),
-                width = GEOM_HALF_WIDTH,
-                height = GEOM_HALF_HEIGHT,
-            )
-        val drawable = assertNotNull(legacyHalf.value)
-        assertEquals(GEOM_HALF_WIDTH, drawable.intrinsicWidth)
-        assertEquals(GEOM_HALF_HEIGHT, drawable.intrinsicHeight)
-
-        assertIs<GlideResult.Success<PlatformImage>>(
-                core.execute(
-                    ImageRequest.Builder(SvgFixtures.REMOTE_GEOMETRIC_URL, PlatformImage::class)
-                        .config { override(GEOM_HALF_WIDTH, GEOM_HALF_HEIGHT) }
-                        .build()
-                )
-            )
-            .use { success ->
-                assertEquals(GEOM_HALF_WIDTH, success.value.width)
-                assertEquals(GEOM_HALF_HEIGHT, success.value.height)
-                assertGridRgbParity(
-                    drawable.renderToBitmap(GEOM_HALF_WIDTH, GEOM_HALF_HEIGHT).toPixelBuffer(),
-                    success.value.asAndroidBitmap().toPixelBuffer(),
-                    GRID_DIVISIONS,
-                    SVG_GRID_CHANNEL_DIFF,
-                )
-            }
+    private suspend fun assertGeometricScalingParity(core: GlideCore) {
+        assertScaledSvgParity(
+            core,
+            SvgScaleCase(
+                url = SvgFixtures.REMOTE_GEOMETRIC_URL,
+                requestedSize = GEOM_HALF_WIDTH to GEOM_HALF_HEIGHT,
+                expectedSize = GEOM_HALF_WIDTH to GEOM_HALF_HEIGHT,
+                label = "geometric half-scale",
+            ),
+        )
+        assertScaledSvgParity(
+            core,
+            SvgScaleCase(
+                url = SvgFixtures.REMOTE_GEOMETRIC_URL,
+                requestedSize = OVERRIDE_SQUARE_PX to OVERRIDE_SQUARE_PX,
+                expectedSize = OVERRIDE_SQUARE_PX to GEOM_SQUARE_FIT_HEIGHT,
+                label = "geometric square fit",
+            ),
+        )
     }
 
-    private suspend fun assertToySquareAspectDivergence(core: GlideCore, rawToyBytes: ByteArray) {
+    private suspend fun assertToyScalingParity(core: GlideCore, rawToyBytes: ByteArray) {
         val parsedToy = SvgParser.parse(rawToyBytes.decodeToString())
         assertEquals(
             TOY_SQUARE_FIT_WIDTH to OVERRIDE_SQUARE_PX,
             SvgSizing.resolveDimensions(parsedToy, OVERRIDE_SQUARE_PX, OVERRIDE_SQUARE_PX),
         )
-        val legacySquare =
+        assertEquals(
+            TOY_HALF_WIDTH to TOY_HALF_HEIGHT,
+            SvgSizing.resolveDimensions(parsedToy, TOY_HALF_WIDTH, CoreTarget.SIZE_ORIGINAL),
+        )
+        assertScaledSvgParity(
+            core,
+            SvgScaleCase(
+                url = SvgFixtures.REMOTE_VALID_URL,
+                requestedSize = OVERRIDE_SQUARE_PX to OVERRIDE_SQUARE_PX,
+                expectedSize = TOY_SQUARE_FIT_WIDTH to OVERRIDE_SQUARE_PX,
+                label = "android_toy square fit",
+            ),
+        )
+        assertScaledSvgParity(
+            core,
+            SvgScaleCase(
+                url = SvgFixtures.REMOTE_VALID_URL,
+                requestedSize = TOY_HALF_WIDTH to Target.SIZE_ORIGINAL,
+                expectedSize = TOY_HALF_WIDTH to TOY_HALF_HEIGHT,
+                label = "android_toy width-only",
+                kmpHeight = CoreTarget.SIZE_ORIGINAL,
+            ),
+        )
+    }
+
+    private suspend fun assertScaledSvgParity(core: GlideCore, testCase: SvgScaleCase) {
+        val (requestedWidth, requestedHeight) = testCase.requestedSize
+        val (expectedWidth, expectedHeight) = testCase.expectedSize
+        val legacyOutcome =
             EquivalenceGlide.awaitLegacyLoad(
-                Glide.with(context)
-                    .`as`(PictureDrawable::class.java)
-                    .load(SvgFixtures.REMOTE_VALID_URL),
-                width = OVERRIDE_SQUARE_PX,
-                height = OVERRIDE_SQUARE_PX,
+                Glide.with(context).`as`(PictureDrawable::class.java).load(testCase.url),
+                width = requestedWidth,
+                height = requestedHeight,
             )
-        val drawable = assertNotNull(legacySquare.value)
-        assertEquals(OVERRIDE_SQUARE_PX, drawable.intrinsicWidth)
-        assertEquals(OVERRIDE_SQUARE_PX, drawable.intrinsicHeight)
+        val drawable = assertNotNull(legacyOutcome.value)
+        assertEquals(expectedWidth, drawable.intrinsicWidth)
+        assertEquals(expectedHeight, drawable.intrinsicHeight)
+        val legacyBuffer = drawable.renderToBitmap(expectedWidth, expectedHeight).toPixelBuffer()
+        assertNonEmptyPixels(legacyBuffer.pixels, label = "legacy ${testCase.label}")
 
         assertIs<GlideResult.Success<PlatformImage>>(
                 core.execute(
-                    ImageRequest.Builder(SvgFixtures.REMOTE_VALID_URL, PlatformImage::class)
-                        .config { override(OVERRIDE_SQUARE_PX, OVERRIDE_SQUARE_PX) }
+                    ImageRequest.Builder(testCase.url, PlatformImage::class)
+                        .config { override(requestedWidth, testCase.kmpHeight) }
                         .build()
                 )
             )
             .use { success ->
-                assertEquals(TOY_SQUARE_FIT_WIDTH, success.value.width)
-                assertEquals(OVERRIDE_SQUARE_PX, success.value.height)
-                assertNonEmptyPixels(success.value.asAndroidBitmap().toPixelBuffer().pixels)
+                assertEquals(expectedWidth, success.value.width)
+                assertEquals(expectedHeight, success.value.height)
+                val kmpBuffer = success.value.asAndroidBitmap().toPixelBuffer()
+                assertNonEmptyPixels(kmpBuffer.pixels, label = "kmp ${testCase.label}")
+                assertGridRgbParity(
+                    legacyBuffer,
+                    kmpBuffer,
+                    GRID_DIVISIONS,
+                    SVG_GRID_CHANNEL_DIFF,
+                    label = testCase.label,
+                )
             }
     }
+
+    private data class SvgScaleCase(
+        val url: String,
+        val requestedSize: Pair<Int, Int>,
+        val expectedSize: Pair<Int, Int>,
+        val label: String,
+        val kmpHeight: Int = requestedSize.second,
+    )
 
     private suspend fun executeKmpAndAssertSource(
         core: GlideCore,
@@ -544,12 +576,15 @@ class SvgPipelineEquivalenceTest {
         private const val PNG_SIDE_PX = 16
         private const val TOY_INTRINSIC_WIDTH = 640
         private const val TOY_INTRINSIC_HEIGHT = 960
+        private const val TOY_HALF_WIDTH = 320
+        private const val TOY_HALF_HEIGHT = 480
         private const val OVERRIDE_SQUARE_PX = 300
         private const val TOY_SQUARE_FIT_WIDTH = 200
         private const val GEOM_WIDTH = 240
         private const val GEOM_HEIGHT = 160
         private const val GEOM_HALF_WIDTH = 120
         private const val GEOM_HALF_HEIGHT = 80
+        private const val GEOM_SQUARE_FIT_HEIGHT = 200
         private const val CIRCLE_CENTER_X = 52f
         private const val SHAPE_TOP_ROW_Y = 52f
         private const val GRID_DIVISIONS = 4

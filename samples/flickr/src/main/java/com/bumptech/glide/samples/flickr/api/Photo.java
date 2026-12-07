@@ -2,6 +2,7 @@ package com.bumptech.glide.samples.flickr.api;
 
 import android.os.Parcel;
 import android.os.Parcelable;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -26,15 +27,41 @@ public class Photo implements Parcelable {
   private final String server;
   private final String farm;
   private final String secret;
-  private String partialUrl = null;
+  private volatile String partialUrl = null;
 
   public Photo(JSONObject jsonPhoto) throws JSONException {
-    this.id = jsonPhoto.getString("id");
-    this.owner = jsonPhoto.getString("owner");
-    this.title = jsonPhoto.optString("title", "");
-    this.server = jsonPhoto.getString("server");
-    this.farm = jsonPhoto.getString("farm");
-    this.secret = jsonPhoto.getString("secret");
+    if (jsonPhoto == null) {
+      throw new JSONException("Photo JSONObject is null");
+    }
+    this.id = getRequiredString(jsonPhoto, "id");
+    this.owner = getRequiredString(jsonPhoto, "owner");
+    this.title = getOptionalScalarString(jsonPhoto, "title");
+    this.server = getRequiredString(jsonPhoto, "server");
+    this.farm = getRequiredString(jsonPhoto, "farm");
+    this.secret = getRequiredString(jsonPhoto, "secret");
+  }
+
+  private static String getRequiredString(JSONObject jsonPhoto, String key) throws JSONException {
+    if (jsonPhoto.isNull(key)) {
+      throw new JSONException("Missing required field '" + key + "'");
+    }
+    Object value = jsonPhoto.get(key);
+    if (value instanceof JSONObject || value instanceof JSONArray) {
+      throw new JSONException("Expected scalar for '" + key + "'");
+    }
+    return jsonPhoto.getString(key);
+  }
+
+  private static String getOptionalScalarString(JSONObject jsonPhoto, String key)
+      throws JSONException {
+    if (jsonPhoto.isNull(key)) {
+      return "";
+    }
+    Object value = jsonPhoto.opt(key);
+    if (value instanceof JSONObject || value instanceof JSONArray) {
+      throw new JSONException("Expected scalar for '" + key + "'");
+    }
+    return jsonPhoto.optString(key, "");
   }
 
   private Photo(Parcel in) {

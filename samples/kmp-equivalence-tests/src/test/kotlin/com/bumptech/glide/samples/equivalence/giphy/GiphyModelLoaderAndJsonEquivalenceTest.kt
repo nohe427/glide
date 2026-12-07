@@ -177,7 +177,7 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
     }
 
     @Test
-    fun sizeOriginalAndNonPositiveDimensions_kmpSelectsOriginalWhileLegacyOverflowsOrUsesBuckets() {
+    fun sizeOriginalAndNonPositiveDimensions_matchBetweenKmpAndLegacy() {
         val baseUrl = "https://media.giphy.test"
         val json = buildSampleSearchJson(baseUrl = baseUrl)
         val legacyItem = Gson().fromJson(json, Api.SearchResult::class.java).data[0]
@@ -186,27 +186,68 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
         val legacyLoader = createLegacyGiphyLoader()
         val kmpLoader = createKmpGiphyLoader()
 
-        // KMP guards against non-positive / SIZE_ORIGINAL (Int.MIN_VALUE) and picks original.url.
-        assertEquals(
-            "$baseUrl/item-0/original.gif",
-            kmpLoader.selectUrl(kmpItem, CoreTarget.SIZE_ORIGINAL, CoreTarget.SIZE_ORIGINAL),
-        )
-        assertEquals("$baseUrl/item-0/original.gif", kmpLoader.selectUrl(kmpItem, 0, 0))
-        assertEquals(
-            "$baseUrl/item-0/original.gif",
-            kmpLoader.selectUrl(kmpItem, -1, WIDE_TARGET_H),
-        )
+        // Both KMP and legacy guard SIZE_ORIGINAL (Int.MIN_VALUE) and <= 0, picking original.url.
+        assertEquals(Target.SIZE_ORIGINAL, CoreTarget.SIZE_ORIGINAL)
+        val nonPositiveTargets =
+            listOf(
+                Target.SIZE_ORIGINAL to Target.SIZE_ORIGINAL,
+                CoreTarget.SIZE_ORIGINAL to WIDE_TARGET_H,
+                WIDE_TARGET_W to CoreTarget.SIZE_ORIGINAL,
+                0 to 0,
+                0 to WIDE_TARGET_H,
+                WIDE_TARGET_W to 0,
+                -1 to WIDE_TARGET_H,
+                WIDE_TARGET_W to -1,
+            )
+        for ((targetW, targetH) in nonPositiveTargets) {
+            val legacyUrl = selectLegacyUrl(legacyLoader, legacyItem, targetW, targetH)
+            val kmpUrl = selectKmpUrl(kmpLoader, kmpItem, targetW, targetH)
+            assertEquals("$baseUrl/item-0/original.gif", legacyUrl)
+            assertEquals("$baseUrl/item-0/original.gif", kmpUrl)
+            assertEquals(legacyUrl, kmpUrl)
+        }
+    }
 
-        // Legacy GiphyModelLoader.getDifference() computes Math.abs(Int.MIN_VALUE - dim) without
-        // guarding SIZE_ORIGINAL or <= 0, so it selects fixed_width rather than original.
-        assertEquals(
-            "$baseUrl/item-0/fixed_width.gif",
-            selectLegacyUrl(legacyLoader, legacyItem, Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL),
-        )
-        assertEquals(
-            "$baseUrl/item-0/fixed_width.gif",
-            selectLegacyUrl(legacyLoader, legacyItem, 0, 0),
-        )
+    @Test
+    fun largeDimensionsNearIntMax_matchBetweenKmpAndLegacy() {
+        val baseUrl = "https://media.giphy.test"
+        val legacyLoader = createLegacyGiphyLoader()
+        val kmpLoader = createKmpGiphyLoader()
+
+        val kmpLargeItem =
+            GiphyResult(
+                id = "near-int-max",
+                title = "near-int-max",
+                images =
+                    GiphyUrlSet(
+                        original =
+                            GiphyImage(
+                                "$baseUrl/gifs/near-int-max/original.gif",
+                                LARGE_ORIG_W,
+                                LARGE_ORIG_H,
+                            ),
+                        fixedWidth =
+                            GiphyImage(
+                                "$baseUrl/gifs/near-int-max/fixed_width.gif",
+                                EXACT_FH_W,
+                                EXACT_FH_H,
+                            ),
+                        fixedHeight =
+                            GiphyImage(
+                                "$baseUrl/gifs/near-int-max/fixed_height.gif",
+                                NEAR_INT_MAX_DIM,
+                                NEAR_INT_MAX_DIM,
+                            ),
+                    ),
+            )
+        val legacyLargeItem =
+            Gson().fromJson(buildSingleItemJson(baseUrl, kmpLargeItem), Api.GifResult::class.java)
+        val legacyLargeUrl =
+            selectLegacyUrl(legacyLoader, legacyLargeItem, Int.MAX_VALUE, Int.MAX_VALUE)
+        val kmpLargeUrl = selectKmpUrl(kmpLoader, kmpLargeItem, Int.MAX_VALUE, Int.MAX_VALUE)
+        assertEquals("$baseUrl/gifs/near-int-max/fixed_height.gif", legacyLargeUrl)
+        assertEquals("$baseUrl/gifs/near-int-max/fixed_height.gif", kmpLargeUrl)
+        assertEquals(legacyLargeUrl, kmpLargeUrl)
     }
 
     @Test
@@ -228,6 +269,18 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
                 expectedPaths =
                     listOf("/gifs/neon-pulse/fixed_width.gif", "/gifs/neon-pulse/fixed_height.gif"),
                 label = "Giphy fixed_height first frame",
+            )
+            // SIZE_ORIGINAL -> both select original.gif and load matching frame-0 pixels.
+            assertNeonBucketLoadParity(
+                harness = harness,
+                targetSize = Target.SIZE_ORIGINAL to Target.SIZE_ORIGINAL,
+                expectedPaths =
+                    listOf(
+                        "/gifs/neon-pulse/fixed_width.gif",
+                        "/gifs/neon-pulse/fixed_height.gif",
+                        "/gifs/neon-pulse/original.gif",
+                    ),
+                label = "Giphy original first frame",
             )
         } finally {
             harness.close()
@@ -588,6 +641,9 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
         private const val WIDE_NEON_TARGET_H = 44
         private const val TALL_NEON_TARGET_W = 44
         private const val TALL_NEON_TARGET_H = 70
+        private const val NEAR_INT_MAX_DIM = 2_000_000_000
+        private const val LARGE_ORIG_W = 400
+        private const val LARGE_ORIG_H = 300
         private const val HTTP_OK = 200
         private const val HTTP_NOT_FOUND = 404
     }

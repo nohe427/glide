@@ -7,11 +7,14 @@ import com.android.volley.Request;
 import com.android.volley.RequestQueue;
 import com.android.volley.toolbox.StringRequest;
 import com.android.volley.toolbox.Volley;
+import com.bumptech.glide.request.target.Target;
 import com.bumptech.glide.util.LruCache;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /** A class for interfacing with Flickr's http API. */
@@ -21,7 +24,9 @@ public final class Api {
   private static final String SIGNED_API_URL =
       "https://api.flickr.com/services/rest/?method=%s&format=json&api_key=" + API_KEY;
   // Incomplete size independent url for photos that can be cached per photo
-  private static final String CACHEABLE_PHOTO_URL = "http://farm%s.staticflickr.com/%s/%s_%s_";
+  private static final String CACHEABLE_PHOTO_URL = "https://farm%s.staticflickr.com/%s/%s_%s_";
+  private static final String LIVE_CACHEABLE_PHOTO_URL = "https://live.staticflickr.com/%s/%s_%s_";
+  private static final char[] HEX_DIGITS = "0123456789ABCDEF".toCharArray();
   private static final int MAX_URLS_TO_CACHE = 2000;
   private static final LruCache<UrlCacheKey, String> CACHED_URLS =
       new LruCache<>(MAX_URLS_TO_CACHE);
@@ -59,10 +64,21 @@ public final class Api {
 
   public static final int SQUARE_THUMB_SIZE = SORTED_SIZE_KEYS.get(0);
 
+  private static boolean isOriginalOrUnbounded(int width, int height) {
+    return width == Target.SIZE_ORIGINAL
+        || height == Target.SIZE_ORIGINAL
+        || width <= 0 && height <= 0;
+  }
+
   private static String getSizeKey(int width, int height) {
+    final String largestKey =
+        EDGE_TO_SIZE_KEY.get(SORTED_SIZE_KEYS.get(SORTED_SIZE_KEYS.size() - 1));
+    if (isOriginalOrUnbounded(width, height)) {
+      return largestKey;
+    }
     final int largestEdge = Math.max(width, height);
 
-    String result = EDGE_TO_SIZE_KEY.get(SORTED_SIZE_KEYS.get(SORTED_SIZE_KEYS.size() - 1));
+    String result = largestKey;
     for (int edge : SORTED_SIZE_KEYS) {
       if (largestEdge <= edge) {
         result = EDGE_TO_SIZE_KEY.get(edge);
@@ -73,6 +89,9 @@ public final class Api {
   }
 
   private static List<String> getLargerSizeKeys(int width, int height) {
+    if (isOriginalOrUnbounded(width, height)) {
+      return Collections.emptyList();
+    }
     final int largestEdge = Math.max(width, height);
 
     boolean isFirstLargest = true;
@@ -92,8 +111,22 @@ public final class Api {
   }
 
   static String getCacheableUrl(Photo photo) {
+    String farm = photo.getFarm();
+    if (farm == null || farm.trim().isEmpty() || "0".equals(farm)) {
+      return String.format(
+          Locale.ROOT,
+          LIVE_CACHEABLE_PHOTO_URL,
+          photo.getServer(),
+          photo.getId(),
+          photo.getSecret());
+    }
     return String.format(
-        CACHEABLE_PHOTO_URL, photo.getFarm(), photo.getServer(), photo.getId(), photo.getSecret());
+        Locale.ROOT,
+        CACHEABLE_PHOTO_URL,
+        farm,
+        photo.getServer(),
+        photo.getId(),
+        photo.getSecret());
   }
 
   public static String getPhotoURL(Photo photo, int width, int height) {
@@ -109,7 +142,7 @@ public final class Api {
   }
 
   private static String getUrlForMethod(String method) {
-    return String.format(SIGNED_API_URL, method);
+    return String.format(Locale.ROOT, SIGNED_API_URL, method);
   }
 
   private static String getPhotoUrl(Photo photo, String sizeKey) {
@@ -125,13 +158,42 @@ public final class Api {
   static String getSearchUrl(String text, boolean requireSafeOverQuality) {
     return getUrlForMethod("flickr.photos.search")
         + "&text="
-        + text
+        + encodeQueryComponent(text)
         + PER_PAGE
         + (requireSafeOverQuality ? SAFE_SEARCH : "");
   }
 
   static String getRecentUrl() {
-    return getUrlForMethod("flickr.photos.getRecent" + PER_PAGE);
+    return getUrlForMethod("flickr.photos.getRecent") + PER_PAGE;
+  }
+
+  private static String encodeQueryComponent(String value) {
+    if (value == null || value.isEmpty()) {
+      return "";
+    }
+    byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+    StringBuilder sb = new StringBuilder(bytes.length);
+    for (byte b : bytes) {
+      int code = b & 0xFF;
+      if (isUnreservedUrlByte(code)) {
+        sb.append((char) code);
+      } else {
+        sb.append('%');
+        sb.append(HEX_DIGITS[code >>> 4]);
+        sb.append(HEX_DIGITS[code & 0x0F]);
+      }
+    }
+    return sb.toString();
+  }
+
+  private static boolean isUnreservedUrlByte(int code) {
+    return code >= 'A' && code <= 'Z'
+        || code >= 'a' && code <= 'z'
+        || code >= '0' && code <= '9'
+        || code == '-'
+        || code == '_'
+        || code == '.'
+        || code == '~';
   }
 
   /** An interface for listening for search results from the Flickr API. */
