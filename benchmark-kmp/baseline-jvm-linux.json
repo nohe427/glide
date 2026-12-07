@@ -26,7 +26,7 @@
         "measurementTime" : "1000 ms",
         "measurementBatchSize" : 1,
         "primaryMetric" : {
-            "score" : 2657.530250516807,
+            "score" : 3364.0127297226522,
             "scoreError" : 270.13194446798127,
             "scoreConfidence" : [
                 2117.2663615808447,
@@ -493,7 +493,7 @@
         "measurementTime" : "1000 ms",
         "measurementBatchSize" : 1,
         "primaryMetric" : {
-            "score" : 245960.4574741004,
+            "score" : 252285.02414187154,
             "scoreError" : 6856.257075980723,
             "scoreConfidence" : [
                 232247.94332213898,
@@ -757,7 +757,7 @@
         "measurementTime" : "1000 ms",
         "measurementBatchSize" : 1,
         "primaryMetric" : {
-            "score" : 56.78387571860808,
+            "score" : 99.46390556419374,
             "scoreError" : 2.793055668947374,
             "scoreConfidence" : [
                 51.19776438071333,
@@ -1021,7 +1021,7 @@
         "measurementTime" : "1000 ms",
         "measurementBatchSize" : 1,
         "primaryMetric" : {
-            "score" : 151.2215087537357,
+            "score" : 239.08016462508724,
             "scoreError" : 11.960453611124459,
             "scoreConfidence" : [
                 127.30060153148678,
@@ -1755,7 +1755,7 @@
         "measurementTime" : "1000 ms",
         "measurementBatchSize" : 1,
         "primaryMetric" : {
-            "score" : 55.395928832586016,
+            "score" : 55.655822484079174,
             "scoreError" : 2.3096626253014096,
             "scoreConfidence" : [
                 50.7766035819832,
@@ -1972,7 +1972,7 @@
         "measurementTime" : "1000 ms",
         "measurementBatchSize" : 1,
         "primaryMetric" : {
-            "score" : 56.70445078272723,
+            "score" : 61.10969529579185,
             "scoreError" : 0.632568921748988,
             "scoreConfidence" : [
                 55.43931293922925,
@@ -2189,7 +2189,7 @@
         "measurementTime" : "1000 ms",
         "measurementBatchSize" : 1,
         "primaryMetric" : {
-            "score" : 19.382993066159926,
+            "score" : 24.902138977931312,
             "scoreError" : 0.07776481447915841,
             "scoreConfidence" : [
                 19.227463437201607,
@@ -2406,7 +2406,7 @@
         "measurementTime" : "1000 ms",
         "measurementBatchSize" : 1,
         "primaryMetric" : {
-            "score" : 34.38883246675435,
+            "score" : 34.965986436733154,
             "scoreError" : 0.33611640427336464,
             "scoreConfidence" : [
                 33.71659965820763,
@@ -2623,7 +2623,7 @@
         "measurementTime" : "1000 ms",
         "measurementBatchSize" : 1,
         "primaryMetric" : {
-            "score" : 22.33849941804641,
+            "score" : 24.818550074305378,
             "scoreError" : 0.06863500305318433,
             "scoreConfidence" : [
                 22.20122941194004,
@@ -2840,7 +2840,7 @@
         "measurementTime" : "1000 ms",
         "measurementBatchSize" : 1,
         "primaryMetric" : {
-            "score" : 228.9803226744795,
+            "score" : 269.0875090467733,
             "scoreError" : 4.807384016015023,
             "scoreConfidence" : [
                 219.36555464244947,
