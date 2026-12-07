@@ -3,6 +3,7 @@ package com.bumptech.glide.compose.resources
 import com.bumptech.glide.core.CorePriority
 import com.bumptech.glide.core.concurrent.AtomicBoolean
 import com.bumptech.glide.core.concurrent.ReentrantLock
+import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.CoreKey
 import com.bumptech.glide.core.load.CoreOptions
@@ -426,7 +427,7 @@ private class ComposeBytesFetcher(
                     ComposeResourceFormatDetector.requireRasterBytes(bytes, resourceLabel)
                     val buffer = Buffer().write(bytes)
                     val shouldDeliver =
-                        stateLock.withLocalLock {
+                        stateLock.withLock {
                             if (cancelled.value) {
                                 false
                             } else {
@@ -449,7 +450,7 @@ private class ComposeBytesFetcher(
             }
 
         val shouldStart =
-            stateLock.withLocalLock {
+            stateLock.withLock {
                 if (cancelled.value) {
                     false
                 } else {
@@ -467,7 +468,7 @@ private class ComposeBytesFetcher(
     override fun cleanup() {
         var sourceToClose: BufferedSource? = null
         var scopeToCancel: CoroutineScope? = null
-        stateLock.withLocalLock {
+        stateLock.withLock {
             sourceToClose = activeSource
             activeSource = null
             scopeToCancel = ownedScope
@@ -482,7 +483,7 @@ private class ComposeBytesFetcher(
         var jobToCancel: Job? = null
         var sourceToClose: BufferedSource? = null
         var scopeToCancel: CoroutineScope? = null
-        stateLock.withLocalLock {
+        stateLock.withLock {
             jobToCancel = activeJob
             activeJob = null
             sourceToClose = activeSource
@@ -499,7 +500,7 @@ private class ComposeBytesFetcher(
         if (externalLoadScope != null) {
             return externalLoadScope
         }
-        return stateLock.withLocalLock {
+        return stateLock.withLock {
             val existing = ownedScope
             if (existing != null) {
                 existing
@@ -515,15 +516,6 @@ private class ComposeBytesFetcher(
 
 @OptIn(InternalResourceApi::class)
 internal suspend fun readComposeResourcePathBytes(path: String): ByteArray = readResourceBytes(path)
-
-internal inline fun <T> ReentrantLock.withLocalLock(action: () -> T): T {
-    lock()
-    try {
-        return action()
-    } finally {
-        unlock()
-    }
-}
 
 @Suppress("TooGenericExceptionCaught")
 private fun closeSourceQuietly(source: BufferedSource?) {

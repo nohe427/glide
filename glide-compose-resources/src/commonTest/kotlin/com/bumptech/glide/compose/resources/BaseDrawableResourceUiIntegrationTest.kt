@@ -21,6 +21,7 @@ import com.bumptech.glide.compose.GlideImage
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.concurrent.ReentrantLock
+import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.engine.CoreGlideException
 import com.bumptech.glide.core.request.CoreRequestListener
@@ -56,9 +57,7 @@ abstract class BaseDrawableResourceUiIntegrationTest {
             core.clearDiskCache()
             core.clearMemory()
             val config =
-                createListenerConfig(
-                    onReady = { _ -> stateLock.withLocalLock { completedLoads += 1 } }
-                )
+                createListenerConfig(onReady = { _ -> stateLock.withLock { completedLoads += 1 } })
             try {
                 val readBytesPayload = TestRes.readBytes("drawable/test_raster.png")
                 val resourceUri = TestRes.getUri("drawable/test_raster.png")
@@ -89,7 +88,7 @@ abstract class BaseDrawableResourceUiIntegrationTest {
                     }
                 }
                 awaitUiCondition(timeoutMillis = UI_TIMEOUT_MS) {
-                    stateLock.withLocalLock { completedLoads >= EXPECTED_FOUR_LOADS }
+                    stateLock.withLock { completedLoads >= EXPECTED_FOUR_LOADS }
                 }
                 listOf("remembered", "direct", "bytes", "uri").forEach { tag ->
                     onNodeWithTag(tag).assertIsDisplayed()
@@ -146,9 +145,7 @@ abstract class BaseDrawableResourceUiIntegrationTest {
             core.clearDiskCache()
             core.clearMemory()
             val config =
-                createListenerConfig(
-                    onFailed = { e -> stateLock.withLocalLock { capturedError = e } }
-                )
+                createListenerConfig(onFailed = { e -> stateLock.withLock { capturedError = e } })
             try {
                 setContent {
                     ProvideGlideResourcesRequestManager(glideCore = core, defaultConfig = config) {
@@ -161,10 +158,9 @@ abstract class BaseDrawableResourceUiIntegrationTest {
                     }
                 }
                 awaitUiCondition(timeoutMillis = UI_TIMEOUT_MS) {
-                    stateLock.withLocalLock { capturedError != null }
+                    stateLock.withLock { capturedError != null }
                 }
-                val rootCauses =
-                    stateLock.withLocalLock { capturedError?.getRootCauses().orEmpty() }
+                val rootCauses = stateLock.withLock { capturedError?.getRootCauses().orEmpty() }
                 assertTrue(rootCauses.any { it is XmlVectorResourceException })
                 onNodeWithTag("vector_failure").assertIsDisplayed()
             } finally {
@@ -188,7 +184,7 @@ abstract class BaseDrawableResourceUiIntegrationTest {
                 createListenerConfig(
                     onReady = { resource ->
                         if (resource is PlatformImage) {
-                            stateLock.withLocalLock { decodedWidths += resource.width }
+                            stateLock.withLock { decodedWidths += resource.width }
                         }
                     }
                 )
@@ -201,7 +197,7 @@ abstract class BaseDrawableResourceUiIntegrationTest {
                         ) {
                             val resolved =
                                 rememberDrawableResourceModel(TestRes.drawable.test_density_raster)
-                            stateLock.withLocalLock { observedModels += resolved }
+                            stateLock.withLock { observedModels += resolved }
                             GlideImage(
                                 model = resolved,
                                 contentDescription = "density-recompose",
@@ -211,12 +207,12 @@ abstract class BaseDrawableResourceUiIntegrationTest {
                     }
                 }
                 awaitUiCondition(timeoutMillis = UI_TIMEOUT_MS) {
-                    stateLock.withLocalLock { decodedWidths.isNotEmpty() }
+                    stateLock.withLock { decodedWidths.isNotEmpty() }
                 }
                 densityScale = DENSITY_XXHDPI
                 waitForIdle()
                 awaitUiCondition(timeoutMillis = UI_TIMEOUT_MS) {
-                    stateLock.withLocalLock {
+                    stateLock.withLock {
                         observedModels.lastOrNull()?.qualifiers?.densityDpi == DPI_XXHDPI &&
                             decodedWidths.size >= 2
                     }
@@ -236,7 +232,7 @@ abstract class BaseDrawableResourceUiIntegrationTest {
         decodedWidths: List<Int>,
     ) {
         val (models, widths) =
-            stateLock.withLocalLock { observedModels.toList() to decodedWidths.toList() }
+            stateLock.withLock { observedModels.toList() to decodedWidths.toList() }
         assertNotEquals(models.first(), models.last())
         assertEquals(DPI_MDPI, models.first().qualifiers?.densityDpi)
         assertEquals(DPI_XXHDPI, models.last().qualifiers?.densityDpi)

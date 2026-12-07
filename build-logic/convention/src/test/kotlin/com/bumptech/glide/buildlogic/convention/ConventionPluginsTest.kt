@@ -1,6 +1,7 @@
 package com.bumptech.glide.buildlogic.convention
 
 import com.google.common.truth.Truth.assertThat
+import java.io.DataInputStream
 import java.io.File
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -8,6 +9,7 @@ import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.regex.Pattern
+import java.util.zip.ZipInputStream
 import org.gradle.testkit.runner.GradleRunner
 import org.gradle.testkit.runner.TaskOutcome
 import org.junit.Rule
@@ -195,6 +197,278 @@ class ConventionPluginsTest {
     assertThat(run2.task(":kmp-lib:inspectKmpConfig")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
     assertThat(run2.output).contains("Reusing configuration cache.")
     assertThat(run2.output).contains("HAS_PROJECT_ANDROID=false")
+  }
+
+  private fun readClassMajorVersion(bytes: ByteArray): Int {
+    DataInputStream(bytes.inputStream()).use { input ->
+      val magic = input.readInt()
+      check(magic == 0xCAFEBABE.toInt()) {
+        "Invalid class file magic: 0x${magic.toString(16)}"
+      }
+      input.readUnsignedShort() // minor_version
+      return input.readUnsignedShort()
+    }
+  }
+
+  private fun readJarClassMajorVersions(jarFile: File): Map<String, Int> {
+    val versions = linkedMapOf<String, Int>()
+    ZipInputStream(jarFile.inputStream().buffered()).use { zip ->
+      var entry = zip.nextEntry
+      while (entry != null) {
+        if (!entry.isDirectory && entry.name.endsWith(".class")) {
+          versions[entry.name] = readClassMajorVersion(zip.readBytes())
+        }
+        entry = zip.nextEntry
+      }
+    }
+    return versions
+  }
+
+  private fun readDirClassMajorVersions(classesDir: File): Map<String, Int> {
+    val versions = linkedMapOf<String, Int>()
+    classesDir
+      .walkTopDown()
+      .filter { it.isFile && it.name.endsWith(".class") }
+      .forEach { classFile ->
+        val rel = classesDir.toPath().relativize(classFile.toPath()).toString().replace('\\', '/')
+        versions[rel] = readClassMajorVersion(classFile.readBytes())
+      }
+    return versions
+  }
+
+  @Test
+  fun kmpLibraryPlugin_keepsJvmToolchain21_andEmitsJava11BytecodeForJvmAndAndroid() {
+    val root = tempFolder.newFolder("kmp-jvm11-fixture")
+    setupSyntheticSettings(root, ":kmp-lib", ":kmp-desktop", ":kmp-consumer")
+
+    val libDir = File(root, "kmp-lib").apply { mkdirs() }
+    File(libDir, "src/commonMain/kotlin/com/bumptech/glide/test/kmp").apply { mkdirs() }.also { dir ->
+      File(dir, "InlineHelper.kt")
+        .writeText(
+          """
+          package com.bumptech.glide.test.kmp
+
+          class InlineHelper {
+            inline fun <T> runInline(block: () -> T): T = block()
+          }
+          """
+            .trimIndent() + "\n"
+        )
+    }
+    File(libDir, "build.gradle.kts")
+      .writeText(
+        """
+        import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
+        import org.gradle.api.DefaultTask
+        import org.gradle.api.plugins.ExtensionAware
+        import org.gradle.api.plugins.JavaPluginExtension
+        import org.gradle.api.provider.Property
+        import org.gradle.api.tasks.Input
+        import org.gradle.api.tasks.TaskAction
+        import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
+        import org.jetbrains.kotlin.gradle.targets.jvm.KotlinJvmTarget
+        import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
+
+        plugins {
+          id("glide.kmp.library")
+        }
+
+        kotlin {
+          jvm()
+          (this as ExtensionAware).extensions.configure(KotlinMultiplatformAndroidLibraryTarget::class.java) {
+            namespace = "com.bumptech.glide.test.kmp.lib"
+          }
+        }
+
+        abstract class InspectJvmAlignmentTask : DefaultTask() {
+          @get:Input abstract val javaToolchainVersion: Property<Int>
+          @get:Input abstract val jvmTaskToolchainVersion: Property<String>
+          @get:Input abstract val jvmTargetOption: Property<String>
+          @get:Input abstract val androidTargetOption: Property<String>
+          @get:Input abstract val compileJvmTaskTarget: Property<String>
+          @get:Input abstract val compileTestJvmTaskTarget: Property<String>
+          @get:Input abstract val compileAndroidTaskTarget: Property<String>
+
+          @TaskAction
+          fun printInfo() {
+            println("JAVA_TOOLCHAIN=" + javaToolchainVersion.get())
+            println("KOTLIN_TASK_TOOLCHAIN=" + jvmTaskToolchainVersion.get())
+            println("JVM_TARGET_OPTION=" + jvmTargetOption.get())
+            println("ANDROID_TARGET_OPTION=" + androidTargetOption.get())
+            println("COMPILE_JVM_TASK_TARGET=" + compileJvmTaskTarget.get())
+            println("COMPILE_TEST_JVM_TASK_TARGET=" + compileTestJvmTaskTarget.get())
+            println("COMPILE_ANDROID_TASK_TARGET=" + compileAndroidTaskTarget.get())
+          }
+        }
+
+        val kotlinExt = extensions.getByType(KotlinMultiplatformExtension::class.java)
+        val javaExt = extensions.getByType(JavaPluginExtension::class.java)
+        val jvmTargetObj = kotlinExt.targets.withType(KotlinJvmTarget::class.java).single()
+        val androidTarget =
+          (kotlin as ExtensionAware).extensions.getByType(KotlinMultiplatformAndroidLibraryTarget::class.java)
+        val compileJvmTask = tasks.named("compileKotlinJvm", KotlinJvmCompile::class.java)
+        val compileTestJvmTask = tasks.named("compileTestKotlinJvm", KotlinJvmCompile::class.java)
+        val compileAndroidTask = tasks.named("compileAndroidMain", KotlinJvmCompile::class.java)
+
+        tasks.register("inspectJvmAlignment", InspectJvmAlignmentTask::class.java) {
+          javaToolchainVersion.set(javaExt.toolchain.languageVersion.map { it.asInt() })
+          jvmTaskToolchainVersion.set(
+            compileJvmTask
+              .flatMap { it.kotlinJavaToolchainProvider.flatMap { tc -> tc.javaVersion } }
+              .map { it.majorVersion }
+          )
+          jvmTargetOption.set(jvmTargetObj.compilerOptions.jvmTarget.map { it.target })
+          androidTargetOption.set(androidTarget.compilerOptions.jvmTarget.map { it.target })
+          compileJvmTaskTarget.set(compileJvmTask.flatMap { it.compilerOptions.jvmTarget }.map { it.target })
+          compileTestJvmTaskTarget.set(
+            compileTestJvmTask.flatMap { it.compilerOptions.jvmTarget }.map { it.target }
+          )
+          compileAndroidTaskTarget.set(
+            compileAndroidTask.flatMap { it.compilerOptions.jvmTarget }.map { it.target }
+          )
+        }
+        """
+          .trimIndent() + "\n"
+      )
+
+    val desktopDir = File(root, "kmp-desktop").apply { mkdirs() }
+    File(desktopDir, "src/commonMain/kotlin/com/bumptech/glide/test/desktop").apply { mkdirs() }.also { dir ->
+      File(dir, "DesktopSample.kt")
+        .writeText(
+          """
+          package com.bumptech.glide.test.desktop
+
+          class DesktopSample {
+            fun label(): String = "desktop"
+          }
+          """
+            .trimIndent() + "\n"
+        )
+    }
+    File(desktopDir, "build.gradle.kts")
+      .writeText(
+        """
+        import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
+        import org.gradle.api.plugins.ExtensionAware
+
+        plugins {
+          id("glide.kmp.library")
+        }
+
+        kotlin {
+          jvm("desktop")
+          (this as ExtensionAware).extensions.configure(KotlinMultiplatformAndroidLibraryTarget::class.java) {
+            namespace = "com.bumptech.glide.test.kmp.desktop"
+          }
+        }
+        """
+          .trimIndent() + "\n"
+      )
+
+    val consumerDir = File(root, "kmp-consumer").apply { mkdirs() }
+    File(consumerDir, "src/commonMain/kotlin/com/bumptech/glide/test/consumer").apply { mkdirs() }.also { dir ->
+      File(dir, "InlineConsumer.kt")
+        .writeText(
+          """
+          package com.bumptech.glide.test.consumer
+
+          import com.bumptech.glide.test.kmp.InlineHelper
+
+          class InlineConsumer {
+            fun execute(): String = InlineHelper().runInline { "ok" }
+          }
+          """
+            .trimIndent() + "\n"
+        )
+    }
+    File(consumerDir, "build.gradle.kts")
+      .writeText(
+        """
+        import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
+        import org.gradle.api.plugins.ExtensionAware
+        import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+        import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
+
+        plugins {
+          id("glide.kmp.library")
+        }
+
+        kotlin {
+          jvm { compilerOptions { jvmTarget.set(JvmTarget.JVM_11) } }
+          (this as ExtensionAware).extensions.configure(KotlinMultiplatformAndroidLibraryTarget::class.java) {
+            namespace = "com.bumptech.glide.test.kmp.consumer"
+          }
+          sourceSets {
+            commonMain.dependencies {
+              implementation(project(":kmp-lib"))
+            }
+          }
+        }
+
+        tasks.withType<KotlinJvmCompile>().configureEach {
+          compilerOptions { jvmTarget.set(JvmTarget.JVM_11) }
+        }
+        """
+          .trimIndent() + "\n"
+      )
+
+    val buildArgs =
+      arrayOf(
+        ":kmp-lib:inspectJvmAlignment",
+        ":kmp-lib:jvmJar",
+        ":kmp-lib:compileAndroidMain",
+        ":kmp-desktop:desktopJar",
+        ":kmp-desktop:compileAndroidMain",
+        ":kmp-consumer:compileKotlinJvm",
+        ":kmp-consumer:compileAndroidMain",
+        "--configuration-cache",
+        "--console=plain",
+      )
+
+    val run1 = gradleRunner(root, emptyMap(), *buildArgs).build()
+
+    assertThat(run1.task(":kmp-lib:inspectJvmAlignment")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.task(":kmp-lib:jvmJar")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.task(":kmp-lib:compileAndroidMain")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.task(":kmp-desktop:desktopJar")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.task(":kmp-desktop:compileAndroidMain")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.task(":kmp-consumer:compileKotlinJvm")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.task(":kmp-consumer:compileAndroidMain")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run1.output).contains("Configuration cache entry stored.")
+    assertThat(run1.output).contains("JAVA_TOOLCHAIN=21")
+    assertThat(run1.output).contains("KOTLIN_TASK_TOOLCHAIN=21")
+    assertThat(run1.output).contains("JVM_TARGET_OPTION=11")
+    assertThat(run1.output).contains("ANDROID_TARGET_OPTION=11")
+    assertThat(run1.output).contains("COMPILE_JVM_TASK_TARGET=11")
+    assertThat(run1.output).contains("COMPILE_TEST_JVM_TASK_TARGET=11")
+    assertThat(run1.output).contains("COMPILE_ANDROID_TASK_TARGET=11")
+
+    val libJvmJar = File(libDir, "build/libs/kmp-lib-jvm.jar")
+    assertThat(libJvmJar.isFile).isTrue()
+    val libJvmVersions = readJarClassMajorVersions(libJvmJar)
+    assertThat(libJvmVersions).isNotEmpty()
+    assertThat(libJvmVersions.values.toSet()).containsExactly(55)
+
+    val libAndroidClassesDir = File(libDir, "build/classes/kotlin/android/main")
+    val libAndroidVersions = readDirClassMajorVersions(libAndroidClassesDir)
+    assertThat(libAndroidVersions).isNotEmpty()
+    assertThat(libAndroidVersions.values.toSet()).containsExactly(55)
+
+    val desktopJar = File(desktopDir, "build/libs/kmp-desktop-desktop.jar")
+    assertThat(desktopJar.isFile).isTrue()
+    val desktopVersions = readJarClassMajorVersions(desktopJar)
+    assertThat(desktopVersions).isNotEmpty()
+    assertThat(desktopVersions.values.toSet()).containsExactly(55)
+
+    val desktopAndroidClassesDir = File(desktopDir, "build/classes/kotlin/android/main")
+    val desktopAndroidVersions = readDirClassMajorVersions(desktopAndroidClassesDir)
+    assertThat(desktopAndroidVersions).isNotEmpty()
+    assertThat(desktopAndroidVersions.values.toSet()).containsExactly(55)
+
+    val run2 = gradleRunner(root, emptyMap(), *buildArgs).build()
+
+    assertThat(run2.task(":kmp-lib:inspectJvmAlignment")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(run2.output).contains("Reusing configuration cache.")
   }
 
   @Test

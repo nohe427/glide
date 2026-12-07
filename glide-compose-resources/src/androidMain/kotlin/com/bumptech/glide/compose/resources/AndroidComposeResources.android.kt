@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.concurrent.ReentrantLock
+import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.withAndroidDefaults
 import java.io.IOException
 import java.lang.ref.WeakReference
@@ -123,7 +124,7 @@ internal actual fun rememberDefaultGlideResourcesCore(): GlideCore {
     val context = LocalContext.current
     val appContext = context.applicationContext ?: context
     return remember(appContext) {
-        defaultCoreLock.withLocalLock {
+        defaultCoreLock.withLock {
             val existing = cachedAndroidCore
             if (existing != null && cachedContextRef?.get() === appContext) {
                 existing
