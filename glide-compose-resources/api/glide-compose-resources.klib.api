@@ -1,0 +1,182 @@
+// Klib ABI Dump
+// Targets: [iosArm64, iosSimulatorArm64, macosArm64, wasmJs]
+// Rendering settings:
+// - Signature version: 2
+// - Show manifest properties: true
+// - Show declarations: true
+
+// Library unique name: <glide-parent:glide-compose-resources>
+final class com.bumptech.glide.compose.resources/ComposeResourceByteArrayModelLoader : com.bumptech.glide.core.load.model/CoreModelLoader<kotlin/ByteArray, okio/BufferedSource> { // com.bumptech.glide.compose.resources/ComposeResourceByteArrayModelLoader|null[0]
+    constructor <init>() // com.bumptech.glide.compose.resources/ComposeResourceByteArrayModelLoader.<init>|<init>(){}[0]
+
+    final fun buildLoadData(kotlin/ByteArray, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.model/CoreModelLoader.LoadData<okio/BufferedSource> // com.bumptech.glide.compose.resources/ComposeResourceByteArrayModelLoader.buildLoadData|buildLoadData(kotlin.ByteArray;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun handles(kotlin/ByteArray): kotlin/Boolean // com.bumptech.glide.compose.resources/ComposeResourceByteArrayModelLoader.handles|handles(kotlin.ByteArray){}[0]
+
+    final class Factory : com.bumptech.glide.core.load.model/CoreModelLoaderFactory<kotlin/ByteArray, okio/BufferedSource> { // com.bumptech.glide.compose.resources/ComposeResourceByteArrayModelLoader.Factory|null[0]
+        constructor <init>() // com.bumptech.glide.compose.resources/ComposeResourceByteArrayModelLoader.Factory.<init>|<init>(){}[0]
+
+        final fun build(com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory): com.bumptech.glide.core.load.model/CoreModelLoader<kotlin/ByteArray, okio/BufferedSource> // com.bumptech.glide.compose.resources/ComposeResourceByteArrayModelLoader.Factory.build|build(com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory){}[0]
+        final fun teardown() // com.bumptech.glide.compose.resources/ComposeResourceByteArrayModelLoader.Factory.teardown|teardown(){}[0]
+    }
+}
+
+final class com.bumptech.glide.compose.resources/ComposeResourceUriModelLoader : com.bumptech.glide.core.load.model/CoreModelLoader<kotlin/String, okio/BufferedSource> { // com.bumptech.glide.compose.resources/ComposeResourceUriModelLoader|null[0]
+    constructor <init>(kotlinx.coroutines/CoroutineScope? = ...) // com.bumptech.glide.compose.resources/ComposeResourceUriModelLoader.<init>|<init>(kotlinx.coroutines.CoroutineScope?){}[0]
+
+    final fun buildLoadData(kotlin/String, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.model/CoreModelLoader.LoadData<okio/BufferedSource>? // com.bumptech.glide.compose.resources/ComposeResourceUriModelLoader.buildLoadData|buildLoadData(kotlin.String;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun handles(kotlin/String): kotlin/Boolean // com.bumptech.glide.compose.resources/ComposeResourceUriModelLoader.handles|handles(kotlin.String){}[0]
+
+    final class Factory : com.bumptech.glide.core.load.model/CoreModelLoaderFactory<kotlin/String, okio/BufferedSource> { // com.bumptech.glide.compose.resources/ComposeResourceUriModelLoader.Factory|null[0]
+        constructor <init>() // com.bumptech.glide.compose.resources/ComposeResourceUriModelLoader.Factory.<init>|<init>(){}[0]
+
+        final fun build(com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory): com.bumptech.glide.core.load.model/CoreModelLoader<kotlin/String, okio/BufferedSource> // com.bumptech.glide.compose.resources/ComposeResourceUriModelLoader.Factory.build|build(com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory){}[0]
+        final fun teardown() // com.bumptech.glide.compose.resources/ComposeResourceUriModelLoader.Factory.teardown|teardown(){}[0]
+    }
+
+    final object Companion { // com.bumptech.glide.compose.resources/ComposeResourceUriModelLoader.Companion|null[0]
+        final fun isSupportedResourceUri(kotlin/String): kotlin/Boolean // com.bumptech.glide.compose.resources/ComposeResourceUriModelLoader.Companion.isSupportedResourceUri|isSupportedResourceUri(kotlin.String){}[0]
+    }
+}
+
+final class com.bumptech.glide.compose.resources/ComposeResourcesGlideModule : com.bumptech.glide.core/GlideCoreModule { // com.bumptech.glide.compose.resources/ComposeResourcesGlideModule|null[0]
+    constructor <init>() // com.bumptech.glide.compose.resources/ComposeResourcesGlideModule.<init>|<init>(){}[0]
+
+    final fun registerComponents(com.bumptech.glide.core/GlideCore, com.bumptech.glide.core/CoreRegistry) // com.bumptech.glide.compose.resources/ComposeResourcesGlideModule.registerComponents|registerComponents(com.bumptech.glide.core.GlideCore;com.bumptech.glide.core.CoreRegistry){}[0]
+}
+
+final class com.bumptech.glide.compose.resources/DrawableResourceKey : com.bumptech.glide.core.load/CoreKey { // com.bumptech.glide.compose.resources/DrawableResourceKey|null[0]
+    constructor <init>(org.jetbrains.compose.resources/DrawableResource, org.jetbrains.compose.resources/ResourceEnvironment, com.bumptech.glide.compose.resources/DrawableResourceQualifiers? = ...) // com.bumptech.glide.compose.resources/DrawableResourceKey.<init>|<init>(org.jetbrains.compose.resources.DrawableResource;org.jetbrains.compose.resources.ResourceEnvironment;com.bumptech.glide.compose.resources.DrawableResourceQualifiers?){}[0]
+
+    final val environment // com.bumptech.glide.compose.resources/DrawableResourceKey.environment|{}environment[0]
+        final fun <get-environment>(): org.jetbrains.compose.resources/ResourceEnvironment // com.bumptech.glide.compose.resources/DrawableResourceKey.environment.<get-environment>|<get-environment>(){}[0]
+    final val qualifiers // com.bumptech.glide.compose.resources/DrawableResourceKey.qualifiers|{}qualifiers[0]
+        final fun <get-qualifiers>(): com.bumptech.glide.compose.resources/DrawableResourceQualifiers? // com.bumptech.glide.compose.resources/DrawableResourceKey.qualifiers.<get-qualifiers>|<get-qualifiers>(){}[0]
+    final val resource // com.bumptech.glide.compose.resources/DrawableResourceKey.resource|{}resource[0]
+        final fun <get-resource>(): org.jetbrains.compose.resources/DrawableResource // com.bumptech.glide.compose.resources/DrawableResourceKey.resource.<get-resource>|<get-resource>(){}[0]
+
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.compose.resources/DrawableResourceKey.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.compose.resources/DrawableResourceKey.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.compose.resources/DrawableResourceKey.toString|toString(){}[0]
+    final fun updateDiskCacheKey(com.bumptech.glide.core.load/KeyDigest) // com.bumptech.glide.compose.resources/DrawableResourceKey.updateDiskCacheKey|updateDiskCacheKey(com.bumptech.glide.core.load.KeyDigest){}[0]
+}
+
+final class com.bumptech.glide.compose.resources/DrawableResourceModel { // com.bumptech.glide.compose.resources/DrawableResourceModel|null[0]
+    constructor <init>(org.jetbrains.compose.resources/DrawableResource) // com.bumptech.glide.compose.resources/DrawableResourceModel.<init>|<init>(org.jetbrains.compose.resources.DrawableResource){}[0]
+    constructor <init>(org.jetbrains.compose.resources/DrawableResource, org.jetbrains.compose.resources/ResourceEnvironment, com.bumptech.glide.compose.resources/DrawableResourceQualifiers? = ...) // com.bumptech.glide.compose.resources/DrawableResourceModel.<init>|<init>(org.jetbrains.compose.resources.DrawableResource;org.jetbrains.compose.resources.ResourceEnvironment;com.bumptech.glide.compose.resources.DrawableResourceQualifiers?){}[0]
+
+    final val environment // com.bumptech.glide.compose.resources/DrawableResourceModel.environment|{}environment[0]
+        final fun <get-environment>(): org.jetbrains.compose.resources/ResourceEnvironment // com.bumptech.glide.compose.resources/DrawableResourceModel.environment.<get-environment>|<get-environment>(){}[0]
+    final val qualifiers // com.bumptech.glide.compose.resources/DrawableResourceModel.qualifiers|{}qualifiers[0]
+        final fun <get-qualifiers>(): com.bumptech.glide.compose.resources/DrawableResourceQualifiers? // com.bumptech.glide.compose.resources/DrawableResourceModel.qualifiers.<get-qualifiers>|<get-qualifiers>(){}[0]
+    final val resource // com.bumptech.glide.compose.resources/DrawableResourceModel.resource|{}resource[0]
+        final fun <get-resource>(): org.jetbrains.compose.resources/DrawableResource // com.bumptech.glide.compose.resources/DrawableResourceModel.resource.<get-resource>|<get-resource>(){}[0]
+
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.compose.resources/DrawableResourceModel.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.compose.resources/DrawableResourceModel.hashCode|hashCode(){}[0]
+    final fun toKey(): com.bumptech.glide.compose.resources/DrawableResourceKey // com.bumptech.glide.compose.resources/DrawableResourceModel.toKey|toKey(){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.compose.resources/DrawableResourceModel.toString|toString(){}[0]
+}
+
+final class com.bumptech.glide.compose.resources/DrawableResourceModelLoader : com.bumptech.glide.core.load.model/CoreModelLoader<org.jetbrains.compose.resources/DrawableResource, okio/BufferedSource> { // com.bumptech.glide.compose.resources/DrawableResourceModelLoader|null[0]
+    constructor <init>(kotlinx.coroutines/CoroutineScope? = ...) // com.bumptech.glide.compose.resources/DrawableResourceModelLoader.<init>|<init>(kotlinx.coroutines.CoroutineScope?){}[0]
+
+    final fun buildLoadData(com.bumptech.glide.compose.resources/DrawableResourceModel, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.model/CoreModelLoader.LoadData<okio/BufferedSource> // com.bumptech.glide.compose.resources/DrawableResourceModelLoader.buildLoadData|buildLoadData(com.bumptech.glide.compose.resources.DrawableResourceModel;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun buildLoadData(org.jetbrains.compose.resources/DrawableResource, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.model/CoreModelLoader.LoadData<okio/BufferedSource> // com.bumptech.glide.compose.resources/DrawableResourceModelLoader.buildLoadData|buildLoadData(org.jetbrains.compose.resources.DrawableResource;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun handles(org.jetbrains.compose.resources/DrawableResource): kotlin/Boolean // com.bumptech.glide.compose.resources/DrawableResourceModelLoader.handles|handles(org.jetbrains.compose.resources.DrawableResource){}[0]
+
+    final class Factory : com.bumptech.glide.core.load.model/CoreModelLoaderFactory<org.jetbrains.compose.resources/DrawableResource, okio/BufferedSource> { // com.bumptech.glide.compose.resources/DrawableResourceModelLoader.Factory|null[0]
+        constructor <init>() // com.bumptech.glide.compose.resources/DrawableResourceModelLoader.Factory.<init>|<init>(){}[0]
+
+        final fun build(com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory): com.bumptech.glide.core.load.model/CoreModelLoader<org.jetbrains.compose.resources/DrawableResource, okio/BufferedSource> // com.bumptech.glide.compose.resources/DrawableResourceModelLoader.Factory.build|build(com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory){}[0]
+        final fun teardown() // com.bumptech.glide.compose.resources/DrawableResourceModelLoader.Factory.teardown|teardown(){}[0]
+    }
+}
+
+final class com.bumptech.glide.compose.resources/DrawableResourceQualifiers { // com.bumptech.glide.compose.resources/DrawableResourceQualifiers|null[0]
+    constructor <init>(kotlin/Int, kotlin/Boolean, kotlin/String, kotlin/String = ..., kotlin/String = ...) // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.<init>|<init>(kotlin.Int;kotlin.Boolean;kotlin.String;kotlin.String;kotlin.String){}[0]
+
+    final val densityDpi // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.densityDpi|{}densityDpi[0]
+        final fun <get-densityDpi>(): kotlin/Int // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.densityDpi.<get-densityDpi>|<get-densityDpi>(){}[0]
+    final val isDarkTheme // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.isDarkTheme|{}isDarkTheme[0]
+        final fun <get-isDarkTheme>(): kotlin/Boolean // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.isDarkTheme.<get-isDarkTheme>|<get-isDarkTheme>(){}[0]
+    final val language // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.language|{}language[0]
+        final fun <get-language>(): kotlin/String // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.language.<get-language>|<get-language>(){}[0]
+    final val region // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.region|{}region[0]
+        final fun <get-region>(): kotlin/String // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.region.<get-region>|<get-region>(){}[0]
+    final val script // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.script|{}script[0]
+        final fun <get-script>(): kotlin/String // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.script.<get-script>|<get-script>(){}[0]
+
+    final fun canonicalKey(): kotlin/String // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.canonicalKey|canonicalKey(){}[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.toString|toString(){}[0]
+
+    final object Companion { // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.Companion|null[0]
+        final fun bucketDpiFromDensity(kotlin/Float): kotlin/Int // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.Companion.bucketDpiFromDensity|bucketDpiFromDensity(kotlin.Float){}[0]
+        final fun bucketDpiFromValue(kotlin/Int): kotlin/Int // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.Companion.bucketDpiFromValue|bucketDpiFromValue(kotlin.Int){}[0]
+        final fun fromDensity(kotlin/Float, kotlin/Boolean, kotlin/String, kotlin/String = ..., kotlin/String = ...): com.bumptech.glide.compose.resources/DrawableResourceQualifiers // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.Companion.fromDensity|fromDensity(kotlin.Float;kotlin.Boolean;kotlin.String;kotlin.String;kotlin.String){}[0]
+        final fun fromDpi(kotlin/Int, kotlin/Boolean, kotlin/String, kotlin/String = ..., kotlin/String = ...): com.bumptech.glide.compose.resources/DrawableResourceQualifiers // com.bumptech.glide.compose.resources/DrawableResourceQualifiers.Companion.fromDpi|fromDpi(kotlin.Int;kotlin.Boolean;kotlin.String;kotlin.String;kotlin.String){}[0]
+    }
+}
+
+final class com.bumptech.glide.compose.resources/DrawableResourceWrapperModelLoader : com.bumptech.glide.core.load.model/CoreModelLoader<com.bumptech.glide.compose.resources/DrawableResourceModel, okio/BufferedSource> { // com.bumptech.glide.compose.resources/DrawableResourceWrapperModelLoader|null[0]
+    constructor <init>(com.bumptech.glide.compose.resources/DrawableResourceModelLoader) // com.bumptech.glide.compose.resources/DrawableResourceWrapperModelLoader.<init>|<init>(com.bumptech.glide.compose.resources.DrawableResourceModelLoader){}[0]
+
+    final fun buildLoadData(com.bumptech.glide.compose.resources/DrawableResourceModel, kotlin/Int, kotlin/Int, com.bumptech.glide.core.load/CoreOptions): com.bumptech.glide.core.load.model/CoreModelLoader.LoadData<okio/BufferedSource> // com.bumptech.glide.compose.resources/DrawableResourceWrapperModelLoader.buildLoadData|buildLoadData(com.bumptech.glide.compose.resources.DrawableResourceModel;kotlin.Int;kotlin.Int;com.bumptech.glide.core.load.CoreOptions){}[0]
+    final fun handles(com.bumptech.glide.compose.resources/DrawableResourceModel): kotlin/Boolean // com.bumptech.glide.compose.resources/DrawableResourceWrapperModelLoader.handles|handles(com.bumptech.glide.compose.resources.DrawableResourceModel){}[0]
+
+    final class Factory : com.bumptech.glide.core.load.model/CoreModelLoaderFactory<com.bumptech.glide.compose.resources/DrawableResourceModel, okio/BufferedSource> { // com.bumptech.glide.compose.resources/DrawableResourceWrapperModelLoader.Factory|null[0]
+        constructor <init>() // com.bumptech.glide.compose.resources/DrawableResourceWrapperModelLoader.Factory.<init>|<init>(){}[0]
+
+        final fun build(com.bumptech.glide.core.load.model/CoreMultiModelLoaderFactory): com.bumptech.glide.core.load.model/CoreModelLoader<com.bumptech.glide.compose.resources/DrawableResourceModel, okio/BufferedSource> // com.bumptech.glide.compose.resources/DrawableResourceWrapperModelLoader.Factory.build|build(com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory){}[0]
+        final fun teardown() // com.bumptech.glide.compose.resources/DrawableResourceWrapperModelLoader.Factory.teardown|teardown(){}[0]
+    }
+}
+
+final class com.bumptech.glide.compose.resources/XmlVectorResourceException : kotlin/IllegalArgumentException { // com.bumptech.glide.compose.resources/XmlVectorResourceException|null[0]
+    constructor <init>(kotlin/String) // com.bumptech.glide.compose.resources/XmlVectorResourceException.<init>|<init>(kotlin.String){}[0]
+}
+
+final object com.bumptech.glide.compose.resources/ComposeResourceOptions { // com.bumptech.glide.compose.resources/ComposeResourceOptions|null[0]
+    final val RESOURCE_ENVIRONMENT // com.bumptech.glide.compose.resources/ComposeResourceOptions.RESOURCE_ENVIRONMENT|{}RESOURCE_ENVIRONMENT[0]
+        final fun <get-RESOURCE_ENVIRONMENT>(): com.bumptech.glide.core.load/CoreOption<org.jetbrains.compose.resources/ResourceEnvironment> // com.bumptech.glide.compose.resources/ComposeResourceOptions.RESOURCE_ENVIRONMENT.<get-RESOURCE_ENVIRONMENT>|<get-RESOURCE_ENVIRONMENT>(){}[0]
+    final val RESOURCE_QUALIFIERS // com.bumptech.glide.compose.resources/ComposeResourceOptions.RESOURCE_QUALIFIERS|{}RESOURCE_QUALIFIERS[0]
+        final fun <get-RESOURCE_QUALIFIERS>(): com.bumptech.glide.core.load/CoreOption<com.bumptech.glide.compose.resources/DrawableResourceQualifiers> // com.bumptech.glide.compose.resources/ComposeResourceOptions.RESOURCE_QUALIFIERS.<get-RESOURCE_QUALIFIERS>|<get-RESOURCE_QUALIFIERS>(){}[0]
+}
+
+final val com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceByteArrayModelLoader$stableprop // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceByteArrayModelLoader$stableprop|#static{}com_bumptech_glide_compose_resources_ComposeResourceByteArrayModelLoader$stableprop[0]
+final val com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceByteArrayModelLoader_Factory$stableprop // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceByteArrayModelLoader_Factory$stableprop|#static{}com_bumptech_glide_compose_resources_ComposeResourceByteArrayModelLoader_Factory$stableprop[0]
+final val com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceOptions$stableprop // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceOptions$stableprop|#static{}com_bumptech_glide_compose_resources_ComposeResourceOptions$stableprop[0]
+final val com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceUriModelLoader$stableprop // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceUriModelLoader$stableprop|#static{}com_bumptech_glide_compose_resources_ComposeResourceUriModelLoader$stableprop[0]
+final val com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceUriModelLoader_Factory$stableprop // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceUriModelLoader_Factory$stableprop|#static{}com_bumptech_glide_compose_resources_ComposeResourceUriModelLoader_Factory$stableprop[0]
+final val com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourcesGlideModule$stableprop // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourcesGlideModule$stableprop|#static{}com_bumptech_glide_compose_resources_ComposeResourcesGlideModule$stableprop[0]
+final val com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceKey$stableprop // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceKey$stableprop|#static{}com_bumptech_glide_compose_resources_DrawableResourceKey$stableprop[0]
+final val com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceModel$stableprop // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceModel$stableprop|#static{}com_bumptech_glide_compose_resources_DrawableResourceModel$stableprop[0]
+final val com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceModelLoader$stableprop // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceModelLoader$stableprop|#static{}com_bumptech_glide_compose_resources_DrawableResourceModelLoader$stableprop[0]
+final val com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceModelLoader_Factory$stableprop // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceModelLoader_Factory$stableprop|#static{}com_bumptech_glide_compose_resources_DrawableResourceModelLoader_Factory$stableprop[0]
+final val com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceQualifiers$stableprop // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceQualifiers$stableprop|#static{}com_bumptech_glide_compose_resources_DrawableResourceQualifiers$stableprop[0]
+final val com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceWrapperModelLoader$stableprop // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceWrapperModelLoader$stableprop|#static{}com_bumptech_glide_compose_resources_DrawableResourceWrapperModelLoader$stableprop[0]
+final val com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceWrapperModelLoader_Factory$stableprop // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceWrapperModelLoader_Factory$stableprop|#static{}com_bumptech_glide_compose_resources_DrawableResourceWrapperModelLoader_Factory$stableprop[0]
+final val com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_XmlVectorResourceException$stableprop // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_XmlVectorResourceException$stableprop|#static{}com_bumptech_glide_compose_resources_XmlVectorResourceException$stableprop[0]
+
+final fun (com.bumptech.glide.core/GlideCore.Builder).com.bumptech.glide.compose.resources/installComposeResources(): com.bumptech.glide.core/GlideCore.Builder // com.bumptech.glide.compose.resources/installComposeResources|installComposeResources@com.bumptech.glide.core.GlideCore.Builder(){}[0]
+final fun com.bumptech.glide.compose.resources/ProvideGlideResourcesRequestManager(com.bumptech.glide.compose/GlideRequestManager, kotlin/Function2<androidx.compose.runtime/Composer, kotlin/Int, kotlin/Unit>, androidx.compose.runtime/Composer?, kotlin/Int) // com.bumptech.glide.compose.resources/ProvideGlideResourcesRequestManager|ProvideGlideResourcesRequestManager(com.bumptech.glide.compose.GlideRequestManager;kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>;androidx.compose.runtime.Composer?;kotlin.Int){}[0]
+final fun com.bumptech.glide.compose.resources/ProvideGlideResourcesRequestManager(com.bumptech.glide.core/GlideCore?, com.bumptech.glide.core.request/RequestConfig?, kotlin/Function2<androidx.compose.runtime/Composer, kotlin/Int, kotlin/Unit>, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int) // com.bumptech.glide.compose.resources/ProvideGlideResourcesRequestManager|ProvideGlideResourcesRequestManager(com.bumptech.glide.core.GlideCore?;com.bumptech.glide.core.request.RequestConfig?;kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){}[0]
+final fun com.bumptech.glide.compose.resources/ProvideGlideResourcesRequestManager(kotlin/Function0<com.bumptech.glide.core/GlideCore>, com.bumptech.glide.core.request/RequestConfig?, kotlin/Function2<androidx.compose.runtime/Composer, kotlin/Int, kotlin/Unit>, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int) // com.bumptech.glide.compose.resources/ProvideGlideResourcesRequestManager|ProvideGlideResourcesRequestManager(kotlin.Function0<com.bumptech.glide.core.GlideCore>;com.bumptech.glide.core.request.RequestConfig?;kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){}[0]
+final fun com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceByteArrayModelLoader$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceByteArrayModelLoader$stableprop_getter|com_bumptech_glide_compose_resources_ComposeResourceByteArrayModelLoader$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceByteArrayModelLoader_Factory$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceByteArrayModelLoader_Factory$stableprop_getter|com_bumptech_glide_compose_resources_ComposeResourceByteArrayModelLoader_Factory$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceOptions$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceOptions$stableprop_getter|com_bumptech_glide_compose_resources_ComposeResourceOptions$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceUriModelLoader$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceUriModelLoader$stableprop_getter|com_bumptech_glide_compose_resources_ComposeResourceUriModelLoader$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceUriModelLoader_Factory$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourceUriModelLoader_Factory$stableprop_getter|com_bumptech_glide_compose_resources_ComposeResourceUriModelLoader_Factory$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourcesGlideModule$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_ComposeResourcesGlideModule$stableprop_getter|com_bumptech_glide_compose_resources_ComposeResourcesGlideModule$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceKey$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceKey$stableprop_getter|com_bumptech_glide_compose_resources_DrawableResourceKey$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceModel$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceModel$stableprop_getter|com_bumptech_glide_compose_resources_DrawableResourceModel$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceModelLoader$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceModelLoader$stableprop_getter|com_bumptech_glide_compose_resources_DrawableResourceModelLoader$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceModelLoader_Factory$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceModelLoader_Factory$stableprop_getter|com_bumptech_glide_compose_resources_DrawableResourceModelLoader_Factory$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceQualifiers$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceQualifiers$stableprop_getter|com_bumptech_glide_compose_resources_DrawableResourceQualifiers$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceWrapperModelLoader$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceWrapperModelLoader$stableprop_getter|com_bumptech_glide_compose_resources_DrawableResourceWrapperModelLoader$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceWrapperModelLoader_Factory$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_DrawableResourceWrapperModelLoader_Factory$stableprop_getter|com_bumptech_glide_compose_resources_DrawableResourceWrapperModelLoader_Factory$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_XmlVectorResourceException$stableprop_getter(): kotlin/Int // com.bumptech.glide.compose.resources/com_bumptech_glide_compose_resources_XmlVectorResourceException$stableprop_getter|com_bumptech_glide_compose_resources_XmlVectorResourceException$stableprop_getter(){}[0]
+final fun com.bumptech.glide.compose.resources/placeholder(org.jetbrains.compose.resources/DrawableResource, androidx.compose.runtime/Composer?, kotlin/Int): com.bumptech.glide.compose/Placeholder // com.bumptech.glide.compose.resources/placeholder|placeholder(org.jetbrains.compose.resources.DrawableResource;androidx.compose.runtime.Composer?;kotlin.Int){}[0]
+final fun com.bumptech.glide.compose.resources/rememberDrawableResourceModel(org.jetbrains.compose.resources/DrawableResource, androidx.compose.runtime/Composer?, kotlin/Int): com.bumptech.glide.compose.resources/DrawableResourceModel // com.bumptech.glide.compose.resources/rememberDrawableResourceModel|rememberDrawableResourceModel(org.jetbrains.compose.resources.DrawableResource;androidx.compose.runtime.Composer?;kotlin.Int){}[0]
+final fun com.bumptech.glide.compose.resources/rememberGlideResourcesRequestManager(com.bumptech.glide.core/GlideCore?, com.bumptech.glide.core.request/RequestConfig?, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int): com.bumptech.glide.compose/GlideRequestManager // com.bumptech.glide.compose.resources/rememberGlideResourcesRequestManager|rememberGlideResourcesRequestManager(com.bumptech.glide.core.GlideCore?;com.bumptech.glide.core.request.RequestConfig?;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){}[0]

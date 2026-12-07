@@ -241,12 +241,17 @@ class AuditMavenPublicationTests(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo_dir = Path(tmp) / "m2"
-            build_valid_repo_fixture(repo_dir, include_apple=False, with_signatures=False)
+            specs = build_valid_repo_fixture(repo_dir, include_apple=False, with_signatures=False)[2]
+            non_apple_count = sum(1 for s in specs if not s.is_apple)
+            apple_count = sum(1 for s in specs if s.is_apple)
 
             res_linux = run_audit(["--repo-dir", str(repo_dir), "--no-expect-apple"])
             self.assertEqual(res_linux.returncode, 0, res_linux.stdout + "\n" + res_linux.stderr)
             self.assertIn("- **Result:** `PASS`", res_linux.stdout)
-            self.assertIn("`31` audited (`31` passed, `0` failed, `9` optional Apple absent)", res_linux.stdout)
+            self.assertIn(
+                f"`{non_apple_count}` audited (`{non_apple_count}` passed, `0` failed, `{apple_count}` optional Apple absent)",
+                res_linux.stdout,
+            )
 
             res_apple = run_audit(["--repo-dir", str(repo_dir), "--expect-apple"])
             self.assertNotEqual(res_apple.returncode, 0)
@@ -258,14 +263,18 @@ class AuditMavenPublicationTests(unittest.TestCase):
             tmp_path = Path(tmp)
             repo_dir = tmp_path / "m2"
             summary_file = tmp_path / "summary.md"
-            build_valid_repo_fixture(repo_dir, include_apple=True, with_signatures=True)
+            specs = build_valid_repo_fixture(repo_dir, include_apple=True, with_signatures=True)[2]
+            total_count = len(specs)
 
             res = run_audit(
                 ["--repo-dir", str(repo_dir), "--expect-apple", "--require-signatures"],
                 env_overrides={"GITHUB_STEP_SUMMARY": str(summary_file)},
             )
             self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
-            self.assertIn("`40` audited (`40` passed, `0` failed, `0` optional Apple absent)", res.stdout)
+            self.assertIn(
+                f"`{total_count}` audited (`{total_count}` passed, `0` failed, `0` optional Apple absent)",
+                res.stdout,
+            )
             self.assertTrue(summary_file.is_file())
             summary_text = summary_file.read_text(encoding="utf-8")
             self.assertIn("## Maven Publication Artifact Audit", summary_text)

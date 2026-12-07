@@ -53,6 +53,7 @@ dependencies {
   dokka(project(":glide-core"))
   dokka(project(":glide-ktor"))
   dokka(project(":glide-compose"))
+  dokka(project(":glide-compose-resources"))
   dokka(project(":library"))
   dokka(project(":third_party:disklrucache"))
   dokka(project(":annotation"))
@@ -130,6 +131,7 @@ private val publishableReleaseModules =
     ":glide-core",
     ":glide-ktor",
     ":glide-compose",
+    ":glide-compose-resources",
     ":library",
     ":annotation",
     ":annotation:compiler",
