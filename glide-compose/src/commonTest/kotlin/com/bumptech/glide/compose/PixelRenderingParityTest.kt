@@ -38,6 +38,7 @@ import com.bumptech.glide.compose.test.TestPlatformImageFactory
 import com.bumptech.glide.compose.test.assertColorNear
 import com.bumptech.glide.compose.test.assertExifGridParity
 import com.bumptech.glide.compose.test.assertNormalizedSamples
+import com.bumptech.glide.compose.test.assertPixelsNear
 import com.bumptech.glide.compose.test.awaitUiCondition
 import com.bumptech.glide.compose.test.captureNodeToImage
 import com.bumptech.glide.compose.test.createQuadrantPlatformImage
@@ -238,7 +239,12 @@ abstract class PixelRenderingParityTest {
             onNodeWithTag(TAG_SHARED_A).assertDoesNotExist()
 
             val afterPixels = onNodeWithTag(TAG_SHARED_B).captureNodeToImage().readAllPixels()
-            assertContentEquals(beforePixels, afterPixels, "Surviving real Node B pixels match")
+            assertPixelsNear(
+                expected = beforePixels,
+                actual = afterPixels,
+                tolerance = SURVIVING_PIXEL_TOLERANCE,
+                label = "Surviving real Node B pixels match",
+            )
             assertTrue(
                 afterPixels.any { (it and RGB_MASK) != 0 },
                 "Surviving Node B must not be blank or black",
@@ -705,6 +711,9 @@ abstract class PixelRenderingParityTest {
 
         // Matches CircleCropTest.java:102-118 (9e6619f ±1 edge alpha rounding tolerance).
         internal const val ALPHA_AA_TOLERANCE = 1
+        // SwiftShader GPU bilinear UV rounding produces ±1..2 channel diffs when DualSharedRow
+        // shifts TAG_SHARED_B horizontally from x=128 to x=0.
+        internal const val SURVIVING_PIXEL_TOLERANCE = 4
         // Rotated exifsamples JPEGs are re-compressed separately; matches
         // ExifOrientationParityTest.
         internal const val EXIF_REENCODED_QUADRANT_TOLERANCE = 12.0

@@ -95,6 +95,18 @@ internal fun assertColorNear(expectedArgb: Int, actualArgb: Int, tolerance: Int,
     )
 }
 
+internal fun assertPixelsNear(expected: IntArray, actual: IntArray, tolerance: Int, label: String) {
+    assertEquals(expected.size, actual.size, "$label size")
+    for (index in expected.indices) {
+        assertColorNear(
+            expectedArgb = expected[index],
+            actualArgb = actual[index],
+            tolerance = tolerance,
+            label = "$label pixel[$index]",
+        )
+    }
+}
+
 internal fun assertExifGridParity(
     reference: ImageBitmap,
     actual: ImageBitmap,
