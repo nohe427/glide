@@ -322,6 +322,25 @@ class BenchmarkRegressionEvaluatorTest {
     }
 
     @Test
+    fun evaluate_enforcesComposePreloadLatencyGatesAcrossSmokeAndFullModes() {
+        val scrollSuffix = "PreloadWindowTrackerBenchmark.slidingWindowScrollStep1000Items"
+        val bimodalOk = mutateMetric(sampleBaselineJson, scrollSuffix, newLatency = 2220.0)
+        assertThat(evaluateCandidate(bimodalOk, BenchmarkProfileMode.SMOKE).passed).isTrue()
+        assertThat(evaluateCandidate(bimodalOk, BenchmarkProfileMode.FULL).passed).isTrue()
+
+        val fullFailCandidate = mutateMetric(sampleBaselineJson, scrollSuffix, newLatency = 2320.0)
+        assertThat(evaluateCandidate(fullFailCandidate, BenchmarkProfileMode.SMOKE).passed).isTrue()
+        val fullFail = evaluateCandidate(fullFailCandidate, BenchmarkProfileMode.FULL)
+        assertThat(fullFail.passed).isFalse()
+        assertThat(fullFail.violations.single()).contains("slidingWindowScrollStep1000Items")
+
+        val smokeFailCandidate = mutateMetric(sampleBaselineJson, scrollSuffix, newLatency = 2440.0)
+        val smokeFail = evaluateCandidate(smokeFailCandidate, BenchmarkProfileMode.SMOKE)
+        assertThat(smokeFail.passed).isFalse()
+        assertThat(smokeFail.violations.single()).contains("slidingWindowScrollStep1000Items")
+    }
+
+    @Test
     fun parseJmhReport_throwsIfGcAllocMetricMissing() {
         val missingSecondary =
             """
@@ -400,6 +419,16 @@ class BenchmarkRegressionEvaluatorTest {
             tmpRoot.deleteRecursively()
         }
     }
+
+    private fun evaluateCandidate(
+        candidateJson: String,
+        mode: BenchmarkProfileMode,
+    ): BenchmarkEvaluationResult =
+        BenchmarkRegressionEvaluator.evaluateJson(
+            baselineJson = sampleBaselineJson,
+            candidateJson = candidateJson,
+            profileMode = mode,
+        )
 
     private fun mutateMetric(
         json: String,

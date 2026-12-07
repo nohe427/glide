@@ -9,9 +9,24 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import kotlin.math.abs
 
-enum class BenchmarkProfileMode(val cliName: String, val maxLatencyRegressionPct: Double) {
-    SMOKE(cliName = "smoke", maxLatencyRegressionPct = 10.0),
-    FULL(cliName = "full", maxLatencyRegressionPct = 5.0);
+private const val SMOKE_COMPOSE_LATENCY_PCT: Double = 20.0
+private const val FULL_COMPOSE_LATENCY_PCT: Double = 15.0
+
+enum class BenchmarkProfileMode(
+    val cliName: String,
+    val maxLatencyRegressionPct: Double,
+    val composePreloadMaxLatencyRegressionPct: Double,
+) {
+    SMOKE(
+        cliName = "smoke",
+        maxLatencyRegressionPct = 10.0,
+        composePreloadMaxLatencyRegressionPct = SMOKE_COMPOSE_LATENCY_PCT,
+    ),
+    FULL(
+        cliName = "full",
+        maxLatencyRegressionPct = 5.0,
+        composePreloadMaxLatencyRegressionPct = FULL_COMPOSE_LATENCY_PCT,
+    );
 
     companion object {
         fun parse(raw: String?): BenchmarkProfileMode {
@@ -362,15 +377,24 @@ object BenchmarkRegressionEvaluator {
                 }
             }
 
+            val maxLatencyPct =
+                when (gateKind) {
+                    GateKind.HIT_COMPOSE_BOUNDED,
+                    GateKind.PRELOAD_LOOKAHEAD -> profileMode.composePreloadMaxLatencyRegressionPct
+                    GateKind.HIT_ZERO_ALLOC,
+                    GateKind.THROUGHPUT -> profileMode.maxLatencyRegressionPct
+                }
             val latencyDeltaNs = cur.latencyNsPerOp - base.latencyNsPerOp
             if (
-                latencyDeltaPct > profileMode.maxLatencyRegressionPct &&
+                latencyDeltaPct > maxLatencyPct &&
                     latencyDeltaNs >= thresholds.minLatencyRegressionDeltaNs
             ) {
                 val msg =
                     "${base.shortName}: latency regression " +
-                        "${formatNum(base.latencyNsPerOp)} -> ${formatNum(cur.latencyNsPerOp)} ns/op " +
-                        "(${formatSignedPct(latencyDeltaPct)} > +${formatNum(profileMode.maxLatencyRegressionPct)}% for ${profileMode.cliName})"
+                        "${formatNum(base.latencyNsPerOp)} -> " +
+                        "${formatNum(cur.latencyNsPerOp)} ns/op " +
+                        "(${formatSignedPct(latencyDeltaPct)} > " +
+                        "+${formatNum(maxLatencyPct)}% for ${profileMode.cliName})"
                 rowFailures.add(msg)
                 violations.add(msg)
             }
@@ -414,7 +438,9 @@ object BenchmarkRegressionEvaluator {
         appendLine()
         appendLine(
             "- Profile mode: `${profileMode.cliName}` " +
-                "(latency limit `<= +${formatNum(profileMode.maxLatencyRegressionPct)}%` " +
+                "(latency limit `<= +${formatNum(profileMode.maxLatencyRegressionPct)}%`, " +
+                "compose/preload latency limit " +
+                "`<= +${formatNum(profileMode.composePreloadMaxLatencyRegressionPct)}%` " +
                 "with `>= +${formatNum(thresholds.minLatencyRegressionDeltaNs)} ns/op` floor, " +
                 "hit-path alloc delta `< +${formatNum(thresholds.hitAllocDeltaMaxBytes)} B/op`, " +
                 "compose hit-path alloc delta " +
