@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "glideVersion": "5.0.10",
-  "baselineCommit": "71867a347",
+  "baselineCommit": "78eb1ce90",
   "samples": {
     "gallery": {
       "module": ":samples:gallery",
@@ -61,8 +61,8 @@
   "glideComposeAar": {
     "module": ":glide-compose",
     "aarFile": "glide-compose/build/outputs/aar/glide-compose.aar",
-    "aarSizeBytes": 293605,
-    "classesJarSizeBytes": 311918,
+    "aarSizeBytes": 294179,
+    "classesJarSizeBytes": 311921,
     "dexSizeBytes": 309848,
     "dexMethodCount": 1778
   },

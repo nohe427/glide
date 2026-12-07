@@ -161,6 +161,8 @@ def iter_android_sdk_roots(repo_root: Path) -> List[Path]:
     if prop_sdk is not None:
         sdk_candidates.append(prop_sdk)
     sdk_candidates.append(Path("/opt/android-sdk"))
+    sdk_candidates.append(Path.home() / "Android" / "Sdk")
+    sdk_candidates.append(Path.home() / "Library" / "Android" / "sdk")
 
     unique_roots: List[Path] = []
     seen = set()
