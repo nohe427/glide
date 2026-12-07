@@ -4,17 +4,13 @@ Glide
 [![Maven Central](https://maven-badges.herokuapp.com/maven-central/com.github.bumptech.glide/glide/badge.svg)](https://maven-badges.herokuapp.com/maven-central/com.github.bumptech.glide/glide)
 | [View Glide's documentation][20] | [简体中文文档][22] | [Report an issue with Glide][5]
 
-Glide is a fast and efficient open source media management and image loading framework for Android that wraps media
-decoding, memory and disk caching, and resource pooling into a simple and easy to use interface.
+Glide is a fast and efficient open source media management and image loading framework for Android and Kotlin Multiplatform / Compose Multiplatform (Android, Desktop JVM, iOS, macOS, and Web/WasmJs) that wraps media decoding, memory and disk caching, and resource pooling into a simple and easy to use interface.
 
 ![](static/glide_logo.png)
 
-Glide supports fetching, decoding, and displaying video stills, images, and animated GIFs. Glide includes a flexible API
-that allows developers to plug in to almost any network stack. By default Glide uses a custom `HttpUrlConnection` based
-stack, but also includes utility libraries plug in to Google's Volley project or Square's OkHttp library instead.
+Glide supports fetching, decoding, and displaying video stills, images, and animated GIFs. On Android, Glide includes a flexible API that allows developers to plug in to almost any network stack—using a custom `HttpUrlConnection` stack by default alongside optional integration libraries for Square's OkHttp and Google's Cronet (plus legacy Volley). For Kotlin Multiplatform and Compose Multiplatform projects, `:glide-core`, `:glide-ktor`, `:glide-compose`, and `:glide-compose-resources` provide a reflection-free coroutines-first pipeline, Ktor networking, Compose UI components, and Compose Resources support.
 
-Glide's primary focus is on making scrolling any kind of a list of images as smooth and fast as possible, but Glide is
-also effective for almost any case where you need to fetch, resize, and display a remote image.
+Glide's primary focus is on making scrolling any kind of a list of images as smooth and fast as possible, but Glide is also effective for almost any case where you need to fetch, resize, and display a remote image.
 
 Download
 --------
@@ -35,13 +31,15 @@ dependencies {
 }
 ```
 
-### Compose Multiplatform (KMP)
+### Compose Multiplatform & Kotlin Multiplatform (KMP)
 
-For Kotlin Multiplatform and Compose Multiplatform projects (Android, Desktop JVM, iOS, macOS, WasmJs), add `:glide-compose` (and optionally `:glide-ktor` and `:glide-compose-resources`):
+For Kotlin Multiplatform and Compose Multiplatform projects (Android, Desktop JVM, iOS, macOS, and Web/WasmJs), add `:glide-compose` (which exposes `:glide-core` via `api`, or depend on `glide-core` directly for non-Compose KMP):
 
 ```kotlin
 dependencies {
   implementation("com.github.bumptech.glide:glide-compose:5.0.10")
+  // Standalone KMP core pipeline (included transitively by glide-compose):
+  implementation("com.github.bumptech.glide:glide-core:5.0.10")
   // Optional: Ktor HTTP fetcher and Compose Multiplatform Res.drawable integration
   implementation("com.github.bumptech.glide:glide-ktor:5.0.10")
   implementation("com.github.bumptech.glide:glide-compose-resources:5.0.10")
@@ -76,9 +74,9 @@ Compose Multiplatform
 
 See [Compose Multiplatform guide](docs/compose-multiplatform.md) for version catalog setup, `LocalGlideRequestManager` configuration, copy-paste recipes, and platform caveats, [Migrating from `:integration:compose` to `:glide-compose`](docs/migrating-to-glide-compose.md) for incremental Android migration, and the [Glide KMP Integration Disposition Matrix](docs/integrations-kmp.md).
 
-R8 / Proguard
---------
-For Android `:library`, the specific rules are [already bundled](library/proguard-rules.txt) into the aar which can be interpreted by R8 automatically. For Compose Multiplatform Android builds, [`:glide-core`](glide-core/consumer-proguard-rules.pro) and [`:glide-compose`](glide-compose/consumer-rules.pro) are reflection-free and publish consumer `proguard.txt` files in their AARs with intentionally zero `-keep` or `-dontwarn` directives, enabling R8 full-mode shrinking and obfuscation with no manual app-level Glide rules required.
+R8 / ProGuard
+-------------
+For Android `:library`, see the [ProGuard docs][25]; the specific rules are [already bundled](library/proguard-rules.txt) into the AAR and interpreted by R8 automatically. For Compose Multiplatform Android builds, [`:glide-core`](glide-core/consumer-proguard-rules.pro) and [`:glide-compose`](glide-compose/consumer-rules.pro) are reflection-free and publish consumer `proguard.txt` files in their AARs with intentionally zero `-keep` or `-dontwarn` directives, enabling R8 full-mode shrinking and obfuscation with no manual app-level Glide rules required.
 
 How do I use Glide?
 -------------------
@@ -86,7 +84,7 @@ Check out the [documentation][20] for pages on a variety of topics, and see the 
 
 For Glide v3, see the [wiki][2].
 
-Simple use cases will look something like this:
+Simple Android view use cases will look something like this:
 
 ```java
 // For a simple view:
@@ -119,78 +117,136 @@ Simple use cases will look something like this:
 }
 ```
 
+For Compose Multiplatform (`:glide-compose`), use `GlideImage` or `GlideSubcomposition`:
+
+```kotlin
+// Simple Compose Multiplatform image:
+@Composable
+fun PhotoCard(url: String) {
+  GlideImage(
+    model = url,
+    contentDescription = "Sample photo",
+    modifier = Modifier.size(160.dp),
+    contentScale = ContentScale.Crop,
+    loading = placeholder(Color(0xFFE2E8F0)),
+    transition = CrossFade(),
+  )
+}
+
+// Custom loading/success/failure UI with GlideSubcomposition:
+@Composable
+fun SubcomposedPhoto(url: String) {
+  GlideSubcomposition(model = url, transition = CrossFade()) {
+    when (val current = state) {
+      RequestState.Loading -> Text("Loading...")
+      is RequestState.Success -> Image(painter = painter, contentDescription = null)
+      is RequestState.Failure -> Text("Failed: ${current.throwable?.message ?: "error"}")
+    }
+  }
+}
+```
+
+For headless Kotlin Multiplatform usage with `:glide-core` (and optional `:glide-ktor`), build a `GlideCore` instance with platform defaults and load via coroutines (`use`, `await`, or `flow`):
+
+```kotlin
+val glideCore = GlideCore.builder()
+  .withJvmDefaults() // or withAndroidDefaults(context), withAppleDefaults(), withWasmDefaults()
+  .installKtor(httpClient)
+  .build()
+
+glideCore.use("https://example.com/photo.jpg", PlatformImage::class) { image ->
+  println("Loaded ${image.width}x${image.height}")
+}
+```
+
 Status
 ------
-Version 4 is now released and stable. Updates are released periodically with new features and bug fixes.
+Version 5 (`5.0.10`) is released and stable for Android (`:library` and its active integration modules), alongside Kotlin Multiplatform (`:glide-core`, `:glide-ktor`) and Compose Multiplatform (`:glide-compose`, `:glide-compose-resources`) libraries targeting Android, Desktop JVM, iOS, macOS, and Web (`wasmJs`). Updates are released periodically with new features and bug fixes.
 
 Comments/bugs/questions/pull requests are always welcome! Please read [CONTRIBUTING.md][5] on how to report issues.
 
 Compatibility
 -------------
 
- * **Minimum Android SDK**: Glide v4 requires a minimum API level of 23.
- * **Compile Android SDK**: Glide v4 requires you to compile against API 26 or later.
- * **Compose Multiplatform (`:glide-compose` / `:glide-core`)**: Targets Android (`minSdk` 23 via AGP 9 `com.android.kotlin.multiplatform.library`), Desktop JVM (JVM 11 bytecode), `iosArm64`, `iosSimulatorArm64`, `macosArm64`, and `wasmJs`.
+ * **Minimum Android SDK**: Glide 5 requires a minimum API level of 23.
+ * **Compile Android SDK**: Glide 5 compiles against Android SDK 37 (AGP `9.2.0`).
+ * **Toolchain & Bytecode**: Building Glide uses JDK 21; `:glide-core` / `:glide-compose` JVM and Android targets emit Java 11 bytecode (Kotlin `2.4.20`, Compose Multiplatform `1.12.2`), while Android `:library` maintains Java 8 source/target compatibility.
+ * **Compose Multiplatform (`:glide-compose` / `:glide-core`)**: Targets Android (`minSdk` 23 via AGP 9 `com.android.kotlin.multiplatform.library`), Desktop JVM (`jvm`), `iosArm64`, `iosSimulatorArm64`, `macosArm64`, and `wasmJs`.
 
  If you need to support older versions of Android, consider staying on [Glide v3][14], which works on API 10, but is not actively maintained.
 
- * **OkHttp 3.x**: There is an optional dependency available called `okhttp3-integration`, see the [docs page][23].
- * **Volley**: There is an optional dependency available called `volley-integration`, see the [docs page][24].
- * **Round Pictures**: `CircleImageView`/`CircularImageView`/`RoundedImageView` are known to have [issues][18] with `TransitionDrawable` (`.crossFade()` with `.thumbnail()` or `.placeholder()`) and animated GIFs, use a [`BitmapTransformation`][19] (`.circleCrop()` will be available in v4) or `.dontAnimate()` to fix the issue.
+ * **OkHttp (`4.12.0`)**: On Android `:library`, use `okhttp3-integration` (upgraded to OkHttp `4.12.0`, see the [docs page][23]; `okhttp4-integration` and `okhttp-integration` are deprecated).
+ * **Ktor (`3.6.2`)**: For Kotlin Multiplatform / Compose Multiplatform networking, use `glide-ktor` backed by Ktor `3.6.2` across all KMP targets.
+ * **Cronet & Volley (Android)**: Optional `cronet-integration` supports HTTP/3 and QUIC via Play Services Cronet; `volley-integration` ([docs page][24]) is deprecated in favor of `okhttp3-integration` on Android or `glide-ktor` on KMP. See the [Glide KMP Integration Disposition Matrix](docs/integrations-kmp.md) for all integration modules.
+ * **Round Pictures**: `CircleImageView`/`CircularImageView`/`RoundedImageView` are known to have [issues][18] with `TransitionDrawable` (`.crossFade()` with `.thumbnail()` or `.placeholder()`) and animated GIFs; use `.circleCrop()`, a [`BitmapTransformation`][19], or `.dontAnimate()` to fix the issue.
  * **Huge Images** (maps, comic strips): Glide can load huge images by downsampling them, but does not support zooming and panning `ImageView`s as they require special resource optimizations (such as tiling) to work without `OutOfMemoryError`s.
 
 Build
 -----
-Building Glide with gradle is fairly straight forward:
+Building and testing Glide with Gradle requires JDK 21 and an Android SDK (compile SDK 37). Make sure your `ANDROID_HOME` environment variable points at the SDK or add a `local.properties` file in the root project with an `sdk.dir=...` line:
 
 ```shell
 git clone https://github.com/bumptech/glide.git
 cd glide
-./gradlew jar
+./gradlew :library:assembleRelease
+./gradlew :glide-core:jvmTest :glide-core:testAndroidHostTest :glide-compose:jvmTest :glide-compose:testAndroidHostTest
 ```
-
-**Note**: Make sure your *Android SDK* has the *Android Support Repository* installed, and that your `$ANDROID_HOME` environment
-variable is pointing at the SDK or add a `local.properties` file in the root project with a `sdk.dir=...` line.
 
 Samples
 -------
-Follow the steps in the [Build](#build) section to set up the project and then:
+Follow the steps in the [Build](#build) section to set up the project.
+
+Android samples (`:samples:flickr`, `:samples:giphy`, `:samples:svg`, `:samples:contacturi`, `:samples:gallery`):
 
 ```shell
-./gradlew :samples:flickr:run
-./gradlew :samples:giphy:run
-./gradlew :samples:svg:run
-./gradlew :samples:contacturi:run
+./gradlew :samples:flickr:installDebug
+./gradlew :samples:giphy:installDebug
+./gradlew :samples:svg:installDebug
+./gradlew :samples:contacturi:installDebug
+./gradlew :samples:gallery:installDebug
 ```
 
-For the Compose Multiplatform reference app (`:samples:kmp-gallery`):
+Compose Multiplatform samples (`:samples:kmp-gallery`, `:samples:kmp-flickr`, `:samples:kmp-giphy`, `:samples:kmp-svg`):
 
 ```shell
-# Android (AGP 9 app host)
+# :samples:kmp-gallery (Android, Desktop JVM, Web WasmJs, iOS)
 ./gradlew :samples:kmp-gallery:androidApp:installDebug
-
-# Desktop JVM (Compose Hot Run)
-./gradlew :samples:kmp-gallery:shared:hotRunDesktop --mainClass=com.bumptech.glide.samples.kmpgallery.MainKt
-
-# Web (WasmJs webpack dev server)
+./gradlew :samples:kmp-gallery:shared:runDesktop
 ./gradlew :samples:kmp-gallery:wasmJsApp:wasmJsBrowserDevelopmentRun
-
-# iOS Simulator static framework link (open samples/kmp-gallery/iosApp in Xcode)
+# Link iOS Simulator static framework (open samples/kmp-gallery/iosApp in Xcode):
 ./gradlew :samples:kmp-gallery:shared:linkDebugFrameworkIosSimulatorArm64
+
+# :samples:kmp-flickr, :samples:kmp-giphy, :samples:kmp-svg (Android & Desktop JVM)
+./gradlew :samples:kmp-flickr:androidApp:installDebug
+./gradlew :samples:kmp-flickr:shared:runDesktop
+./gradlew :samples:kmp-giphy:androidApp:installDebug
+./gradlew :samples:kmp-giphy:shared:runDesktop
+./gradlew :samples:kmp-svg:androidApp:installDebug
+./gradlew :samples:kmp-svg:shared:runDesktop
+```
+
+To run headless Desktop JVM and Android unit tests across all four KMP samples:
+
+```shell
+./gradlew \
+  :samples:kmp-gallery:shared:jvmTest :samples:kmp-gallery:shared:testAndroidHostTest \
+  :samples:kmp-flickr:shared:jvmTest :samples:kmp-flickr:shared:testAndroidHostTest \
+  :samples:kmp-giphy:shared:jvmTest :samples:kmp-giphy:shared:testAndroidHostTest \
+  :samples:kmp-svg:shared:jvmTest :samples:kmp-svg:shared:testAndroidHostTest
 ```
 You may also find precompiled APKs on the [releases page][1].
 
 Development
 -----------
-Follow the steps in the [Build](#build) section to setup the project and then edit the files however you wish.
-[Android Studio][26] cleanly imports both Glide's source and tests and is the recommended way to work with Glide.
+Follow the steps in the [Build](#build) section to set up the project and then edit the files however you wish.
+[Android Studio][26] cleanly imports Glide's Android and KMP sources and tests, and [IntelliJ IDEA][4] is also great for Kotlin Multiplatform and Compose Multiplatform development.
 
-To open the project in Android Studio:
+To open the project in Android Studio or IntelliJ IDEA:
 
 1. Go to *File* menu or the *Welcome Screen*
 2. Click on *Open...*
 3. Navigate to Glide's root directory.
-4. Select `setting.gradle`
+4. Select `settings.gradle.kts`
 
 For more details, see the [Contributing docs page][27].
 
@@ -220,7 +276,7 @@ License
 BSD, part MIT and Apache 2.0. See the [LICENSE][16] file for details.
 
 Disclaimer
----------
+----------
 This is not an official Google product.
 
 [1]: https://github.com/bumptech/glide/releases
@@ -234,10 +290,8 @@ This is not an official Google product.
 [9]: https://gist.github.com/devunwired/4479231
 [10]: https://github.com/chrisbanes/gradle-mvn-push
 [11]: static/glide_logo.png
-[12]: https://github.com/bumptech/glide/wiki/Integration-Libraries
 [13]: http://webchat.freenode.net/?channels=glide-library
 [14]: https://github.com/bumptech/glide/tree/3.0
-[15]: https://github.com/bumptech/glide/tree/master
 [16]: https://github.com/bumptech/glide/blob/master/LICENSE
 [17]: http://bumptech.github.io/glide/dev/snapshots.html
 [18]: https://github.com/bumptech/glide/issues?q=is%3Aissue+CircleImageView+OR+CircularImageView+OR+RoundedImageView
