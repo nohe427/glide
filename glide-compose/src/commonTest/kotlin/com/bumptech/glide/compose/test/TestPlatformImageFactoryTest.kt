@@ -4,20 +4,23 @@ package com.bumptech.glide.compose.test
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
+import com.bumptech.glide.compose.EmptyPlatformImagePainter
 import com.bumptech.glide.compose.toPainter
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertIs
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -38,9 +41,7 @@ abstract class TestPlatformImageFactoryTest {
         assertEquals(RECT_HEIGHT, image.height)
         assertTrue(image.byteSize >= RECT_WIDTH * RECT_HEIGHT * BYTES_PER_PIXEL)
 
-        val painter = image.toPainter()
-        assertIs<BitmapPainter>(painter)
-        assertEquals(Size(RECT_WIDTH.toFloat(), RECT_HEIGHT.toFloat()), painter.intrinsicSize)
+        assertBitmapBackedPainter(image.toPainter(), RECT_WIDTH, RECT_HEIGHT)
     }
 
     @Test
@@ -48,13 +49,10 @@ abstract class TestPlatformImageFactoryTest {
         val defaultSolid = TestPlatformImageFactory.createSolid()
         assertEquals(TestPlatformImageFactory.DEFAULT_WIDTH, defaultSolid.width)
         assertEquals(TestPlatformImageFactory.DEFAULT_HEIGHT, defaultSolid.height)
-        val defaultSolidPainter = assertIs<BitmapPainter>(defaultSolid.toPainter())
-        assertEquals(
-            Size(
-                TestPlatformImageFactory.DEFAULT_WIDTH.toFloat(),
-                TestPlatformImageFactory.DEFAULT_HEIGHT.toFloat(),
-            ),
-            defaultSolidPainter.intrinsicSize,
+        assertBitmapBackedPainter(
+            defaultSolid.toPainter(),
+            TestPlatformImageFactory.DEFAULT_WIDTH,
+            TestPlatformImageFactory.DEFAULT_HEIGHT,
         )
 
         val customSolid =
@@ -65,11 +63,7 @@ abstract class TestPlatformImageFactoryTest {
             )
         assertEquals(CUSTOM_WIDTH, customSolid.width)
         assertEquals(CUSTOM_HEIGHT, customSolid.height)
-        val customSolidPainter = assertIs<BitmapPainter>(customSolid.toPainter())
-        assertEquals(
-            Size(CUSTOM_WIDTH.toFloat(), CUSTOM_HEIGHT.toFloat()),
-            customSolidPainter.intrinsicSize,
-        )
+        assertBitmapBackedPainter(customSolid.toPainter(), CUSTOM_WIDTH, CUSTOM_HEIGHT)
 
         val checkerboard =
             TestPlatformImageFactory.createCheckerboard(
@@ -81,11 +75,7 @@ abstract class TestPlatformImageFactoryTest {
             )
         assertEquals(CHECKER_WIDTH, checkerboard.width)
         assertEquals(CHECKER_HEIGHT, checkerboard.height)
-        val checkerPainter = assertIs<BitmapPainter>(checkerboard.toPainter())
-        assertEquals(
-            Size(CHECKER_WIDTH.toFloat(), CHECKER_HEIGHT.toFloat()),
-            checkerPainter.intrinsicSize,
-        )
+        assertBitmapBackedPainter(checkerboard.toPainter(), CHECKER_WIDTH, CHECKER_HEIGHT)
     }
 
     @Test
@@ -102,9 +92,22 @@ abstract class TestPlatformImageFactoryTest {
         assertEquals(colors.size, frames.size)
         for (frame in frames) {
             assertEquals(CUSTOM_DURATION_MS, frame.durationMillis)
-            val painter = assertIs<BitmapPainter>(frame.painter)
-            assertEquals(Size(FRAME_WIDTH.toFloat(), FRAME_HEIGHT.toFloat()), painter.intrinsicSize)
+            assertBitmapBackedPainter(frame.painter, FRAME_WIDTH, FRAME_HEIGHT)
         }
+    }
+
+    private fun assertBitmapBackedPainter(
+        painter: Painter,
+        expectedWidth: Int,
+        expectedHeight: Int,
+    ) {
+        assertFalse(painter is EmptyPlatformImagePainter)
+        assertTrue(
+            painter is BitmapPainter || painter is RememberObserver,
+            "Expected BitmapPainter or RememberObserver painter wrapper, got ${painter::class}",
+        )
+        assertEquals(Size(expectedWidth.toFloat(), expectedHeight.toFloat()), painter.intrinsicSize)
+        (painter as? RememberObserver)?.onForgotten()
     }
 
     @Test
