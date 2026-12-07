@@ -61,13 +61,18 @@ jobs:
             exit 1
           fi
           echo "Using sdkmanager: $SDKMANAGER (SDK_ROOT=$SDK_ROOT)"
-          yes | sudo env "JAVA_HOME=${JAVA_HOME:-}" "PATH=$PATH" "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          sudo env "JAVA_HOME=${JAVA_HOME:-}" "PATH=$PATH" "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+          yes | sudo env "HOME=/root" "XDG_CONFIG_HOME=/root/.config" "JAVA_HOME=${JAVA_HOME:-}" "PATH=$PATH" "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          sudo env "HOME=/root" "XDG_CONFIG_HOME=/root/.config" "JAVA_HOME=${JAVA_HOME:-}" "PATH=$PATH" "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
             "emulator" \
             "platform-tools" \
             "system-images;android-26;default;x86_64" \
             "system-images;android-34;aosp_atd;x86_64"
           sudo chown -R "$(id -un):$(id -gn)" "$SDK_ROOT"
+          mkdir -p \
+            "${ANDROID_USER_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/.android}/avd/gradle-managed" \
+            "$HOME/.config/.android/avd/gradle-managed" \
+            "$HOME/.android/avd/gradle-managed"
+          ls -ld "$HOME/.config/.android/avd/gradle-managed"
           ls -la \
             "$SDK_ROOT/emulator/lib/hardware-properties.ini" \
             "$SDK_ROOT/system-images/android-26/default/x86_64/package.xml" \
