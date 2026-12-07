@@ -10,6 +10,7 @@ android {
     namespace = "com.bumptech.glide.benchmark.macro"
     compileSdk = libs.versions.compile.sdk.version.get().toInt()
     targetProjectPath = ":samples:gallery"
+    providers.gradleProperty("benchmarkTargetProject").orNull?.let { targetProjectPath = it }
     experimentalProperties["android.experimental.self-instrumenting"] = true
 
     defaultConfig {

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Phase 2/3 Android Microbenchmark (:benchmark) and Macrobenchmark (:benchmark-macro) KPI regression gates.",
+  "description": "Phase 2/3/4 Android Microbenchmark (:benchmark) and Macrobenchmark (:benchmark-macro) KPI regression gates.",
   "microbenchmark": {
     "module": ":benchmark",
     "maxLatencyRegressionPercent": 5.0,
@@ -18,6 +18,16 @@
   "macrobenchmark": {
     "module": ":benchmark-macro",
     "targetModule": ":samples:gallery",
+    "targetModules": [
+      ":samples:gallery",
+      ":samples:kmp-gallery:androidApp"
+    ],
+    "benchmarkClasses": [
+      "com.bumptech.glide.benchmark.macro.GalleryStartupBenchmark",
+      "com.bumptech.glide.benchmark.macro.GalleryScrollBenchmark",
+      "com.bumptech.glide.benchmark.macro.KmpGalleryStartupBenchmark",
+      "com.bumptech.glide.benchmark.macro.KmpGalleryScrollBenchmark"
+    ],
     "maxTtidRegressionPercent": 5.0,
     "ttidMetricKey": "timeToInitialDisplayMs",
     "ttidStatistic": "median",
