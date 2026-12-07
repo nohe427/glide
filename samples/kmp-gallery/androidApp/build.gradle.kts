@@ -30,11 +30,34 @@ android {
         versionName = "1.0"
     }
 
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
+        create("benchmark") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
+    }
+
     buildFeatures { compose = true }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+    }
+}
+
+tasks.withType<Test>().configureEach {
+    if (name.contains("Benchmark")) {
+        enabled = false
     }
 }
 
@@ -128,6 +151,8 @@ val verifyKmpClasspath =
                 "debugRuntimeClasspath",
                 "releaseCompileClasspath",
                 "releaseRuntimeClasspath",
+                "benchmarkCompileClasspath",
+                "benchmarkRuntimeClasspath",
             )
         val missingConfigs = targetConfigNames.filter { configurations.findByName(it) == null }
         if (missingConfigs.isNotEmpty()) {
