@@ -23,42 +23,99 @@ public enum class GlideLifecycleStatus {
  * Platform-neutral lifecycle state holder observed by [GlidePainter] to coordinate
  * [GlideRequestBuilder.clearOnStop] and pause/resume animated painters without pulling
  * `org.jetbrains.androidx.lifecycle` into `commonMain`.
+ *
+ * Exposes two independent signals matching Android commit `6abfd41`:
+ * - [isClearScopeStarted] / [isClearScopeStartedFlow]: tracks the enclosing request-clearing scope
+ *   (for example an enclosing Android Activity) used by [GlideRequestBuilder.clearOnStop].
+ * - [isAnimationStarted] / [isAnimationStartedFlow]: tracks the finer-grained content/animation
+ *   lifecycle (for example the child `LocalLifecycleOwner` on Android) used to pause/resume
+ *   animated painters.
+ *
+ * Calling [setStatus], [start], or [stop] updates both signals synchronously, and [status],
+ * [isStarted], and [isStartedFlow] stay synchronized with [isAnimationStarted].
  */
 @Stable
 public class GlideLifecycleState(
     initialStatus: GlideLifecycleStatus = GlideLifecycleStatus.STARTED
 ) {
-    private var statusState: GlideLifecycleStatus by mutableStateOf(initialStatus)
-    private val startedStateFlow = MutableStateFlow(initialStatus == GlideLifecycleStatus.STARTED)
+    private var clearScopeStatusState: GlideLifecycleStatus by mutableStateOf(initialStatus)
+    private val clearScopeStartedStateFlow =
+        MutableStateFlow(initialStatus == GlideLifecycleStatus.STARTED)
+
+    private var animationStatusState: GlideLifecycleStatus by mutableStateOf(initialStatus)
+    private val animationStartedStateFlow =
+        MutableStateFlow(initialStatus == GlideLifecycleStatus.STARTED)
 
     /**
-     * Current lifecycle status ([GlideLifecycleStatus.STARTED] or [GlideLifecycleStatus.STOPPED]).
+     * Current lifecycle status ([GlideLifecycleStatus.STARTED] or [GlideLifecycleStatus.STOPPED]),
+     * synchronized with [isAnimationStarted].
      */
     public val status: GlideLifecycleStatus
-        get() = statusState
+        get() = animationStatusState
 
     /** Returns `true` when [status] is [GlideLifecycleStatus.STARTED]. */
     public val isStarted: Boolean
-        get() = statusState == GlideLifecycleStatus.STARTED
+        get() = animationStatusState == GlideLifecycleStatus.STARTED
 
     /**
      * Hot [StateFlow] emitting `true` while [STARTED][GlideLifecycleStatus.STARTED] and `false`
-     * while [STOPPED][GlideLifecycleStatus.STOPPED].
+     * while [STOPPED][GlideLifecycleStatus.STOPPED], synchronized with [isAnimationStartedFlow].
      */
-    public val isStartedFlow: StateFlow<Boolean> = startedStateFlow.asStateFlow()
+    public val isStartedFlow: StateFlow<Boolean> = animationStartedStateFlow.asStateFlow()
 
-    /** Updates the current [GlideLifecycleStatus]. */
+    /**
+     * Returns `true` when the request-clearing scope lifecycle (such as an enclosing Android
+     * Activity) is [GlideLifecycleStatus.STARTED].
+     */
+    public val isClearScopeStarted: Boolean
+        get() = clearScopeStatusState == GlideLifecycleStatus.STARTED
+
+    /**
+     * Hot [StateFlow] emitting `true` while the request-clearing scope lifecycle is
+     * [STARTED][GlideLifecycleStatus.STARTED] and `false` while
+     * [STOPPED][GlideLifecycleStatus.STOPPED].
+     */
+    public val isClearScopeStartedFlow: StateFlow<Boolean> =
+        clearScopeStartedStateFlow.asStateFlow()
+
+    /**
+     * Returns `true` when the animation lifecycle (such as the child `LocalLifecycleOwner` on
+     * Android) is [GlideLifecycleStatus.STARTED].
+     */
+    public val isAnimationStarted: Boolean
+        get() = animationStatusState == GlideLifecycleStatus.STARTED
+
+    /**
+     * Hot [StateFlow] emitting `true` while the animation lifecycle is
+     * [STARTED][GlideLifecycleStatus.STARTED] and `false` while
+     * [STOPPED][GlideLifecycleStatus.STOPPED].
+     */
+    public val isAnimationStartedFlow: StateFlow<Boolean> = isStartedFlow
+
+    /** Updates both the request-clearing scope and animation lifecycle signals to [status]. */
     public fun setStatus(status: GlideLifecycleStatus) {
-        statusState = status
-        startedStateFlow.value = status == GlideLifecycleStatus.STARTED
+        setClearScopeStatus(status)
+        setAnimationStatus(status)
     }
 
-    /** Transitions this lifecycle state to [GlideLifecycleStatus.STARTED]. */
+    /** Updates the request-clearing scope lifecycle signal to [status]. */
+    public fun setClearScopeStatus(status: GlideLifecycleStatus) {
+        clearScopeStatusState = status
+        clearScopeStartedStateFlow.value = status == GlideLifecycleStatus.STARTED
+    }
+
+    /** Updates the animation lifecycle signal (and synced [status] / [isStarted]) to [status]. */
+    public fun setAnimationStatus(status: GlideLifecycleStatus) {
+        animationStatusState = status
+        animationStartedStateFlow.value = status == GlideLifecycleStatus.STARTED
+    }
+
+    /** Transitions both lifecycle signals to [GlideLifecycleStatus.STARTED]. */
     public fun start() {
         setStatus(GlideLifecycleStatus.STARTED)
     }
 
-    /** Transitions this lifecycle state to [GlideLifecycleStatus.STOPPED]. */
+    /** Transitions both lifecycle signals to [GlideLifecycleStatus.STOPPED]. */
     public fun stop() {
         setStatus(GlideLifecycleStatus.STOPPED)
     }
@@ -66,9 +123,15 @@ public class GlideLifecycleState(
 
 /**
  * Remembers a [GlideLifecycleState] bound to the current platform lifecycle:
- * - On Android, observes `androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle`.
- * - On JVM, Apple, and WasmJs, stays [GlideLifecycleStatus.STARTED] while remembered in composition
- *   and transitions to [GlideLifecycleStatus.STOPPED] when forgotten or abandoned.
+ * - On Android, observes `androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle` for
+ *   [GlideLifecycleState.isAnimationStarted] and the enclosing Activity `Context` `LifecycleOwner`
+ *   (falling back to `LocalLifecycleOwner.current`) for [GlideLifecycleState.isClearScopeStarted].
+ * - On JVM Desktop, observes `LocalWindowInfo.current` (plus AWT window state when non-headless),
+ *   falling back safely to [GlideLifecycleStatus.STARTED] while remembered in headless mode.
+ * - On Apple (iOS/macOS), observes `UIApplication` / `NSApplication` lifecycle notifications via
+ *   `NSNotificationCenter.defaultCenter`.
+ * - On WasmJs, observes browser `document` `visibilitychange` (`document.visibilityState`) with a
+ *   safe fallback in non-DOM environments such as Node.js.
  */
 @Composable public expect fun rememberGlideLifecycleState(): GlideLifecycleState
 
