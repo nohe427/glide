@@ -64,6 +64,8 @@ include(":glide-ktor")
 
 include(":glide-compose")
 
+include(":glide-parity-tests")
+
 include(":library")
 
 include(":library:test")

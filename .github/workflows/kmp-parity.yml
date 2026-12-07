@@ -1,0 +1,98 @@
+name: KMP Behavioral Parity
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    paths:
+      - "glide-core/**"
+      - "glide-ktor/**"
+      - "glide-parity-tests/**"
+      - "third_party/gif_decoder/**"
+      - "exifsamples/**"
+      - "library/test/src/test/resources/**"
+      - ".github/workflows/kmp-parity.yml"
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+env:
+  ORG_GRADLE_JVMARGS: "-Xmx2560M -XX:MaxMetaspaceSize=768M"
+
+jobs:
+  parity-linux:
+    name: Linux Parity (JVM, Android Host, WasmJs Chrome)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "zulu"
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Cross-Platform Parity Tests (JVM, Android Robolectric, WasmJs Headless Chrome)
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: |
+          ./gradlew \
+            :glide-parity-tests:jvmTest \
+            :glide-parity-tests:testAndroidHostTest \
+            :glide-parity-tests:wasmJsBrowserTest \
+            --configuration-cache
+
+      - name: Upload Linux Parity Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kmp-parity-linux-reports
+          path: |
+            glide-parity-tests/build/test-results/**
+            glide-parity-tests/build/reports/tests/**
+          if-no-files-found: ignore
+
+  parity-apple:
+    name: Apple Parity (iOS Simulator arm64)
+    runs-on: macos-15
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "zulu"
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Kotlin/Native Konan Toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            konan-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Run Cross-Platform Parity Tests (iOS Simulator arm64)
+        run: |
+          ./gradlew \
+            :glide-parity-tests:iosSimulatorArm64Test \
+            --configuration-cache
+
+      - name: Upload Apple Parity Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kmp-parity-apple-reports
+          path: |
+            glide-parity-tests/build/test-results/**
+            glide-parity-tests/build/reports/tests/**
+          if-no-files-found: ignore

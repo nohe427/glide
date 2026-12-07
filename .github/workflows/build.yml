@@ -31,6 +31,7 @@ jobs:
             -x jvmTest \
             -x desktopTest \
             -x wasmJsNodeTest \
+            -x wasmJsBrowserTest \
             -x wasmJsTest \
             -x allTests \
             :samples:flickr:build \
