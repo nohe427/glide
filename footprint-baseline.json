@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "glideVersion": "5.0.10",
-  "baselineCommit": "19ecad0",
+  "baselineCommit": "71867a347",
   "samples": {
     "gallery": {
       "module": ":samples:gallery",
@@ -10,12 +10,14 @@
       "totalDexSizeBytes": 1629912,
       "dexMethodCount": 11207,
       "glideDexSizeBytes": 195758,
+      "glideComposeDexSizeBytes": 0,
       "kotlinKmpRuntimeDexSizeBytes": 184347,
       "kotlinKmpRuntimeBreakdown": {
         "kotlin": 81511,
         "kotlinx": 102836,
         "okio": 0
-      }
+      },
+      "note": "Phase 0 baseline preserved from 19ecad0; verified zero :glide-compose bleed."
     },
     "flickr": {
       "module": ":samples:flickr",
@@ -24,13 +26,45 @@
       "totalDexSizeBytes": 1164424,
       "dexMethodCount": 9923,
       "glideDexSizeBytes": 215346,
+      "glideComposeDexSizeBytes": 0,
+      "androidxComposeDexSizeBytes": 0,
       "kotlinKmpRuntimeDexSizeBytes": 18166,
       "kotlinKmpRuntimeBreakdown": {
         "kotlin": 17660,
         "kotlinx": 506,
         "okio": 0
+      },
+      "note": "Phase 0 baseline preserved from 19ecad0; pure Java + APT sample enforces zero :glide-compose / Compose runtime bleed."
+    },
+    "kmpGallery": {
+      "module": ":samples:kmp-gallery:androidApp",
+      "apkFile": "samples/kmp-gallery/androidApp/build/outputs/apk/release/androidApp-release.apk",
+      "apkSizeBytes": 1219418,
+      "totalDexSizeBytes": 1984892,
+      "dexMethodCount": 13987,
+      "glideDexSizeBytes": 178942,
+      "glideComposeDexSizeBytes": 33129,
+      "glidePackageBreakdown": {
+        "compose": 33129,
+        "composeResources": 9456,
+        "core": 109244,
+        "ktor": 16897
+      },
+      "kotlinKmpRuntimeDexSizeBytes": 284659,
+      "kotlinKmpRuntimeBreakdown": {
+        "kotlin": 118147,
+        "kotlinx": 132267,
+        "okio": 34245
       }
     }
+  },
+  "glideComposeAar": {
+    "module": ":glide-compose",
+    "aarFile": "glide-compose/build/outputs/aar/glide-compose.aar",
+    "aarSizeBytes": 293605,
+    "classesJarSizeBytes": 311918,
+    "dexSizeBytes": 309848,
+    "dexMethodCount": 1778
   },
   "thresholds": {
     "gallery": {
@@ -40,6 +74,19 @@
     "flickr": {
       "warnTotalDexIncreaseBytes": 256000,
       "maxTotalDexIncreaseBytes": 307200
+    },
+    "kmpGallery": {
+      "maxGlideDexIncreaseBytes": 102400,
+      "maxGlideDexIncreasePercent": 10.0,
+      "maxGlideComposeDexIncreaseBytes": 51200,
+      "maxGlideComposeDexIncreasePercent": 10.0,
+      "maxTotalDexIncreaseBytes": 307200,
+      "maxTotalDexIncreasePercent": 10.0
+    },
+    "glideComposeAar": {
+      "maxAarIncreasePercent": 10.0,
+      "maxDexIncreaseBytes": 102400,
+      "maxDexIncreasePercent": 10.0
     }
   },
   "iosArm64Xcframework": {
@@ -47,10 +94,29 @@
     "maxStrippedBytes": 8388608,
     "note": "Measures the un-dead-stripped isStatic=true Mach-O archive prior to Xcode -dead_strip (observed Kotlin/Native 2.4 static archive ~7.59 MB; 8.0 MB ceiling provides ~10% headroom while catching Skiko or major bloat regressions)."
   },
+  "iosKmpGalleryXcframework": {
+    "enabled": false,
+    "maxStrippedBytes": 52428800,
+    "maxIncreasePercent": 10.0,
+    "note": "Tracks stripped arm64 KmpGalleryShared.framework / KmpGalleryShared.xcframework (includes Compose Multiplatform + Skiko) when built on macOS; skipped gracefully on Linux ubuntu-latest."
+  },
   "wasmJsBundle": {
     "enabled": false,
     "targetGzipBytes": 512000,
-    "maxIncreasePercent": 10.0
+    "maxIncreasePercent": 10.0,
+    "note": "Legacy Phase 3 500 KB target hook kept for verifyBuildHygiene and --wasmjs-bundle-dir; :samples:kmp-gallery:wasmJsApp production webpack bundle (with Compose Multiplatform + skiko.wasm) is gated under kmpGalleryWasmJsBundle."
+  },
+  "kmpGalleryWasmJsBundle": {
+    "enabled": true,
+    "module": ":samples:kmp-gallery:wasmJsApp",
+    "bundleDir": "samples/kmp-gallery/wasmJsApp/build/dist/wasmJs/productionExecutable",
+    "maxIncreasePercent": 10.0,
+    "gzipBytes": 4368315,
+    "rawBytes": 11826580,
+    "jsGzipBytes": 61964,
+    "wasmGzipBytes": 4306351,
+    "fileCount": 3,
+    "note": "Production webpack bundle (.js/.mjs + .wasm from :samples:kmp-gallery:wasmJsApp:wasmJsBrowserDistribution, including Compose Multiplatform and skiko.wasm) gated at <= +10.0% PR regression cap."
   },
   "buildVelocity": {
     "tasks": [
@@ -59,9 +125,10 @@
       ":samples:flickr:assembleRelease",
       ":samples:gallery:assembleRelease"
     ],
-    "coldBuildSeconds": 11.47,
-    "warmBuildSeconds": 3.8,
+    "coldBuildSeconds": 18.81,
+    "warmBuildSeconds": 5.92,
     "maxRegressionPercent": 15.0,
-    "requiredHitRatePercent": 100
+    "requiredHitRatePercent": 100,
+    "note": "coldBuildSeconds and warmBuildSeconds are non-blocking advisory build-velocity baselines (warnings only unless --enforce-timing is passed; updated from #47 11.47s/3.80s to reflect the KMP + Compose Multiplatform + AGP 9 project graph while strictly enforcing 100% CC hit rate and 0 CC problems)."
   }
 }

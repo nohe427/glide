@@ -130,6 +130,10 @@ class MeasureFootprintTests(unittest.TestCase):
         self.assertIn("PASS", res.stdout)
         self.assertIn("gallery", res.stdout)
         self.assertIn("flickr", res.stdout)
+        self.assertIn("kmpGallery", res.stdout)
+        self.assertIn("glideComposeAar", res.stdout)
+        self.assertIn("kmpGalleryWasmJs", res.stdout)
+        self.assertIn("zero-bleed", res.stdout)
 
     def test_gallery_over_100kb_bytes_fails_even_under_10_percent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -746,6 +750,258 @@ class MeasureFootprintTests(unittest.TestCase):
             self.assertIn("Diffuse APK Diff", res.stdout)
             self.assertIn("MOCK DIFFUSE: diff", res.stdout)
             self.assertIn("MOCK DIFFUSE: diff", summary.read_text(encoding="utf-8"))
+
+    def _make_kmp_baseline(self) -> Dict:
+        base = make_synthetic_baseline()
+        base["samples"]["gallery"]["glideComposeDexSizeBytes"] = 0
+        base["samples"]["flickr"]["glideComposeDexSizeBytes"] = 0
+        base["samples"]["flickr"]["androidxComposeDexSizeBytes"] = 0
+        base["samples"]["kmpGallery"] = {
+            "module": ":samples:kmp-gallery:androidApp",
+            "apkFile": "samples/kmp-gallery/androidApp/build/outputs/apk/release/androidApp-release.apk",
+            "apkSizeBytes": 1_200_000,
+            "totalDexSizeBytes": 2_000_000,
+            "dexMethodCount": 14_000,
+            "glideDexSizeBytes": 180_000,
+            "glideComposeDexSizeBytes": 33_000,
+            "kotlinKmpRuntimeDexSizeBytes": 280_000,
+            "kotlinKmpRuntimeBreakdown": {"kotlin": 120_000, "kotlinx": 130_000, "okio": 30_000},
+        }
+        base["glideComposeAar"] = {
+            "module": ":glide-compose",
+            "aarFile": "glide-compose/build/outputs/aar/glide-compose.aar",
+            "aarSizeBytes": 300_000,
+            "classesJarSizeBytes": 310_000,
+            "dexSizeBytes": 310_000,
+            "dexMethodCount": 1_800,
+        }
+        base["thresholds"]["kmpGallery"] = {
+            "maxGlideDexIncreaseBytes": 102400,
+            "maxGlideDexIncreasePercent": 10.0,
+            "maxGlideComposeDexIncreaseBytes": 51200,
+            "maxGlideComposeDexIncreasePercent": 10.0,
+            "maxTotalDexIncreaseBytes": 307200,
+            "maxTotalDexIncreasePercent": 10.0,
+        }
+        base["thresholds"]["glideComposeAar"] = {
+            "maxAarIncreasePercent": 10.0,
+            "maxDexIncreaseBytes": 102400,
+            "maxDexIncreasePercent": 10.0,
+        }
+        base["iosKmpGalleryXcframework"] = {
+            "enabled": False,
+            "maxStrippedBytes": 52_428_800,
+            "maxIncreasePercent": 10.0,
+        }
+        base["kmpGalleryWasmJsBundle"] = {
+            "enabled": True,
+            "module": ":samples:kmp-gallery:wasmJsApp",
+            "maxIncreasePercent": 10.0,
+            "gzipBytes": 4_000_000,
+            "rawBytes": 11_000_000,
+            "jsGzipBytes": 60_000,
+            "wasmGzipBytes": 3_940_000,
+            "fileCount": 3,
+        }
+        return base
+
+    def test_kmp_gallery_android_and_glide_compose_aar_thresholds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = self._make_kmp_baseline()
+            bpath = Path(tmp) / "base.json"
+            cpath = Path(tmp) / "cur.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+
+            # Exact +10.0% across kmpGallery & glideComposeAar passes
+            cur_ok = copy.deepcopy(base)
+            cur_ok["samples"]["kmpGallery"]["glideDexSizeBytes"] = 198_000
+            cur_ok["samples"]["kmpGallery"]["glideComposeDexSizeBytes"] = 36_300
+            cur_ok["samples"]["kmpGallery"]["totalDexSizeBytes"] = 2_200_000
+            cur_ok["glideComposeAar"]["aarSizeBytes"] = 330_000
+            cur_ok["glideComposeAar"]["dexSizeBytes"] = 341_000
+            cpath.write_text(json.dumps(cur_ok), encoding="utf-8")
+            res_ok = run_cmd(
+                [str(MEASURE_SCRIPT), "--baseline", str(bpath), "--current-json", str(cpath), "--check"]
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + "\n" + res_ok.stderr)
+
+            # Over +10.0% on glideComposeDexSizeBytes, aarSizeBytes, dexSizeBytes, or 0 compose DEX fails
+            failure_cases = [
+                (("samples", "kmpGallery", "glideComposeDexSizeBytes"), 36_301, "glideComposeDexSizeBytes"),
+                (("samples", "kmpGallery", "glideComposeDexSizeBytes"), 0, "must be > 0"),
+                (("glideComposeAar", "aarSizeBytes"), 330_001, "aarSizeBytes"),
+                (("glideComposeAar", "dexSizeBytes"), 341_001, "dexSizeBytes"),
+            ]
+            for path_keys, bad_val, expected_token in failure_cases:
+                cur_bad = copy.deepcopy(base)
+                target = cur_bad
+                for k in path_keys[:-1]:
+                    target = target[k]
+                target[path_keys[-1]] = bad_val
+                cpath.write_text(json.dumps(cur_bad), encoding="utf-8")
+                res_bad = run_cmd(
+                    [str(MEASURE_SCRIPT), "--baseline", str(bpath), "--current-json", str(cpath), "--check"]
+                )
+                combined = res_bad.stdout + "\n" + res_bad.stderr
+                self.assertNotEqual(res_bad.returncode, 0, combined)
+                self.assertIn(expected_token, combined)
+
+    def test_gallery_and_flickr_zero_bleed_enforcement(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = self._make_kmp_baseline()
+            bpath = Path(tmp) / "base.json"
+            cpath = Path(tmp) / "cur.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+
+            for sample_key, field_key in (
+                ("flickr", "glideComposeDexSizeBytes"),
+                ("flickr", "androidxComposeDexSizeBytes"),
+                ("gallery", "glideComposeDexSizeBytes"),
+            ):
+                cur_bad = copy.deepcopy(base)
+                cur_bad["samples"][sample_key][field_key] = 128
+                cpath.write_text(json.dumps(cur_bad), encoding="utf-8")
+                res_bad = run_cmd(
+                    [str(MEASURE_SCRIPT), "--baseline", str(bpath), "--current-json", str(cpath), "--check"]
+                )
+                combined = res_bad.stdout + "\n" + res_bad.stderr
+                self.assertNotEqual(res_bad.returncode, 0, combined)
+                self.assertIn("zero-bleed violation", combined)
+
+    def test_ios_kmp_gallery_xcframework_and_apple_kmp_ci_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            base = self._make_kmp_baseline()
+            bpath = tmp_dir / "base.json"
+            cpath = tmp_dir / "cur.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+            cpath.write_text(json.dumps(base), encoding="utf-8")
+
+            # Direct .framework layout for KmpGalleryShared
+            fw_dir = tmp_dir / "KmpGalleryShared.framework"
+            fw_dir.mkdir(parents=True)
+            fw_bin = fw_dir / "KmpGalleryShared"
+            fw_bin.write_bytes(b"K" * 12_000_000)
+
+            res_fw_pass = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--ios-kmp-gallery-xcframework",
+                    str(fw_dir),
+                    "--check",
+                ]
+            )
+            combined_pass = res_fw_pass.stdout + "\n" + res_fw_pass.stderr
+            self.assertEqual(res_fw_pass.returncode, 0, combined_pass)
+            self.assertIn("iosArm64-KmpGalleryShared", combined_pass)
+
+            # Exceeding 50 MB ceiling fails
+            fw_bin.write_bytes(b"K" * 52_428_801)
+            res_fw_fail = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--ios-kmp-gallery-xcframework",
+                    str(fw_dir),
+                    "--check",
+                ]
+            )
+            self.assertNotEqual(res_fw_fail.returncode, 0, res_fw_fail.stdout + "\n" + res_fw_fail.stderr)
+
+            # Exact apple-kmp CI CLI invocation against real footprint-baseline.json
+            glide_fw_dir = tmp_dir / "releaseFramework"
+            glide_fw_bin = glide_fw_dir / "GlideCore.framework" / "GlideCore"
+            glide_fw_bin.parent.mkdir(parents=True, exist_ok=True)
+            glide_fw_bin.write_bytes(b"G" * 7_586_680)
+            res_ci = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--current-json",
+                    str(BASELINE_FILE),
+                    "--baseline",
+                    str(BASELINE_FILE),
+                    "--ios-xcframework",
+                    str(glide_fw_dir),
+                    "--check",
+                ]
+            )
+            combined_ci = res_ci.stdout + "\n" + res_ci.stderr
+            self.assertEqual(res_ci.returncode, 0, combined_ci)
+            self.assertIn("8.0 MB limit", combined_ci)
+
+    def test_kmp_gallery_wasmjs_bundle_regression_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            base = self._make_kmp_baseline()
+            bpath = tmp_dir / "base.json"
+            cpath = tmp_dir / "cur.json"
+            bpath.write_text(json.dumps(base), encoding="utf-8")
+
+            # Exact +10.0% above 4.0 MB passes (not constrained by legacy 512 KB target)
+            cur_ok = copy.deepcopy(base)
+            cur_ok["kmpGalleryWasmJsBundle"]["gzipBytes"] = 4_400_000
+            cpath.write_text(json.dumps(cur_ok), encoding="utf-8")
+            res_ok = run_cmd(
+                [str(MEASURE_SCRIPT), "--baseline", str(bpath), "--current-json", str(cpath), "--check"]
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + "\n" + res_ok.stderr)
+
+            # +1 byte over +10.0% fails
+            cur_fail = copy.deepcopy(base)
+            cur_fail["kmpGalleryWasmJsBundle"]["gzipBytes"] = 4_400_001
+            cpath.write_text(json.dumps(cur_fail), encoding="utf-8")
+            res_fail = run_cmd(
+                [str(MEASURE_SCRIPT), "--baseline", str(bpath), "--current-json", str(cpath), "--check"]
+            )
+            combined_fail = res_fail.stdout + "\n" + res_fail.stderr
+            self.assertNotEqual(res_fail.returncode, 0, combined_fail)
+            self.assertIn(":samples:kmp-gallery:wasmJsApp", combined_fail)
+
+            # Real directory override via --kmp-gallery-wasmjs-bundle-dir
+            wasm_dir = tmp_dir / "kmp_wasm_dist"
+            wasm_dir.mkdir()
+            (wasm_dir / "kmpGallery.js").write_text("console.log('kmp');\n" * 50, encoding="utf-8")
+            (wasm_dir / "skiko.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00" + b"S" * 4096)
+            cpath.write_text(json.dumps(base), encoding="utf-8")
+            res_dir = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--kmp-gallery-wasmjs-bundle-dir",
+                    str(wasm_dir),
+                    "--check",
+                ]
+            )
+            self.assertEqual(res_dir.returncode, 0, res_dir.stdout + "\n" + res_dir.stderr)
+
+    def test_python_dex_fallback_and_missing_apkanalyzer(self) -> None:
+        mod = load_measure_footprint_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(mod, "iter_android_sdk_roots", return_value=[Path(tmp)]),
+                mock.patch.object(mod.shutil, "which", return_value=None),
+            ):
+                self.assertIsNone(mod.locate_apkanalyzer(REPO_ROOT))
+            with self.assertRaises(SystemExit):
+                mod.locate_apkanalyzer(REPO_ROOT, explicit_path=str(Path(tmp) / "missing_apkanalyzer"))
+
+        kmp_apk = REPO_ROOT / "samples/kmp-gallery/androidApp/build/outputs/apk/release/androidApp-release.apk"
+        kmp_map = REPO_ROOT / "samples/kmp-gallery/androidApp/build/outputs/mapping/release/mapping.txt"
+        if kmp_apk.is_file() and kmp_map.is_file():
+            method_count, pkg_sizes = mod.analyze_apk_dex_python(kmp_apk, kmp_map)
+            self.assertGreater(method_count, 10_000)
+            self.assertGreater(pkg_sizes.get("com.bumptech.glide", 0), 100_000)
+            self.assertGreater(pkg_sizes.get("com.bumptech.glide.compose", 0), 20_000)
 
 
 class VerifyConfigCacheTests(unittest.TestCase):
