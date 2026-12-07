@@ -18,10 +18,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 public const val DEFAULT_MAX_PRELOAD: Int = 10
 
 /**
- * Configures a preload [GlideRequestBuilder] for a given [item].
+ * Configures a preload [GlideRequestBuilder] for a given `item`.
  *
- * Call [GlideRequestBuilder.load] with the model extracted from [item] and apply the exact same
+ * Call [GlideRequestBuilder.load] with the model extracted from `item` and apply the exact same
  * options used by your primary UI request so memory-cache keys match.
+ *
+ * @sample com.bumptech.glide.compose.samples.lazyListPreloaderSample
  */
 public typealias PreloadRequestBuilderTransform<DataT> =
     (item: DataT, requestBuilder: GlideRequestBuilder) -> GlideRequestBuilder
@@ -29,6 +31,8 @@ public typealias PreloadRequestBuilderTransform<DataT> =
 /**
  * Unique identity key for an active preload request, combining the item's logical [itemKey] with
  * its target pixel dimensions ([width] x [height]).
+ *
+ * @sample com.bumptech.glide.compose.samples.preloadWindowTrackerSample
  */
 @Immutable
 public data class PreloadKey(
@@ -40,7 +44,11 @@ public data class PreloadKey(
     public val height: Int,
 )
 
-/** Scroll direction tracked by [PreloadWindowTracker]. */
+/**
+ * Scroll direction tracked by [PreloadWindowTracker].
+ *
+ * @sample com.bumptech.glide.compose.samples.preloadWindowTrackerSample
+ */
 public enum class PreloadScrollDirection {
     /** Scrolling toward higher indices (preloading after the last visible item). */
     FORWARD,
@@ -60,6 +68,8 @@ public enum class PreloadScrollDirection {
  * - Preserves overlapping in-flight preload requests across scroll updates and direction reversals
  *   instead of cancelling and re-enqueuing items still inside the desired window.
  * - Supports list/grid headers, dividers, and footers via [headerItemCount] or [itemIndexMapper].
+ *
+ * @sample com.bumptech.glide.compose.samples.preloadWindowTrackerSample
  */
 @Stable
 @Suppress("LongParameterList", "TooManyFunctions")
@@ -450,6 +460,8 @@ internal constructor(
  * Reads `state.layoutInfo.visibleItemsInfo` exclusively inside `LaunchedEffect` + `snapshotFlow`
  * (never during composition) so scrolling never triggers unnecessary recompositions of the list.
  * Cancels all active preload requests automatically when leaving composition.
+ *
+ * @sample com.bumptech.glide.compose.samples.lazyListPreloaderSample
  */
 @Composable
 @Suppress("LongParameterList")
@@ -516,6 +528,8 @@ public fun <DataT : Any> rememberGlideLazyListPreloader(
  * Reads `state.layoutInfo.visibleItemsInfo` exclusively inside `LaunchedEffect` + `snapshotFlow`
  * (never during composition) so scrolling never triggers unnecessary recompositions of the grid.
  * Cancels all active preload requests automatically when leaving composition.
+ *
+ * @sample com.bumptech.glide.compose.samples.lazyGridPreloaderSample
  */
 @Composable
 @Suppress("LongParameterList")
@@ -579,6 +593,8 @@ public fun <DataT : Any> rememberGlideLazyGridPreloader(
 /**
  * Wraps a dataset, triggers KMP image preloads via [PreloadWindowTracker] as items are accessed
  * through [get], and exposes each item paired with a matching preload [GlideRequestBuilder].
+ *
+ * @sample com.bumptech.glide.compose.samples.glidePreloadingDataSample
  */
 @Stable
 public interface GlidePreloadingData<DataT : Any> {
@@ -595,6 +611,8 @@ public interface GlidePreloadingData<DataT : Any> {
 /**
  * Remembers a [GlidePreloadingData] backed by a pure-KMP [PreloadWindowTracker] that handles
  * dynamic dataset changes cleanly and cancels active preload requests when leaving composition.
+ *
+ * @sample com.bumptech.glide.compose.samples.glidePreloadingDataSample
  */
 @Composable
 @Suppress("LongParameterList")
@@ -662,7 +680,11 @@ public fun <DataT : Any> rememberGlidePreloadingData(
     }
 }
 
-/** Convenience overload of [rememberGlidePreloadingData] accepting a [List]. */
+/**
+ * Convenience overload of [rememberGlidePreloadingData] accepting a [List].
+ *
+ * @sample com.bumptech.glide.compose.samples.glidePreloadingDataSample
+ */
 @Composable
 @Suppress("LongParameterList")
 public fun <DataT : Any> rememberGlidePreloadingData(

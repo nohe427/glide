@@ -32,6 +32,8 @@ import kotlinx.coroutines.launch
 /**
  * Abstraction supplying decoded frames, frame delays, and Netscape loop counts to
  * [AnimatedImagePainter] across all KMP targets without platform dependencies.
+ *
+ * @sample com.bumptech.glide.compose.samples.animatedImagePainterSample
  */
 public interface AnimatedImageFrameSource {
     /** Intrinsic width of the animation canvas in pixels. */
@@ -72,6 +74,8 @@ public interface AnimatedImageFrameSource {
  * [AnimatedImageFrameSource] backed by `:glide-core`'s pure multiplatform [CoreGifDecoder],
  * preserving GIF disposal modes (`DISPOSAL_NONE`, `DISPOSAL_BACKGROUND`, `DISPOSAL_PREVIOUS`) and
  * Netscape loop iteration semantics.
+ *
+ * @sample com.bumptech.glide.compose.samples.animatedImagePainterSample
  */
 public class CoreGifFrameSource
 internal constructor(
@@ -158,6 +162,8 @@ internal constructor(
         /**
          * Parses [gifBytes] with [CoreGifHeaderParser] and returns a [CoreGifFrameSource] backed by
          * [CoreGifDecoder], or `null` if [gifBytes] is not a valid GIF with at least one frame.
+         *
+         * @sample com.bumptech.glide.compose.samples.animatedImagePainterSample
          */
         public fun fromBytes(
             gifBytes: ByteArray,
@@ -244,6 +250,8 @@ internal object DefaultAnimatedFrameDrawer : AnimatedFrameDrawer {
  * - Deterministically cancels active jobs and disposes painter-owned buffers via
  *   [AnimatedImageFrameSource.dispose] on [onForgotten] and [onAbandoned] without touching shared
  *   `:glide-core` cache resources.
+ *
+ * @sample com.bumptech.glide.compose.samples.animatedImagePainterSample
  */
 @Stable
 @Suppress("LongParameterList")

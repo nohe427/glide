@@ -166,6 +166,10 @@ kotlin {
         compileSdk = libs.versions.compile.sdk.version.get().toInt()
         minSdk = libs.versions.min.sdk.version.get().toInt()
         withHostTest { isIncludeAndroidResources = true }
+        optimization {
+            consumerKeepRules.publish = true
+            consumerKeepRules.files.add(file("consumer-rules.pro"))
+        }
     }
 
     jvm { compilerOptions { jvmTarget.set(JvmTarget.JVM_11) } }
@@ -1243,3 +1247,35 @@ tasks.named("check").configure {
     dependsOn(verifyGlideComposeClasspathIsolation)
     dependsOn(verifyComposeStability)
 }
+
+val glideComposeSamplesDir = layout.projectDirectory.dir("samples/src/commonMain/kotlin")
+
+val jvmMainCompilation = kotlin.jvm().compilations.getByName("main")
+
+val samplesCompilation =
+    kotlin.jvm().compilations.create("samples") {
+        defaultSourceSet {
+            kotlin.setSrcDirs(listOf(glideComposeSamplesDir))
+            dependencies {
+                implementation(jvmMainCompilation.output.classesDirs)
+                implementation(project(":glide-core"))
+                implementation(libs.compose.mp.runtime)
+                implementation(libs.compose.mp.foundation)
+                implementation(libs.compose.mp.ui)
+                implementation(libs.compose.mp.animation.core)
+            }
+        }
+        compileTaskProvider.configure {
+            compilerOptions { freeCompilerArgs.add("-Xexplicit-api=disable") }
+        }
+    }
+
+tasks.named("check").configure { dependsOn(samplesCompilation.compileTaskProvider) }
+
+tasks
+    .matching { it.name.startsWith("dokkaGenerate") }
+    .configureEach { dependsOn(samplesCompilation.compileTaskProvider) }
+
+detekt { source.from(glideComposeSamplesDir) }
+
+dokka { dokkaSourceSets.named("commonMain") { samples.from(glideComposeSamplesDir) } }

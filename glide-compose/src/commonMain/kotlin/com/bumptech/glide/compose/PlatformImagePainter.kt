@@ -26,6 +26,8 @@ import kotlinx.coroutines.launch
  * Optional playback control interface implemented by animated [Painter]s so [GlidePainter] can
  * pause and resume animations in response to [GlideLifecycleState] changes without platform imports
  * in `commonMain`.
+ *
+ * @sample com.bumptech.glide.compose.samples.animatedFramesPainterSample
  */
 public interface GlideAnimatablePainter {
     /** Starts or resumes animation playback. */
@@ -41,6 +43,8 @@ public interface GlideAnimatablePainter {
 /**
  * Single frame entry for [AnimatedFramesPainter], pairing a [painter] with its display
  * [durationMillis].
+ *
+ * @sample com.bumptech.glide.compose.samples.animatedFramesPainterSample
  */
 @Stable
 public data class AnimatedImageFrame(
@@ -59,6 +63,8 @@ public data class AnimatedImageFrame(
 /**
  * Pure multiplatform tick-driven animated [Painter] that cycles through [frames] on [scope],
  * supporting [RememberObserver] cleanup and [GlideAnimatablePainter] pause/resume control.
+ *
+ * @sample com.bumptech.glide.compose.samples.animatedFramesPainterSample
  */
 @Stable
 public class AnimatedFramesPainter(
@@ -166,6 +172,8 @@ public class AnimatedFramesPainter(
  * rendering without taking ownership away from `:glide-core`'s memory caches or active resources.
  * Returned painters must never dispose or recycle `:glide-core`-cached backing buffers inside
  * `RememberObserver.onForgotten()` or `onAbandoned()`.
+ *
+ * @sample com.bumptech.glide.compose.samples.platformImageToPainterSample
  */
 public fun PlatformImage.toPainter(): Painter = platformToPainter(DrawScope.DefaultFilterQuality)
 
@@ -177,6 +185,8 @@ public fun PlatformImage.toPainter(): Painter = platformToPainter(DrawScope.Defa
  * rendering without taking ownership away from `:glide-core`'s memory caches or active resources.
  * Returned painters must never dispose or recycle `:glide-core`-cached backing buffers inside
  * `RememberObserver.onForgotten()` or `onAbandoned()`.
+ *
+ * @sample com.bumptech.glide.compose.samples.platformImageToPainterSample
  */
 public fun PlatformImage.toPainter(filterQuality: FilterQuality): Painter =
     platformToPainter(filterQuality)

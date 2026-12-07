@@ -35,6 +35,19 @@ dependencies {
 }
 ```
 
+### Compose Multiplatform (KMP)
+
+For Kotlin Multiplatform and Compose Multiplatform projects (Android, Desktop JVM, iOS, macOS, WasmJs), add `:glide-compose` (and optionally `:glide-ktor` and `:glide-compose-resources`):
+
+```kotlin
+dependencies {
+  implementation("com.github.bumptech.glide:glide-compose:5.0.10")
+  // Optional: Ktor HTTP fetcher and Compose Multiplatform Res.drawable integration
+  implementation("com.github.bumptech.glide:glide-ktor:5.0.10")
+  implementation("com.github.bumptech.glide:glide-compose-resources:5.0.10")
+}
+```
+
 Or Maven:
 
 ```xml
@@ -47,9 +60,25 @@ Or Maven:
 
 For info on using the bleeding edge, see the [Snapshots][17] docs page.
 
+Compose Multiplatform
+---------------------
+
+`:glide-compose` (`com.bumptech.glide.compose`) is built on `:glide-core` with first-class `GlideImage`, `GlideSubcomposition`, `rememberGlidePainter`, `Placeholder`, `CrossFade` (memory-cache instant snap), `CoreGifFrameSource` / `AnimatedImagePainter`, `PreloadWindowTracker` / `rememberGlideLazyListPreloader` / `rememberGlideLazyGridPreloader`, `@Preview` (`LocalInspectionMode`), and accessibility semantics across all 6 repository KMP targets:
+
+| Target | Gradle KMP Target | Notes |
+| --- | --- | --- |
+| **Android** | `android` (`com.android.kotlin.multiplatform.library`, AGP 9) | Coexists safely alongside legacy `:library` (`AndroidGlideInterop`, isolated disk cache). |
+| **Desktop (JVM)** | `jvm` | Renders via Skiko AWT (`skiko-awt-runtime-*`). |
+| **iOS (Device)** | `iosArm64` | Static framework (`GlideCompose`), UIKit/SwiftUI hosting, Jetsam memory-warning cleanup. |
+| **iOS (Simulator)** | `iosSimulatorArm64` | Static framework (`GlideCompose`), Retina-scale `UIImage` rendering. |
+| **macOS** | `macosArm64` | Static framework (`GlideCompose`), Retina-scale `NSImage` rendering. |
+| **Web (WasmJs)** | `wasmJs` | CanvasKit/Skiko Wasm, `CacheStorage` disk cache, `visibilitychange` lifecycle, CORS header filtering. |
+
+See [Compose Multiplatform guide](docs/compose-multiplatform.md) for version catalog setup, `LocalGlideRequestManager` configuration, copy-paste recipes, and platform caveats, [Migrating from `:integration:compose` to `:glide-compose`](docs/migrating-to-glide-compose.md) for incremental Android migration, and the [Glide KMP Integration Disposition Matrix](docs/integrations-kmp.md).
+
 R8 / Proguard
 --------
-The specific rules are [already bundled](library/proguard-rules.txt) into the aar which can be interpreted by R8 automatically
+For Android `:library`, the specific rules are [already bundled](library/proguard-rules.txt) into the aar which can be interpreted by R8 automatically. For Compose Multiplatform Android builds, [`:glide-core`](glide-core/consumer-proguard-rules.pro) and [`:glide-compose`](glide-compose/consumer-rules.pro) are reflection-free and publish consumer `proguard.txt` files in their AARs with intentionally zero `-keep` or `-dontwarn` directives, enabling R8 full-mode shrinking and obfuscation with no manual app-level Glide rules required.
 
 How do I use Glide?
 -------------------
@@ -101,6 +130,7 @@ Compatibility
 
  * **Minimum Android SDK**: Glide v4 requires a minimum API level of 23.
  * **Compile Android SDK**: Glide v4 requires you to compile against API 26 or later.
+ * **Compose Multiplatform (`:glide-compose` / `:glide-core`)**: Targets Android (`minSdk` 23 via AGP 9 `com.android.kotlin.multiplatform.library`), Desktop JVM (JVM 11 bytecode), `iosArm64`, `iosSimulatorArm64`, `macosArm64`, and `wasmJs`.
 
  If you need to support older versions of Android, consider staying on [Glide v3][14], which works on API 10, but is not actively maintained.
 
@@ -131,6 +161,22 @@ Follow the steps in the [Build](#build) section to set up the project and then:
 ./gradlew :samples:giphy:run
 ./gradlew :samples:svg:run
 ./gradlew :samples:contacturi:run
+```
+
+For the Compose Multiplatform reference app (`:samples:kmp-gallery`):
+
+```shell
+# Android (AGP 9 app host)
+./gradlew :samples:kmp-gallery:androidApp:installDebug
+
+# Desktop JVM (Compose Hot Run)
+./gradlew :samples:kmp-gallery:shared:hotRunDesktop --mainClass=com.bumptech.glide.samples.kmpgallery.MainKt
+
+# Web (WasmJs webpack dev server)
+./gradlew :samples:kmp-gallery:wasmJsApp:wasmJsBrowserDevelopmentRun
+
+# iOS Simulator static framework link (open samples/kmp-gallery/iosApp in Xcode)
+./gradlew :samples:kmp-gallery:shared:linkDebugFrameworkIosSimulatorArm64
 ```
 You may also find precompiled APKs on the [releases page][1].
 

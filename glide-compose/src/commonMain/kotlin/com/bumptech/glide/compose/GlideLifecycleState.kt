@@ -10,7 +10,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** Coarse lifecycle state observed by [GlidePainter] across all KMP targets. */
+/**
+ * Coarse lifecycle state observed by [GlidePainter] across all KMP targets.
+ *
+ * @sample com.bumptech.glide.compose.samples.glideLifecycleStateSample
+ */
 public enum class GlideLifecycleStatus {
     /** The hosting screen or composition is active and visible. */
     STARTED,
@@ -33,6 +37,8 @@ public enum class GlideLifecycleStatus {
  *
  * Calling [setStatus], [start], or [stop] updates both signals synchronously, and [status],
  * [isStarted], and [isStartedFlow] stay synchronized with [isAnimationStarted].
+ *
+ * @sample com.bumptech.glide.compose.samples.glideLifecycleStateSample
  */
 @Stable
 public class GlideLifecycleState(
@@ -132,6 +138,8 @@ public class GlideLifecycleState(
  *   `NSNotificationCenter.defaultCenter`.
  * - On WasmJs, observes browser `document` `visibilitychange` (`document.visibilityState`) with a
  *   safe fallback in non-DOM environments such as Node.js.
+ *
+ * @sample com.bumptech.glide.compose.samples.glideLifecycleStateSample
  */
 @Composable public expect fun rememberGlideLifecycleState(): GlideLifecycleState
 

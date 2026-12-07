@@ -12,6 +12,8 @@ import androidx.compose.ui.graphics.painter.Painter
  * Receiver scope passed to [GlideSubcomposition]'s `content` lambda, exposing the current
  * [RequestState] (`Loading`, `Success`, or `Failure`) and the Compose [Painter] backed by
  * `:glide-core`.
+ *
+ * @sample com.bumptech.glide.compose.samples.glideSubcompositionSample
  */
 @Stable
 public interface GlideSubcompositionScope {
@@ -50,6 +52,8 @@ internal class GlideSubcompositionScopeImpl(override val painter: GlidePainter) 
  * Lifecycle observation honors [GlideRequestBuilder.clearOnStop] and pauses/resumes
  * [GlideAnimatablePainter]s automatically, releasing underlying engine resources cleanly when
  * disposed.
+ *
+ * @sample com.bumptech.glide.compose.samples.glideSubcompositionSample
  */
 @Composable
 @Suppress("LongParameterList")

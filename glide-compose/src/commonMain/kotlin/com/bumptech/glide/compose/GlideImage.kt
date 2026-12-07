@@ -26,6 +26,8 @@ import com.bumptech.glide.core.PlatformImage
  *
  * Prefer [placeholder] overloads accepting a [Painter] or [Color] when possible, as they trigger
  * fewer recompositions than the `@Composable` variant.
+ *
+ * @sample com.bumptech.glide.compose.samples.placeholderVariantsSample
  */
 @Stable
 public sealed class Placeholder {
@@ -76,13 +78,25 @@ public sealed class Placeholder {
         }
 }
 
-/** Creates a [Placeholder] backed by a Compose [Painter] (or `null` for an empty placeholder). */
+/**
+ * Creates a [Placeholder] backed by a Compose [Painter] (or `null` for an empty placeholder).
+ *
+ * @sample com.bumptech.glide.compose.samples.placeholderPainterSample
+ */
 public fun placeholder(painter: Painter?): Placeholder = Placeholder.OfPainter(painter)
 
-/** Creates a solid-[Color] [Placeholder] backed by a [ColorPainter]. */
+/**
+ * Creates a solid-[Color] [Placeholder] backed by a [ColorPainter].
+ *
+ * @sample com.bumptech.glide.compose.samples.placeholderColorSample
+ */
 public fun placeholder(color: Color): Placeholder = Placeholder.OfPainter(ColorPainter(color))
 
-/** Creates a [Placeholder] backed by an arbitrary [composable] rendered inside a sized [Box]. */
+/**
+ * Creates a [Placeholder] backed by an arbitrary [composable] rendered inside a sized [Box].
+ *
+ * @sample com.bumptech.glide.compose.samples.placeholderComposableSample
+ */
 public fun placeholder(composable: @Composable () -> Unit): Placeholder =
     Placeholder.OfComposable(composable)
 
@@ -114,6 +128,9 @@ public fun placeholder(composable: @Composable () -> Unit): Placeholder =
  * When [LocalInspectionMode] is `true`, [GlideImage] short-circuits before creating any
  * [GlideRequestManager] or [GlidePainter], rendering [loading] (or [failure], or an empty sized
  * container) cleanly without initializing `GlideCore`.
+ *
+ * @sample com.bumptech.glide.compose.samples.basicGlideImageSample
+ * @sample com.bumptech.glide.compose.samples.glideImageWithOptionsAndCallbacksSample
  */
 @Composable
 @Suppress("LongParameterList")

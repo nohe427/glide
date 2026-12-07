@@ -2,6 +2,8 @@
 
 This guide is the authoritative reference mapping Glide's Android integration modules under `integration/` to their Kotlin Multiplatform (KMP) replacements (`:glide-core`, `:glide-ktor`, `:glide-compose`), active Android-only integrations, and formally deprecated modules and classes.
 
+> **Compose Multiplatform guides:** See [Glide for Compose Multiplatform](compose-multiplatform.md) for KMP setup, recipes, and platform notes, and [Migrating from `:integration:compose` to `:glide-compose`](migrating-to-glide-compose.md) for incremental Android migration.
+
 ## Summary Disposition Matrix
 
 ### 1. KMP Replacements
@@ -9,7 +11,7 @@ This guide is the authoritative reference mapping Glide's Android integration mo
 | Module | Maven Coordinate | Package | Target Platforms | Status | Replaces |
 | --- | --- | --- | --- | --- | --- |
 | `:glide-ktor` | `com.github.bumptech.glide:glide-ktor` | `com.bumptech.glide.ktor` | Android, JVM, iOS (`arm64`, `simulatorArm64`), macOS (`arm64`), WasmJs | **Active (KMP)** | `:integration:okhttp`, `:integration:okhttp3`, `:integration:okhttp4`, `:integration:volley` (for KMP apps) |
-| `:glide-compose` | `com.github.bumptech.glide:glide-compose` *(planned)* | `com.bumptech.glide.compose` *(planned)* | Compose Multiplatform (Android, JVM/Desktop, iOS, macOS, WasmJs) | **Planned (KMP)** | `:integration:compose` (for Compose Multiplatform apps) |
+| `:glide-compose` | `com.github.bumptech.glide:glide-compose` | `com.bumptech.glide.compose` | Compose Multiplatform (Android, JVM/Desktop, iOS, macOS, WasmJs) | **Active (KMP)** — see [compose-multiplatform.md](compose-multiplatform.md) | `:integration:compose` (for Compose Multiplatform apps) |
 | `:glide-core` (Flow / Coroutine APIs) | `com.github.bumptech.glide:glide-core` | `com.bumptech.glide.core` | Android, JVM, iOS (`arm64`, `simulatorArm64`), macOS (`arm64`), WasmJs | **Active (KMP)** — ships core Coroutine/Flow APIs (`GlideCore.execute`, `GlideCore.loadFlow`, `GlideCore.preload`, `GlideCore.enqueuePreload`); additional KMP Flow/Coroutine extensions planned | `:integration:ktx` and `:integration:concurrent` (for KMP apps) |
 
 Key entry points in `:glide-ktor`:
@@ -28,7 +30,7 @@ These modules remain actively supported for Android `:library` (`com.github.bump
 | `:integration:okhttp3` | `com.github.bumptech.glide:okhttp3-integration` | `com.bumptech.glide.integration.okhttp3` | Android | **Active (Android-only)** | Canonical OkHttp integration, upgraded to **OkHttp `4.12.0`**. Use `@GlideModule` `OkHttpLibraryGlideModule`, `OkHttpUrlLoader`, `OkHttpStreamFetcher`. Legacy manifest `OkHttpGlideModule` is `@Deprecated`. |
 | `:integration:cronet` | `com.github.bumptech.glide:cronet-integration` | `com.bumptech.glide.integration.cronet` | Android | **Active (Android-only)** | HTTP/3 & QUIC via Google Play Services Cronet (`CronetLibraryGlideModule`, `ChromiumUrlLoader`, `CronetRequestFactory`). Legacy manifest `CronetGlideModule` is `@Deprecated`. |
 | `:integration:ktx` | `com.github.bumptech.glide:ktx` | `com.bumptech.glide.integration.ktx` | Android | **Active (Android-only)** | Modernized Kotlin Flows and Coroutines bridge for Android `:library`. KMP apps will adopt `:glide-core` Flow/Coroutine APIs. |
-| `:integration:compose` | `com.github.bumptech.glide:compose` | `com.bumptech.glide.integration.compose` | Android | **Active (Android-only)** | Modernized Jetpack Compose bridge (`GlideImage`, `placeholder`, `rememberGlidePreloadingData`) for Android `:library`. Compose Multiplatform apps will adopt `:glide-compose`. |
+| `:integration:compose` | `com.github.bumptech.glide:compose` | `com.bumptech.glide.integration.compose` | Android | **Active (Android-only)** | Modernized Jetpack Compose bridge (`GlideImage`, `placeholder`, `rememberGlidePreloadingData`) for Android `:library`. Compose Multiplatform apps should adopt `:glide-compose` ([migrating-to-glide-compose.md](migrating-to-glide-compose.md)). |
 | `:integration:avif` | `com.github.bumptech.glide:avif-integration` | `com.bumptech.glide.integration.avif` | Android | **Active (Android-only)** | Android native `libavif` decoder (`AvifGlideModule`, `AvifByteBufferBitmapDecoder`, `AvifStreamBitmapDecoder`). |
 | `:integration:concurrent` | `com.github.bumptech.glide:concurrent-integration` | `com.bumptech.glide.integration.concurrent` | Android | **Active (Android-only)** | Android Guava `ListenableFuture` bridge (`GlideFutures`). KMP apps will adopt `:glide-core` Coroutine/Flow APIs. |
 | `:integration:recyclerview` | `com.github.bumptech.glide:recyclerview-integration` | `com.bumptech.glide.integration.recyclerview` | Android | **Active (Android-only)** | Android `RecyclerView` preloading helper (`RecyclerViewPreloader`, `RecyclerToListViewScrollListener`). Compose apps should use `rememberGlidePreloadingData` in `:integration:compose` instead. |

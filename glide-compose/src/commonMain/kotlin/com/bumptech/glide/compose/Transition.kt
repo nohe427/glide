@@ -24,6 +24,8 @@ import kotlinx.coroutines.launch
 /**
  * Pure-Compose visual transition applied when a [GlidePainter] transitions from an optional
  * placeholder [Painter] to a newly loaded target [Painter].
+ *
+ * @sample com.bumptech.glide.compose.samples.customTransitionSample
  */
 public interface Transition {
     /**
@@ -37,7 +39,11 @@ public interface Transition {
         scope: CoroutineScope,
     ): Painter
 
-    /** Factory that constructs [Transition] instances for completed image loads. */
+    /**
+     * Factory that constructs [Transition] instances for completed image loads.
+     *
+     * @sample com.bumptech.glide.compose.samples.customTransitionSample
+     */
     @Stable
     public interface Factory {
         /** Creates a [Transition] instance. */
@@ -45,7 +51,11 @@ public interface Transition {
     }
 }
 
-/** A no-op [Transition.Factory] that snaps directly to the loaded image without animating. */
+/**
+ * A no-op [Transition.Factory] that snaps directly to the loaded image without animating.
+ *
+ * @sample com.bumptech.glide.compose.samples.doNotTransitionSample
+ */
 @Immutable
 public object DoNotTransition : Transition.Factory {
     private val transition: Transition =
@@ -68,6 +78,8 @@ public object DoNotTransition : Transition.Factory {
  * animation coroutine and zero 1-frame placeholder flicker. Loads served from
  * [CoreDataSource.LOCAL], [CoreDataSource.REMOTE], [CoreDataSource.DATA_DISK_CACHE], or
  * [CoreDataSource.RESOURCE_DISK_CACHE] animate smoothly from `0f` to `1f` using [animationSpec].
+ *
+ * @sample com.bumptech.glide.compose.samples.crossFadeSample
  */
 @Immutable
 public class CrossFade(
@@ -130,6 +142,8 @@ private class CrossFadeTransition(private val animationSpec: AnimationSpec<Float
  * When [dataSource] is [CoreDataSource.MEMORY_CACHE], [progress] starts at `1f` immediately,
  * [isRunning] remains `false`, no animation coroutine is spawned, and [placeholder] is never
  * drawn—eliminating any 1-frame transparent flicker.
+ *
+ * @sample com.bumptech.glide.compose.samples.crossFadeSample
  */
 @Stable
 public class CrossFadePainter(

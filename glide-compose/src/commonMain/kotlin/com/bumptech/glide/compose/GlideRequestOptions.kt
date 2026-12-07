@@ -28,6 +28,8 @@ internal val GLIDE_TIMEOUT_OPTION: CoreOption<Int> =
 /**
  * Immutable, Compose-stable snapshot of [CoreTransformation]s keyed by resource [KClass] along with
  * `:glide-core` transformation policy flags.
+ *
+ * @sample com.bumptech.glide.compose.samples.glideTransformationsSample
  */
 @Immutable
 public class GlideTransformations
@@ -166,6 +168,8 @@ private constructor(
 /**
  * Immutable, Compose-stable snapshot of custom [CoreOption] key-value pairs for
  * [GlideRequestOptions].
+ *
+ * @sample com.bumptech.glide.compose.samples.glideExtraOptionsSample
  */
 @Immutable
 public class GlideExtraOptions private constructor(private val entries: Map<CoreOption<*>, Any>) {
@@ -218,6 +222,8 @@ public class GlideExtraOptions private constructor(private val entries: Map<Core
 /**
  * Declarative thumbnail specification for progressive image loading wired to `:glide-core`'s
  * [com.bumptech.glide.core.request.CoreThumbnailRequestCoordinator].
+ *
+ * @sample com.bumptech.glide.compose.samples.glideThumbnailSample
  */
 @Immutable
 public sealed interface GlideThumbnail {
@@ -301,6 +307,8 @@ public sealed interface GlideThumbnail {
 /**
  * Declarative error fallback request executed via `:glide-core`'s
  * [com.bumptech.glide.core.request.CoreErrorRequestCoordinator] when the primary request fails.
+ *
+ * @sample com.bumptech.glide.compose.samples.glideErrorRequestSample
  */
 @Immutable
 public data class GlideErrorRequest(
@@ -327,6 +335,8 @@ public data class GlideErrorRequest(
  * Recomposing [GlideImage], [GlideSubcomposition], or [rememberGlidePainter] with structurally
  * equal or equivalent [GlideRequestOptions] instances reuses the active request without tearing
  * down in-flight loads.
+ *
+ * @sample com.bumptech.glide.compose.samples.glideRequestOptionsSample
  */
 @Immutable
 @Suppress("LongParameterList")
@@ -532,7 +542,11 @@ public data class GlideRequestOptions(
     }
 }
 
-/** Mutable DSL builder for constructing an immutable [GlideRequestOptions]. */
+/**
+ * Mutable DSL builder for constructing an immutable [GlideRequestOptions].
+ *
+ * @sample com.bumptech.glide.compose.samples.glideRequestOptionsSample
+ */
 @Suppress("TooManyFunctions")
 public class GlideRequestOptionsBuilder {
     /** Explicit target pixel dimensions, or `null` to resolve from layout constraints. */
@@ -832,7 +846,11 @@ public class GlideRequestOptionsBuilder {
         )
 }
 
-/** DSL helper for constructing an immutable [GlideRequestOptions] snapshot. */
+/**
+ * DSL helper for constructing an immutable [GlideRequestOptions] snapshot.
+ *
+ * @sample com.bumptech.glide.compose.samples.glideRequestOptionsSample
+ */
 public fun glideRequestOptions(block: GlideRequestOptionsBuilder.() -> Unit): GlideRequestOptions =
     GlideRequestOptionsBuilder().apply(block).build()
 

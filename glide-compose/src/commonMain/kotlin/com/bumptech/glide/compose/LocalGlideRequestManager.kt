@@ -12,6 +12,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
  * Defaults to `null`, in which case [GlideImage] falls back to a platform-default
  * [GlideRequestManager] configured via `withAndroidDefaults` / `withJvmDefaults` /
  * `withAppleDefaults` / `withWasmDefaults`.
+ *
+ * @sample com.bumptech.glide.compose.samples.localGlideRequestManagerSample
  */
 public val LocalGlideRequestManager: ProvidableCompositionLocal<GlideRequestManager?> =
     staticCompositionLocalOf {

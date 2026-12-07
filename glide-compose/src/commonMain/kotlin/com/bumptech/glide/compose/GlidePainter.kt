@@ -45,7 +45,11 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 
-/** Lifecycle status of an image load managed by [GlidePainter]. */
+/**
+ * Lifecycle status of an image load managed by [GlidePainter].
+ *
+ * @sample com.bumptech.glide.compose.samples.rememberGlidePainterSample
+ */
 public enum class GlidePainterStatus {
     /** No load is active or the previous load has been cleared. */
     CLEARED,
@@ -66,6 +70,8 @@ public enum class GlidePainterStatus {
  * observes [GlideLifecycleState] (honoring [GlideRequestBuilder.clearOnStop] and pausing/resuming
  * [GlideAnimatablePainter]s), dispatches Compose-safe [RequestState] callbacks, and releases
  * underlying engine resources cleanly on [onForgotten] and [onAbandoned].
+ *
+ * @sample com.bumptech.glide.compose.samples.rememberGlidePainterSample
  */
 @Stable
 @Suppress("LongParameterList", "TooManyFunctions")
@@ -919,6 +925,8 @@ private object CoordinatedRequestFactory {
  * When neither [options] nor [requestBuilderTransform] sets an explicit `override(width, height)`,
  * this helper loads using [CoreTarget.SIZE_ORIGINAL]. Prefer [GlideImage] when you want automatic
  * layout-based sizing.
+ *
+ * @sample com.bumptech.glide.compose.samples.rememberGlidePainterSample
  */
 @Composable
 @Suppress("LongParameterList")

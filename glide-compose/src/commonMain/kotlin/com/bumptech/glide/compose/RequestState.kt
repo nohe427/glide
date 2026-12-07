@@ -5,7 +5,11 @@ import androidx.compose.runtime.Stable
 import androidx.compose.ui.graphics.painter.Painter
 import com.bumptech.glide.core.load.CoreDataSource
 
-/** Represents the current load state of a Glide image request in Compose. */
+/**
+ * Represents the current load state of a Glide image request in Compose.
+ *
+ * @sample com.bumptech.glide.compose.samples.requestStateHandlingSample
+ */
 @Stable
 public sealed interface RequestState {
     /** The request is currently loading, awaiting layout dimensions, or cleared. */

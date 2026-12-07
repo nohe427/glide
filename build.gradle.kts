@@ -3343,8 +3343,13 @@ tasks.register("verifyR8ConsumerRules") {
   val r8RootDir: File = layout.projectDirectory.asFile
   group = "verification"
   description =
-    "Verifies R8 full-mode consumer rules in :samples:gallery (KSP) and :samples:flickr (APT) release APKs."
-  dependsOn(":samples:gallery:assembleRelease", ":samples:flickr:assembleRelease")
+    "Verifies R8 full-mode consumer rules in :samples:gallery (KSP), :samples:flickr (APT), :samples:kmp-gallery:androidApp release APKs, and :glide-compose AAR."
+  dependsOn(
+    ":samples:gallery:assembleRelease",
+    ":samples:flickr:assembleRelease",
+    ":samples:kmp-gallery:androidApp:assembleRelease",
+    ":glide-compose:bundleAndroidMainAar",
+  )
   doLast {
     val isWindows =
       System.getProperty("os.name").lowercase(Locale.ROOT).contains("windows")
@@ -3444,14 +3449,7 @@ tasks.register("verifyR8ConsumerRules") {
       return CmdResult(exitCode, output, cmd.joinToString(" "))
     }
 
-    val samplesToVerify =
-      listOf(
-        "gallery" to "com.bumptech.glide.samples.gallery.GalleryModule",
-        "flickr" to "com.bumptech.glide.samples.flickr.FlickrGlideModule",
-      )
-
-    samplesToVerify.forEach { (sampleName, moduleClass) ->
-      val apkDir = File(r8RootDir, "samples/$sampleName/build/outputs/apk/release")
+    fun findReleaseApk(apkDir: File): File {
       if (!apkDir.isDirectory) {
         throw GradleException("Missing release APK directory: ${apkDir.path}")
       }
@@ -3463,7 +3461,38 @@ tasks.register("verifyR8ConsumerRules") {
           "Expected exactly 1 release APK in ${apkDir.path}, found: ${candidateApks.map { it.name }}"
         )
       }
-      val apkFile = candidateApks[0]
+      return candidateApks[0]
+    }
+
+    fun hasDefinedClass(pkgLines: List<String>, fqcn: String): Boolean {
+      val classPattern =
+        Pattern.compile("^C\\s+\\S+\\s+\\d+\\s+\\d+\\s+\\d+\\s+" + Pattern.quote(fqcn) + "$")
+      return pkgLines.any { classPattern.matcher(it.trim()).matches() }
+    }
+
+    fun assertNoMissingGlideRules(missingRulesFile: File) {
+      if (missingRulesFile.isFile) {
+        val glideMissing =
+          missingRulesFile.readLines(StandardCharsets.UTF_8).filter {
+            it.contains("com.bumptech.glide")
+          }
+        if (glideMissing.isNotEmpty()) {
+          throw GradleException(
+            "${missingRulesFile.path} reported missing rules for com.bumptech.glide:\n" +
+              glideMissing.joinToString("\n")
+          )
+        }
+      }
+    }
+
+    val samplesToVerify =
+      listOf(
+        "gallery" to "com.bumptech.glide.samples.gallery.GalleryModule",
+        "flickr" to "com.bumptech.glide.samples.flickr.FlickrGlideModule",
+      )
+
+    samplesToVerify.forEach { (sampleName, moduleClass) ->
+      val apkFile = findReleaseApk(File(r8RootDir, "samples/$sampleName/build/outputs/apk/release"))
 
       // Inspect DEX without passing mapping.txt to verify un-obfuscated runtime symbols.
       val packagesResult =
@@ -3481,11 +3510,7 @@ tasks.register("verifyR8ConsumerRules") {
           "com.bumptech.glide.load.ImageHeaderParser\$ImageType",
         )
         .forEach { expectedClass ->
-          val classPattern =
-            Pattern.compile(
-              "^C\\s+\\S+\\s+\\d+\\s+\\d+\\s+\\d+\\s+" + Pattern.quote(expectedClass) + "$"
-            )
-          if (pkgLines.none { classPattern.matcher(it.trim()).matches() }) {
+          if (!hasDefinedClass(pkgLines, expectedClass)) {
             throw GradleException(
               "Expected un-obfuscated class '$expectedClass' missing from ${apkFile.name} (apkanalyzer dex packages --defined-only)"
             )
@@ -3533,23 +3558,186 @@ tasks.register("verifyR8ConsumerRules") {
         )
       }
 
-      val missingRulesFile =
+      assertNoMissingGlideRules(
         File(r8RootDir, "samples/$sampleName/build/outputs/mapping/release/missing_rules.txt")
-      if (missingRulesFile.isFile) {
-        val glideMissing =
-          missingRulesFile.readLines(StandardCharsets.UTF_8).filter {
-            it.contains("com.bumptech.glide")
-          }
-        if (glideMissing.isNotEmpty()) {
+      )
+    }
+
+    // Verify :glide-compose AAR bundles consumer-rules.pro as proguard.txt without broad keeps.
+    val composeConsumerRulesFile = File(r8RootDir, "glide-compose/consumer-rules.pro")
+    if (!composeConsumerRulesFile.isFile) {
+      throw GradleException("Missing :glide-compose consumer rules file: ${composeConsumerRulesFile.path}")
+    }
+    val composeAarFile = File(r8RootDir, "glide-compose/build/outputs/aar/glide-compose.aar")
+    if (!composeAarFile.isFile) {
+      throw GradleException("Missing :glide-compose AAR artifact: ${composeAarFile.path}")
+    }
+    val bundledProguardText =
+      java.util.zip.ZipFile(composeAarFile).use { zip ->
+        val entry =
+          zip.getEntry("proguard.txt")
+            ?: throw GradleException("${composeAarFile.path} does not bundle proguard.txt")
+        zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+      }
+    if (bundledProguardText.isBlank()) {
+      throw GradleException("Bundled proguard.txt in ${composeAarFile.path} is blank")
+    }
+    val sourceConsumerRulesText = composeConsumerRulesFile.readText(StandardCharsets.UTF_8)
+    if (bundledProguardText != sourceConsumerRulesText) {
+      throw GradleException(
+        "Bundled proguard.txt in ${composeAarFile.path} does not match ${composeConsumerRulesFile.path}"
+      )
+    }
+    val broadRuleRegex = Regex("""^-(?:keep\w*|dontwarn)\b.*com\.bumptech\.glide\.\*""")
+    bundledProguardText
+      .lines()
+      .map { it.substringBefore('#').trim() }
+      .filter { it.isNotEmpty() }
+      .forEach { directive ->
+        if (broadRuleRegex.containsMatchIn(directive)) {
           throw GradleException(
-            "${missingRulesFile.path} reported missing rules for com.bumptech.glide:\n" +
-              glideMissing.joinToString("\n")
+            "Broad wildcard keep/dontwarn rule is forbidden in ${composeConsumerRulesFile.path}: $directive"
           )
         }
       }
+
+    // Verify :samples:kmp-gallery:androidApp R8 full-mode shrinking, obfuscation, and clean outputs.
+    val kmpApkFile =
+      findReleaseApk(File(r8RootDir, "samples/kmp-gallery/androidApp/build/outputs/apk/release"))
+    val kmpR8MappingDir =
+      File(r8RootDir, "samples/kmp-gallery/androidApp/build/outputs/mapping/release")
+    assertNoMissingGlideRules(File(kmpR8MappingDir, "missing_rules.txt"))
+
+    val kmpConfigFile = File(kmpR8MappingDir, "configuration.txt")
+    if (!kmpConfigFile.isFile) {
+      throw GradleException("Missing R8 merged configuration file: ${kmpConfigFile.path}")
     }
+    val kmpConfigText = kmpConfigFile.readText(StandardCharsets.UTF_8)
+    if (!kmpConfigText.contains("# Consumer ProGuard / R8 keep rules for :glide-compose")) {
+      throw GradleException(
+        "${kmpConfigFile.path} does not include merged :glide-compose consumer rules"
+      )
+    }
+
+    val kmpMappingFile = File(kmpR8MappingDir, "mapping.txt")
+    if (!kmpMappingFile.isFile || kmpMappingFile.length() == 0L) {
+      throw GradleException("Missing or empty R8 mapping file: ${kmpMappingFile.path}")
+    }
+    val expectedKmpClasses =
+      listOf(
+        "com.bumptech.glide.compose.GlidePainter",
+        "com.bumptech.glide.compose.CrossFadePainter",
+        "com.bumptech.glide.compose.SizeObservingModifierElement",
+        "com.bumptech.glide.core.GlideCore",
+        "com.bumptech.glide.ktor.KtorFetcher",
+        "com.bumptech.glide.compose.resources.DrawableResourceKey",
+      )
+    val kmpClassMappings = mutableMapOf<String, String>()
+    kmpMappingFile.forEachLine(StandardCharsets.UTF_8) { rawLine ->
+      val line = rawLine.trim()
+      if (!line.startsWith("#") && line.endsWith(":")) {
+        val arrowIdx = line.indexOf(" -> ")
+        if (arrowIdx > 0) {
+          val origClass = line.substring(0, arrowIdx)
+          if (origClass in expectedKmpClasses) {
+            val mappedClass = line.substring(arrowIdx + 4, line.length - 1)
+            kmpClassMappings[origClass] = mappedClass
+          }
+        }
+      }
+    }
+    expectedKmpClasses.forEach { expectedClass ->
+      val mapped =
+        kmpClassMappings[expectedClass]
+          ?: throw GradleException(
+            "${kmpMappingFile.path} is missing expected KMP Glide class '$expectedClass'"
+          )
+      if (mapped == expectedClass) {
+        throw GradleException(
+          "${kmpMappingFile.path} left '$expectedClass' un-obfuscated (identity mapping unexpected under R8 full mode)"
+        )
+      }
+    }
+
+    val kmpUsageFile = File(kmpR8MappingDir, "usage.txt")
+    if (!kmpUsageFile.isFile || kmpUsageFile.length() == 0L) {
+      throw GradleException("Missing or empty R8 usage file: ${kmpUsageFile.path}")
+    }
+    val prunedComposeClassRegex = Regex("""^com\.bumptech\.glide\.compose\.[A-Za-z0-9_$]+$""")
+    val prunedCoreClassRegex = Regex("""^com\.bumptech\.glide\.core\.[A-Za-z0-9_$]+$""")
+    var hasPrunedComposeClass = false
+    var hasPrunedCoreClass = false
+    kmpUsageFile.forEachLine(StandardCharsets.UTF_8) { rawLine ->
+      val line = rawLine.trim()
+      if (prunedComposeClassRegex.matches(line)) {
+        hasPrunedComposeClass = true
+      }
+      if (prunedCoreClassRegex.matches(line)) {
+        hasPrunedCoreClass = true
+      }
+    }
+    if (!hasPrunedComposeClass || !hasPrunedCoreClass) {
+      throw GradleException(
+        "${kmpUsageFile.path} did not confirm tree-shaking of unused :glide-compose / :glide-core classes " +
+          "(composePruned=$hasPrunedComposeClass, corePruned=$hasPrunedCoreClass)"
+      )
+    }
+
+    val kmpUnmappedPkgResult =
+      runApkanalyzer(listOf("dex", "packages", "--defined-only", kmpApkFile.absolutePath))
+    if (kmpUnmappedPkgResult.exitCode != 0) {
+      throw GradleException(
+        "Command failed (${kmpUnmappedPkgResult.exitCode}): ${kmpUnmappedPkgResult.cmd}\n${kmpUnmappedPkgResult.output}"
+      )
+    }
+    val kmpUnmappedLines = kmpUnmappedPkgResult.output.lines()
+    if (!hasDefinedClass(kmpUnmappedLines, "com.bumptech.glide.samples.kmpgallery.android.MainActivity")) {
+      throw GradleException(
+        "Expected launcher class MainActivity missing from ${kmpApkFile.name} (apkanalyzer dex packages --defined-only)"
+      )
+    }
+    listOf(
+        "com.bumptech.glide.compose.GlidePainter",
+        "com.bumptech.glide.core.GlideCore",
+        "com.bumptech.glide.GeneratedAppGlideModuleImpl",
+        "com.bumptech.glide.Glide",
+      )
+      .forEach { forbiddenUnmapped ->
+        if (hasDefinedClass(kmpUnmappedLines, forbiddenUnmapped)) {
+          throw GradleException(
+            "Unexpected un-obfuscated or legacy class '$forbiddenUnmapped' found in ${kmpApkFile.name}"
+          )
+        }
+      }
+
+    val kmpMappedPkgResult =
+      runApkanalyzer(
+        listOf(
+          "dex",
+          "packages",
+          "--defined-only",
+          "--proguard-mappings",
+          kmpMappingFile.absolutePath,
+          kmpApkFile.absolutePath,
+        )
+      )
+    if (kmpMappedPkgResult.exitCode != 0) {
+      throw GradleException(
+        "Command failed (${kmpMappedPkgResult.exitCode}): ${kmpMappedPkgResult.cmd}\n${kmpMappedPkgResult.output}"
+      )
+    }
+    val kmpMappedLines = kmpMappedPkgResult.output.lines()
+    expectedKmpClasses.forEach { expectedClass ->
+      if (!hasDefinedClass(kmpMappedLines, expectedClass)) {
+        throw GradleException(
+          "Expected de-obfuscated KMP Glide class '$expectedClass' missing from ${kmpApkFile.name} " +
+            "(apkanalyzer dex packages --proguard-mappings)"
+        )
+      }
+    }
+
     logger.lifecycle(
-      "verifyR8ConsumerRules passed for :samples:gallery and :samples:flickr using ${resolvedApkanalyzer.absolutePath}."
+      "verifyR8ConsumerRules passed for :samples:gallery, :samples:flickr, :samples:kmp-gallery:androidApp, and :glide-compose AAR using ${resolvedApkanalyzer.absolutePath}."
     )
   }
 }

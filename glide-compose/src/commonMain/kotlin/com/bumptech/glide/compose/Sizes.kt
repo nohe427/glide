@@ -20,6 +20,8 @@ import kotlinx.coroutines.CompletableDeferred
  *
  * Both [width] and [height] must satisfy [isValidGlideDimension] (either strictly positive or
  * [CoreTarget.SIZE_ORIGINAL]).
+ *
+ * @sample com.bumptech.glide.compose.samples.glideSizeOverrideSample
  */
 @Immutable
 public data class GlideSize(public val width: Int, public val height: Int) {
@@ -36,17 +38,23 @@ public data class GlideSize(public val width: Int, public val height: Int) {
 /**
  * Returns `true` if this dimension is valid for a Glide request (strictly positive or
  * [CoreTarget.SIZE_ORIGINAL]).
+ *
+ * @sample com.bumptech.glide.compose.samples.glideSizeOverrideSample
  */
 public fun Int.isValidGlideDimension(): Boolean = CoreTarget.isValidDimension(this)
 
 /**
  * Represents a [GlideSize] that is either already known synchronously ([ImmediateGlideSize]) or
  * resolved asynchronously during Compose layout ([AsyncGlideSize]).
+ *
+ * @sample com.bumptech.glide.compose.samples.glideSizeOverrideSample
  */
 @Immutable public sealed class ResolvableGlideSize
 
 /**
  * A [ResolvableGlideSize] whose pixel dimensions are known immediately without waiting for layout.
+ *
+ * @sample com.bumptech.glide.compose.samples.glideSizeOverrideSample
  */
 @Immutable public data class ImmediateGlideSize(public val size: GlideSize) : ResolvableGlideSize()
 

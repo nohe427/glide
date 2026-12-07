@@ -15,12 +15,18 @@ import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.core.request.target.CoreTarget
 import kotlin.reflect.KClass
 
-/** Transforms a [GlideRequestBuilder] to configure options for a [GlideImage] load. */
+/**
+ * Transforms a [GlideRequestBuilder] to configure options for a [GlideImage] load.
+ *
+ * @sample com.bumptech.glide.compose.samples.glideRequestBuilderSample
+ */
 public typealias GlideRequestBuilderTransform = (GlideRequestBuilder) -> GlideRequestBuilder
 
 /**
  * Multiplatform request manager entry point for `:glide-compose`, wrapping a [GlideCore] instance
  * and an optional [defaultConfig] applied to all requests created via [load].
+ *
+ * @sample com.bumptech.glide.compose.samples.glideRequestManagerSample
  */
 @Stable
 public class GlideRequestManager(
@@ -70,6 +76,8 @@ public class GlideRequestManager(
  *
  * Each builder method returns a new [GlideRequestBuilder] snapshot so instances can be safely
  * compared and remembered across Compose recompositions without shared mutable state.
+ *
+ * @sample com.bumptech.glide.compose.samples.glideRequestBuilderSample
  */
 @Immutable
 @Suppress("TooManyFunctions", "LongParameterList")
