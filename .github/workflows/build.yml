@@ -89,7 +89,9 @@ jobs:
           cp .github/gradle/ci-init.gradle.kts "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-init.gradle.kts"
 
       - name: Verify Android & KMP Binary Footprint Gate
-        run: ./scripts/measure_footprint.sh --baseline footprint-baseline.json --check
+        run: |
+          ./scripts/measure_footprint.sh --baseline footprint-baseline.json --check
+          ./gradlew --stop
 
       - name: Run Footprint, Configuration Cache, Benchmark KPI & Publication Audit Script Tests
         run: |
@@ -107,7 +109,8 @@ jobs:
 
       - name: Generate Dokka API Documentation
         # Note: Project Isolation (-Dorg.gradle.unsafe.isolated-projects=true) is omitted here
-        # because KGP 2.4.20's upstream wasmJs plugins in :glide-core still touch rootProject/allprojects.
+        # because KGP 2.4.20's upstream wasmJs plugins in :glide-core, :glide-ktor,
+        # :glide-compose, and :glide-compose-resources still touch rootProject/allprojects.
         run: ./gradlew :dokkaGeneratePublicationHtml --configuration-cache
 
   unit-tests-core:
@@ -203,6 +206,7 @@ jobs:
             :glide-core:checkAbi \
             :glide-ktor:checkAbi \
             :glide-compose:checkAbi \
+            :glide-compose-resources:checkAbi \
             --configuration-cache
 
   linux-kmp:
@@ -225,7 +229,7 @@ jobs:
           mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
           cp .github/gradle/ci-init.gradle.kts "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-init.gradle.kts"
 
-      - name: Run Linux KMP Tests, Classpath Guards, ABI Validation, and Dokka
+      - name: Run Linux KMP Library Tests, Classpath/Stability/ABI Gates, and Dokka
         run: |
           ./gradlew \
             :glide-core:jvmTest \
@@ -242,13 +246,42 @@ jobs:
             :glide-compose:testAndroidHostTest \
             :glide-compose:wasmJsNodeTest \
             :glide-compose:verifyKmpClasspath \
+            :glide-compose:verifyGlideComposeClasspathIsolation \
+            :glide-compose:verifyComposeStability \
             :glide-compose:checkAbi \
             :glide-compose:dokkaGeneratePublicationHtml \
+            :glide-compose-resources:jvmTest \
+            :glide-compose-resources:testAndroidHostTest \
+            :glide-compose-resources:wasmJsNodeTest \
+            :glide-compose-resources:checkAbi \
+            :glide-compose-resources:dokkaGeneratePublicationHtml \
+            --configuration-cache
+          ./gradlew --stop
+
+      - name: Run Linux KMP WasmJs Browser Tests and Production Distribution
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: |
+          ./gradlew \
+            :glide-compose:wasmJsBrowserTest \
+            -PenableWasmBrowserTest=true \
+            :samples:kmp-gallery:shared:wasmJsBrowserTest \
+            :samples:kmp-gallery:wasmJsApp:wasmJsBrowserTest \
+            :samples:kmp-gallery:wasmJsApp:wasmJsBrowserDistribution \
+            :samples:kmp-gallery:wasmJsApp:verifyKmpClasspath \
+            --configuration-cache
+          ./gradlew --stop
+
+      - name: Run KMP Gallery Desktop/Android Tests, Classpath Guards, and APK Builds
+        run: |
+          ./gradlew \
             :samples:kmp-gallery:shared:jvmTest \
             :samples:kmp-gallery:shared:testAndroidHostTest \
             :samples:kmp-gallery:shared:verifyKmpClasspath \
             :samples:kmp-gallery:androidApp:verifyKmpClasspath \
             :samples:kmp-gallery:androidApp:assembleDebug \
+            :samples:kmp-gallery:androidApp:assembleBenchmark \
+            :samples:kmp-gallery:androidApp:assembleRelease \
             --configuration-cache
 
   apple-kmp:
@@ -279,13 +312,12 @@ jobs:
           restore-keys: |
             konan-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Run Apple KMP Tests, Framework Links, and ABI Validation
+      - name: Run Apple KMP Tests and ABI Validation
         run: |
           ./gradlew \
             :glide-core:iosSimulatorArm64Test \
             :glide-core:macosArm64Test \
             :glide-core:compileKotlinIosArm64 \
-            :glide-core:linkReleaseFrameworkIosArm64 \
             :glide-core:checkAbi \
             :glide-ktor:iosSimulatorArm64Test \
             :glide-ktor:macosArm64Test \
@@ -295,14 +327,27 @@ jobs:
             :glide-compose:macosArm64Test \
             :glide-compose:compileKotlinIosArm64 \
             :glide-compose:checkAbi \
+            :glide-compose-resources:iosSimulatorArm64Test \
+            :glide-compose-resources:macosArm64Test \
+            :glide-compose-resources:compileKotlinIosArm64 \
+            :glide-compose-resources:checkAbi \
+            --configuration-cache
+          ./gradlew --stop
+
+      - name: Link Apple KMP Release and Simulator Frameworks
+        run: |
+          ./gradlew \
+            :glide-core:linkReleaseFrameworkIosArm64 \
             :samples:kmp-gallery:shared:compileKotlinIosArm64 \
             :samples:kmp-gallery:shared:linkDebugFrameworkIosSimulatorArm64 \
+            :samples:kmp-gallery:shared:linkReleaseFrameworkIosArm64 \
             --configuration-cache
 
-      - name: Verify iOS arm64 Release Framework Size Gate (<= 8.0 MB)
+      - name: Verify iOS arm64 Release Framework Size Gates (GlideCore <= 8.0 MB, KmpGalleryShared <= 50.0 MB)
         run: |
           ./scripts/measure_footprint.sh \
             --current-json footprint-baseline.json \
             --baseline footprint-baseline.json \
             --ios-xcframework glide-core/build/bin/iosArm64/releaseFramework \
+            --ios-kmp-gallery-xcframework samples/kmp-gallery/shared/build/bin/iosArm64/releaseFramework \
             --check

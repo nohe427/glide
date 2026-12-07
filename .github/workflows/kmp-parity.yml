@@ -8,6 +8,7 @@ on:
     paths:
       - "glide-core/**"
       - "glide-ktor/**"
+      - "glide-compose/**"
       - "glide-parity-tests/**"
       - "third_party/gif_decoder/**"
       - "exifsamples/**"
