@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteStatement;
 import android.database.sqlite.SQLiteTransactionListener;
 import androidx.annotation.NonNull;
+import androidx.annotation.VisibleForTesting;
 import androidx.core.util.Pools.Pool;
 import com.bumptech.glide.util.pool.FactoryPools;
 import com.bumptech.glide.util.pool.FactoryPools.Poolable;
@@ -48,8 +49,13 @@ final class SizeJournal {
   private final DiskCacheDbHelper dbHelper;
 
   SizeJournal(DiskCacheDbHelper dbHelper) {
+    this(dbHelper, new SqliteStatementPool(dbHelper));
+  }
+
+  @VisibleForTesting
+  SizeJournal(DiskCacheDbHelper dbHelper, SqliteStatementPool updateCacheSizePool) {
     this.dbHelper = dbHelper;
-    updateCacheSizePool = new SqliteStatementPool(dbHelper);
+    this.updateCacheSizePool = updateCacheSizePool;
   }
 
   void open() {
@@ -83,6 +89,7 @@ final class SizeJournal {
     if (result == null) {
       result = new SizeSQLiteTransactionListener();
     }
+    result.clear();
     return result;
   }
 
@@ -96,13 +103,13 @@ final class SizeJournal {
   }
 
   void incrementSizeInTransaction(SizeSQLiteTransactionListener sizeListener, long incrementBy) {
-    sizeListener.updatedSize = incrementBy;
-
+    sizeListener.getVerifier().throwIfRecycled();
     SQLiteStatement updateCacheSizeStatement = updateCacheSizePool.obtain(UPDATE_CACHE_SIZE_SQL);
     try {
       updateCacheSizeStatement.bindLong(UPDATE_CACHE_SIZE_SIZE_INCREMENT_IDX, incrementBy);
       updateCacheSizeStatement.executeUpdateDelete();
       size.addAndGet(incrementBy);
+      sizeListener.recordSizeUpdate(incrementBy);
     } finally {
       updateCacheSizePool.offer(UPDATE_CACHE_SIZE_SQL, updateCacheSizeStatement);
     }
@@ -110,28 +117,38 @@ final class SizeJournal {
 
   /** A listener that reverts size changes upon transaction failure. */
   final class SizeSQLiteTransactionListener implements SQLiteTransactionListener, Poolable {
+    private final StateVerifier stateVerifier = StateVerifier.newInstance();
     private long updatedSize;
 
     void clear() {
       updatedSize = 0;
     }
 
+    void recordSizeUpdate(long incrementBy) {
+      updatedSize += incrementBy;
+    }
+
     @Override
     public void onBegin() {}
 
     @Override
-    public void onCommit() {}
+    public void onCommit() {
+      clear();
+    }
 
     @Override
     public void onRollback() {
       // Revert the increment of size on transaction failure.
-      size.addAndGet(-updatedSize);
+      if (updatedSize != 0) {
+        size.addAndGet(-updatedSize);
+        clear();
+      }
     }
 
     @NonNull
     @Override
     public StateVerifier getVerifier() {
-      return StateVerifier.newInstance();
+      return stateVerifier;
     }
   }
 }

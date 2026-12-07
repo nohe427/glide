@@ -201,11 +201,10 @@ final class JournaledLruDiskCache {
     journal.markPendingDelete(keys);
     List<String> successfullyDeleted = new ArrayList<>(keys.size());
     for (String key : keys) {
-      EntryCache.Entry entry = entries.get(key);
-      entry.acquireWriteLock();
+      EntryCache.Entry entry = entries.acquireWriteLock(key);
       try {
         File file = getCacheFile(key);
-        if (fileSystem.delete(file)) {
+        if (fileSystem.delete(file) || !fileSystem.exists(file)) {
           successfullyDeleted.add(key);
         } else if (LOG_WARN) {
           Log.w(TAG, "Failed to delete file: " + file);
@@ -229,18 +228,26 @@ final class JournaledLruDiskCache {
     long startTime = getLogTime();
     openIfNotOpen();
     final File result;
-    EntryCache.Entry entry = entries.get(key);
-    entry.acquireReadLock();
+    EntryCache.Entry entry = entries.acquireReadLock(key);
     try {
-      if (entry.isStateKnown()) {
-        result = entry.isPresent() ? entry.getFile() : null;
+      final boolean isStateKnown;
+      final boolean isPresent;
+      final File cachedFile;
+      final int generation;
+      synchronized (entry) {
+        isStateKnown = entry.isStateKnown();
+        isPresent = entry.isPresent();
+        cachedFile = entry.getFile();
+        generation = entry.getGeneration();
+      }
+      if (isStateKnown) {
+        result = isPresent ? cachedFile : null;
       } else {
         File cacheFile = getCacheFile(key);
         if (fileSystem.exists(cacheFile)) {
-          entry.setPresent(cacheFile);
-          result = cacheFile;
+          result = entry.setPresentIfGenerationMatches(cacheFile, generation) ? cacheFile : null;
         } else {
-          entry.setNotPresent();
+          entry.setNotPresentIfGenerationMatches(generation);
           result = null;
         }
       }
@@ -294,8 +301,7 @@ final class JournaledLruDiskCache {
     long startTime = getLogTime();
     openIfNotOpen();
     verifyCanaryOrClear();
-    EntryCache.Entry entry = entries.get(key);
-    entry.acquireWriteLock();
+    entries.acquireWriteLock(key);
 
     File permanentFile = getCacheFile(key);
     if (fileSystem.exists(permanentFile)) {
@@ -403,8 +409,7 @@ final class JournaledLruDiskCache {
 
   void recoverPartialWrite(File temp) {
     String key = keyFromFile(temp);
-    EntryCache.Entry entry = entries.get(key);
-    entry.acquireWriteLock();
+    EntryCache.Entry entry = entries.acquireWriteLock(key);
     try {
       // Try to delete the temporary file, if it fails, we will try again in the next recovery
       // phase.

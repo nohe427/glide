@@ -1,12 +1,18 @@
 package com.bumptech.glide.integration.sqljournaldiskcache;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
 import android.os.Looper;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -15,7 +21,17 @@ import com.bumptech.glide.util.Preconditions;
 import java.io.File;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -461,9 +477,29 @@ public class JournaledLruDiskCacheTest {
     String key = "key";
     File file = new File(cacheDir, key);
     when(fileSystem.delete(file)).thenReturn(false);
-    when(fileSystem.exists(file)).thenReturn(false).thenReturn(true);
+    when(fileSystem.exists(file)).thenReturn(true);
 
     assertThat(cache.delete(Collections.singletonList(key))).isEmpty();
+  }
+
+  @Test
+  public void delete_whenFileMissing_removesPendingDeleteRowFromJournal() {
+    String key = "missingFileKey";
+    putEntry(key, "data");
+    assertThat(countJournalRows(key)).isEqualTo(1);
+
+    File backingFile = new File(cacheDir, key);
+    assertThat(backingFile.delete()).isTrue();
+
+    assertThat(cache.delete(Collections.singletonList(key))).containsExactly(key);
+    assertThat(countJournalRows(key)).isEqualTo(0);
+    assertThat(countPendingDeleteRows()).isEqualTo(0);
+
+    // Reopen and run recovery to confirm no pending_delete row remains stuck.
+    cache = newCache();
+    onIdleWorkerThread();
+    assertThat(countPendingDeleteRows()).isEqualTo(0);
+    assertThat(cache.get(key)).isNull();
   }
 
   @Test
@@ -857,6 +893,258 @@ public class JournaledLruDiskCacheTest {
     onIdleWorkerThread();
     assertThat(getSize(cacheDir)).isAtMost(smallSizeBytes);
     assertThat(cache.getCurrentSizeBytes()).isAtMost(smallSizeBytes);
+  }
+
+  @Test
+  public void recovery_withPartialWrite_removesTempFileAndLeavesNoPendingDeleteRow() {
+    String failKey = "partialFailKey";
+    File permanentFile = new File(cacheDir, failKey);
+    File tempFile = cache.beginPut(failKey);
+    when(fileSystem.rename(tempFile, permanentFile)).thenReturn(false).thenCallRealMethod();
+
+    DiskCacheUtils.writeToFile(tempFile, "partial-data");
+    cache.commitPut(failKey, tempFile);
+    // Simulate process death before abortPutIfNotCommitted: .tmp exists, permanent does not,
+    // journal row exists with pending_delete = 0.
+    assertThat(tempFile.exists()).isTrue();
+    assertThat(permanentFile.exists()).isFalse();
+    assertThat(countJournalRows(failKey)).isEqualTo(1);
+
+    cache = newCache();
+    onIdleWorkerThread();
+
+    assertThat(tempFile.exists()).isFalse();
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo(0L);
+    assertThat(countJournalRows(failKey)).isEqualTo(0);
+    assertThat(countPendingDeleteRows()).isEqualTo(0);
+
+    // A second restart must not find or retry any stuck pending_delete rows.
+    clearInvocations(fileSystem);
+    cache = newCache();
+    onIdleWorkerThread();
+    assertThat(countPendingDeleteRows()).isEqualTo(0);
+    verify(fileSystem, never()).delete(permanentFile);
+  }
+
+  @Test
+  public void recovery_withPendingDeleteAndMissingFile_clearsStuckPendingDeleteRow() {
+    String key = "externallyDeleted";
+    File permanentFile = new File(cacheDir, key);
+    when(fileSystem.delete(permanentFile)).thenReturn(false).thenCallRealMethod();
+
+    putEntry(key, "data");
+    cache.delete(key);
+    assertThat(countPendingDeleteRows()).isEqualTo(1);
+
+    assertThat(permanentFile.delete()).isTrue();
+
+    cache = newCache();
+    onIdleWorkerThread();
+
+    assertThat(countJournalRows(key)).isEqualTo(0);
+    assertThat(countPendingDeleteRows()).isEqualTo(0);
+  }
+
+  @Test
+  public void get_concurrentReadersOnUnknownEntry_neverObserveNullFile() throws Exception {
+    String key = "concurrentReadKey";
+    String data = "expected-data";
+    putEntry(key, data);
+    File permanentFile = new File(cacheDir, key);
+
+    ExecutorService executor = Executors.newFixedThreadPool(4);
+    try {
+      for (int round = 0; round < 50; round++) {
+        cache = newCache();
+        onIdleWorkerThread();
+
+        CyclicBarrier existsBarrier = new CyclicBarrier(2);
+        AtomicInteger existsCalls = new AtomicInteger(0);
+        when(fileSystem.exists(permanentFile))
+            .thenAnswer(
+                invocation -> {
+                  if (existsCalls.incrementAndGet() <= 2) {
+                    existsBarrier.await(10, SECONDS);
+                  }
+                  return invocation.callRealMethod();
+                });
+
+        CyclicBarrier startBarrier = new CyclicBarrier(4);
+        List<Callable<File>> readers = new ArrayList<>(4);
+        for (int i = 0; i < 4; i++) {
+          readers.add(
+              () -> {
+                startBarrier.await(10, SECONDS);
+                return cache.get(key);
+              });
+        }
+
+        List<Future<File>> futures = executor.invokeAll(readers);
+        for (Future<File> future : futures) {
+          File result = future.get(10, SECONDS);
+          assertThat(result).isNotNull();
+          assertThat(readFromFile(result)).isEqualTo(data);
+        }
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  public void clear_whilePutInProgress_preservesWriteLockAndPreventsSplitBrain()
+      throws Exception {
+    String key = "inProgressKey";
+    File firstTemp = cache.beginPut(key);
+    assertThat(firstTemp).isNotNull();
+    DiskCacheUtils.writeToFile(firstTemp, "first");
+
+    cache.clear();
+
+    AtomicBoolean firstReleased = new AtomicBoolean(false);
+    AtomicBoolean secondObservedFirstReleased = new AtomicBoolean(false);
+    CountDownLatch secondStarted = new CountDownLatch(1);
+    CountDownLatch secondDone = new CountDownLatch(1);
+
+    Thread secondWriter =
+        new Thread(
+            () -> {
+              secondStarted.countDown();
+              File secondTemp = cache.beginPut(key);
+              try {
+                secondObservedFirstReleased.set(firstReleased.get());
+                assertThat(secondTemp).isNotNull();
+                DiskCacheUtils.writeToFile(secondTemp, "second");
+                cache.commitPut(key, secondTemp);
+              } finally {
+                cache.abortPutIfNotCommitted(key, secondTemp);
+                secondDone.countDown();
+              }
+            },
+            "disk-cache-second-writer");
+    secondWriter.start();
+
+    assertThat(secondStarted.await(10, SECONDS)).isTrue();
+    long deadlineNanos = System.nanoTime() + SECONDS.toNanos(10);
+    while (secondWriter.getState() != Thread.State.WAITING
+        && secondWriter.getState() != Thread.State.TIMED_WAITING) {
+      assertThat(System.nanoTime()).isLessThan(deadlineNanos);
+      Thread.yield();
+    }
+
+    try {
+      cache.commitPut(key, firstTemp);
+    } finally {
+      firstReleased.set(true);
+      cache.abortPutIfNotCommitted(key, firstTemp);
+    }
+
+    assertThat(secondDone.await(10, SECONDS)).isTrue();
+    secondWriter.join(SECONDS.toMillis(10));
+    assertThat(secondObservedFirstReleased.get()).isTrue();
+    assertThat(readFromFile(cache.get(key))).isEqualTo("second");
+  }
+
+  @Test
+  public void concurrentGetPutDeleteClear_acrossInactiveEviction_neverSplitBrainsOrThrows()
+      throws Exception {
+    // Prime EntryCache beyond its 6000 inactive-entry capacity first.
+    for (int i = 0; i < 6100; i++) {
+      assertThat(cache.get("prime-" + i)).isNull();
+    }
+
+    String[] hotKeys = new String[] {"hot0", "hot1", "hot2"};
+    AtomicInteger[] activeWriters = new AtomicInteger[hotKeys.length];
+    for (int i = 0; i < hotKeys.length; i++) {
+      activeWriters[i] = new AtomicInteger(0);
+    }
+
+    int threadCount = 4;
+    int iterations = 120;
+    ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+    CyclicBarrier startBarrier = new CyclicBarrier(threadCount);
+    try {
+      List<Callable<Void>> workers = new ArrayList<>(threadCount);
+      for (int t = 0; t < threadCount; t++) {
+        final int threadIdx = t;
+        workers.add(
+            () -> {
+              startBarrier.await(10, SECONDS);
+              for (int i = 0; i < iterations; i++) {
+                int keyIdx = (i + threadIdx) % hotKeys.length;
+                String key = hotKeys[keyIdx];
+                int op = (i + threadIdx) % 6;
+                if (op == 0 || op == 1) {
+                  File temp = cache.beginPut(key);
+                  try {
+                    assertThat(activeWriters[keyIdx].incrementAndGet()).isEqualTo(1);
+                    if (temp != null) {
+                      DiskCacheUtils.writeToFile(temp, key);
+                      cache.commitPut(key, temp);
+                    }
+                  } finally {
+                    try {
+                      assertThat(activeWriters[keyIdx].decrementAndGet()).isEqualTo(0);
+                    } finally {
+                      cache.abortPutIfNotCommitted(key, temp);
+                    }
+                  }
+                } else if (op == 2 || op == 3) {
+                  File result = cache.get(key);
+                  if (result != null) {
+                    assertThat(result.getName()).isEqualTo(key);
+                  }
+                } else if (op == 4) {
+                  cache.delete(key);
+                } else if (threadIdx == 0 && i % 18 == 0) {
+                  cache.clear();
+                }
+              }
+              return null;
+            });
+      }
+
+      List<Future<Void>> futures = executor.invokeAll(workers);
+      for (Future<Void> future : futures) {
+        future.get(10, SECONDS);
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+    onIdleWorkerThread();
+  }
+
+  private void putEntry(String key, String data) {
+    File temp = cache.beginPut(key);
+    try {
+      DiskCacheUtils.writeToFile(temp, data);
+      cache.commitPut(key, temp);
+    } finally {
+      cache.abortPutIfNotCommitted(key, temp);
+    }
+  }
+
+  private int countJournalRows(String key) {
+    return countJournalRows(JournalTable.Columns.KEY + " = ?", new String[] {key});
+  }
+
+  private int countPendingDeleteRows() {
+    return countJournalRows(JournalTable.Columns.PENDING_DELETE + " != 0", null);
+  }
+
+  private int countJournalRows(String selection, String[] selectionArgs) {
+    SQLiteDatabase db = dbHelper.getReadableDatabase();
+    try (Cursor cursor =
+        db.query(
+            JournalTable.TABLE_NAME,
+            new String[] {JournalTable.Columns.KEY},
+            selection,
+            selectionArgs,
+            null,
+            null,
+            null)) {
+      return cursor.getCount();
+    }
   }
 
   private static long getSize(File file) {

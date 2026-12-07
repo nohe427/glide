@@ -5,6 +5,8 @@ import android.os.Looper;
 import android.os.Message;
 import android.util.Log;
 import androidx.annotation.GuardedBy;
+import androidx.annotation.VisibleForTesting;
+import com.bumptech.glide.util.Preconditions;
 import java.io.File;
 import java.util.List;
 
@@ -14,6 +16,7 @@ final class EvictionManager {
   // We cache isLoggable to avoid the performance hit of checking repeatedly.
   private static final boolean LOG_DEBUG = Log.isLoggable(TAG, Log.DEBUG);
   private static final boolean LOG_VERBOSE = Log.isLoggable(TAG, Log.VERBOSE);
+  private static final boolean LOG_WARN = Log.isLoggable(TAG, Log.WARN);
 
   // The maximum amount we can go over our cache size before triggering evictions, currently 25mb.
   private static final long MAXIMUM_EVICTION_SLOP = 25 * 1024 * 1024;
@@ -25,8 +28,11 @@ final class EvictionManager {
   private final Journal journal;
   private final Looper workLooper;
   private final Clock clock;
-  private final long evictionSlopBytes;
+  private final float slopMultiplier;
   private final long staleEvictionThresholdMs;
+
+  @GuardedBy("this")
+  private long evictionSlopBytes;
 
   @GuardedBy("this")
   private long maximumSizeBytes;
@@ -41,18 +47,26 @@ final class EvictionManager {
       float slopMultiplier,
       long staleEvictionThresholdMs,
       Clock clock) {
+    Preconditions.checkArgument(maximumSizeBytes >= 0, "maximumSizeBytes must be >= 0");
+    Preconditions.checkArgument(
+        slopMultiplier >= 0f && !Float.isInfinite(slopMultiplier),
+        "slopMultiplier must be finite and >= 0");
     this.diskCache = diskCache;
     this.cacheDirectory = cacheDirectory;
     this.fileSystem = fileSystem;
     this.journal = journal;
     this.workLooper = workLooper;
     this.maximumSizeBytes = maximumSizeBytes;
+    this.slopMultiplier = slopMultiplier;
     this.clock = clock;
     this.staleEvictionThresholdMs = staleEvictionThresholdMs;
 
-    evictionSlopBytes =
-        Math.min(Math.round(maximumSizeBytes * slopMultiplier), MAXIMUM_EVICTION_SLOP);
+    evictionSlopBytes = computeEvictionSlopBytes(maximumSizeBytes, slopMultiplier);
     evictionHandler = new Handler(workLooper, new EvictionCallback());
+  }
+
+  private static long computeEvictionSlopBytes(long maximumSizeBytes, float slopMultiplier) {
+    return Math.min(Math.round((double) maximumSizeBytes * slopMultiplier), MAXIMUM_EVICTION_SLOP);
   }
 
   /**
@@ -66,15 +80,27 @@ final class EvictionManager {
    * scheduling.
    */
   synchronized void setMaximumSizeBytes(long newMaxSizeBytes) {
+    Preconditions.checkArgument(newMaxSizeBytes >= 0, "newMaxSizeBytes must be >= 0");
     long originalMaxBytes = maximumSizeBytes;
     maximumSizeBytes = newMaxSizeBytes;
+    evictionSlopBytes = computeEvictionSlopBytes(newMaxSizeBytes, slopMultiplier);
     if (newMaxSizeBytes < originalMaxBytes) {
-      maybeScheduleEviction(newMaxSizeBytes);
+      maybeScheduleEviction(new SizeLimits(maximumSizeBytes, evictionSlopBytes));
     }
   }
 
-  private synchronized long getMaximumSizeBytes() {
+  @VisibleForTesting
+  synchronized long getMaximumSizeBytes() {
     return maximumSizeBytes;
+  }
+
+  @VisibleForTesting
+  synchronized long getEvictionSlopBytes() {
+    return evictionSlopBytes;
+  }
+
+  private synchronized SizeLimits getSizeLimits() {
+    return new SizeLimits(maximumSizeBytes, evictionSlopBytes);
   }
 
   /**
@@ -82,30 +108,34 @@ final class EvictionManager {
    * cache size.
    */
   void maybeScheduleEviction() {
-    maybeScheduleEviction(getMaximumSizeBytes());
+    maybeScheduleEviction(getSizeLimits());
   }
 
-  private void maybeScheduleEviction(long maximumSizeBytes) {
-    if (isEvictionRequired(maximumSizeBytes)) {
+  private void maybeScheduleEviction(SizeLimits sizeLimits) {
+    if (isEvictionRequired(sizeLimits)) {
       evictionHandler.obtainMessage(MessageIds.EVICT).sendToTarget();
     }
   }
 
-  private boolean isEvictionRequired(long maximumSizeBytes) {
-    return journal.getCurrentSizeBytes() > evictionSlopBytes + maximumSizeBytes;
+  private boolean isEvictionRequired(SizeLimits sizeLimits) {
+    long maxAllowedSizeWithSlop =
+        sizeLimits.maximumSizeBytes > Long.MAX_VALUE - sizeLimits.evictionSlopBytes
+            ? Long.MAX_VALUE
+            : sizeLimits.maximumSizeBytes + sizeLimits.evictionSlopBytes;
+    return journal.getCurrentSizeBytes() > maxAllowedSizeWithSlop;
   }
 
   private void evictOnWorkThread() {
-    if (!Looper.myLooper().equals(workLooper)) {
+    if (!workLooper.equals(Looper.myLooper())) {
       throw new IllegalStateException(
           "Cannot call evictOnWorkThread on thread: " + Thread.currentThread().getName());
     }
-    long maximumSizeBytes = getMaximumSizeBytes();
+    SizeLimits sizeLimits = getSizeLimits();
     long staleDateMs = clock.currentTimeMillis() - staleEvictionThresholdMs;
     List<String> staleEntriesKeys = journal.getStaleEntries(staleDateMs);
     // Writes may queue up a number of eviction messages. After the first one runs, eviction may no
     // longer be necessary, so we simply ignore the message.
-    if (!isEvictionRequired(maximumSizeBytes) && staleEntriesKeys.isEmpty()) {
+    if (!isEvictionRequired(sizeLimits) && staleEntriesKeys.isEmpty()) {
       if (LOG_VERBOSE) {
         Log.v(TAG, "Ignoring eviction, not needed");
       }
@@ -121,16 +151,24 @@ final class EvictionManager {
       successfullyDeletedCount += diskCache.delete(staleEntriesKeys).size();
     }
 
-    long targetSize = maximumSizeBytes - evictionSlopBytes;
-    if (isEvictionRequired(maximumSizeBytes)) {
+    sizeLimits = getSizeLimits();
+    long targetSize = Math.max(0L, sizeLimits.maximumSizeBytes - sizeLimits.evictionSlopBytes);
+    if (isEvictionRequired(sizeLimits)) {
       long bytesToEvict = journal.getCurrentSizeBytes() - targetSize;
-      List<String> leastRecentlyUsedKeys = journal.getLeastRecentlyUsed(bytesToEvict);
-      triedToDeleteEntries += leastRecentlyUsedKeys.size();
-      successfullyDeletedCount += diskCache.delete(leastRecentlyUsedKeys).size();
+      if (bytesToEvict > 0) {
+        List<String> leastRecentlyUsedKeys = journal.getLeastRecentlyUsed(bytesToEvict);
+        triedToDeleteEntries += leastRecentlyUsedKeys.size();
+        if (!leastRecentlyUsedKeys.isEmpty()) {
+          successfullyDeletedCount += diskCache.delete(leastRecentlyUsedKeys).size();
+        }
+      }
     }
 
     if (triedToDeleteEntries == 0) {
-      throw new IllegalStateException("Failed to find entries to evict.");
+      if (LOG_WARN) {
+        Log.w(TAG, "Failed to find entries to evict.");
+      }
+      return;
     }
 
     if (LOG_DEBUG) {
@@ -149,6 +187,16 @@ final class EvictionManager {
               + journal.getCurrentSizeBytes()
               + ", file size: "
               + fileSystem.getDirectorySize(cacheDirectory));
+    }
+  }
+
+  private static final class SizeLimits {
+    final long maximumSizeBytes;
+    final long evictionSlopBytes;
+
+    SizeLimits(long maximumSizeBytes, long evictionSlopBytes) {
+      this.maximumSizeBytes = maximumSizeBytes;
+      this.evictionSlopBytes = evictionSlopBytes;
     }
   }
 

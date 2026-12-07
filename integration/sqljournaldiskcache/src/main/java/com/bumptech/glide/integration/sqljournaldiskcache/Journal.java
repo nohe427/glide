@@ -194,6 +194,9 @@ final class Journal {
   }
 
   List<String> getLeastRecentlyUsed(long targetByteCount) {
+    if (targetByteCount <= 0) {
+      return new ArrayList<>();
+    }
     SQLiteDatabase db = dbHelper.getReadableDatabase();
     List<String> keys = new ArrayList<>();
     long currentByteCount = 0;
@@ -227,12 +230,12 @@ final class Journal {
       currentOffset += LRU_BATCH_SIZE;
     }
 
-    // TODO(judds): for a sufficiently large file or small cache size and a failed attempt to commit
-    // a put, this can happen because our journal size will temporarily not match our File size.
-    // If this becomes an issue, we can safely just clear the cache here instead of throwing because
-    // we were about to delete all the files anyway.
-    if (isOutOfEntries && currentByteCount < targetByteCount) {
-      throw new IllegalStateException(
+    // A concurrent delete()/clear() or a temporary mismatch between the tracked cache size and the
+    // rows remaining in the journal can leave fewer bytes than targetByteCount. Return whatever
+    // entries are available rather than crashing the background thread.
+    if (isOutOfEntries && currentByteCount < targetByteCount && LOG_WARN) {
+      Log.w(
+          TAG,
           "Size mismatch"
               + ", expected to be able to evict at least "
               + targetByteCount
