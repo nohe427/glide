@@ -96,9 +96,9 @@
   },
   "iosKmpGalleryXcframework": {
     "enabled": false,
-    "maxStrippedBytes": 52428800,
+    "maxStrippedBytes": 115343360,
     "maxIncreasePercent": 10.0,
-    "note": "Tracks stripped arm64 KmpGalleryShared.framework / KmpGalleryShared.xcframework (includes Compose Multiplatform + Skiko) when built on macOS; skipped gracefully on Linux ubuntu-latest."
+    "note": "Tracks the un-dead-stripped isStatic=true arm64 KmpGalleryShared.framework / KmpGalleryShared.xcframework prior to Xcode -dead_strip when built on macOS (observed Kotlin/Native 2.4 static archive w/ Compose Multiplatform + Skiko ~99.87 MiB; 110.0 MB ceiling provides ~10% headroom); skipped gracefully on Linux ubuntu-latest."
   },
   "wasmJsBundle": {
     "enabled": false,

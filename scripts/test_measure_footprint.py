@@ -790,7 +790,7 @@ class MeasureFootprintTests(unittest.TestCase):
         }
         base["iosKmpGalleryXcframework"] = {
             "enabled": False,
-            "maxStrippedBytes": 52_428_800,
+            "maxStrippedBytes": 115_343_360,
             "maxIncreasePercent": 10.0,
         }
         base["kmpGalleryWasmJsBundle"] = {
@@ -899,8 +899,25 @@ class MeasureFootprintTests(unittest.TestCase):
             self.assertEqual(res_fw_pass.returncode, 0, combined_pass)
             self.assertIn("iosArm64-KmpGalleryShared", combined_pass)
 
-            # Exceeding 50 MB ceiling fails
-            fw_bin.write_bytes(b"K" * 52_428_801)
+            # Exact 110.0 MB ceiling passes; exceeding 110.0 MB ceiling fails
+            fw_bin.write_bytes(b"K" * 115_343_360)
+            res_fw_exact = run_cmd(
+                [
+                    str(MEASURE_SCRIPT),
+                    "--baseline",
+                    str(bpath),
+                    "--current-json",
+                    str(cpath),
+                    "--ios-kmp-gallery-xcframework",
+                    str(fw_dir),
+                    "--check",
+                ]
+            )
+            combined_exact = res_fw_exact.stdout + "\n" + res_fw_exact.stderr
+            self.assertEqual(res_fw_exact.returncode, 0, combined_exact)
+            self.assertIn("110.0 MB limit", combined_exact)
+
+            fw_bin.write_bytes(b"K" * 115_343_361)
             res_fw_fail = run_cmd(
                 [
                     str(MEASURE_SCRIPT),
@@ -913,13 +930,16 @@ class MeasureFootprintTests(unittest.TestCase):
                     "--check",
                 ]
             )
-            self.assertNotEqual(res_fw_fail.returncode, 0, res_fw_fail.stdout + "\n" + res_fw_fail.stderr)
+            combined_fail = res_fw_fail.stdout + "\n" + res_fw_fail.stderr
+            self.assertNotEqual(res_fw_fail.returncode, 0, combined_fail)
+            self.assertIn("115343361 B > 115343360 B (110.0 MB limit)", combined_fail)
 
             # Exact apple-kmp CI CLI invocation against real footprint-baseline.json
             glide_fw_dir = tmp_dir / "releaseFramework"
             glide_fw_bin = glide_fw_dir / "GlideCore.framework" / "GlideCore"
             glide_fw_bin.parent.mkdir(parents=True, exist_ok=True)
             glide_fw_bin.write_bytes(b"G" * 7_586_680)
+            fw_bin.write_bytes(b"K" * 104_723_632)
             res_ci = run_cmd(
                 [
                     str(MEASURE_SCRIPT),
@@ -929,12 +949,15 @@ class MeasureFootprintTests(unittest.TestCase):
                     str(BASELINE_FILE),
                     "--ios-xcframework",
                     str(glide_fw_dir),
+                    "--ios-kmp-gallery-xcframework",
+                    str(fw_dir),
                     "--check",
                 ]
             )
             combined_ci = res_ci.stdout + "\n" + res_ci.stderr
             self.assertEqual(res_ci.returncode, 0, combined_ci)
             self.assertIn("8.0 MB limit", combined_ci)
+            self.assertIn("110.0 MB limit", combined_ci)
 
     def test_kmp_gallery_wasmjs_bundle_regression_cap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
