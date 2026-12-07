@@ -75,6 +75,7 @@ kotlin {
         commonTest.dependencies {
             implementation(libs.kotlin.test)
             implementation(libs.coroutines.test)
+            implementation(libs.compose.mp.ui.test)
         }
         jvmTest.dependencies {
             val osName = providers.systemProperty("os.name").orElse("").get().lowercase()
@@ -100,6 +101,7 @@ kotlin {
             implementation(libs.androidx.lifecycle.runtime.testing)
             implementation(libs.junit)
             implementation(libs.kotlin.junit)
+            implementation(libs.compose.ui.testmanifest)
         }
     }
 }
@@ -117,7 +119,10 @@ tasks.withType<KotlinNativeCompile>().configureEach {
     }
 }
 
-tasks.named<Test>("jvmTest").configure { systemProperty("java.awt.headless", "true") }
+tasks.named<Test>("jvmTest").configure {
+    systemProperty("java.awt.headless", "true")
+    systemProperty("skiko.renderApi", "SOFTWARE")
+}
 
 abstract class UnpackSkikoWasmTask : DefaultTask() {
     @get:InputFiles
@@ -148,15 +153,62 @@ abstract class UnpackSkikoWasmTask : DefaultTask() {
                         val target = "export const awaitSkiko = loadSkikoWASM().then("
                         val patched =
                             if (original.contains(target)) {
-                                original.replace(
-                                    target,
+                                val nodePreamble =
                                     "const _nodeSkikoWasm = (typeof process === 'object' && " +
                                         "process.versions && process.versions.node) ? " +
                                         "(await import('node:fs')).readFileSync(" +
                                         "new URL('skiko.wasm', import.meta.url)) : undefined;\n" +
                                         "export const awaitSkiko = loadSkikoWASM(" +
-                                        "_nodeSkikoWasm ? { wasmBinary: _nodeSkikoWasm } : {}).then(",
-                                ) + "\nif (_nodeSkikoWasm) { await awaitSkiko; }\n"
+                                        "_nodeSkikoWasm ? { wasmBinary: _nodeSkikoWasm } : {}).then("
+                                val nodeShim =
+                                    """
+                                    |
+                                    |if (_nodeSkikoWasm) {
+                                    |  await awaitSkiko;
+                                    |  if (typeof globalThis.window === 'undefined') {
+                                    |    const _listeners = new Map();
+                                    |    const _addL = (t, fn) => {
+                                    |      if (!_listeners.has(t)) _listeners.set(t, new Set());
+                                    |      _listeners.get(t).add(fn);
+                                    |    };
+                                    |    const _remL = (t, fn) => _listeners.get(t)?.delete(fn);
+                                    |    const _w = {
+                                    |      isSecureContext: true,
+                                    |      location: { origin: 'http://localhost', pathname: '/' },
+                                    |      navigator: { language: 'en-US', languages: ['en-US', 'en'] },
+                                    |      devicePixelRatio: 1.0,
+                                    |      matchMedia: (q) => ({
+                                    |        matches: false, media: q,
+                                    |        addListener: () => {}, removeListener: () => {},
+                                    |        addEventListener: () => {}, removeEventListener: () => {},
+                                    |      }),
+                                    |      addEventListener: _addL,
+                                    |      removeEventListener: _remL,
+                                    |      setTimeout: (h, ms) => globalThis.setTimeout(h, ms),
+                                    |      postMessage: (data) => globalThis.queueMicrotask(() => {
+                                    |        const ev = { source: _w, data, stopPropagation: () => {} };
+                                    |        _listeners.get('message')?.forEach((fn) => fn(ev));
+                                    |      }),
+                                    |      requestAnimationFrame: (cb) => setTimeout(() => cb(Date.now()), 16),
+                                    |      cancelAnimationFrame: (id) => clearTimeout(id),
+                                    |      performance: globalThis.performance || { now: () => Date.now() },
+                                    |    };
+                                    |    globalThis.window = _w;
+                                    |  }
+                                    |  if (typeof globalThis.document === 'undefined') {
+                                    |    globalThis.document = {
+                                    |      visibilityState: 'visible',
+                                    |      activeElement: null,
+                                    |      documentURI: 'http://localhost/',
+                                    |      documentElement: {},
+                                    |      addEventListener: () => {},
+                                    |      removeEventListener: () => {},
+                                    |    };
+                                    |  }
+                                    |}
+                                    """
+                                        .trimMargin()
+                                original.replace(target, nodePreamble) + nodeShim + "\n"
                             } else {
                                 original
                             }
