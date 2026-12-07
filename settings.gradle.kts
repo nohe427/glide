@@ -103,6 +103,10 @@ include(":samples:contacturi")
 
 include(":samples:imgur")
 
+include(":samples:kmp-gallery:shared")
+
+include(":samples:kmp-gallery:androidApp")
+
 include(":integration")
 
 include(":integration:avif")

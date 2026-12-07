@@ -29,6 +29,7 @@ jobs:
             -x testDebugUnitTest \
             -x testAndroidHostTest \
             -x jvmTest \
+            -x desktopTest \
             -x wasmJsNodeTest \
             -x wasmJsTest \
             -x allTests \
@@ -38,6 +39,8 @@ jobs:
             :samples:gallery:build \
             :samples:imgur:build \
             :samples:svg:build \
+            :samples:kmp-gallery:shared:build \
+            :samples:kmp-gallery:androidApp:build \
             :instrumentation:assembleAndroidTest \
             :integration:compose:assembleAndroidTest \
             :benchmark:assembleAndroidTest \
@@ -180,6 +183,11 @@ jobs:
             :glide-compose:verifyKmpClasspath \
             :glide-compose:checkKotlinAbi \
             :glide-compose:dokkaGeneratePublicationHtml \
+            :samples:kmp-gallery:shared:jvmTest \
+            :samples:kmp-gallery:shared:testAndroidHostTest \
+            :samples:kmp-gallery:shared:verifyKmpClasspath \
+            :samples:kmp-gallery:androidApp:verifyKmpClasspath \
+            :samples:kmp-gallery:androidApp:assembleDebug \
             --configuration-cache
 
   glide-core-apple:
@@ -213,6 +221,8 @@ jobs:
             :glide-compose:macosArm64Test \
             :glide-compose:compileKotlinIosArm64 \
             :glide-compose:checkKotlinAbi \
+            :samples:kmp-gallery:shared:compileKotlinIosArm64 \
+            :samples:kmp-gallery:shared:compileKotlinIosSimulatorArm64 \
             --configuration-cache
 
       - name: Verify iOS arm64 Release Framework Size Gate (<= 2.0 MB)

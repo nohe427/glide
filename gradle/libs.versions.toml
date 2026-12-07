@@ -22,6 +22,7 @@ androidx-multidex = "2.0.1"
 autoservice = "1.0-rc3"
 autoservice-annotations = "1.0.1"
 android-gradle = "9.2.0"
+androidx-activity = "1.8.1"
 androidx-cardview = "1.0.0"
 androidx-core = "1.12.0"
 androidx-collection = "1.6.0"
@@ -79,6 +80,7 @@ autoservice = { group = "com.google.auto.service", name = "auto-service", versio
 autoservice-annotations = { group = "com.google.auto.service", name = "auto-service-annotations", version.ref = "autoservice-annotations" }
 android-gradle = { group = "com.android.tools.build", name = "gradle", version.ref = "android-gradle" }
 android-kmp-gradle = { group = "com.android.kotlin.multiplatform.library", name = "com.android.kotlin.multiplatform.library.gradle.plugin", version.ref = "android-gradle" }
+androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "androidx-activity" }
 androidx-cardview = { group = "androidx.cardview", name = "cardview", version.ref = "androidx-cardview" }
 androidx-core = { group = "androidx.core", name = "core", version.ref = "androidx-core" }
 androidx-collection = { group = "androidx.collection", name = "collection", version.ref = "androidx-collection" }
@@ -117,6 +119,8 @@ okhttp2 = { group = "com.squareup.okhttp", name = "okhttp", version.ref = "okhtt
 okhttp3 = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp3" }
 okhttp4 = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp4" }
 ktor-client-core = { group = "io.ktor", name = "ktor-client-core", version.ref = "ktor" }
+ktor-client-cio = { group = "io.ktor", name = "ktor-client-cio", version.ref = "ktor" }
+ktor-client-darwin = { group = "io.ktor", name = "ktor-client-darwin", version.ref = "ktor" }
 ktor-client-mock = { group = "io.ktor", name = "ktor-client-mock", version.ref = "ktor" }
 okio = { group = "com.squareup.okio", name = "okio", version.ref = "okio" }
 okio-fakefilesystem = { group = "com.squareup.okio", name = "okio-fakefilesystem", version.ref = "okio" }
