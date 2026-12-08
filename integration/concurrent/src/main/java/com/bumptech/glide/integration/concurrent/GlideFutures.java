@@ -1,5 +1,6 @@
 package com.bumptech.glide.integration.concurrent;
 
+import android.graphics.drawable.Drawable;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -7,14 +8,15 @@ import com.bumptech.glide.RequestBuilder;
 import com.bumptech.glide.RequestManager;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.engine.GlideException;
-import com.bumptech.glide.request.FutureTarget;
+import com.bumptech.glide.request.Request;
 import com.bumptech.glide.request.RequestListener;
+import com.bumptech.glide.request.target.SizeReadyCallback;
 import com.bumptech.glide.request.target.Target;
+import com.bumptech.glide.request.transition.Transition;
 import com.bumptech.glide.util.Executors;
-import com.google.common.base.Function;
+import com.bumptech.glide.util.Preconditions;
+import com.bumptech.glide.util.Util;
 import com.google.common.util.concurrent.AbstractFuture;
-import com.google.common.util.concurrent.FluentFuture;
-import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import java.util.concurrent.Executor;
 
@@ -25,22 +27,23 @@ public final class GlideFutures {
    * Preloads the resource for {@code builder} and returns a {@link ListenableFuture} that can be
    * used to monitor status.
    *
-   * <p>Shorthand for simply calling {@link #submitAndExecute(RequestManager, RequestBuilder,
-   * ResourceConsumer, Executor)} with an empty {@code action}.
+   * <p>Unlike {@link #submitAndExecute(RequestManager, RequestBuilder, ResourceConsumer,
+   * Executor)}, {@code preload} does not expose the loaded resource and therefore clears the target
+   * and releases resources immediately on completion, failure, or cancellation (regardless of {@code
+   * mayInterruptIfRunning}) without scheduling work on {@code executor}.
    */
-  // Wildcard resource types can't be directly instantiated, we don't need to care about the type
-  // here.
-  @SuppressWarnings({"rawtypes", "unchecked"})
   public static ListenableFuture<Void> preload(
       final RequestManager requestManager, RequestBuilder<?> builder, Executor executor) {
-    return submitAndExecute(
-        requestManager,
-        builder,
-        new ResourceConsumer() {
-          @Override
-          public void act(Object resource) {}
-        },
-        executor);
+    Preconditions.checkNotNull(requestManager);
+    Preconditions.checkNotNull(executor);
+    return preloadInternal(requestManager, builder);
+  }
+
+  private static <T> ListenableFuture<Void> preloadInternal(
+      RequestManager requestManager, RequestBuilder<T> builder) {
+    PreloadFuture<T> future = new PreloadFuture<>(requestManager);
+    future.submitRequest(builder);
+    return future;
   }
 
   /**
@@ -56,15 +59,10 @@ public final class GlideFutures {
    * Submits the provided request, performs the provided {@code action} and returns a {@link
    * ListenableFuture} that can be used to cancel the request or monitor its status.
    *
-   * <p>Cancellation is best effort and may result in some resources not being returned back to
-   * Glide's pool. In particular, if the request is cancelled after the resource is loaded by Glide,
-   * but before {@code action} is run on {@code executor}, the resource will not be returned. We
-   * have the unfortunate choice between unsafely returning resources to the pool immediately when
-   * cancel is called while they may still be in use via {@code
-   * com.google.common.util.concurrent.ClosingFuture} or occasionally failing to return resources to
-   * the pool. Because failing to return resources to the pool is inefficient, but safe, that's the
-   * route we've chosen. A more sophisticated implementation may allow us to avoid the resource
-   * inefficiency.
+   * <p>Cancellation clears the resource immediately if cancelled before {@code action} begins
+   * executing on {@code executor}. If cancelled while {@code action} is already executing, the
+   * resource is cleared once {@code action} finishes so the resource is never returned to Glide's
+   * pool while still in use.
    *
    * <p>If you do not need to interact with resource, use {@link #preload(RequestManager,
    * RequestBuilder, Executor)}. {@code preload} is more efficient because it knows that the
@@ -90,28 +88,12 @@ public final class GlideFutures {
       RequestBuilder<T> requestBuilder,
       final ResourceConsumer<T> action,
       Executor executor) {
-    // If the request completes normally, then the target is cleared and the resource is returned.
-    // If the request fails while loading the image, there's no need to clear.
-    // If the request fails while calling the action, the target is cleared and the resource is
-    // returned.
-    // If the request is cancelled before the resource is loaded, then the resource is returned
-    // If the request is cancelled after the resource is loaded but before the transform runs,
-    // then the resource is dropped (but not leaked)
-    // If the request is cancelled after the transform method starts, then the resource is returned.
-    return FluentFuture.from(submitInternal(requestBuilder))
-        .transform(
-            new Function<TargetAndResult<T>, Void>() {
-              @Override
-              public Void apply(TargetAndResult<T> targetAndResult) {
-                try {
-                  action.act(targetAndResult.result);
-                } finally {
-                  requestManager.clear(targetAndResult.target);
-                }
-                return null;
-              }
-            },
-            executor);
+    Preconditions.checkNotNull(requestManager);
+    Preconditions.checkNotNull(action);
+    Preconditions.checkNotNull(executor);
+    ActionFuture<T> future = new ActionFuture<>(requestManager, action, executor);
+    future.submitRequest(requestBuilder);
+    return future;
   }
 
   /**
@@ -129,85 +111,116 @@ public final class GlideFutures {
    * @param <T> The type of resource that will be loaded (Bitmap, Drawable, etc).
    */
   public static <T> ListenableFuture<T> submit(final RequestBuilder<T> requestBuilder) {
-    return transformFromTargetAndResult(submitInternal(requestBuilder));
-  }
-
-  private static <T> ListenableFuture<T> transformFromTargetAndResult(
-      ListenableFuture<TargetAndResult<T>> future) {
-    return Futures.transform(
-        future,
-        new Function<TargetAndResult<T>, T>() {
-          @Override
-          public T apply(TargetAndResult<T> input) {
-            return input.result;
-          }
-        },
-        Executors.directExecutor());
-  }
-
-  private static <T> ListenableFuture<TargetAndResult<T>> submitInternal(
-      final RequestBuilder<T> requestBuilder) {
-    GlideFuture<T> future = new GlideFuture<>();
-    try {
-      FutureTarget<T> futureTarget = requestBuilder.addListener(future).submit();
-      future.setFutureTarget(futureTarget);
-    } catch (RuntimeException e) {
-      future.setException(e);
-    }
+    SubmitFuture<T> future = new SubmitFuture<>();
+    future.submitRequest(requestBuilder);
     return future;
   }
 
-  private static final class GlideFuture<T> extends AbstractFuture<TargetAndResult<T>>
-      implements RequestListener<T> {
-    @GuardedBy("this")
+  private abstract static class BaseGlideFuture<V, R> extends AbstractFuture<V>
+      implements Target<R>, RequestListener<R> {
+    @Nullable private volatile Request request;
+
+    @Override
+    public final void getSize(@NonNull SizeReadyCallback cb) {
+      cb.onSizeReady(Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL);
+    }
+
+    @Override
+    public final void removeCallback(@NonNull SizeReadyCallback cb) {
+      // Do nothing because we do not retain references to SizeReadyCallbacks.
+    }
+
+    @Override
+    public final void setRequest(@Nullable Request request) {
+      this.request = request;
+    }
+
+    @Override
     @Nullable
-    private FutureTarget<T> futureTarget;
-
-    void setFutureTarget(FutureTarget<T> futureTarget) {
-      synchronized (this) {
-        this.futureTarget = futureTarget;
-      }
-      if (isCancelled()) {
-        futureTarget.cancel(wasInterrupted());
-      }
+    public final Request getRequest() {
+      return request;
     }
 
     @Override
-    public boolean set(TargetAndResult<T> value) {
-      return super.set(value);
+    public void onLoadStarted(@Nullable Drawable placeholder) {
+      // Do nothing.
     }
 
     @Override
-    public boolean setException(Throwable throwable) {
-      return super.setException(throwable);
+    public void onLoadFailed(@Nullable Drawable errorDrawable) {
+      // Do nothing.
     }
 
     @Override
-    public boolean cancel(boolean mayInterruptIfRunning) {
-      boolean cancelled = super.cancel(mayInterruptIfRunning);
-      if (cancelled) {
-        FutureTarget<T> target;
-        synchronized (this) {
-          target = this.futureTarget;
-        }
-        if (target != null) {
-          target.cancel(mayInterruptIfRunning);
-        }
-      }
-      return cancelled;
+    public void onResourceReady(@NonNull R resource, @Nullable Transition<? super R> transition) {
+      // Do nothing.
+    }
+
+    @Override
+    public void onLoadCleared(@Nullable Drawable placeholder) {
+      // Do nothing.
+    }
+
+    @Override
+    public void onStart() {
+      // Do nothing.
+    }
+
+    @Override
+    public void onStop() {
+      // Do nothing.
+    }
+
+    @Override
+    public void onDestroy() {
+      // Do nothing.
     }
 
     @Override
     @Nullable
     protected String pendingToString() {
-      FutureTarget<T> target;
-      synchronized (this) {
-        target = this.futureTarget;
-      }
-      if (target != null) {
-        return "activeTarget=[" + target + "]";
+      Request localRequest = this.request;
+      if (localRequest != null) {
+        return "request=[" + localRequest + "]";
       }
       return null;
+    }
+
+    protected final boolean isTerminalSuccess() {
+      Request localRequest = this.request;
+      return localRequest == null || localRequest.isComplete();
+    }
+
+    protected final boolean isTerminalFailure() {
+      Request localRequest = this.request;
+      return localRequest == null
+          || !localRequest.isRunning()
+              && !localRequest.isComplete()
+              && !localRequest.isCleared();
+    }
+  }
+
+  private static final class SubmitFuture<T> extends BaseGlideFuture<T, T> {
+
+    void submitRequest(RequestBuilder<T> requestBuilder) {
+      try {
+        requestBuilder.into(this, /* targetListener= */ this, Executors.directExecutor());
+      } catch (RuntimeException e) {
+        setException(e);
+      }
+    }
+
+    @Override
+    public boolean cancel(boolean mayInterruptIfRunning) {
+      boolean cancelled = super.cancel(mayInterruptIfRunning);
+      if (cancelled && mayInterruptIfRunning) {
+        Request localRequest = getRequest();
+        setRequest(null);
+        if (localRequest != null) {
+          localRequest.clear();
+        }
+      }
+      return cancelled;
     }
 
     @Override
@@ -216,7 +229,10 @@ public final class GlideFutures {
         @Nullable Object model,
         @NonNull Target<T> target,
         boolean isFirst) {
-      setException(e != null ? e : new RuntimeException("Unknown error"));
+      if (!isDone() && isTerminalFailure()) {
+        setException(e != null ? e : new RuntimeException("Unknown error"));
+        setRequest(null);
+      }
       return true;
     }
 
@@ -227,22 +243,531 @@ public final class GlideFutures {
         @NonNull Target<T> target,
         @NonNull DataSource dataSource,
         boolean isFirst) {
-      try {
-        set(new TargetAndResult<>(target, resource));
-      } catch (Throwable t) {
-        setException(t);
+      if (!isDone() && isTerminalSuccess()) {
+        try {
+          set(resource);
+        } catch (Throwable t) {
+          setException(t);
+        } finally {
+          setRequest(null);
+        }
       }
       return true;
     }
   }
 
-  private static final class TargetAndResult<T> {
-    private final Target<T> target;
-    private final T result;
+  private abstract static class ClearableGlideFuture<V, R> extends BaseGlideFuture<V, R>
+      implements Executor {
+    // Tracks whether the current thread is inside our own into() or SingleRequest callback
+    // dispatch so target clearing is deferred until SingleRequest unwinds isCallingCallbacks.
+    private static final ThreadLocal<ClearableGlideFuture<?, ?>> ACTIVE_CALLBACK =
+        new ThreadLocal<>();
 
-    TargetAndResult(Target<T> target, T result) {
-      this.target = target;
-      this.result = result;
+    static final int OUTCOME_NONE = 0;
+    static final int OUTCOME_SUCCESS = 1;
+    static final int OUTCOME_FAILURE = 2;
+    static final int OUTCOME_CANCELLED_CLEAR = 3;
+
+    final RequestManager requestManager;
+
+    @Nullable private volatile Thread intoThread;
+    private volatile boolean anyExecuteEntered;
+
+    @GuardedBy("this")
+    int pendingOutcome = OUTCOME_NONE;
+
+    @GuardedBy("this")
+    @Nullable
+    Throwable pendingFailure;
+
+    @GuardedBy("this")
+    boolean clearRequested;
+
+    @GuardedBy("this")
+    boolean cleared;
+
+    ClearableGlideFuture(RequestManager requestManager) {
+      this.requestManager = requestManager;
+    }
+
+    final void submitRequest(RequestBuilder<R> builder) {
+      Thread current = Thread.currentThread();
+      Thread previousInto = intoThread;
+      boolean enteredTopLevel = previousInto != current;
+      if (enteredTopLevel) {
+        intoThread = current;
+      }
+      try {
+        builder.into(this, /* targetListener= */ this, /* callbackExecutor= */ this);
+      } catch (RuntimeException e) {
+        recordSubmissionFailure(e);
+      } finally {
+        if (enteredTopLevel) {
+          intoThread = previousInto;
+        }
+      }
+      if (enteredTopLevel) {
+        drainPending();
+      }
+    }
+
+    @Override
+    public final void execute(@NonNull Runnable command) {
+      Thread current = Thread.currentThread();
+      if (intoThread == current) {
+        command.run();
+        return;
+      }
+      if (!anyExecuteEntered) {
+        anyExecuteEntered = true;
+      }
+      ClearableGlideFuture<?, ?> previous = ACTIVE_CALLBACK.get();
+      boolean enteredTopLevel = previous != this;
+      if (enteredTopLevel) {
+        ACTIVE_CALLBACK.set(this);
+      }
+      try {
+        command.run();
+      } finally {
+        if (enteredTopLevel) {
+          ACTIVE_CALLBACK.set(previous);
+        }
+      }
+      if (enteredTopLevel) {
+        drainPending();
+      }
+    }
+
+    final boolean isInDispatchScope() {
+      Thread localInto = intoThread;
+      if (localInto != null && localInto == Thread.currentThread()) {
+        return true;
+      }
+      return anyExecuteEntered && ACTIVE_CALLBACK.get() == this;
+    }
+
+    final void postDrainToUiThread() {
+      Util.postOnUiThread(
+          new Runnable() {
+            @Override
+            public void run() {
+              drainPending();
+            }
+          });
+    }
+
+    @Nullable
+    final Throwable clearTargetIfNeeded() {
+      try {
+        if (getRequest() != null) {
+          requestManager.clear(this);
+        }
+        return null;
+      } catch (Throwable t) {
+        return t;
+      } finally {
+        setRequest(null);
+      }
+    }
+
+    abstract void recordSubmissionFailure(RuntimeException e);
+
+    abstract void drainPending();
+  }
+
+  private static final class PreloadFuture<T> extends ClearableGlideFuture<Void, T> {
+    @GuardedBy("this")
+    private boolean settled;
+
+    PreloadFuture(RequestManager requestManager) {
+      super(requestManager);
+    }
+
+    @Override
+    void recordSubmissionFailure(RuntimeException e) {
+      synchronized (this) {
+        if (!settled && pendingOutcome == OUTCOME_NONE) {
+          pendingOutcome = OUTCOME_FAILURE;
+          pendingFailure = e;
+        }
+      }
+    }
+
+    @Override
+    public boolean onLoadFailed(
+        @Nullable GlideException e,
+        @Nullable Object model,
+        @NonNull Target<T> target,
+        boolean isFirst) {
+      if (!isTerminalFailure()) {
+        return true;
+      }
+      Throwable error = e != null ? e : new RuntimeException("Unknown error");
+      boolean inScope = isInDispatchScope();
+      synchronized (this) {
+        if (settled || pendingOutcome != OUTCOME_NONE) {
+          return true;
+        }
+        pendingOutcome = OUTCOME_FAILURE;
+        pendingFailure = error;
+      }
+      if (!inScope) {
+        postDrainToUiThread();
+      }
+      return true;
+    }
+
+    @Override
+    public boolean onResourceReady(
+        @NonNull T resource,
+        @NonNull Object model,
+        @NonNull Target<T> target,
+        @NonNull DataSource dataSource,
+        boolean isFirst) {
+      if (!isTerminalSuccess()) {
+        return true;
+      }
+      boolean inScope = isInDispatchScope();
+      synchronized (this) {
+        if (settled || pendingOutcome != OUTCOME_NONE) {
+          return true;
+        }
+        pendingOutcome = OUTCOME_SUCCESS;
+      }
+      if (!inScope) {
+        postDrainToUiThread();
+      }
+      return true;
+    }
+
+    @Override
+    public boolean cancel(boolean mayInterruptIfRunning) {
+      boolean cancelled = super.cancel(mayInterruptIfRunning);
+      if (!cancelled) {
+        return false;
+      }
+      boolean inScope = isInDispatchScope();
+      boolean shouldClear = false;
+      synchronized (this) {
+        settled = true;
+        pendingOutcome = OUTCOME_NONE;
+        pendingFailure = null;
+        if (inScope) {
+          if (!cleared) {
+            clearRequested = true;
+          }
+        } else if (!cleared) {
+          cleared = true;
+          shouldClear = true;
+        }
+      }
+      if (shouldClear) {
+        clearTargetIfNeeded();
+      }
+      return true;
+    }
+
+    @Override
+    void drainPending() {
+      boolean shouldClear = false;
+      int outcome = OUTCOME_NONE;
+      Throwable failure = null;
+
+      synchronized (this) {
+        if (clearRequested && !cleared) {
+          clearRequested = false;
+          cleared = true;
+          shouldClear = true;
+        } else if (!settled && pendingOutcome != OUTCOME_NONE) {
+          settled = true;
+          outcome = pendingOutcome;
+          failure = pendingFailure;
+          pendingOutcome = OUTCOME_NONE;
+          pendingFailure = null;
+          if (!cleared) {
+            cleared = true;
+            shouldClear = true;
+          }
+        } else {
+          return;
+        }
+      }
+
+      Throwable clearFailure = null;
+      if (shouldClear) {
+        clearFailure = clearTargetIfNeeded();
+      }
+
+      if (outcome == OUTCOME_SUCCESS) {
+        if (clearFailure != null) {
+          setException(clearFailure);
+        } else {
+          set(null);
+        }
+      } else if (outcome == OUTCOME_FAILURE) {
+        setException(failure != null ? failure : clearFailure);
+      }
+    }
+  }
+
+  private static final class ActionFuture<T> extends ClearableGlideFuture<Void, T>
+      implements Runnable {
+    private static final int STATE_PENDING = 0;
+    private static final int STATE_CANCELLED_PENDING = 1;
+    private static final int STATE_LOADED = 2;
+    private static final int STATE_EXECUTING = 3;
+    private static final int STATE_DONE = 4;
+
+    private final ResourceConsumer<T> action;
+    private final Executor executor;
+
+    @GuardedBy("this")
+    private int state = STATE_PENDING;
+
+    @GuardedBy("this")
+    @Nullable
+    private T result;
+
+    ActionFuture(
+        RequestManager requestManager, ResourceConsumer<T> action, Executor executor) {
+      super(requestManager);
+      this.action = action;
+      this.executor = executor;
+    }
+
+    @Override
+    void recordSubmissionFailure(RuntimeException e) {
+      synchronized (this) {
+        if (state == STATE_PENDING && pendingOutcome == OUTCOME_NONE) {
+          pendingOutcome = OUTCOME_FAILURE;
+          pendingFailure = e;
+        }
+      }
+    }
+
+    @Override
+    public boolean onLoadFailed(
+        @Nullable GlideException e,
+        @Nullable Object model,
+        @NonNull Target<T> target,
+        boolean isFirst) {
+      if (!isTerminalFailure()) {
+        return true;
+      }
+      Throwable error = e != null ? e : new RuntimeException("Unknown error");
+      boolean inScope = isInDispatchScope();
+      synchronized (this) {
+        if (state == STATE_PENDING && pendingOutcome == OUTCOME_NONE) {
+          pendingOutcome = OUTCOME_FAILURE;
+          pendingFailure = error;
+        } else if (state == STATE_CANCELLED_PENDING && !cleared) {
+          pendingOutcome = OUTCOME_CANCELLED_CLEAR;
+        } else {
+          return true;
+        }
+      }
+      if (!inScope) {
+        postDrainToUiThread();
+      }
+      return true;
+    }
+
+    @Override
+    public boolean onResourceReady(
+        @NonNull T resource,
+        @NonNull Object model,
+        @NonNull Target<T> target,
+        @NonNull DataSource dataSource,
+        boolean isFirst) {
+      if (!isTerminalSuccess()) {
+        return true;
+      }
+      boolean inScope = isInDispatchScope();
+      synchronized (this) {
+        if (state == STATE_PENDING && pendingOutcome == OUTCOME_NONE) {
+          pendingOutcome = OUTCOME_SUCCESS;
+          result = resource;
+        } else if (state == STATE_CANCELLED_PENDING && !cleared) {
+          pendingOutcome = OUTCOME_CANCELLED_CLEAR;
+        } else {
+          return true;
+        }
+      }
+      if (!inScope) {
+        postDrainToUiThread();
+      }
+      return true;
+    }
+
+    @Override
+    public boolean cancel(boolean mayInterruptIfRunning) {
+      boolean cancelled = super.cancel(mayInterruptIfRunning);
+      if (!cancelled) {
+        return false;
+      }
+
+      boolean inScope = isInDispatchScope();
+      boolean shouldClear = false;
+      synchronized (this) {
+        if (state == STATE_PENDING) {
+          if (mayInterruptIfRunning || pendingOutcome != OUTCOME_NONE) {
+            state = STATE_DONE;
+            pendingOutcome = OUTCOME_NONE;
+            result = null;
+            pendingFailure = null;
+            if (inScope) {
+              if (!cleared) {
+                clearRequested = true;
+              }
+            } else if (!cleared) {
+              cleared = true;
+              shouldClear = true;
+            }
+          } else {
+            state = STATE_CANCELLED_PENDING;
+          }
+        } else if (state == STATE_LOADED) {
+          state = STATE_DONE;
+          result = null;
+          if (!cleared) {
+            cleared = true;
+            shouldClear = true;
+          }
+        }
+      }
+
+      if (shouldClear) {
+        clearTargetIfNeeded();
+      }
+      return true;
+    }
+
+    @Override
+    void drainPending() {
+      boolean shouldClear = false;
+      boolean dispatchExecutor = false;
+      boolean failFuture = false;
+      Throwable localFailure = null;
+
+      synchronized (this) {
+        if (clearRequested && !cleared) {
+          clearRequested = false;
+          cleared = true;
+          shouldClear = true;
+        } else if (state == STATE_CANCELLED_PENDING && pendingOutcome == OUTCOME_CANCELLED_CLEAR) {
+          state = STATE_DONE;
+          pendingOutcome = OUTCOME_NONE;
+          result = null;
+          pendingFailure = null;
+          if (!cleared) {
+            cleared = true;
+            shouldClear = true;
+          }
+        } else if (state == STATE_PENDING && pendingOutcome != OUTCOME_NONE) {
+          int outcome = pendingOutcome;
+          pendingOutcome = OUTCOME_NONE;
+          if (outcome == OUTCOME_SUCCESS) {
+            if (isCancelled()) {
+              state = STATE_DONE;
+              result = null;
+              if (!cleared) {
+                cleared = true;
+                shouldClear = true;
+              }
+            } else {
+              state = STATE_LOADED;
+              dispatchExecutor = true;
+            }
+          } else if (outcome == OUTCOME_FAILURE) {
+            state = STATE_DONE;
+            localFailure = pendingFailure;
+            pendingFailure = null;
+            failFuture = true;
+            if (!cleared) {
+              cleared = true;
+              shouldClear = true;
+            }
+          }
+        }
+      }
+
+      if (shouldClear) {
+        Throwable clearFailure = clearTargetIfNeeded();
+        if (failFuture) {
+          setException(localFailure != null ? localFailure : clearFailure);
+        }
+        return;
+      }
+
+      if (failFuture) {
+        setException(localFailure != null ? localFailure : new RuntimeException("Unknown error"));
+        return;
+      }
+
+      if (dispatchExecutor) {
+        try {
+          executor.execute(this);
+        } catch (Throwable t) {
+          boolean clearOnReject = false;
+          synchronized (this) {
+            if (state == STATE_LOADED) {
+              state = STATE_DONE;
+              result = null;
+              if (!cleared) {
+                cleared = true;
+                clearOnReject = true;
+              }
+            }
+          }
+          if (clearOnReject) {
+            clearTargetIfNeeded();
+          }
+          setException(t);
+        }
+      }
+    }
+
+    @Override
+    public void run() {
+      T localResult;
+      synchronized (this) {
+        if (state != STATE_LOADED) {
+          return;
+        }
+        state = STATE_EXECUTING;
+        localResult = result;
+        result = null;
+      }
+
+      Throwable failure = null;
+      try {
+        action.act(localResult);
+      } catch (Throwable t) {
+        failure = t;
+      } finally {
+        localResult = null;
+      }
+
+      boolean shouldClear = false;
+      synchronized (this) {
+        state = STATE_DONE;
+        if (!cleared) {
+          cleared = true;
+          shouldClear = true;
+        }
+      }
+      if (shouldClear) {
+        Throwable clearFailure = clearTargetIfNeeded();
+        if (failure == null) {
+          failure = clearFailure;
+        }
+      }
+
+      if (failure != null) {
+        setException(failure);
+      } else {
+        set(null);
+      }
     }
   }
 
