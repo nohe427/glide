@@ -3,12 +3,15 @@ package com.bumptech.glide.load.engine;
 import static com.bumptech.glide.tests.Util.anyResource;
 import static com.bumptech.glide.tests.Util.isADataSource;
 import static com.bumptech.glide.tests.Util.mockResource;
+import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -28,6 +31,11 @@ import com.bumptech.glide.util.pool.SimpleGlidePool;
 import com.bumptech.glide.util.pool.SynchronizedGlidePool;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -503,6 +511,132 @@ public class EngineJobTest {
     verify(harness.decodeJob).run();
   }
 
+  @Test
+  public void callResourceReady_whenCallbackThrows_cleansUpPendingCountAndPoolAndReleasesHold() {
+    EngineJob<Object> job = harness.getJob();
+    doThrow(new IllegalStateException("target boom"))
+        .when(harness.cb)
+        .onResourceReady(anyResource(), isADataSource(), anyBoolean());
+    job.start(harness.decodeJob);
+
+    assertThrows(
+        CallbackException.class,
+        () ->
+            job.onResourceReady(
+                harness.resource, harness.dataSource, harness.isLoadedFromAlternateCacheKey));
+
+    verify(harness.engineResource, times(2)).acquire();
+    verify(harness.engineResource, times(1)).release();
+    verify(harness.decodeJob).release(false);
+    // Job was returned to the pool and can be re-acquired cleanly.
+    assertThat(harness.pool.acquire()).isSameInstanceAs(job);
+  }
+
+  @Test
+  public void callResourceReady_withMultipleDirectCallbacks_whenFirstThrows_cleansUpRemainingHolds() {
+    EngineJob<Object> job = harness.getJob();
+    ResourceCallback secondCb = mockResourceCallback();
+    job.addCallback(secondCb, Executors.directExecutor());
+    doThrow(new IllegalStateException("first cb boom"))
+        .when(harness.cb)
+        .onResourceReady(anyResource(), isADataSource(), anyBoolean());
+    job.start(harness.decodeJob);
+
+    assertThrows(
+        CallbackException.class,
+        () ->
+            job.onResourceReady(
+                harness.resource, harness.dataSource, harness.isLoadedFromAlternateCacheKey));
+
+    verify(secondCb, never()).onResourceReady(anyResource(), isADataSource(), anyBoolean());
+    verify(harness.engineResource, times(2)).acquire();
+    verify(harness.engineResource, times(1)).release();
+    verify(harness.decodeJob).release(false);
+    assertThat(harness.pool.acquire()).isSameInstanceAs(job);
+  }
+
+  @Test
+  public void callLoadFailed_whenCallbackThrows_cleansUpPendingCountAndPool() {
+    EngineJob<Object> job = harness.getJob();
+    doThrow(new IllegalStateException("load failed cb boom"))
+        .when(harness.cb)
+        .onLoadFailed(any(GlideException.class));
+    job.start(harness.decodeJob);
+
+    assertThrows(CallbackException.class, () -> job.onLoadFailed(new GlideException("test")));
+
+    verify(harness.decodeJob).release(false);
+    assertThat(harness.pool.acquire()).isSameInstanceAs(job);
+  }
+
+  @Test
+  public void addCallback_whenExecutorRejectsAfterCompletion_cleansUpPendingCountAndHold() {
+    EngineJob<Object> job = harness.getJob();
+    Executor rejectingExecutor =
+        command -> {
+          throw new RejectedExecutionException("shutdown");
+        };
+    doAnswer(
+            invocation -> {
+              assertThrows(
+                  RejectedExecutionException.class,
+                  () -> job.addCallback(mockResourceCallback(), rejectingExecutor));
+              return null;
+            })
+        .when(harness.cb)
+        .onResourceReady(anyResource(), isADataSource(), anyBoolean());
+    job.start(harness.decodeJob);
+
+    job.onResourceReady(
+        harness.resource, harness.dataSource, harness.isLoadedFromAlternateCacheKey);
+
+    verify(harness.engineResource, times(2)).acquire();
+    verify(harness.engineResource, times(1)).release();
+    verify(harness.decodeJob).release(false);
+    assertThat(harness.pool.acquire()).isSameInstanceAs(job);
+  }
+
+  @Test
+  public void callResourceReady_releasesLocksBeforeReleasingEngineResource()
+      throws InterruptedException {
+    final CountDownLatch callbackDone = new CountDownLatch(1);
+    final AtomicBoolean heldJobLockOnRelease = new AtomicBoolean(false);
+    final AtomicBoolean heldRequestLockOnRelease = new AtomicBoolean(false);
+    final ResourceCallback cb = mockResourceCallback();
+    final EngineJob<Object> job =
+        new EngineJob<>(
+            harness.diskCacheService,
+            harness.sourceService,
+            harness.sourceUnlimitedService,
+            harness.animationService,
+            harness.engineJobListener,
+            (key, released) -> {
+              heldJobLockOnRelease.set(Thread.holdsLock(harness.getJobReferenceForTest()));
+              heldRequestLockOnRelease.set(Thread.holdsLock(cb.getLock()));
+            },
+            harness.pool);
+    harness.setJobReferenceForTest(job);
+    job.init(harness.key, true, false, false, false);
+    final List<Runnable> queued = new ArrayList<>();
+    job.addCallback(cb, queued::add);
+    job.start(harness.decodeJob);
+    job.onResourceReady(harness.resource, harness.dataSource, false);
+
+    assertThat(queued).hasSize(1);
+    Thread t =
+        new Thread(
+            () -> {
+              queued.get(0).run();
+              callbackDone.countDown();
+            });
+    t.start();
+    assertThat(callbackDone.await(5, TimeUnit.SECONDS)).isTrue();
+    t.join(TimeUnit.SECONDS.toMillis(5));
+
+    assertThat(heldJobLockOnRelease.get()).isFalse();
+    assertThat(heldRequestLockOnRelease.get()).isFalse();
+  }
+
   private static ResourceCallback mockResourceCallback() {
     ResourceCallback result = mock(ResourceCallback.class);
     when(result.getLock()).thenReturn(result);
@@ -581,6 +715,15 @@ public class EngineJobTest {
     final GlidePool<EngineJob<?>> pool = new SynchronizedGlidePool<>(1);
     final DataSource dataSource = DataSource.DATA_DISK_CACHE;
     final boolean isLoadedFromAlternateCacheKey = true;
+    private EngineJob<Object> testJobRef;
+
+    void setJobReferenceForTest(EngineJob<Object> job) {
+      this.testJobRef = job;
+    }
+
+    EngineJob<Object> getJobReferenceForTest() {
+      return testJobRef;
+    }
 
     EngineJob<Object> getJob() {
       when(factory.build(resource, isCacheable, key, resourceListener)).thenReturn(engineResource);

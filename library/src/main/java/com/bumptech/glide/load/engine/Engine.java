@@ -443,10 +443,19 @@ public class Engine
 
   @Override
   public void onResourceReleased(EngineKey cacheKey, EngineResource<?> resource) {
-    activeResources.deactivate(cacheKey);
-    if (resource.isMemoryCacheable()) {
-      cache.put(cacheKey, resource);
-    } else {
+    boolean shouldRecycle = false;
+    synchronized (this) {
+      if (activeResources.deactivateIfCurrent(cacheKey, resource)) {
+        if (resource.isMemoryCacheable()) {
+          cache.put(cacheKey, resource);
+        } else {
+          shouldRecycle = true;
+        }
+      } else if (!resource.isAcquired()) {
+        shouldRecycle = true;
+      }
+    }
+    if (shouldRecycle) {
       resourceRecycler.recycle(resource, /* forceNextFrame= */ false);
     }
   }

@@ -23,6 +23,8 @@ final class ActiveResources {
   @VisibleForTesting
   final Map<EngineKey, ResourceWeakReference> activeEngineResources = new HashMap<>();
 
+  private final Map<EngineKey, ReclaimTicket> inFlightReclaims = new HashMap<>();
+
   private final ReferenceQueue<EngineResource<?>> resourceReferenceQueue = new ReferenceQueue<>();
 
   private ResourceListener listener;
@@ -73,57 +75,142 @@ final class ActiveResources {
     }
   }
 
-  synchronized void activate(EngineKey key, EngineResource<?> resource) {
+  void activate(EngineKey key, EngineResource<?> resource) {
     ResourceWeakReference toPut =
         new ResourceWeakReference(
             key, resource, resourceReferenceQueue, isActiveResourceRetentionAllowed);
 
-    ResourceWeakReference removed = activeEngineResources.put(key, toPut);
-    if (removed != null) {
-      removed.reset();
+    synchronized (this) {
+      if (!inFlightReclaims.isEmpty()) {
+        ReclaimTicket pendingTicket = inFlightReclaims.remove(key);
+        if (pendingTicket != null) {
+          pendingTicket.isSuperseded = true;
+        }
+      }
+      ResourceWeakReference removed = activeEngineResources.put(key, toPut);
+      if (removed != null) {
+        if (removed.get() != resource) {
+          removed.isSuperseded = true;
+        }
+        removed.reset();
+      }
+      resource.activeResourceToken = toPut;
     }
   }
 
   synchronized void deactivate(EngineKey key) {
+    if (!inFlightReclaims.isEmpty()) {
+      ReclaimTicket pendingTicket = inFlightReclaims.remove(key);
+      if (pendingTicket != null) {
+        pendingTicket.isSuperseded = true;
+      }
+    }
     ResourceWeakReference removed = activeEngineResources.remove(key);
     if (removed != null) {
       removed.reset();
     }
   }
 
-  @Nullable
-  synchronized EngineResource<?> get(EngineKey key) {
-    ResourceWeakReference activeRef = activeEngineResources.get(key);
-    if (activeRef == null) {
-      return null;
+  @SuppressWarnings("PMD.CompareObjectsWithEquals")
+  synchronized boolean deactivateIfCurrent(EngineKey key, EngineResource<?> resource) {
+    Object token = resource.activeResourceToken;
+    resource.activeResourceToken = null;
+
+    if (token instanceof ReclaimTicket) {
+      ReclaimTicket ticket = (ReclaimTicket) token;
+      if (!ticket.isSuperseded
+          && !activeEngineResources.containsKey(key)
+          && inFlightReclaims.get(key) == ticket) {
+        inFlightReclaims.remove(key);
+        return true;
+      }
+      return false;
     }
 
-    EngineResource<?> active = activeRef.get();
-    if (active == null) {
-      cleanupActiveReference(activeRef);
+    ResourceWeakReference removed = activeEngineResources.remove(key);
+    if (removed == token) {
+      if (removed != null) {
+        removed.reset();
+      }
+      return true;
+    }
+
+    if (removed != null) {
+      // A different resource replaced this one under `key`; restore it atomically under the lock.
+      activeEngineResources.put(key, removed);
+      return false;
+    }
+
+    if (token instanceof ResourceWeakReference) {
+      return !((ResourceWeakReference) token).isSuperseded;
+    }
+    return true;
+  }
+
+  @Nullable
+  EngineResource<?> get(EngineKey key) {
+    EngineResource<?> active;
+    ResourceWeakReference clearedRef = null;
+    synchronized (this) {
+      ResourceWeakReference activeRef = activeEngineResources.get(key);
+      if (activeRef == null) {
+        return null;
+      }
+
+      active = activeRef.get();
+      if (active == null) {
+        clearedRef = activeRef;
+      }
+    }
+    // Clean up outside `this` so ResourceListener.onResourceReleased preserves Engine ->
+    // ActiveResources lock order.
+    if (clearedRef != null) {
+      cleanupActiveReference(clearedRef);
     }
     return active;
   }
 
-  @SuppressWarnings({"WeakerAccess", "SynchronizeOnNonFinalField"})
+  @SuppressWarnings("WeakerAccess")
   @Synthetic
   void cleanupActiveReference(@NonNull ResourceWeakReference ref) {
+    Resource<?> retained = null;
+    ReclaimTicket ticket = null;
+    ResourceListener currentListener;
     synchronized (this) {
-      activeEngineResources.remove(ref.key);
-
-      if (!ref.isCacheable || ref.resource == null) {
-        return;
+      if (activeEngineResources.get(ref.key) == ref) {
+        activeEngineResources.remove(ref.key);
       }
+      currentListener = listener;
+      if (ref.isCacheable && !isShutdown && ref.resource != null) {
+        retained = ref.resource;
+        ticket = new ReclaimTicket();
+        inFlightReclaims.put(ref.key, ticket);
+      }
+      ref.isSuperseded = true;
+      ref.reset();
+    }
+
+    if (retained == null) {
+      return;
     }
 
     EngineResource<?> newResource =
         new EngineResource<>(
-            ref.resource,
+            retained,
             /* isMemoryCacheable= */ true,
             /* isRecyclable= */ false,
             ref.key,
-            listener);
-    listener.onResourceReleased(ref.key, newResource);
+            currentListener);
+    newResource.activeResourceToken = ticket;
+    try {
+      currentListener.onResourceReleased(ref.key, newResource);
+    } finally {
+      synchronized (this) {
+        if (inFlightReclaims.get(ref.key) == ticket) {
+          inFlightReclaims.remove(ref.key);
+        }
+      }
+    }
   }
 
   @SuppressWarnings("WeakerAccess")
@@ -163,6 +250,25 @@ final class ActiveResources {
       ExecutorService service = (ExecutorService) monitorClearedResourcesExecutor;
       Executors.shutdownAndAwaitTermination(service);
     }
+    synchronized (this) {
+      for (ResourceWeakReference ref : activeEngineResources.values()) {
+        ref.reset();
+      }
+      activeEngineResources.clear();
+      if (!inFlightReclaims.isEmpty()) {
+        for (ReclaimTicket ticket : inFlightReclaims.values()) {
+          ticket.isSuperseded = true;
+        }
+        inFlightReclaims.clear();
+      }
+    }
+  }
+
+  private static final class ReclaimTicket {
+    @Synthetic boolean isSuperseded;
+
+    @Synthetic
+    ReclaimTicket() {}
   }
 
   @VisibleForTesting
@@ -174,6 +280,8 @@ final class ActiveResources {
     @SuppressWarnings("WeakerAccess")
     @Synthetic
     final boolean isCacheable;
+
+    @Synthetic boolean isSuperseded;
 
     @Nullable
     @SuppressWarnings("WeakerAccess")

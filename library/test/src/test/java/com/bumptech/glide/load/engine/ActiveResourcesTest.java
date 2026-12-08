@@ -3,6 +3,7 @@ package com.bumptech.glide.load.engine;
 import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -321,6 +322,7 @@ public class ActiveResourcesTest {
       waitForLatch(latch);
 
       verify(listener, never()).onResourceReleased(any(EngineKey.class), any(EngineResource.class));
+      assertThat(resources.get(key)).isSameInstanceAs(second);
     } finally {
       resources.shutdown();
       com.bumptech.glide.util.Executors.shutdownAndAwaitTermination(delegate);
@@ -363,6 +365,51 @@ public class ActiveResourcesTest {
     waitForLatch(latch);
 
     verify(listener, never()).onResourceReleased(any(EngineKey.class), any(EngineResource.class));
+  }
+
+  @Test
+  public void deactivateIfCurrent_preservesReplacementsAndDetectsSupersededEntries() {
+    EngineResource<Object> first = newCacheableEngineResource();
+    EngineResource<Object> second = newCacheableEngineResource();
+    EngineResource<Object> untracked = newNonCacheableEngineResource();
+
+    assertThat(resources.deactivateIfCurrent(key, untracked)).isTrue();
+
+    resources.activate(key, first);
+    resources.activate(key, second);
+    assertThat(resources.get(key)).isSameInstanceAs(second);
+
+    assertThat(resources.deactivateIfCurrent(key, first)).isFalse();
+    assertThat(resources.deactivateIfCurrent(key, untracked)).isFalse();
+    assertThat(resources.get(key)).isSameInstanceAs(second);
+
+    assertThat(resources.deactivateIfCurrent(key, second)).isTrue();
+    assertThat(resources.get(key)).isNull();
+
+    resources.activate(key, first);
+    resources.activate(key, second);
+    assertThat(resources.deactivateIfCurrent(key, second)).isTrue();
+    assertThat(resources.deactivateIfCurrent(key, first)).isFalse();
+  }
+
+  @Test
+  public void get_withClearedRef_invokesListenerWithoutHoldingActiveResourcesLock() {
+    EngineResource<Object> engineResource = newCacheableEngineResource();
+    resources.activate(key, engineResource);
+    resources.activeEngineResources.get(key).clear();
+
+    final boolean[] heldLockInCallback = new boolean[1];
+    doAnswer(
+            invocation -> {
+              heldLockInCallback[0] = Thread.holdsLock(resources);
+              return null;
+            })
+        .when(listener)
+        .onResourceReleased(eq(key), any(EngineResource.class));
+
+    assertThat(resources.get(key)).isNull();
+    verify(listener).onResourceReleased(eq(key), any(EngineResource.class));
+    assertThat(heldLockInCallback[0]).isFalse();
   }
 
   private void enqueueAndWaitForRef(ResourceWeakReference ref) {

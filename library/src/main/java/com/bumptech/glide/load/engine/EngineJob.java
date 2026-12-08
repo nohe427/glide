@@ -131,19 +131,35 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
     executor.execute(decodeJob);
   }
 
-  synchronized void addCallback(final ResourceCallback cb, Executor callbackExecutor) {
-    stateVerifier.throwIfRecycled();
-    cbs.add(cb, callbackExecutor);
-    if (hasResource) {
-      // Acquire early so that the resource isn't recycled while the Runnable below is still sitting
-      // in the executors queue.
-      incrementPendingCallbacks(1);
-      callbackExecutor.execute(new CallResourceReady(cb));
-    } else if (hasLoadFailed) {
-      incrementPendingCallbacks(1);
-      callbackExecutor.execute(new CallLoadFailed(cb));
-    } else {
-      Preconditions.checkArgument(!isCancelled, "Cannot add callbacks to a cancelled EngineJob");
+  void addCallback(final ResourceCallback cb, Executor callbackExecutor) {
+    EngineResource<?> toRelease = null;
+    try {
+      synchronized (this) {
+        stateVerifier.throwIfRecycled();
+        cbs.add(cb, callbackExecutor);
+        if (hasResource || hasLoadFailed) {
+          // Acquire early so that the resource isn't recycled while the Runnable below is still
+          // sitting in the executors queue.
+          incrementPendingCallbacks(1);
+          PendingCallbackRunnable task =
+              hasResource ? new CallResourceReady(cb) : new CallLoadFailed(cb);
+          try {
+            callbackExecutor.execute(task);
+          } catch (Throwable t) {
+            if (!task.ran) {
+              cbs.remove(cb);
+              toRelease = decrementPendingCallbacksLocked(1);
+            }
+            throw t;
+          }
+        } else {
+          Preconditions.checkArgument(!isCancelled, "Cannot add callbacks to a cancelled EngineJob");
+        }
+      }
+    } finally {
+      if (toRelease != null) {
+        toRelease.release();
+      }
     }
   }
 
@@ -217,13 +233,8 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
     return hasLoadFailed || hasResource || isCancelled;
   }
 
-  // We have to post Runnables in a loop. Typically there will be very few callbacks. AccessorMethod
-  // seems to be a false positive
-  @SuppressWarnings({
-    "WeakerAccess",
-    "PMD.AvoidInstantiatingObjectsInLoops",
-    "PMD.AccessorMethodGeneration"
-  })
+  // AccessorMethod seems to be a false positive
+  @SuppressWarnings({"WeakerAccess", "PMD.AccessorMethodGeneration"})
   @Synthetic
   void notifyCallbacksOfResult() {
     ResourceCallbacksAndExecutors copy;
@@ -256,11 +267,39 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
     }
 
     engineJobListener.onEngineJobComplete(this, localKey, localResource);
+    dispatchCallbacks(copy, /* isResult= */ true);
+  }
 
-    for (final ResourceCallbackAndExecutor entry : copy) {
-      entry.executor.execute(new CallResourceReady(entry.cb));
+  // We have to post Runnables in a loop. Typically there will be very few callbacks.
+  @SuppressWarnings("PMD.AvoidInstantiatingObjectsInLoops")
+  private void dispatchCallbacks(ResourceCallbacksAndExecutors copy, boolean isResult) {
+    int count = copy.size();
+    int dispatched = 0;
+    boolean currentRan = false;
+    try {
+      for (ResourceCallbackAndExecutor entry : copy) {
+        PendingCallbackRunnable task =
+            isResult ? new CallResourceReady(entry.cb) : new CallLoadFailed(entry.cb);
+        try {
+          entry.executor.execute(task);
+          dispatched++;
+        } catch (Throwable t) {
+          currentRan = task.ran;
+          throw t;
+        }
+      }
+    } finally {
+      int unsubmittedIndex = dispatched + (currentRan ? 1 : 0);
+      int unsubmittedCount = count - unsubmittedIndex;
+      if (unsubmittedCount > 0) {
+        synchronized (this) {
+          for (int i = unsubmittedIndex; i < count; i++) {
+            cbs.remove(copy.get(i).cb);
+          }
+        }
+      }
+      decrementPendingCallbacks(1 + unsubmittedCount);
     }
-    decrementPendingCallbacks();
   }
 
   @SuppressWarnings("WeakerAccess")
@@ -275,22 +314,32 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
   @SuppressWarnings("WeakerAccess")
   @Synthetic
   void decrementPendingCallbacks() {
-    EngineResource<?> toRelease = null;
-    synchronized (this) {
-      stateVerifier.throwIfRecycled();
-      Preconditions.checkArgument(isDone(), "Not yet complete!");
-      int decremented = pendingCallbacks.decrementAndGet();
-      Preconditions.checkArgument(decremented >= 0, "Can't decrement below 0");
-      if (decremented == 0) {
-        toRelease = engineResource;
+    decrementPendingCallbacks(1);
+  }
 
-        release();
-      }
+  private void decrementPendingCallbacks(int count) {
+    EngineResource<?> toRelease;
+    synchronized (this) {
+      toRelease = decrementPendingCallbacksLocked(count);
     }
 
     if (toRelease != null) {
       toRelease.release();
     }
+  }
+
+  @GuardedBy("this")
+  private EngineResource<?> decrementPendingCallbacksLocked(int count) {
+    stateVerifier.throwIfRecycled();
+    Preconditions.checkArgument(isDone(), "Not yet complete!");
+    int decremented = pendingCallbacks.addAndGet(-count);
+    Preconditions.checkArgument(decremented >= 0, "Can't decrement below 0");
+    if (decremented == 0) {
+      EngineResource<?> toRelease = engineResource;
+      release();
+      return toRelease;
+    }
+    return null;
   }
 
   private synchronized void release() {
@@ -338,13 +387,8 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
     getActiveSourceExecutor().execute(job);
   }
 
-  // We have to post Runnables in a loop. Typically there will be very few callbacks. Acessor method
-  // warning seems to be false positive.
-  @SuppressWarnings({
-    "WeakerAccess",
-    "PMD.AvoidInstantiatingObjectsInLoops",
-    "PMD.AccessorMethodGeneration"
-  })
+  // Acessor method warning seems to be false positive.
+  @SuppressWarnings({"WeakerAccess", "PMD.AccessorMethodGeneration"})
   @Synthetic
   void notifyCallbacksOfException() {
     ResourceCallbacksAndExecutors copy;
@@ -370,11 +414,7 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
     }
 
     engineJobListener.onEngineJobComplete(this, localKey, /* resource= */ null);
-
-    for (ResourceCallbackAndExecutor entry : copy) {
-      entry.executor.execute(new CallLoadFailed(entry.cb));
-    }
-    decrementPendingCallbacks();
+    dispatchCallbacks(copy, /* isResult= */ false);
   }
 
   @NonNull
@@ -383,53 +423,66 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
     return stateVerifier;
   }
 
-  private class CallLoadFailed implements Runnable {
+  private abstract class PendingCallbackRunnable implements Runnable {
+    final ResourceCallback cb;
+    @Synthetic volatile boolean ran;
 
-    private final ResourceCallback cb;
-
-    CallLoadFailed(ResourceCallback cb) {
+    PendingCallbackRunnable(ResourceCallback cb) {
       this.cb = cb;
     }
 
     @Override
-    public void run() {
+    public final void run() {
+      ran = true;
       // Make sure we always acquire the request lock, then the EngineJob lock to avoid deadlock
-      // (b/136032534).
-      synchronized (cb.getLock()) {
-        synchronized (EngineJob.this) {
-          if (cbs.contains(cb)) {
-            callCallbackOnLoadFailed(cb);
+      // (b/136032534), and release both before decrementing pending callbacks / releasing the
+      // resource so EngineJob.this -> Engine.this lock inversion cannot occur.
+      try {
+        synchronized (cb.getLock()) {
+          synchronized (EngineJob.this) {
+            if (cbs.contains(cb)) {
+              try {
+                deliverLocked();
+              } finally {
+                removeCallback(cb);
+              }
+            }
           }
-
-          decrementPendingCallbacks();
         }
+      } finally {
+        decrementPendingCallbacks();
       }
+    }
+
+    @GuardedBy("EngineJob.this")
+    abstract void deliverLocked();
+  }
+
+  private final class CallLoadFailed extends PendingCallbackRunnable {
+
+    CallLoadFailed(ResourceCallback cb) {
+      super(cb);
+    }
+
+    @Override
+    @GuardedBy("EngineJob.this")
+    void deliverLocked() {
+      callCallbackOnLoadFailed(cb);
     }
   }
 
-  private class CallResourceReady implements Runnable {
-
-    private final ResourceCallback cb;
+  private final class CallResourceReady extends PendingCallbackRunnable {
 
     CallResourceReady(ResourceCallback cb) {
-      this.cb = cb;
+      super(cb);
     }
 
     @Override
-    public void run() {
-      // Make sure we always acquire the request lock, then the EngineJob lock to avoid deadlock
-      // (b/136032534).
-      synchronized (cb.getLock()) {
-        synchronized (EngineJob.this) {
-          if (cbs.contains(cb)) {
-            // Acquire for this particular callback.
-            engineResource.acquire();
-            callCallbackOnResourceReady(cb);
-            removeCallback(cb);
-          }
-          decrementPendingCallbacks();
-        }
-      }
+    @GuardedBy("EngineJob.this")
+    void deliverLocked() {
+      // Acquire for this particular callback.
+      engineResource.acquire();
+      callCallbackOnResourceReady(cb);
     }
   }
 
@@ -463,6 +516,10 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
 
     int size() {
       return callbacksAndExecutors.size();
+    }
+
+    ResourceCallbackAndExecutor get(int index) {
+      return callbacksAndExecutors.get(index);
     }
 
     void clear() {

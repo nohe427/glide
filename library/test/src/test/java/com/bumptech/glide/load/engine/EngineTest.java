@@ -37,7 +37,11 @@ import com.bumptech.glide.tests.BackgroundUtil;
 import com.bumptech.glide.util.Executors;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -658,6 +662,211 @@ public class EngineTest {
     harness.doLoad();
 
     verify(harness.job, never()).start(anyDecodeJobOrNull());
+  }
+
+  @Test
+  public void onResourceReleased_staleSupersededResourceDoesNotWipeActiveOrPoisonCache() {
+    harness.cache = new LruResourceCache(100);
+    Engine engine = harness.getEngine();
+    Resource<Object> raw1 = mockResource();
+    when(raw1.get()).thenReturn(new Object());
+    when(raw1.getSize()).thenReturn(10);
+    EngineResource<Object> stale =
+        new EngineResource<>(
+            raw1, /* isMemoryCacheable= */ true, /* isRecyclable= */ true, harness.cacheKey, engine);
+    stale.acquire();
+    harness.activeResources.activate(harness.cacheKey, stale);
+
+    Resource<Object> raw2 = mockResource();
+    when(raw2.get()).thenReturn(new Object());
+    when(raw2.getSize()).thenReturn(10);
+    EngineResource<Object> replacement =
+        new EngineResource<>(
+            raw2, /* isMemoryCacheable= */ true, /* isRecyclable= */ true, harness.cacheKey, engine);
+    replacement.acquire();
+    harness.activeResources.activate(harness.cacheKey, replacement);
+
+    // Simulate stale dropping its hold and calling onResourceReleased while replacement is active.
+    stale.release();
+
+    assertThat(harness.activeResources.get(harness.cacheKey)).isSameInstanceAs(replacement);
+    assertThat(harness.cache.getCurrentSize()).isEqualTo(0L);
+    verify(harness.resourceRecycler).recycle(eq(stale), eq(false));
+
+    // Also test stale release arriving AFTER replacement was already moved to memory cache.
+    EngineResource<Object> stale2 =
+        new EngineResource<>(
+            raw1, /* isMemoryCacheable= */ true, /* isRecyclable= */ true, harness.cacheKey, engine);
+    stale2.acquire();
+    harness.activeResources.activate(harness.cacheKey, stale2);
+    harness.activeResources.activate(harness.cacheKey, replacement);
+    replacement.release();
+    assertThat(harness.activeResources.get(harness.cacheKey)).isNull();
+
+    stale2.release();
+    assertThat(harness.cache.remove(harness.cacheKey)).isSameInstanceAs(replacement);
+    verify(harness.resourceRecycler).recycle(eq(stale2), eq(false));
+  }
+
+  @Test
+  public void onResourceReleased_nonCacheableDoesNotDeactivateActiveCacheableResource() {
+    Engine engine = harness.getEngine();
+    EngineResource<Object> cacheable =
+        new EngineResource<>(
+            mockResource(),
+            /* isMemoryCacheable= */ true,
+            /* isRecyclable= */ true,
+            harness.cacheKey,
+            engine);
+    cacheable.acquire();
+    harness.activeResources.activate(harness.cacheKey, cacheable);
+
+    EngineResource<Object> nonCacheable =
+        new EngineResource<>(
+            mockResource(),
+            /* isMemoryCacheable= */ false,
+            /* isRecyclable= */ true,
+            harness.cacheKey,
+            engine);
+    nonCacheable.acquire();
+    nonCacheable.release();
+
+    assertThat(harness.activeResources.get(harness.cacheKey)).isSameInstanceAs(cacheable);
+    verify(harness.resourceRecycler).recycle(eq(nonCacheable), eq(false));
+  }
+
+  @Test
+  public void onResourceReleased_synchronizesOnEngineLock() throws InterruptedException {
+    final CountDownLatch enteredPut = new CountDownLatch(1);
+    final CountDownLatch proceedPut = new CountDownLatch(1);
+    final CountDownLatch probeDone = new CountDownLatch(1);
+    final AtomicBoolean probeBlockedWhilePutHeld = new AtomicBoolean(false);
+    harness.cache = mock(MemoryCache.class);
+    doAnswer(
+            invocation -> {
+              enteredPut.countDown();
+              assertThat(proceedPut.await(5, TimeUnit.SECONDS)).isTrue();
+              return null;
+            })
+        .when(harness.cache)
+        .put(eq(harness.cacheKey), anyResource());
+    when(harness.resource.isMemoryCacheable()).thenReturn(true);
+
+    final Engine engine = harness.getEngine();
+    ExecutorService executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+    try {
+      executor.execute(
+          () -> engine.onResourceReleased(harness.cacheKey, harness.resource));
+      assertThat(enteredPut.await(5, TimeUnit.SECONDS)).isTrue();
+
+      Thread probeThread =
+          new Thread(
+              () -> {
+                engine.onEngineJobCancelled(harness.job, harness.cacheKey);
+                probeDone.countDown();
+              });
+      probeThread.start();
+
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (probeThread.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+        Thread.yield();
+      }
+      probeBlockedWhilePutHeld.set(probeDone.getCount() == 1L);
+      assertThat(probeBlockedWhilePutHeld.get()).isTrue();
+
+      proceedPut.countDown();
+      assertThat(probeDone.await(5, TimeUnit.SECONDS)).isTrue();
+      probeThread.join(TimeUnit.SECONDS.toMillis(5));
+    } finally {
+      proceedPut.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  public void onResourceReleased_gcReaperSupersededByActivation_preservesReplacementAndCache()
+      throws InterruptedException {
+    final CountDownLatch reaperEntered = new CountDownLatch(1);
+    final CountDownLatch proceedReaper = new CountDownLatch(1);
+    final CountDownLatch reaperDone = new CountDownLatch(1);
+    final LruResourceCache cache = new LruResourceCache(100);
+    final ActiveResources activeResources =
+        new ActiveResources(/* isActiveResourceRetentionAllowed= */ true);
+    final Engine engine =
+        new Engine(
+            cache,
+            mock(DiskCache.Factory.class),
+            MockGlideExecutor.newMainThreadExecutor(),
+            MockGlideExecutor.newMainThreadExecutor(),
+            MockGlideExecutor.newMainThreadExecutor(),
+            MockGlideExecutor.newMainThreadExecutor(),
+            harness.jobs,
+            harness.keyFactory,
+            activeResources,
+            harness.engineJobFactory,
+            harness.decodeJobFactory,
+            harness.resourceRecycler,
+            /* isActiveResourceRetentionAllowed= */ true);
+    final AtomicBoolean intercepted = new AtomicBoolean(false);
+    activeResources.setListener(
+        (key, released) -> {
+          if (key.equals(harness.cacheKey) && intercepted.compareAndSet(false, true)) {
+            reaperEntered.countDown();
+            try {
+              assertThat(proceedReaper.await(5, TimeUnit.SECONDS)).isTrue();
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+              throw new AssertionError(e);
+            }
+            engine.onResourceReleased(key, released);
+            reaperDone.countDown();
+          } else {
+            engine.onResourceReleased(key, released);
+          }
+        });
+
+    try {
+      Resource<Object> raw1 = mockResource();
+      when(raw1.getSize()).thenReturn(10);
+      EngineResource<Object> first =
+          new EngineResource<>(
+              raw1,
+              /* isMemoryCacheable= */ true,
+              /* isRecyclable= */ true,
+              harness.cacheKey,
+              engine);
+      first.acquire();
+      activeResources.activate(harness.cacheKey, first);
+      ActiveResources.ResourceWeakReference weakRef =
+          activeResources.activeEngineResources.get(harness.cacheKey);
+      weakRef.clear();
+      weakRef.enqueue();
+
+      assertThat(reaperEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+      Resource<Object> raw2 = mockResource();
+      when(raw2.getSize()).thenReturn(20);
+      EngineResource<Object> replacement =
+          new EngineResource<>(
+              raw2,
+              /* isMemoryCacheable= */ true,
+              /* isRecyclable= */ true,
+              harness.cacheKey,
+              engine);
+      replacement.acquire();
+      activeResources.activate(harness.cacheKey, replacement);
+      replacement.release();
+      assertThat(cache.getCurrentSize()).isEqualTo(20L);
+
+      proceedReaper.countDown();
+      assertThat(reaperDone.await(5, TimeUnit.SECONDS)).isTrue();
+
+      assertThat(cache.getCurrentSize()).isEqualTo(20L);
+      assertThat(cache.remove(harness.cacheKey)).isSameInstanceAs(replacement);
+    } finally {
+      proceedReaper.countDown();
+      engine.shutdown();
+    }
   }
 
   @SuppressWarnings("rawtypes")

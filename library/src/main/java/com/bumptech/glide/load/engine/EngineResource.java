@@ -1,6 +1,7 @@
 package com.bumptech.glide.load.engine;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import com.bumptech.glide.util.Preconditions;
 
 /**
@@ -18,6 +19,12 @@ class EngineResource<Z> implements Resource<Z> {
 
   private int acquired;
   private boolean isRecycled;
+
+  /**
+   * Tracking token owned by {@link ActiveResources} under its monitor to verify active-entry
+   * identity and detect superseded activations across release/reclaim races.
+   */
+  @Nullable Object activeResourceToken;
 
   interface ResourceListener {
     void onResourceReleased(EngineKey key, EngineResource<?> resource);
@@ -106,8 +113,15 @@ class EngineResource<Z> implements Resource<Z> {
     if (acquired == 0) {
       return false;
     }
-    acquire();
+    if (isRecycled) {
+      throw new IllegalStateException("Cannot acquire a recycled resource");
+    }
+    ++acquired;
     return true;
+  }
+
+  synchronized boolean isAcquired() {
+    return acquired > 0;
   }
 
   /**

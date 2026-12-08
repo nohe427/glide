@@ -9,6 +9,8 @@ import static org.robolectric.Shadows.shadowOf;
 import android.os.Looper;
 import android.util.Log;
 import androidx.test.core.app.ApplicationProvider;
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.GlideBuilder;
 import com.bumptech.glide.GlideBuilder.EnableActiveResourceReleaseRaceFix;
 import com.bumptech.glide.GlideContext;
 import com.bumptech.glide.GlideExperiments;
@@ -18,6 +20,7 @@ import com.bumptech.glide.Registry;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.Transformation;
+import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPoolAdapter;
 import com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool;
 import com.bumptech.glide.load.engine.cache.DiskCacheAdapter;
 import com.bumptech.glide.load.engine.cache.LruResourceCache;
@@ -131,6 +134,88 @@ public class EngineJobReleaseRaceTest {
     assertThat(e)
         .hasMessageThat()
         .isEqualTo("Cannot recycle a resource while it is still acquired");
+  }
+
+  @Test
+  public void glideBuilder_enablesActiveResourceReleaseRaceFixByDefault_andAllowsOptOut()
+      throws Exception {
+    GlideExecutor directExecutor = MockGlideExecutor.newMainThreadExecutor();
+    java.lang.reflect.Method getGlideContextMethod = Glide.class.getDeclaredMethod("getGlideContext");
+    getGlideContextMethod.setAccessible(true);
+    try {
+      Glide.init(
+          ApplicationProvider.getApplicationContext(),
+          new GlideBuilder()
+              .setBitmapPool(new BitmapPoolAdapter())
+              .setMemoryCache(new LruResourceCache(/* size= */ 100))
+              .setDiskCache(new DiskCacheAdapter.Factory())
+              .setSourceExecutor(directExecutor)
+              .setDiskCacheExecutor(directExecutor)
+              .setAnimationExecutor(directExecutor)
+              .setSourceUnlimitedExecutor(directExecutor));
+      GlideContext defaultContext =
+          (GlideContext)
+              getGlideContextMethod.invoke(Glide.get(ApplicationProvider.getApplicationContext()));
+      assertThat(defaultContext.getExperiments().isEnabled(EnableActiveResourceReleaseRaceFix.class))
+          .isTrue();
+
+      Glide.tearDown();
+      Glide.init(
+          ApplicationProvider.getApplicationContext(),
+          new GlideBuilder()
+              .setBitmapPool(new BitmapPoolAdapter())
+              .setMemoryCache(new LruResourceCache(/* size= */ 100))
+              .setDiskCache(new DiskCacheAdapter.Factory())
+              .setSourceExecutor(directExecutor)
+              .setDiskCacheExecutor(directExecutor)
+              .setAnimationExecutor(directExecutor)
+              .setSourceUnlimitedExecutor(directExecutor)
+              .experimentalSetEnableActiveResourceReleaseRaceFix(false));
+      GlideContext optedOutContext =
+          (GlideContext)
+              getGlideContextMethod.invoke(Glide.get(ApplicationProvider.getApplicationContext()));
+      assertThat(
+              optedOutContext.getExperiments().isEnabled(EnableActiveResourceReleaseRaceFix.class))
+          .isFalse();
+    } finally {
+      Glide.tearDown();
+    }
+  }
+
+  @Test
+  public void releaseLoadRace_whenSupersededBeforeOnResourceReleased_preservesReplacementAndCache()
+      throws Exception {
+    CountDownLatch countDroppedToZero = new CountDownLatch(1);
+    CountDownLatch resumeRelease = new CountDownLatch(1);
+    EngineResource<?> stale = new PausingEngineResource(countDroppedToZero, resumeRelease);
+    stale.acquire();
+    activeResources.activate(key, stale);
+    FutureTask<Void> release = runOnAnotherThread(stale::release);
+    await(countDroppedToZero);
+
+    // Load with race fix misses the zero-count active entry and activates a replacement resource.
+    RecordingCallback request = new RecordingCallback();
+    load(newGlideContext(WITH_FIX), MODEL, request);
+    assertThat(request.resource).isNull();
+    assertThat(jobService.hasQueuedTasks()).isTrue();
+
+    EngineResource<Object> replacement =
+        new EngineResource<>(
+            new FakeResource(),
+            /* isMemoryCacheable= */ true,
+            /* isRecyclable= */ true,
+            key,
+            engine);
+    replacement.acquire();
+    activeResources.activate(key, replacement);
+    replacement.release();
+    assertThat(memoryCache.contains(key)).isTrue();
+
+    // Resuming stale's onResourceReleased must not overwrite cached replacement.
+    resumeRelease.countDown();
+    release.get(TIMEOUT_SECONDS, SECONDS);
+    assertThat(memoryCache.get(key)).isSameInstanceAs(replacement);
+    assertThat(activeResources.get(key)).isNull();
   }
 
   /**

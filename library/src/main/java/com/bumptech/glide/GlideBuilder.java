@@ -45,7 +45,9 @@ import java.util.Map;
 public final class GlideBuilder {
   private final Map<Class<?>, TransitionOptions<?, ?>> defaultTransitionOptions = new ArrayMap<>();
   private final GlideExperiments.Builder glideExperimentsBuilder =
-      new GlideExperiments.Builder().add(new StripSensitiveHeadersOnCrossOriginRedirects());
+      new GlideExperiments.Builder()
+          .add(new StripSensitiveHeadersOnCrossOriginRedirects())
+          .add(new EnableActiveResourceReleaseRaceFix());
   @Nullable private Engine engine;
   @Nullable private BitmapPool bitmapPool;
   @Nullable private ArrayPool arrayPool;
@@ -747,6 +749,8 @@ public final class GlideBuilder {
    *
    * <p>This avoids "Cannot recycle a resource while it is still acquired" crashes. See
    * https://github.com/bumptech/glide/issues/5782.
+   *
+   * <p>Defaults to {@code true}.
    *
    * <p>This is an experimental API that may be removed in the future.
    */

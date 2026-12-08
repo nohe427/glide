@@ -187,4 +187,20 @@ public class EngineResourceTest {
     verify(listener, never()).onResourceReleased(any(EngineKey.class), any(EngineResource.class));
     verify(resource, never()).recycle();
   }
+
+  @Test
+  public void acquireIfInUse_andIsAcquired_reflectActiveHoldCount() {
+    assertFalse(engineResource.isAcquired());
+    assertFalse(engineResource.acquireIfInUse());
+
+    engineResource.acquire();
+    assertTrue(engineResource.isAcquired());
+    assertTrue(engineResource.acquireIfInUse());
+
+    engineResource.release();
+    assertTrue(engineResource.isAcquired());
+    engineResource.release();
+    assertFalse(engineResource.isAcquired());
+    verify(listener).onResourceReleased(cacheKey, engineResource);
+  }
 }

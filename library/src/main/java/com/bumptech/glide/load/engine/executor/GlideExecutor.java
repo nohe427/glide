@@ -9,6 +9,7 @@ import com.bumptech.glide.util.Synthetic;
 import com.bumptech.glide.util.ThreadPriorityController;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
@@ -438,6 +439,25 @@ public final class GlideExecutor implements ExecutorService {
 
   /** A builder for {@link GlideExecutor}s. */
   public static final class Builder {
+    private static final int DEFAULT_QUEUE_CAPACITY = 11;
+
+    private static final Comparator<Runnable> DECORATED_RUNNABLE_COMPARATOR =
+        new Comparator<Runnable>() {
+          @Override
+          @SuppressWarnings("unchecked")
+          public int compare(Runnable left, Runnable right) {
+            Object leftComparable = unwrapComparable(left);
+            Object rightComparable = unwrapComparable(right);
+            return ((Comparable<Object>) leftComparable).compareTo(rightComparable);
+          }
+
+          private Object unwrapComparable(Runnable runnable) {
+            return runnable instanceof ComparableRunnable
+                ? ((ComparableRunnable) runnable).comparable
+                : runnable;
+          }
+        };
+
     /**
      * Prevents core and non-core threads from timing out ever if provided to {@link
      * #setThreadTimeoutMillis(long)}.
@@ -556,10 +576,14 @@ public final class GlideExecutor implements ExecutorService {
       ThreadFactory factory =
           new DefaultThreadFactory(
               threadFactory, name, uncaughtThrowableStrategy, preventNetworkOperations);
-      BlockingQueue<Runnable> queue =
-          isUnlimited ? new SynchronousQueue<>() : new PriorityBlockingQueue<>();
       ThreadPoolExecutor executor;
       if (onExecuteDecorator != null) {
+        final Function<? super Runnable, ? extends Runnable> decorator = onExecuteDecorator;
+        final boolean wrapNonComparable = !isUnlimited;
+        BlockingQueue<Runnable> queue =
+            isUnlimited
+                ? new SynchronousQueue<>()
+                : new PriorityBlockingQueue<>(DEFAULT_QUEUE_CAPACITY, DECORATED_RUNNABLE_COMPARATOR);
         executor =
             new ThreadPoolExecutor(
                 corePoolSize,
@@ -569,11 +593,22 @@ public final class GlideExecutor implements ExecutorService {
                 queue,
                 factory) {
               @Override
+              @SuppressWarnings("PMD.CompareObjectsWithEquals")
               public void execute(@NonNull Runnable command) {
-                super.execute(onExecuteDecorator.apply(command));
+                Runnable decorated = decorator.apply(command);
+                if (wrapNonComparable
+                    && decorated != null
+                    && decorated != command
+                    && !(decorated instanceof Comparable)
+                    && command instanceof Comparable) {
+                  decorated = new ComparableRunnable(decorated, (Comparable<?>) command);
+                }
+                super.execute(decorated);
               }
             };
       } else {
+        BlockingQueue<Runnable> queue =
+            isUnlimited ? new SynchronousQueue<>() : new PriorityBlockingQueue<>();
         executor =
             new ThreadPoolExecutor(
                 corePoolSize,
@@ -589,6 +624,29 @@ public final class GlideExecutor implements ExecutorService {
       }
 
       return new GlideExecutor(executor);
+    }
+
+    private static final class ComparableRunnable
+        implements Runnable, Comparable<ComparableRunnable> {
+      private final Runnable delegate;
+      @Synthetic final Comparable<Object> comparable;
+
+      @SuppressWarnings("unchecked")
+      @Synthetic
+      ComparableRunnable(Runnable delegate, Comparable<?> comparable) {
+        this.delegate = delegate;
+        this.comparable = (Comparable<Object>) comparable;
+      }
+
+      @Override
+      public void run() {
+        delegate.run();
+      }
+
+      @Override
+      public int compareTo(@NonNull ComparableRunnable other) {
+        return comparable.compareTo(other.comparable);
+      }
     }
   }
 }
