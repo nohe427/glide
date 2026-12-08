@@ -7,19 +7,36 @@ import com.bumptech.glide.core.load.CoreHttpException
 import com.bumptech.glide.core.load.data.CoreDataFetcher
 import com.bumptech.glide.core.load.model.CoreGlideUrl
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.js.Js
+import io.ktor.client.engine.js.JsError
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.fetchOptions
 import io.ktor.client.plugins.HttpRedirect
+import io.ktor.client.plugins.api.createClientPlugin
+import io.ktor.client.plugins.defaultRequest
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.get
+import io.ktor.client.request.prepareGet
+import io.ktor.client.request.url
+import io.ktor.client.statement.readRawBytes
 import io.ktor.http.HttpStatusCode
+import io.ktor.util.putAll
+import io.ktor.utils.io.ClosedByteChannelException
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
+import kotlin.js.JsException
 import kotlin.js.js
+import kotlin.js.toJsString
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.isActive
@@ -38,16 +55,25 @@ private fun installMockRedirectFetch(finalBody: String, errorStatus: Int): Unit 
     js(
         """{
         globalThis.__glideRedirects = [];
-        globalThis.__glideUrls = [];
+        globalThis.__glideFetchInits = [];
         globalThis.fetch = function(input, init) {
-            const url = typeof input === "string"
-                ? input
-                : (input && input.url ? input.url : String(input));
-            const mode = init && init.redirect !== undefined
-                ? String(init.redirect)
-                : "undefined";
+            const url = typeof input === "string" ? input : (input?.url ?? String(input));
+            const mode = init?.redirect !== undefined ? String(init.redirect) : "undefined";
             globalThis.__glideRedirects.push(mode);
-            globalThis.__glideUrls.push(url);
+            globalThis.__glideFetchInits.push({
+                credentials: String(init?.credentials),
+                mode: String(init?.mode)
+            });
+            if (url.indexOf("/sync-throw") >= 0) {
+                throw new TypeError("Synchronous fetch failure");
+            }
+            if (url.indexOf("/reject") >= 0) return Promise.reject(new TypeError("Failed to fetch"));
+            if (url.indexOf("/stream-error") >= 0) {
+                const s = new ReadableStream({
+                    pull() { return Promise.reject(new TypeError("Stream read failed")); }
+                });
+                return Promise.resolve(new Response(s, { status: 200, statusText: "OK" }));
+            }
             if (url.indexOf("/error") >= 0) {
                 return Promise.resolve(
                     new Response("err", { status: errorStatus, statusText: "Error" })
@@ -57,18 +83,11 @@ private fun installMockRedirectFetch(finalBody: String, errorStatus: Int): Unit 
                 (url.indexOf("/redirect") >= 0 && mode === "manual")
             ) {
                 return Promise.resolve({
-                    status: 0,
-                    statusText: "",
-                    ok: false,
-                    redirected: false,
-                    type: "opaqueredirect",
-                    headers: new Headers(),
-                    body: null
+                    status: 0, statusText: "", ok: false, redirected: false,
+                    type: "opaqueredirect", headers: new Headers(), body: null
                 });
             }
-            return Promise.resolve(
-                new Response(finalBody, { status: 200, statusText: "OK" })
-            );
+            return Promise.resolve(new Response(finalBody, { status: 200, statusText: "OK" }));
         };
     }"""
     )
@@ -78,13 +97,18 @@ private fun recordedRedirectCount(): Int = js("globalThis.__glideRedirects.lengt
 private fun recordedRedirectAt(index: Int): String =
     js("String(globalThis.__glideRedirects[index])")
 
+private fun recordedFetchOption(option: String, index: Int): String =
+    js("String(globalThis.__glideFetchInits[index][option])")
+
 private fun clearRecordedFetchState(): Unit =
     js(
         """{
         delete globalThis.__glideRedirects;
-        delete globalThis.__glideUrls;
+        delete globalThis.__glideFetchInits;
     }"""
     )
+
+private fun throwSyncJsTypeError(): Unit = js("{ throw new TypeError('sync js error'); }")
 
 class KtorFetcherWasmJsTest {
     @Test
@@ -259,42 +283,306 @@ class KtorFetcherWasmJsTest {
             mockClient.close()
         }
     }
+}
 
-    private suspend inline fun withMockedGlobalFetch(block: () -> Unit) {
-        val savedFetch = saveGlobalFetch()
-        installMockRedirectFetch(finalBody = FINAL_WASM_BODY, errorStatus = HTTP_NOT_FOUND)
-        try {
-            block()
-        } finally {
-            restoreGlobalFetch(savedFetch)
-            clearRecordedFetchState()
+class KtorWasmJsPlatformRegressionTest {
+
+    @Test
+    fun defaultRequestFetchOptionsArePreservedAndNotSkipped() = runTest {
+        withMockedGlobalFetch {
+            val template =
+                HttpRequestBuilder().apply {
+                    fetchOptions {
+                        credentials = "include".toJsString()
+                        mode = "cors".toJsString()
+                    }
+                }
+            val client = HttpClient {
+                defaultRequest { setAttributes { putAll(template.attributes) } }
+            }
+            try {
+                val fetcher = KtorFetcher(client, CoreGlideUrl("https://cdn.example/redirect"))
+                try {
+                    val result = fetchWasmBytes(fetcher)
+                    assertTrue(result.isSuccess, "Expected fetch to succeed: $result")
+                    assertEquals(FINAL_WASM_BODY, result.getOrThrow().decodeToString())
+                    assertEquals(1, recordedRedirectCount())
+                    assertEquals("follow", recordedRedirectAt(0))
+                    assertEquals("include", recordedFetchOption("credentials", 0))
+                    assertEquals("cors", recordedFetchOption("mode", 0))
+                } finally {
+                    fetcher.cleanup()
+                }
+            } finally {
+                client.close()
+            }
         }
     }
 
-    private suspend fun fetchWasmBytes(fetcher: KtorFetcher): Result<ByteArray> =
-        suspendCancellableCoroutine { cont ->
-            fetcher.loadData(
-                priority = CorePriority.NORMAL,
-                callback =
-                    object : CoreDataFetcher.DataCallback<BufferedSource> {
-                        override fun onDataReady(data: BufferedSource?) {
-                            if (cont.isActive) {
-                                val bytes =
-                                    if (data != null) {
-                                        data.readByteArray()
-                                    } else {
-                                        ByteArray(0)
-                                    }
-                                cont.resume(Result.success(bytes))
-                            }
+    @Test
+    fun requestPipelinePluginFetchOptionsAreNotOverwritten() = runTest {
+        withMockedGlobalFetch {
+            val plugin =
+                createClientPlugin("TestFetchOptionsPlugin") {
+                    onRequest { request, _ ->
+                        request.fetchOptions {
+                            credentials = "same-origin".toJsString()
+                            mode = "no-cors".toJsString()
                         }
-
-                        override fun onLoadFailed(e: Exception) {
-                            if (cont.isActive) {
-                                cont.resume(Result.failure(e))
-                            }
-                        }
-                    },
-            )
+                    }
+                }
+            val client = HttpClient { install(plugin) }
+            try {
+                val fetcher = KtorFetcher(client, CoreGlideUrl("https://cdn.example/redirect"))
+                try {
+                    val result = fetchWasmBytes(fetcher)
+                    assertTrue(result.isSuccess, "Expected fetch to succeed: $result")
+                    assertEquals(FINAL_WASM_BODY, result.getOrThrow().decodeToString())
+                    assertEquals(1, recordedRedirectCount())
+                    assertEquals("follow", recordedRedirectAt(0))
+                    assertEquals("same-origin", recordedFetchOption("credentials", 0))
+                    assertEquals("no-cors", recordedFetchOption("mode", 0))
+                } finally {
+                    fetcher.cleanup()
+                }
+            } finally {
+                client.close()
+            }
         }
+    }
+
+    @Test
+    fun engineConfigureRequestPreservesOptionsWhileForcingFollowRedirect() = runTest {
+        withMockedGlobalFetch {
+            val client =
+                HttpClient(Js) {
+                    followRedirects = false
+                    engine {
+                        configureRequest {
+                            credentials = "include".toJsString()
+                            mode = "cors".toJsString()
+                            redirect = "manual".toJsString()
+                        }
+                    }
+                }
+            try {
+                val fetcher = KtorFetcher(client, CoreGlideUrl("https://cdn.example/redirect"))
+                try {
+                    val result = fetchWasmBytes(fetcher)
+                    assertTrue(result.isSuccess, "Expected fetch to succeed: $result")
+                    assertEquals(FINAL_WASM_BODY, result.getOrThrow().decodeToString())
+                    assertEquals(1, recordedRedirectCount())
+                    assertEquals("follow", recordedRedirectAt(0))
+                    assertEquals("include", recordedFetchOption("credentials", 0))
+                    assertEquals("cors", recordedFetchOption("mode", 0))
+                } finally {
+                    fetcher.cleanup()
+                }
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun directHttpClientCallRetainsManualRedirectAfterKtorFetcherUse() = runTest {
+        withMockedGlobalFetch {
+            val client = HttpClient { followRedirects = false }
+            try {
+                val fetcher = KtorFetcher(client, CoreGlideUrl("https://cdn.example/redirect"))
+                try {
+                    val result = fetchWasmBytes(fetcher)
+                    assertTrue(result.isSuccess, "Expected fetch to succeed: $result")
+                } finally {
+                    fetcher.cleanup()
+                }
+                val directResponse = client.get("https://cdn.example/redirect")
+                assertEquals(2, recordedRedirectCount())
+                assertEquals("follow", recordedRedirectAt(0))
+                assertEquals("manual", recordedRedirectAt(1))
+                assertEquals(0, directResponse.status.value)
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun preExistingFetchOptionsOnRequestBuilderAreNotOverwritten() = runTest {
+        withMockedGlobalFetch {
+            val client = HttpClient()
+            try {
+                val builder =
+                    HttpRequestBuilder().apply {
+                        fetchOptions {
+                            credentials = "include".toJsString()
+                            mode = "same-origin".toJsString()
+                        }
+                    }
+                configurePlatformSingleHopRequest(builder, client)
+                val response =
+                    client
+                        .prepareGet {
+                            takeFrom(builder)
+                            url("https://cdn.example/redirect")
+                        }
+                        .execute()
+                assertEquals(HttpStatusCode.OK, response.status)
+                assertEquals(1, recordedRedirectCount())
+                assertEquals("follow", recordedRedirectAt(0))
+                assertEquals("include", recordedFetchOption("credentials", 0))
+                assertEquals("same-origin", recordedFetchOption("mode", 0))
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    @Test
+    fun mapPlatformFetchThrowableMapsJsAndKtorFetchErrorsOnly() {
+        val url = "https://cdn.example/image.png"
+        val jsError = JsError("network error".toJsString())
+        val mappedJsError = assertNotNull(mapPlatformFetchThrowable(jsError, url))
+        assertEquals(CoreHttpException.UNKNOWN, mappedJsError.statusCode)
+        assertSame(jsError, mappedJsError.cause)
+
+        val ktorFetchError = Error("Fail to fetch", jsError)
+        val mappedKtorError = assertNotNull(mapPlatformFetchThrowable(ktorFetchError, url))
+        assertEquals(CoreHttpException.UNKNOWN, mappedKtorError.statusCode)
+        assertSame(ktorFetchError, mappedKtorError.cause)
+
+        val ktorMessageOnlyError = Error("Fail to fetch")
+        val mappedMsgOnly = assertNotNull(mapPlatformFetchThrowable(ktorMessageOnlyError, url))
+        assertEquals(CoreHttpException.UNKNOWN, mappedMsgOnly.statusCode)
+
+        val syncJsException =
+            try {
+                throwSyncJsTypeError()
+            } catch (t: Throwable) {
+                t
+            }
+        assertIs<JsException>(syncJsException)
+        val mappedJsException = assertNotNull(mapPlatformFetchThrowable(syncJsException, url))
+        assertEquals(CoreHttpException.UNKNOWN, mappedJsException.statusCode)
+        assertSame(syncJsException, mappedJsException.cause)
+
+        assertNull(mapPlatformFetchThrowable(CancellationException("cancelled"), url))
+        assertNull(mapPlatformFetchThrowable(AssertionError("assertion"), url))
+        assertNull(mapPlatformFetchThrowable(OutOfMemoryError("oom"), url))
+        assertNull(mapPlatformFetchThrowable(NotImplementedError("todo"), url))
+        assertNull(mapPlatformFetchThrowable(Error("unrelated vm error"), url))
+        assertNull(mapPlatformFetchThrowable(IllegalStateException("regular exception"), url))
+    }
+
+    @Test
+    fun ktorRejectedFetchProducesErrorMappedToCoreHttpException() = runTest {
+        withMockedGlobalFetch {
+            val url = "https://cdn.example/reject"
+            val failure = captureClientPrepareGetFailure(url)
+            assertFalse(failure is Exception)
+            val mapped = assertNotNull(mapPlatformFetchThrowable(failure, url))
+            assertEquals(CoreHttpException.UNKNOWN, mapped.statusCode)
+            assertSame(failure, mapped.cause)
+            assertWasmFetcherFailsWithUnknownHttpStatus(url)
+        }
+    }
+
+    @Test
+    fun ktorReadableStreamErrorProducesClosedChannelWrappingJsError() = runTest {
+        withMockedGlobalFetch {
+            val url = "https://cdn.example/stream-error"
+            val failure = captureClientPrepareGetFailure(url)
+            assertIs<ClosedByteChannelException>(failure)
+            val rootJsError = assertIs<JsError>(failure.cause)
+            val mappedRoot = assertNotNull(mapPlatformFetchThrowable(rootJsError, url))
+            assertEquals(CoreHttpException.UNKNOWN, mappedRoot.statusCode)
+            assertSame(rootJsError, mappedRoot.cause)
+            assertWasmFetcherFailsWithUnknownHttpStatus(url)
+        }
+    }
+
+    @Test
+    fun ktorSyncFetchThrowProducesJsExceptionMappedToCoreHttpException() = runTest {
+        withMockedGlobalFetch {
+            val url = "https://cdn.example/sync-throw"
+            val failure = captureClientPrepareGetFailure(url)
+            assertIs<JsException>(failure)
+            val mapped = assertNotNull(mapPlatformFetchThrowable(failure, url))
+            assertEquals(CoreHttpException.UNKNOWN, mapped.statusCode)
+            assertSame(failure, mapped.cause)
+            assertWasmFetcherFailsWithUnknownHttpStatus(url)
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun captureClientPrepareGetFailure(url: String): Throwable {
+        val client = HttpClient()
+        try {
+            val caught =
+                try {
+                    client.prepareGet(url).execute { it.readRawBytes() }
+                    null
+                } catch (t: Throwable) {
+                    t
+                }
+            return assertNotNull(caught)
+        } finally {
+            client.close()
+        }
+    }
+}
+
+private suspend inline fun withMockedGlobalFetch(block: () -> Unit) {
+    val savedFetch = saveGlobalFetch()
+    installMockRedirectFetch(finalBody = FINAL_WASM_BODY, errorStatus = HTTP_NOT_FOUND)
+    try {
+        block()
+    } finally {
+        restoreGlobalFetch(savedFetch)
+        clearRecordedFetchState()
+    }
+}
+
+private suspend fun fetchWasmBytes(fetcher: KtorFetcher): Result<ByteArray> =
+    suspendCancellableCoroutine { cont ->
+        fetcher.loadData(
+            priority = CorePriority.NORMAL,
+            callback =
+                object : CoreDataFetcher.DataCallback<BufferedSource> {
+                    override fun onDataReady(data: BufferedSource?) {
+                        if (cont.isActive) {
+                            val bytes =
+                                if (data != null) {
+                                    data.readByteArray()
+                                } else {
+                                    ByteArray(0)
+                                }
+                            cont.resume(Result.success(bytes))
+                        }
+                    }
+
+                    override fun onLoadFailed(e: Exception) {
+                        if (cont.isActive) {
+                            cont.resume(Result.failure(e))
+                        }
+                    }
+                },
+        )
+    }
+
+private suspend fun assertWasmFetcherFailsWithUnknownHttpStatus(url: String) {
+    val client = HttpClient()
+    try {
+        val fetcher = KtorFetcher(client, CoreGlideUrl(url))
+        try {
+            val result = fetchWasmBytes(fetcher)
+            val httpFailure = assertIs<CoreHttpException>(result.exceptionOrNull())
+            assertEquals(CoreHttpException.UNKNOWN, httpFailure.statusCode)
+        } finally {
+            fetcher.cleanup()
+        }
+    } finally {
+        client.close()
+    }
 }

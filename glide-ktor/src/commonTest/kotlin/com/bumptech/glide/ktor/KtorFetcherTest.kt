@@ -10,25 +10,31 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpRedirect
+import io.ktor.client.plugins.cookies.cookies
 import io.ktor.client.plugins.pluginOrNull
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.get
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import okio.BufferedSource
@@ -700,7 +706,7 @@ private suspend fun fetchSingleUrl(
     }
 }
 
-private suspend fun runFetch(fetcher: KtorFetcher): Result<ByteArray> =
+private suspend fun runFetch(fetcher: CoreDataFetcher<BufferedSource>): Result<ByteArray> =
     kotlinx.coroutines.suspendCancellableCoroutine { cont ->
         fetcher.loadData(
             priority = com.bumptech.glide.core.CorePriority.NORMAL,
@@ -986,5 +992,834 @@ class KtorFetcherSecurityRegressionTest {
         kotlin.test.assertFailsWith<io.ktor.client.plugins.ClientRequestException> {
             client.get("https://origin.example/missing")
         }
+    }
+}
+
+class KtorFetcherHardeningRegressionTest {
+    @kotlin.test.Test
+    fun defaultRequestSensitiveHeaders_crossOriginRedirect_areStrippedWhileNonSensitiveRetained() =
+        runTest {
+            val captured = ArrayList<HttpRequestData>()
+            val client = buildDefaultRequestRedirectClient(captured)
+            try {
+                val fetcher =
+                    KtorFetcher(
+                        httpClient = client,
+                        glideUrl =
+                            CoreGlideUrl(
+                                "https://origin.example/start",
+                                buildTestCoreHeaders(mapOf("X-Url" to "keep-url")),
+                            ),
+                    )
+                assertEquals("ok", fetcher.fetchBytes().decodeToString())
+                fetcher.cleanup()
+
+                assertDefaultRequestHopHeaders(captured)
+
+                // Caller's direct HttpClient calls still receive DefaultRequest credentials.
+                val directCountBefore = captured.size
+                val directResp = client.get("https://other.example/direct")
+                assertEquals(HttpStatusCode.OK, directResp.status)
+                assertEquals(directCountBefore + 1, captured.size)
+                assertEquals(
+                    "Bearer default-secret",
+                    captured.last().headers[HttpHeaders.Authorization],
+                )
+                assertEquals("default_sid=xyz", captured.last().headers[HttpHeaders.Cookie])
+            } finally {
+                client.close()
+            }
+        }
+
+    @kotlin.test.Test
+    fun httpCookies_crossOriginPortAndHttpsDowngrade_neverLeaksCapturedOrStoredCookies() = runTest {
+        verifyCookieStrippingOnRedirect(
+            startUrl = "https://trusted.example/start",
+            redirectUrl = "http://trusted.example/start/downgrade",
+            sendInitialCookieHeader = false,
+            preStoreCookie = true,
+        )
+        verifyCookieStrippingOnRedirect(
+            startUrl = "https://trusted.example/start",
+            redirectUrl = "https://trusted.example:8443/start/otherport",
+            sendInitialCookieHeader = false,
+            preStoreCookie = true,
+        )
+        verifyCookieStrippingOnRedirect(
+            startUrl = "https://trusted.example/start",
+            redirectUrl = "https://sub.trusted.example/start/sub",
+            sendInitialCookieHeader = false,
+            preStoreCookie = true,
+        )
+        verifyCookieStrippingOnRedirect(
+            startUrl = "https://trusted.example/start",
+            redirectUrl = "http://trusted.example/start/downgrade",
+            sendInitialCookieHeader = true,
+            preStoreCookie = false,
+        )
+        verifyCookieStrippingOnRedirect(
+            startUrl = "https://trusted.example/start",
+            redirectUrl = "https://trusted.example:8443/start/otherport",
+            sendInitialCookieHeader = true,
+            preStoreCookie = false,
+        )
+    }
+
+    @kotlin.test.Test
+    fun httpCookies_withDefaultRequest_doesNotCaptureHop1CookieForCrossOriginTarget() = runTest {
+        val captured = ArrayList<HttpRequestData>()
+        val client =
+            HttpClient(
+                MockEngine { request ->
+                    captured.add(request)
+                    if (request.url.host == "origin.example") {
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.Found,
+                            headers = headersOf(HttpHeaders.Location, "https://other.example/next"),
+                        )
+                    } else {
+                        respond(content = "ok".encodeToByteArray(), status = HttpStatusCode.OK)
+                    }
+                }
+            ) {
+                install(io.ktor.client.plugins.DefaultRequest) {
+                    headers.append(HttpHeaders.Cookie, "def=secret")
+                }
+                install(io.ktor.client.plugins.cookies.HttpCookies)
+            }
+        try {
+            val fetcher = KtorFetcher(client, CoreGlideUrl("https://origin.example/start"))
+            assertEquals("ok", fetcher.fetchBytes().decodeToString())
+            fetcher.cleanup()
+
+            assertEquals(2, captured.size)
+            assertEquals("def=secret", captured[0].headers[HttpHeaders.Cookie])
+            assertNull(captured[1].headers[HttpHeaders.Cookie])
+
+            val leakedCookies = client.cookies("https://other.example/next")
+            assertTrue(
+                leakedCookies.isEmpty(),
+                "Expected no hop-1 cookies captured for other.example, got $leakedCookies",
+            )
+        } finally {
+            client.close()
+        }
+    }
+
+    @kotlin.test.Test
+    fun cleanupCancelAndLoaderClose_doNotCloseCallerCookiesPluginsOrCustomEngine() = runTest {
+        val cookieStorage = TrackingCookiesStorage()
+        var customPluginClosed = false
+        var customEngineClosed = false
+        val client =
+            buildTrackingClient(
+                cookieStorage = cookieStorage,
+                onPluginClose = { customPluginClosed = true },
+                onEngineClose = { customEngineClosed = true },
+            )
+        try {
+            val fetcher = KtorFetcher(client, CoreGlideUrl("https://example.com/redirect"))
+            assertEquals("payload", fetcher.fetchBytes().decodeToString())
+            fetcher.cleanup()
+            assertFalse(cookieStorage.closed || customPluginClosed || customEngineClosed)
+
+            val cancelledFetcher = KtorFetcher(client, CoreGlideUrl("https://example.com/final"))
+            cancelledFetcher.cancel()
+            cancelledFetcher.cleanup()
+            assertFalse(cookieStorage.closed || customPluginClosed || customEngineClosed)
+
+            val loader = KtorUrlLoader(client)
+            loader.buildLoadData(
+                CoreGlideUrl("https://example.com/final"),
+                100,
+                100,
+                com.bumptech.glide.core.load.CoreOptions(),
+            )
+            loader.close()
+            assertFalse(cookieStorage.closed || customPluginClosed || customEngineClosed)
+            assertTrue(client.coroutineContext[Job]?.isActive == true)
+
+            // Direct HttpClient call still follows redirects normally.
+            assertEquals(HttpStatusCode.OK, client.get("https://example.com/redirect").status)
+        } finally {
+            client.close()
+            assertTrue(cookieStorage.closed)
+            assertTrue(customPluginClosed)
+            assertTrue(customEngineClosed)
+        }
+    }
+
+    @kotlin.test.Test
+    fun coalescedFetchers_cancellingFirstWaiter_doesNotAbortSecondWaiter() = runTest {
+        val requestStarted = CompletableDeferred<Unit>()
+        val releaseResponse = CompletableDeferred<Unit>()
+        val requestCount = com.bumptech.glide.core.concurrent.AtomicInt(0)
+        val client =
+            buildGatedMockClient(
+                dispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher,
+                requestCount = requestCount,
+                requestStarted = requestStarted,
+                releaseResponse = releaseResponse,
+                body = "shared-ok",
+            )
+        val coalescer = RequestCoalescer(coroutineContext)
+        try {
+            val url = CoreGlideUrl("https://cdn.example/shared.png")
+            val fetcher1 = KtorFetcher(client, url, KtorFetcherConfig(), coalescer)
+            val fetcher2 = KtorFetcher(client, url, KtorFetcherConfig(), coalescer)
+
+            var fetcher1Callbacks = 0
+            val fetcher2Result = CompletableDeferred<ByteArray>()
+            fetcher1.loadData(
+                CorePriority.NORMAL,
+                object : CoreDataFetcher.DataCallback<BufferedSource> {
+                    override fun onDataReady(data: BufferedSource?) {
+                        fetcher1Callbacks++
+                    }
+
+                    override fun onLoadFailed(e: Exception) {
+                        fetcher1Callbacks++
+                    }
+                },
+            )
+            fetcher2.loadData(
+                CorePriority.NORMAL,
+                object : CoreDataFetcher.DataCallback<BufferedSource> {
+                    override fun onDataReady(data: BufferedSource?) {
+                        fetcher2Result.complete(checkNotNull(data).readByteArray())
+                    }
+
+                    override fun onLoadFailed(e: Exception) {
+                        fetcher2Result.completeExceptionally(e)
+                    }
+                },
+            )
+            testScheduler.runCurrent()
+            assertTrue(requestStarted.isCompleted)
+            assertEquals(1, coalescer.inFlightCount)
+
+            fetcher1.cancel()
+            fetcher1.cleanup()
+            releaseResponse.complete(Unit)
+
+            assertEquals("shared-ok", fetcher2Result.await().decodeToString())
+            assertEquals(1, requestCount.value)
+            assertEquals(0, fetcher1Callbacks)
+            fetcher2.cleanup()
+        } finally {
+            coalescer.close()
+            client.close()
+        }
+    }
+
+    @kotlin.test.Test
+    fun coalescedLoaders_closingFirstLoader_doesNotAbortSecondLoaderWaiter() = runTest {
+        val requestStarted = CompletableDeferred<Unit>()
+        val releaseResponse = CompletableDeferred<Unit>()
+        val requestCount = com.bumptech.glide.core.concurrent.AtomicInt(0)
+        val client =
+            buildGatedMockClient(
+                dispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher,
+                requestCount = requestCount,
+                requestStarted = requestStarted,
+                releaseResponse = releaseResponse,
+                body = "loader-shared",
+            )
+        val coalescer = RequestCoalescer(coroutineContext)
+        val loader1 = KtorUrlLoader(httpClient = client, coalescer = coalescer)
+        val loader2 = KtorUrlLoader(httpClient = client, coalescer = coalescer)
+        try {
+            val url = CoreGlideUrl("https://cdn.example/loader-shared.png")
+            val options = com.bumptech.glide.core.load.CoreOptions()
+            val fetcher1 = loader1.buildLoadData(url, 100, 100, options).fetcher
+            val fetcher2 = loader2.buildLoadData(url, 100, 100, options).fetcher
+            val waiter1Result = async { runFetch(fetcher1) }
+            val waiter2Result = async { runFetch(fetcher2) }
+            testScheduler.runCurrent()
+            assertTrue(requestStarted.isCompleted)
+
+            loader1.close()
+            releaseResponse.complete(Unit)
+
+            assertTrue(waiter1Result.await().isFailure)
+            assertEquals("loader-shared", waiter2Result.await().getOrThrow().decodeToString())
+            assertEquals(1, requestCount.value)
+        } finally {
+            loader1.close()
+            loader2.close()
+            coalescer.close()
+            client.close()
+        }
+    }
+
+    @kotlin.test.Test
+    fun loadData_externalCancellationAndPreCancelledScopes_failOnceWithoutHanging() = runTest {
+        val client = HttpClient(MockEngine { respond(content = "ok", status = HttpStatusCode.OK) })
+        try {
+            // 1. Pre-cancelled KtorUrlLoader scope.
+            val closedLoader = KtorUrlLoader(client)
+            val preCancelledFetcher =
+                closedLoader
+                    .buildLoadData(
+                        CoreGlideUrl("https://cdn.example/pre.png"),
+                        100,
+                        100,
+                        com.bumptech.glide.core.load.CoreOptions(),
+                    )
+                    .fetcher
+            closedLoader.close()
+            val preLoaderErr =
+                assertIs<CoreHttpException>(runFetch(preCancelledFetcher).exceptionOrNull())
+            assertEquals(CoreHttpException.UNKNOWN, preLoaderErr.statusCode)
+        } finally {
+            client.close()
+        }
+
+        // 2. Pre-cancelled HttpClient.
+        val deadClient =
+            HttpClient(MockEngine { respond(content = "ok", status = HttpStatusCode.OK) })
+        deadClient.cancel()
+        val deadFetcher = KtorFetcher(deadClient, CoreGlideUrl("https://cdn.example/dead.png"))
+        val deadErr = assertIs<CoreHttpException>(runFetch(deadFetcher).exceptionOrNull())
+        assertEquals(CoreHttpException.UNKNOWN, deadErr.statusCode)
+        deadFetcher.cleanup()
+
+        // 3. In-flight KtorUrlLoader.close() and RequestCoalescer.close() notify callback once.
+        verifyExternalCancelInFlight { loader, _, _ -> loader.close() }
+        verifyExternalCancelInFlight { _, coalescer, _ -> coalescer.close() }
+        verifyExternalCancelInFlight { _, _, clientToCancel -> clientToCancel.cancel() }
+    }
+
+    @kotlin.test.Test
+    fun loadData_fetcherCancelled_neverNotifiesCallback() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val cancelledInEngine = CompletableDeferred<Unit>()
+        val client =
+            HttpClient(
+                MockEngine {
+                    started.complete(Unit)
+                    try {
+                        awaitCancellation()
+                    } catch (e: CancellationException) {
+                        cancelledInEngine.complete(Unit)
+                        throw e
+                    }
+                }
+            )
+        val coalescer = RequestCoalescer()
+        val loader = KtorUrlLoader(httpClient = client, coalescer = coalescer)
+        try {
+            val fetcher =
+                loader
+                    .buildLoadData(
+                        CoreGlideUrl("https://cdn.example/cancel.png"),
+                        100,
+                        100,
+                        com.bumptech.glide.core.load.CoreOptions(),
+                    )
+                    .fetcher
+            var callbacks = 0
+            fetcher.loadData(
+                CorePriority.NORMAL,
+                object : CoreDataFetcher.DataCallback<BufferedSource> {
+                    override fun onDataReady(data: BufferedSource?) {
+                        callbacks++
+                    }
+
+                    override fun onLoadFailed(e: Exception) {
+                        callbacks++
+                    }
+                },
+            )
+            started.await()
+            fetcher.cancel()
+            cancelledInEngine.await()
+            loader.close()
+            coalescer.close()
+            fetcher.cleanup()
+            assertEquals(0, callbacks)
+        } finally {
+            loader.close()
+            coalescer.close()
+            client.close()
+        }
+    }
+
+    private suspend fun verifyExternalCancelInFlight(
+        triggerCancel: (KtorUrlLoader, RequestCoalescer, HttpClient) -> Unit
+    ) {
+        val started = CompletableDeferred<Unit>()
+        val client =
+            HttpClient(
+                MockEngine {
+                    started.complete(Unit)
+                    awaitCancellation()
+                }
+            )
+        val coalescer = RequestCoalescer()
+        val loader = KtorUrlLoader(httpClient = client, coalescer = coalescer)
+        try {
+            val fetcher =
+                loader
+                    .buildLoadData(
+                        CoreGlideUrl("https://cdn.example/inflight.png"),
+                        100,
+                        100,
+                        com.bumptech.glide.core.load.CoreOptions(),
+                    )
+                    .fetcher
+            val callbackCount = com.bumptech.glide.core.concurrent.AtomicInt(0)
+            val failureDeferred = CompletableDeferred<Exception>()
+            fetcher.loadData(
+                CorePriority.NORMAL,
+                object : CoreDataFetcher.DataCallback<BufferedSource> {
+                    override fun onDataReady(data: BufferedSource?) {
+                        callbackCount.incrementAndGet()
+                    }
+
+                    override fun onLoadFailed(e: Exception) {
+                        callbackCount.incrementAndGet()
+                        failureDeferred.complete(e)
+                    }
+                },
+            )
+            started.await()
+            triggerCancel(loader, coalescer, client)
+            val error = assertIs<CoreHttpException>(failureDeferred.await())
+            assertEquals(CoreHttpException.UNKNOWN, error.statusCode)
+            assertEquals(1, callbackCount.value)
+            fetcher.cleanup()
+        } finally {
+            loader.close()
+            coalescer.close()
+            client.close()
+        }
+    }
+
+    private suspend fun verifyCookieStrippingOnRedirect(
+        startUrl: String,
+        redirectUrl: String,
+        sendInitialCookieHeader: Boolean,
+        preStoreCookie: Boolean,
+    ) {
+        val captured = ArrayList<HttpRequestData>()
+        val storage = io.ktor.client.plugins.cookies.AcceptAllCookiesStorage()
+        if (preStoreCookie) {
+            storage.addCookie(
+                io.ktor.http.Url(startUrl),
+                io.ktor.http.Cookie(name = "pre_sid", value = "secret", secure = false),
+            )
+        }
+        val client =
+            HttpClient(
+                MockEngine { request ->
+                    captured.add(request)
+                    if (captured.size == 1) {
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.Found,
+                            headers = headersOf(HttpHeaders.Location, redirectUrl),
+                        )
+                    } else {
+                        respond(content = "ok".encodeToByteArray(), status = HttpStatusCode.OK)
+                    }
+                }
+            ) {
+                install(io.ktor.client.plugins.cookies.HttpCookies) { this.storage = storage }
+            }
+        try {
+            val glideUrl =
+                if (sendInitialCookieHeader) {
+                    CoreGlideUrl(startUrl, buildTestCoreHeaders(mapOf("Cookie" to "hop0=secret")))
+                } else {
+                    CoreGlideUrl(startUrl)
+                }
+            val fetcher = KtorFetcher(client, glideUrl)
+            assertEquals("ok", fetcher.fetchBytes().decodeToString())
+            fetcher.cleanup()
+
+            assertEquals(2, captured.size)
+            val expectedHop0 = if (sendInitialCookieHeader) "hop0=secret" else "pre_sid=secret"
+            assertEquals(expectedHop0, captured[0].headers[HttpHeaders.Cookie])
+            val leaked = captured[1].headers[HttpHeaders.Cookie]
+            assertNull(leaked, "Cookie leaked on $startUrl -> $redirectUrl: $leaked")
+        } finally {
+            client.close()
+        }
+    }
+}
+
+class KtorFetcherPolicyCoalescingTest {
+    @Test
+    fun coalescedFetchers_differentMaxRedirects_doNotCoalesce() = runTest {
+        val startCount = com.bumptech.glide.core.concurrent.AtomicInt(0)
+        val firstStarted = CompletableDeferred<Unit>()
+        val releaseRedirect = CompletableDeferred<Unit>()
+        val dispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
+        val client =
+            HttpClient(
+                MockEngine(
+                    io.ktor.client.engine.mock.MockEngineConfig().apply {
+                        this.dispatcher = dispatcher
+                        addHandler { request ->
+                            if (request.url.encodedPath == "/start") {
+                                startCount.incrementAndGet()
+                                firstStarted.complete(Unit)
+                                releaseRedirect.await()
+                                respond(
+                                    content = ByteArray(0),
+                                    status = HttpStatusCode.Found,
+                                    headers = headersOf(HttpHeaders.Location, "/final"),
+                                )
+                            } else {
+                                respond(
+                                    content = "redirect-ok".encodeToByteArray(),
+                                    status = HttpStatusCode.OK,
+                                )
+                            }
+                        }
+                    }
+                )
+            )
+        val coalescer = RequestCoalescer(coroutineContext)
+        try {
+            val url = CoreGlideUrl("https://cdn.example/start")
+            val strict = KtorFetcher(client, url, KtorFetcherConfig(maxRedirects = 0), coalescer)
+            val permissive =
+                KtorFetcher(client, url, KtorFetcherConfig(maxRedirects = 2), coalescer)
+
+            val strictDeferred = async { runCatching { strict.fetchBytes() } }
+            val permissiveDeferred = async { permissive.fetchBytes().decodeToString() }
+            testScheduler.runCurrent()
+            assertTrue(firstStarted.isCompleted)
+            assertEquals(2, coalescer.inFlightCount)
+
+            releaseRedirect.complete(Unit)
+            val strictResult = strictDeferred.await()
+            val strictError = assertIs<CoreHttpException>(strictResult.exceptionOrNull())
+            assertTrue(strictError.message?.contains("redirects", ignoreCase = true) == true)
+            assertEquals("redirect-ok", permissiveDeferred.await())
+            assertEquals(2, startCount.value)
+            strict.cleanup()
+            permissive.cleanup()
+        } finally {
+            coalescer.close()
+            client.close()
+        }
+    }
+
+    @Test
+    fun coalescedFetchers_differentCrossOriginStripPolicy_doNotCoalesce() = runTest {
+        val startCount = com.bumptech.glide.core.concurrent.AtomicInt(0)
+        val targetAuthHeaders = ArrayList<String?>()
+        val release = CompletableDeferred<Unit>()
+        val client =
+            buildCrossOriginStripPolicyTestClient(
+                dispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher,
+                startCount = startCount,
+                targetAuthHeaders = targetAuthHeaders,
+                release = release,
+            )
+        val coalescer = RequestCoalescer(coroutineContext)
+        try {
+            val url =
+                CoreGlideUrl(
+                    "https://origin.example/start",
+                    buildTestCoreHeaders(mapOf(HttpHeaders.Authorization to "Bearer secret")),
+                )
+            val stripFetcher =
+                KtorFetcher(
+                    client,
+                    url,
+                    KtorFetcherConfig(stripSensitiveHeadersOnCrossOriginRedirects = true),
+                    coalescer,
+                )
+            val retainFetcher =
+                KtorFetcher(
+                    client,
+                    url,
+                    KtorFetcherConfig(stripSensitiveHeadersOnCrossOriginRedirects = false),
+                    coalescer,
+                )
+
+            val stripJob = async { stripFetcher.fetchBytes().decodeToString() }
+            val retainJob = async { retainFetcher.fetchBytes().decodeToString() }
+            testScheduler.runCurrent()
+            assertEquals(2, coalescer.inFlightCount)
+
+            release.complete(Unit)
+            assertEquals("ok", stripJob.await())
+            assertEquals("ok", retainJob.await())
+            assertEquals(2, startCount.value)
+            assertEquals(2, targetAuthHeaders.size)
+            assertTrue(targetAuthHeaders.contains(null))
+            assertTrue(targetAuthHeaders.contains("Bearer secret"))
+            stripFetcher.cleanup()
+            retainFetcher.cleanup()
+        } finally {
+            coalescer.close()
+            client.close()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun coalescedFetchers_shortTimeoutWaiter_doesNotAbortLongTimeoutLoadDataWaiter() = runTest {
+        val requestStarted = CompletableDeferred<Unit>()
+        val releaseResponse = CompletableDeferred<Unit>()
+        val requestCount = com.bumptech.glide.core.concurrent.AtomicInt(0)
+        val client =
+            buildGatedMockClient(
+                dispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher,
+                requestCount = requestCount,
+                requestStarted = requestStarted,
+                releaseResponse = releaseResponse,
+                body = "shared-timeout-ok",
+            )
+        val coalescer = RequestCoalescer(coroutineContext)
+        try {
+            val url = CoreGlideUrl("https://cdn.example/shared-timeout.png")
+            val shortFetcher =
+                KtorFetcher(client, url, KtorFetcherConfig(requestTimeoutMillis = 50L), coalescer)
+            val longFetcher =
+                KtorFetcher(
+                    client,
+                    url,
+                    KtorFetcherConfig(requestTimeoutMillis = 2_000L),
+                    coalescer,
+                )
+
+            val shortOutcome = async { runCatching { shortFetcher.fetchBytes() } }
+            val longOutcome = CompletableDeferred<ByteArray>()
+            longFetcher.loadData(
+                CorePriority.NORMAL,
+                object : CoreDataFetcher.DataCallback<BufferedSource> {
+                    override fun onDataReady(data: BufferedSource?) {
+                        longOutcome.complete(checkNotNull(data).readByteArray())
+                    }
+
+                    override fun onLoadFailed(e: Exception) {
+                        longOutcome.completeExceptionally(e)
+                    }
+                },
+            )
+            testScheduler.runCurrent()
+            assertTrue(requestStarted.isCompleted)
+            assertEquals(1, coalescer.inFlightCount)
+
+            testScheduler.advanceTimeBy(60L)
+            testScheduler.runCurrent()
+
+            val shortError = assertIs<CoreHttpException>(shortOutcome.await().exceptionOrNull())
+            assertEquals(CoreHttpException.UNKNOWN, shortError.statusCode)
+            assertTrue(shortError.message?.contains("timed out", ignoreCase = true) == true)
+            assertFalse(longOutcome.isCompleted)
+            assertEquals(1, coalescer.inFlightCount)
+
+            releaseResponse.complete(Unit)
+            assertEquals("shared-timeout-ok", longOutcome.await().decodeToString())
+            assertEquals(1, requestCount.value)
+            shortFetcher.cleanup()
+            longFetcher.cleanup()
+        } finally {
+            coalescer.close()
+            client.close()
+        }
+    }
+
+    @Test
+    fun fetchBytes_unrelatedAssertionError_rethrowsWithoutWrapping() = runTest {
+        val client = HttpClient(MockEngine { throw AssertionError("unrelated assertion error") })
+        val fetcher = KtorFetcher(client, CoreGlideUrl("https://cdn.example/error"))
+        try {
+            val thrown = assertFailsWith<AssertionError> { fetcher.fetchBytes() }
+            assertEquals("unrelated assertion error", thrown.message)
+        } finally {
+            fetcher.cleanup()
+            client.close()
+        }
+    }
+}
+
+private fun buildCrossOriginStripPolicyTestClient(
+    dispatcher: CoroutineDispatcher,
+    startCount: com.bumptech.glide.core.concurrent.AtomicInt,
+    targetAuthHeaders: MutableList<String?>,
+    release: CompletableDeferred<Unit>,
+): HttpClient =
+    HttpClient(
+        MockEngine(
+            io.ktor.client.engine.mock.MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { request ->
+                    if (request.url.host == "origin.example") {
+                        startCount.incrementAndGet()
+                        release.await()
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.Found,
+                            headers =
+                                headersOf(HttpHeaders.Location, "https://other.example/target"),
+                        )
+                    } else {
+                        targetAuthHeaders.add(request.headers[HttpHeaders.Authorization])
+                        respond(content = "ok".encodeToByteArray(), status = HttpStatusCode.OK)
+                    }
+                }
+            }
+        )
+    )
+
+private fun buildDefaultRequestRedirectClient(captured: MutableList<HttpRequestData>): HttpClient =
+    HttpClient(
+        MockEngine { request ->
+            captured.add(request)
+            when (request.url.toString()) {
+                "https://origin.example/start" ->
+                    respond(
+                        content = ByteArray(0),
+                        status = HttpStatusCode.Found,
+                        headers = headersOf(HttpHeaders.Location, "https://other.example/hop1"),
+                    )
+                "https://other.example/hop1" ->
+                    respond(
+                        content = ByteArray(0),
+                        status = HttpStatusCode.Found,
+                        headers = headersOf(HttpHeaders.Location, "https://other.example/final"),
+                    )
+                else -> respond(content = "ok".encodeToByteArray(), status = HttpStatusCode.OK)
+            }
+        }
+    ) {
+        install(io.ktor.client.plugins.DefaultRequest) {
+            headers.append(HttpHeaders.Authorization, "Bearer default-secret")
+            headers.append(HttpHeaders.ProxyAuthorization, "Basic cHJveHk=")
+            headers.append(HttpHeaders.Cookie, "default_sid=xyz")
+            headers.append("Cookie2", "legacy=1")
+            headers.append("X-Default", "keep-default")
+        }
+    }
+
+private fun assertDefaultRequestHopHeaders(captured: List<HttpRequestData>) {
+    assertEquals(3, captured.size)
+    assertEquals("Bearer default-secret", captured[0].headers[HttpHeaders.Authorization])
+    assertEquals("Basic cHJveHk=", captured[0].headers[HttpHeaders.ProxyAuthorization])
+    assertEquals("default_sid=xyz", captured[0].headers[HttpHeaders.Cookie])
+    assertEquals("legacy=1", captured[0].headers["Cookie2"])
+    assertEquals("keep-default", captured[0].headers["X-Default"])
+    assertEquals("keep-url", captured[0].headers["X-Url"])
+
+    for (hopIndex in 1..2) {
+        assertNull(captured[hopIndex].headers[HttpHeaders.Authorization])
+        assertNull(captured[hopIndex].headers[HttpHeaders.ProxyAuthorization])
+        assertNull(captured[hopIndex].headers[HttpHeaders.Cookie])
+        assertNull(captured[hopIndex].headers["Cookie2"])
+        assertEquals("keep-default", captured[hopIndex].headers["X-Default"])
+        assertEquals("keep-url", captured[hopIndex].headers["X-Url"])
+    }
+}
+
+private fun buildTrackingClient(
+    cookieStorage: TrackingCookiesStorage,
+    onPluginClose: () -> Unit,
+    onEngineClose: () -> Unit,
+): HttpClient {
+    val closeTrackerPlugin =
+        io.ktor.client.plugins.api.createClientPlugin("CloseTracker") {
+            onClose { onPluginClose() }
+        }
+    val delegateEngine = MockEngine { request ->
+        if (request.url.encodedPath == "/redirect") {
+            respond(
+                content = ByteArray(0),
+                status = HttpStatusCode.Found,
+                headers = headersOf(HttpHeaders.Location, "https://example.com/final"),
+            )
+        } else {
+            respond(content = "payload".encodeToByteArray(), status = HttpStatusCode.OK)
+        }
+    }
+    val customEngineFactory =
+        object :
+            io.ktor.client.engine.HttpClientEngineFactory<
+                io.ktor.client.engine.mock.MockEngineConfig
+            > {
+            override fun create(
+                block: io.ktor.client.engine.mock.MockEngineConfig.() -> Unit
+            ): io.ktor.client.engine.HttpClientEngine =
+                NonBaseTrackingEngine(delegateEngine, onEngineClose)
+        }
+    return HttpClient(customEngineFactory) {
+        install(HttpRedirect)
+        install(io.ktor.client.plugins.cookies.HttpCookies) { storage = cookieStorage }
+        install(closeTrackerPlugin)
+    }
+}
+
+private fun buildGatedMockClient(
+    dispatcher: CoroutineDispatcher,
+    requestCount: com.bumptech.glide.core.concurrent.AtomicInt,
+    requestStarted: CompletableDeferred<Unit>,
+    releaseResponse: CompletableDeferred<Unit>,
+    body: String,
+): HttpClient =
+    HttpClient(
+        MockEngine(
+            io.ktor.client.engine.mock.MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler {
+                    requestCount.incrementAndGet()
+                    requestStarted.complete(Unit)
+                    releaseResponse.await()
+                    respond(content = body.encodeToByteArray(), status = HttpStatusCode.OK)
+                }
+            }
+        )
+    ) {
+        install(HttpRedirect)
+    }
+
+private class TrackingCookiesStorage : io.ktor.client.plugins.cookies.CookiesStorage {
+    private val delegate = io.ktor.client.plugins.cookies.AcceptAllCookiesStorage()
+    var closed: Boolean = false
+        private set
+
+    override suspend fun get(requestUrl: io.ktor.http.Url): List<io.ktor.http.Cookie> =
+        delegate.get(requestUrl)
+
+    override suspend fun addCookie(requestUrl: io.ktor.http.Url, cookie: io.ktor.http.Cookie) =
+        delegate.addCookie(requestUrl, cookie)
+
+    override fun close() {
+        closed = true
+        delegate.close()
+    }
+}
+
+private class NonBaseTrackingEngine(
+    private val delegate: io.ktor.client.engine.HttpClientEngine,
+    private val onCloseCallback: () -> Unit,
+) : io.ktor.client.engine.HttpClientEngine {
+    override val dispatcher: kotlinx.coroutines.CoroutineDispatcher
+        get() = delegate.dispatcher
+
+    override val config: io.ktor.client.engine.HttpClientEngineConfig
+        get() = delegate.config
+
+    override val supportedCapabilities: Set<io.ktor.client.engine.HttpClientEngineCapability<*>>
+        get() = delegate.supportedCapabilities
+
+    override val coroutineContext: kotlin.coroutines.CoroutineContext
+        get() = delegate.coroutineContext
+
+    @io.ktor.utils.io.InternalAPI
+    override suspend fun execute(
+        data: io.ktor.client.request.HttpRequestData
+    ): io.ktor.client.request.HttpResponseData = delegate.execute(data)
+
+    override fun close() {
+        onCloseCallback()
+        delegate.close()
     }
 }

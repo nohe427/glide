@@ -17,33 +17,33 @@ import okio.BufferedSource
  * Multiplatform [CoreModelLoader] translating [CoreGlideUrl] into an [okio.BufferedSource] via
  * [KtorFetcher].
  *
- * Shares a single non-redirecting Ktor client derivation (when the supplied [HttpClient] has
- * `followRedirects = true`), an optional [RequestCoalescer], and a supervised coroutine scope
- * across fetches. Closing this loader (or calling [Factory.teardown]) releases only these internal
- * resources and **never** closes the caller-supplied [HttpClient].
+ * Shares a single [HttpClient] (with per-request Glide pipeline hooks installed once), an optional
+ * [RequestCoalescer], and a supervised coroutine scope across fetches. Closing this loader (or
+ * calling [Factory.teardown]) releases only these internal resources and **never** mutates redirect
+ * behavior for caller requests or closes the caller-supplied [HttpClient] or its plugins.
  */
 public class KtorUrlLoader
 internal constructor(
-    private val effectiveClient: HttpClient,
+    private val httpClient: HttpClient,
     private val config: KtorFetcherConfig,
     private val coalescer: RequestCoalescer?,
     private val loadScope: CoroutineScope,
-    private val ownsDerivedClient: Boolean,
     private val ownsCoalescer: Boolean,
     private val ownsLoadScope: Boolean,
+    private val needsRedirectMasking: Boolean = needsNoRedirectDerivation(httpClient),
 ) : CoreModelLoader<CoreGlideUrl, BufferedSource>, AutoCloseable {
     /**
      * Creates a [KtorUrlLoader] backed by [httpClient] and [config].
      *
-     * Call [close] when disposing of a standalone loader to release its internal coroutine scope,
-     * [RequestCoalescer], and any derived non-redirecting client copy.
+     * Call [close] when disposing of a standalone loader to release its internal coroutine scope
+     * and [RequestCoalescer]. Never closes [httpClient] or its installed plugins.
      */
     public constructor(
         httpClient: HttpClient,
         config: KtorFetcherConfig = KtorFetcherConfig(),
         coalescer: RequestCoalescer? = null,
     ) : this(
-        effectiveClient = deriveNoRedirectClientIfNeeded(httpClient),
+        httpClient = deriveNoRedirectClientIfNeeded(httpClient),
         config = config,
         coalescer =
             coalescer
@@ -53,9 +53,9 @@ internal constructor(
                     null
                 },
         loadScope = CoroutineScope(SupervisorJob() + httpClient.coroutineContext.minusKey(Job)),
-        ownsDerivedClient = needsNoRedirectDerivation(httpClient),
         ownsCoalescer = coalescer == null && config.coalesceRequests,
         ownsLoadScope = true,
+        needsRedirectMasking = needsNoRedirectDerivation(httpClient),
     )
 
     private val closed = AtomicBoolean(false)
@@ -72,19 +72,18 @@ internal constructor(
             sourceKey = model,
             fetcher =
                 KtorFetcher(
-                    effectiveClient = effectiveClient,
+                    httpClient = httpClient,
                     glideUrl = model,
                     config = config,
                     coalescer = coalescer,
-                    ownsDerivedClient = false,
                     externalLoadScope = loadScope,
+                    needsRedirectMasking = needsRedirectMasking,
                 ),
         )
 
     /**
-     * Releases internal resources owned by this loader (internal [RequestCoalescer], supervisor
-     * scope, and derived non-redirecting client if created). Never closes the caller's
-     * [HttpClient]. Idempotent.
+     * Releases internal resources owned by this loader (internal [RequestCoalescer] and supervisor
+     * scope). Never closes the caller's [HttpClient] or its plugins. Idempotent.
      */
     override fun close() {
         if (!closed.compareAndSet(false, true)) {
@@ -96,17 +95,14 @@ internal constructor(
         if (ownsLoadScope) {
             loadScope.cancel()
         }
-        if (ownsDerivedClient) {
-            effectiveClient.close()
-        }
     }
 
     /**
      * [CoreModelLoaderFactory] producing a shared [KtorUrlLoader] backed by [httpClient] and
      * [config].
      *
-     * Calling [teardown] or [close] releases the internal [RequestCoalescer], supervisor scope, and
-     * derived non-redirecting client without closing the caller's [HttpClient].
+     * Calling [teardown] or [close] releases the internal [RequestCoalescer] and supervisor scope
+     * without closing the caller's [HttpClient] or its plugins.
      */
     public class Factory(httpClient: HttpClient, config: KtorFetcherConfig = KtorFetcherConfig()) :
         CoreModelLoaderFactory<CoreGlideUrl, BufferedSource>, AutoCloseable {

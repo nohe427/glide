@@ -8,6 +8,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 public class KtorUrlUtilsTest {
@@ -199,6 +200,100 @@ public class KtorUrlUtilsTest {
         assertEquals(
             linkedMapOf("X-Default" to "d1", "accept" to "image/webp", "X-Url" to "u1"),
             merged,
+        )
+
+        val largeMerged =
+            KtorUrlUtils.mergeHeaders(
+                defaultHeaders =
+                    mapOf(
+                        "Accept" to "*/*",
+                        "X-One" to "1",
+                        "X-Two" to "2",
+                        "User-Agent" to "Default",
+                    ),
+                urlHeaders =
+                    mapOf(
+                        " accept " to "image/avif",
+                        "user-agent" to "Override",
+                        "X-Three" to "3",
+                        "X-Four" to "4",
+                        "X-Five" to "5",
+                    ),
+            )
+        assertEquals(
+            linkedMapOf(
+                "X-One" to "1",
+                "X-Two" to "2",
+                " accept " to "image/avif",
+                "user-agent" to "Override",
+                "X-Three" to "3",
+                "X-Four" to "4",
+                "X-Five" to "5",
+            ),
+            largeMerged,
+        )
+    }
+
+    @Test
+    public fun fastPathUrlNormalizationAndOriginChecks_matchSlowPathAcrossEdgeCases() {
+        val alreadyCanonical = "https://cdn.example.com/images/photo_1.webp?w=800&h=600"
+        assertSame(alreadyCanonical, KtorUrlUtils.normalizeUrl(alreadyCanonical))
+
+        val alreadyCanonicalPort = "http://cdn.example.com:8080/a/b"
+        assertSame(alreadyCanonicalPort, KtorUrlUtils.normalizeUrl(alreadyCanonicalPort))
+
+        val alreadyCanonicalNoPath = "https://cdn.example.com"
+        assertSame(alreadyCanonicalNoPath, KtorUrlUtils.normalizeUrl(alreadyCanonicalNoPath))
+
+        assertEquals(
+            "http://example.com/a?x=1",
+            KtorUrlUtils.normalizeUrl("HTTP://Example.COM:80/a?x=1"),
+        )
+        assertEquals(
+            "https://example.com:8443/a",
+            KtorUrlUtils.normalizeUrl("HTTPS://Example.COM:8443/a"),
+        )
+        assertEquals(
+            "https://user:pass@example.com/a",
+            KtorUrlUtils.normalizeUrl("https://user:pass@Example.COM:443/a"),
+        )
+        assertEquals("https://example.com/a", KtorUrlUtils.normalizeUrl("https://example.com:/a"))
+        assertEquals(
+            "https://example.com/a",
+            KtorUrlUtils.normalizeUrl("https://example.com:0443/a"),
+        )
+        assertEquals("https://example.com/a", KtorUrlUtils.normalizeUrl("https://example.com/a#"))
+        assertEquals(
+            "https://example.com/a#b c",
+            KtorUrlUtils.normalizeUrl("https://example.com/a#b%20c"),
+        )
+        assertEquals("https://example.com", KtorUrlUtils.normalizeUrl("https://example.com?a=1"))
+        assertEquals(
+            "https://example.com/a%20b",
+            KtorUrlUtils.normalizeUrl("https://example.com/a b"),
+        )
+        assertEquals(
+            "https://example.com//double//slash",
+            KtorUrlUtils.normalizeUrl("https://example.com//double//slash"),
+        )
+
+        // Invalid query percent-encoding falls back cleanly.
+        assertNull(KtorUrlUtils.parseKtorOrigin("https://example.com/a?x=%ZZ"))
+        assertFalse(
+            KtorUrlUtils.isSameOrigin("https://example.com/a?x=%ZZ", "https://example.com/b")
+        )
+        assertEquals(
+            "https://example.com/a?x=%ZZ",
+            KtorUrlUtils.normalizeUrl("https://example.com/a?x=%ZZ"),
+        )
+
+        // Invalid ports / empty hosts reject cleanly.
+        assertNull(KtorUrlUtils.parseKtorOrigin("https://example.com:0/a"))
+        assertNull(KtorUrlUtils.parseKtorOrigin("https://example.com:65536/a"))
+        assertNull(KtorUrlUtils.parseKtorOrigin("https://:443/a"))
+        assertTrue(KtorUrlUtils.isSameOrigin("https://Example.COM:443/a", "https://example.com/b"))
+        assertFalse(
+            KtorUrlUtils.isSameOrigin("https://example.com:8443/a", "https://example.com/b")
         )
     }
 

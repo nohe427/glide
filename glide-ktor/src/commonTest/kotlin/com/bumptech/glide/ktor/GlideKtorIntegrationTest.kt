@@ -21,7 +21,13 @@ import com.bumptech.glide.core.request.RequestConfig
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.api.createClientPlugin
+import io.ktor.client.plugins.cookies.AcceptAllCookiesStorage
+import io.ktor.client.plugins.cookies.CookiesStorage
+import io.ktor.client.plugins.cookies.HttpCookies
+import io.ktor.http.Cookie
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.Url
 import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -29,7 +35,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
 import okio.BufferedSource
 
@@ -249,4 +259,162 @@ public class GlideKtorIntegrationTest {
 
         assertFalse(mockClient.coroutineContext[Job]?.isActive == true)
     }
+
+    @Test
+    public fun loaderTeardownAndClientCancel_duringInFlightCoreExecute_failCleanlyWithoutHanging() =
+        runTest {
+            val started = CompletableDeferred<Unit>()
+            val mockClient =
+                HttpClient(
+                    MockEngine {
+                        started.complete(Unit)
+                        awaitCancellation()
+                    }
+                )
+            val factory = KtorUrlLoader.Factory(mockClient)
+            val core =
+                GlideCore.Builder()
+                    .components {
+                        replace(CoreGlideUrl::class, BufferedSource::class, factory)
+                        append(
+                            BufferedSource::class,
+                            ByteArray::class,
+                            BufferedSourceToByteArrayDecoder(),
+                        )
+                    }
+                    .build()
+            try {
+                val deferred = async {
+                    core.execute(
+                        ImageRequest(
+                            model = CoreGlideUrl("https://cdn.example.com/slow.png"),
+                            transcodeClass = ByteArray::class,
+                            config =
+                                RequestConfig.builder()
+                                    .diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+                                    .build(),
+                        )
+                    )
+                }
+                started.await()
+                factory.teardown()
+                assertIs<GlideResult.Failure>(deferred.await())
+                assertTrue(mockClient.coroutineContext[Job]?.isActive == true)
+
+                // Subsequent load after teardown also fails immediately instead of hanging.
+                val postTeardown =
+                    core.execute(
+                        ImageRequest(
+                            model = CoreGlideUrl("https://cdn.example.com/after-teardown.png"),
+                            transcodeClass = ByteArray::class,
+                            config =
+                                RequestConfig.builder()
+                                    .diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+                                    .build(),
+                        )
+                    )
+                assertIs<GlideResult.Failure>(postTeardown)
+            } finally {
+                core.shutdown()
+                mockClient.close()
+            }
+        }
+
+    @Test
+    public fun installKtor_clientCancelDuringInFlightCoreExecute_failsCleanlyWithoutHanging() =
+        runTest {
+            val started = CompletableDeferred<Unit>()
+            val mockClient =
+                HttpClient(
+                    MockEngine {
+                        started.complete(Unit)
+                        awaitCancellation()
+                    }
+                )
+            val core =
+                GlideCore.Builder()
+                    .installKtor(mockClient)
+                    .components {
+                        append(
+                            BufferedSource::class,
+                            ByteArray::class,
+                            BufferedSourceToByteArrayDecoder(),
+                        )
+                    }
+                    .build()
+            try {
+                val deferred = async {
+                    core.execute(
+                        ImageRequest(
+                            model = CoreGlideUrl("https://cdn.example.com/client-cancel.png"),
+                            transcodeClass = ByteArray::class,
+                            config =
+                                RequestConfig.builder()
+                                    .diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+                                    .build(),
+                        )
+                    )
+                }
+                started.await()
+                mockClient.cancel()
+                assertIs<GlideResult.Failure>(deferred.await())
+            } finally {
+                core.shutdown()
+                mockClient.close()
+            }
+        }
+
+    @Test
+    public fun shutdown_defaultCloseClientFalse_preservesCallerPluginsAndCookiesStorage() =
+        runTest {
+            var storageClosed = false
+            val delegate = AcceptAllCookiesStorage()
+            val trackingStorage =
+                object : CookiesStorage {
+                    override suspend fun get(requestUrl: Url) = delegate.get(requestUrl)
+
+                    override suspend fun addCookie(requestUrl: Url, cookie: Cookie) =
+                        delegate.addCookie(requestUrl, cookie)
+
+                    override fun close() {
+                        storageClosed = true
+                        delegate.close()
+                    }
+                }
+            var pluginClosed = false
+            val trackerPlugin =
+                createClientPlugin("ShutdownTracker") { onClose { pluginClosed = true } }
+            val mockClient =
+                HttpClient(
+                    MockEngine { respond(content = byteArrayOf(1), status = HttpStatusCode.OK) }
+                ) {
+                    install(HttpCookies) { storage = trackingStorage }
+                    install(trackerPlugin)
+                }
+            val core =
+                GlideCore.Builder()
+                    .installKtor(mockClient)
+                    .components {
+                        append(
+                            BufferedSource::class,
+                            ByteArray::class,
+                            BufferedSourceToByteArrayDecoder(),
+                        )
+                    }
+                    .build()
+            try {
+                assertContentEquals(
+                    byteArrayOf(1),
+                    core.executeRemoteBytes("https://cdn.example.com/item.png"),
+                )
+                core.shutdown()
+                assertFalse(storageClosed)
+                assertFalse(pluginClosed)
+                assertTrue(mockClient.coroutineContext[Job]?.isActive == true)
+            } finally {
+                mockClient.close()
+                assertTrue(storageClosed)
+                assertTrue(pluginClosed)
+            }
+        }
 }

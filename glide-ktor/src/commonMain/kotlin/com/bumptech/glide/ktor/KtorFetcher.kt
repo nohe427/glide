@@ -20,9 +20,11 @@ import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.readRawBytes
 import io.ktor.http.Headers
+import io.ktor.http.HeadersBuilder
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpProtocolVersion
 import io.ktor.http.HttpStatusCode
+import io.ktor.util.AttributeKey
 import io.ktor.util.date.GMTDate
 import io.ktor.util.pipeline.PipelinePhase
 import io.ktor.utils.io.ByteReadChannel
@@ -39,6 +41,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okio.Buffer
@@ -49,12 +52,13 @@ import okio.BufferedSource
  * for a [CoreGlideUrl].
  *
  * Enforces strict security and redirect parity with Android Glide's `HttpUrlFetcher`:
- * - On non-JS engines (and `MockEngine`), always executes with automatic redirect following
- *   disabled (`followRedirects = false` and Ktor's [HttpRedirect] plugin neutralized even when
- *   explicitly installed), deriving a lightweight client copy sharing the underlying engine when
- *   [HttpRedirect] is installed (never mutating or closing the caller's [HttpClient]). Always sets
- *   `expectSuccess = false` per request so 3xx redirects and 4xx/5xx responses produce exact
- *   [CoreHttpException] status codes instead of throwing Ktor response validation exceptions.
+ * - On non-JS engines (and `MockEngine`), always executes with manual per-hop redirect enforcement
+ *   even when Ktor's [HttpRedirect] plugin is installed, using per-request pipeline attributes on
+ *   [httpClient] rather than duplicating `httpClient.config` or closing any caller-owned
+ *   client/plugin resources. Caller's direct `httpClient.get()` calls continue following redirects
+ *   normally. Always sets `expectSuccess = false` per request so 3xx redirects and 4xx/5xx
+ *   responses produce exact [CoreHttpException] status codes instead of throwing Ktor response
+ *   validation exceptions.
  * - Enforces [KtorFetcherConfig.maxRedirects] (default `5`), rejecting the `(maxRedirects + 1)`-th
  *   redirect hop with [CoreHttpException].
  * - Detects immediate self-loops and multi-hop redirect cycles and rejects empty/blank, malformed,
@@ -82,20 +86,19 @@ import okio.BufferedSource
  */
 public class KtorFetcher
 internal constructor(
-    private val effectiveClient: HttpClient,
+    private val httpClient: HttpClient,
     private val glideUrl: CoreGlideUrl,
     private val config: KtorFetcherConfig,
     private val coalescer: RequestCoalescer?,
-    private val ownsDerivedClient: Boolean,
     private val externalLoadScope: CoroutineScope?,
+    private val needsRedirectMasking: Boolean = needsNoRedirectDerivation(httpClient),
 ) : CoreDataFetcher<BufferedSource> {
     /**
      * Creates a standalone [KtorFetcher] for [glideUrl] using [httpClient] and [config].
      *
-     * If [httpClient] has [HttpRedirect] installed on a non-Fetch engine, an internal derived
-     * client with manual redirect enforcement and `expectSuccess = false` (sharing the same engine)
-     * is created and closed during [cleanup] or [cancel]; the caller's [httpClient] is never
-     * mutated or closed.
+     * Executes requests directly on [httpClient] using per-request attributes so caller-owned
+     * plugins, cookies storage, engines, and direct [HttpClient] redirect behavior are preserved
+     * and never closed during [cleanup] or [cancel].
      */
     public constructor(
         httpClient: HttpClient,
@@ -103,12 +106,12 @@ internal constructor(
         config: KtorFetcherConfig = KtorFetcherConfig(),
         coalescer: RequestCoalescer? = null,
     ) : this(
-        effectiveClient = deriveNoRedirectClientIfNeeded(httpClient),
+        httpClient = deriveNoRedirectClientIfNeeded(httpClient),
         glideUrl = glideUrl,
         config = config,
         coalescer = coalescer,
-        ownsDerivedClient = needsNoRedirectDerivation(httpClient),
         externalLoadScope = null,
+        needsRedirectMasking = needsNoRedirectDerivation(httpClient),
     )
 
     private sealed interface StepOutcome {
@@ -123,7 +126,6 @@ internal constructor(
 
     private val stateLock = ReentrantLock()
     private val cancelled = AtomicBoolean(false)
-    private val derivedClientClosed = AtomicBoolean(false)
     private var activeJob: Job? = null
     private var activeSource: BufferedSource? = null
     private var ownedLoadScope: CoroutineScope? = null
@@ -146,7 +148,7 @@ internal constructor(
         }
         return runCancellableFetch {
             fetchViaOptionalCoalescer(
-                coalesced = { key, block -> coalesce(key, block) },
+                coalesced = { key, timeoutMillis, block -> coalesce(key, timeoutMillis, block) },
                 direct = { it },
             )
         }
@@ -167,13 +169,15 @@ internal constructor(
         }
         return runCancellableFetch {
             fetchViaOptionalCoalescer(
-                coalesced = { key, block -> coalesceSource(key, block) },
+                coalesced = { key, timeoutMillis, block ->
+                    coalesceSource(key, timeoutMillis, block)
+                },
                 direct = { Buffer().write(it) },
             )
         }
     }
 
-    @Suppress("TooGenericExceptionCaught")
+    @Suppress("TooGenericExceptionCaught", "ReturnCount")
     override fun loadData(
         priority: CorePriority,
         callback: CoreDataFetcher.DataCallback<in BufferedSource>,
@@ -181,33 +185,26 @@ internal constructor(
         if (cancelled.value) {
             return
         }
+        val callbackNotified = AtomicBoolean(false)
         val scope = resolveLoadScope()
-        val launchedJob =
-            scope.launch(start = CoroutineStart.LAZY) {
-                try {
-                    val source = fetchSource()
-                    val shouldDeliver =
-                        stateLock.withLock {
-                            if (cancelled.value) {
-                                false
-                            } else {
-                                activeSource = source
-                                true
-                            }
-                        }
-                    if (shouldDeliver) {
-                        callback.onDataReady(source)
-                    } else {
-                        closeQuietly(source)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    if (!cancelled.value) {
-                        callback.onLoadFailed(e)
-                    }
-                }
+        val inactiveReason =
+            when {
+                httpClient.coroutineContext[Job]?.isActive == false ->
+                    "HTTP request aborted: HttpClient is inactive"
+                !scope.isActive -> "HTTP request aborted: load scope is inactive"
+                else -> null
             }
+        if (inactiveReason != null) {
+            KtorFetcherHelpers.notifyLoadFailedIfActive(
+                stateLock = stateLock,
+                cancelled = cancelled,
+                callback = callback,
+                callbackNotified = callbackNotified,
+                exception = CoreHttpException(inactiveReason, CoreHttpException.UNKNOWN),
+            )
+            return
+        }
+        val launchedJob = launchLoadJob(scope, callback, callbackNotified)
         val shouldStart =
             stateLock.withLock {
                 if (cancelled.value) {
@@ -218,7 +215,19 @@ internal constructor(
                 }
             }
         if (shouldStart) {
-            launchedJob.start()
+            if (!launchedJob.start() && launchedJob.isCancelled && !cancelled.value) {
+                KtorFetcherHelpers.notifyLoadFailedIfActive(
+                    stateLock = stateLock,
+                    cancelled = cancelled,
+                    callback = callback,
+                    callbackNotified = callbackNotified,
+                    exception =
+                        CoreHttpException(
+                            "HTTP request cancelled before starting",
+                            CoreHttpException.UNKNOWN,
+                        ),
+                )
+            }
         } else {
             launchedJob.cancel()
         }
@@ -233,9 +242,8 @@ internal constructor(
             scopeToCancel = ownedLoadScope
             ownedLoadScope = null
         }
-        closeQuietly(sourceToClose)
+        KtorFetcherHelpers.closeQuietly(sourceToClose)
         scopeToCancel?.cancel()
-        closeDerivedClientIfOwned()
     }
 
     override fun cancel() {
@@ -252,9 +260,68 @@ internal constructor(
             ownedLoadScope = null
         }
         jobToCancel?.cancel()
-        closeQuietly(sourceToClose)
+        KtorFetcherHelpers.closeQuietly(sourceToClose)
         scopeToCancel?.cancel()
-        closeDerivedClientIfOwned()
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun launchLoadJob(
+        scope: CoroutineScope,
+        callback: CoreDataFetcher.DataCallback<in BufferedSource>,
+        callbackNotified: AtomicBoolean,
+    ): Job {
+        val launchedJob =
+            scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val source = fetchSource()
+                    val delivered =
+                        stateLock.withLock {
+                            if (!cancelled.value && callbackNotified.compareAndSet(false, true)) {
+                                activeSource = source
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    if (delivered) {
+                        callback.onDataReady(source)
+                    } else {
+                        KtorFetcherHelpers.closeQuietly(source)
+                    }
+                } catch (t: Throwable) {
+                    val failure =
+                        KtorFetcherHelpers.mapLoadThrowable(t, glideUrl.toStringUrl()) ?: throw t
+                    KtorFetcherHelpers.notifyLoadFailedIfActive(
+                        stateLock,
+                        cancelled,
+                        callback,
+                        callbackNotified,
+                        failure,
+                    )
+                    if (t is CancellationException) {
+                        throw t
+                    }
+                }
+            }
+        launchedJob.invokeOnCompletion { cause ->
+            stateLock.withLock {
+                if (activeJob === launchedJob) {
+                    activeJob = null
+                }
+            }
+            if (cause != null && !cancelled.value) {
+                KtorFetcherHelpers.mapLoadThrowable(cause, glideUrl.toStringUrl())?.let { failure ->
+                    KtorFetcherHelpers.notifyLoadFailedIfActive(
+                        stateLock,
+                        cancelled,
+                        callback,
+                        callbackNotified,
+                        failure,
+                    )
+                }
+            }
+        }
+        return launchedJob
     }
 
     private suspend fun <T> runCancellableFetch(block: suspend () -> T): T = coroutineScope {
@@ -285,29 +352,39 @@ internal constructor(
 
     private suspend fun <T> fetchViaOptionalCoalescer(
         coalesced:
-            suspend RequestCoalescer.(RequestCoalescer.RequestKey, suspend () -> ByteArray) -> T,
+            suspend RequestCoalescer.(
+                RequestCoalescer.ScopedRequestKey, Long?, suspend () -> ByteArray,
+            ) -> T,
         direct: (ByteArray) -> T,
     ): T {
         val initialUrl = glideUrl.toStringUrl()
         val initialHeaders = KtorUrlUtils.mergeHeaders(config.defaultHeaders, glideUrl.getHeaders())
-        val fetchBlock: suspend () -> ByteArray = {
-            val timeout = config.requestTimeoutMillis
-            if (timeout != null) {
-                withTimeoutOrNull(timeout) { fetchWithRedirects(initialUrl, initialHeaders) }
-                    ?: throw CoreHttpException(
-                        "HTTP request timed out after $timeout ms",
-                        CoreHttpException.UNKNOWN,
-                    )
-            } else {
-                fetchWithRedirects(initialUrl, initialHeaders)
-            }
-        }
         val activeCoalescer = coalescer
         return if (config.coalesceRequests && activeCoalescer != null) {
-            val key = RequestCoalescer.RequestKey.from(initialUrl, initialHeaders)
-            activeCoalescer.coalesced(key, fetchBlock)
+            val key =
+                RequestCoalescer.ScopedRequestKey.from(
+                    url = initialUrl,
+                    headers = initialHeaders,
+                    maxRedirects = config.maxRedirects,
+                    stripSensitiveHeadersOnCrossOriginRedirects =
+                        config.stripSensitiveHeadersOnCrossOriginRedirects,
+                )
+            activeCoalescer.coalesced(key, config.requestTimeoutMillis) {
+                fetchWithRedirects(initialUrl, initialHeaders)
+            }
         } else {
-            direct(fetchBlock())
+            val timeout = config.requestTimeoutMillis
+            val bytes =
+                if (timeout != null) {
+                    withTimeoutOrNull(timeout) { fetchWithRedirects(initialUrl, initialHeaders) }
+                        ?: throw CoreHttpException(
+                            "HTTP request timed out after $timeout ms",
+                            CoreHttpException.UNKNOWN,
+                        )
+                } else {
+                    fetchWithRedirects(initialUrl, initialHeaders)
+                }
+            direct(bytes)
         }
     }
 
@@ -323,13 +400,14 @@ internal constructor(
                 statusCode = CoreHttpException.UNKNOWN,
             )
         var currentHeaders = initialHeaders
-        val visitedUrls = HashSet<String>()
+        var visitedUrls: HashSet<String>? = null
+        var normalizedCurrent: String? = null
         var redirectCount = 0
+        var stripSensitiveOnHop = false
 
         while (true) {
             currentCoroutineContext().ensureActive()
-            val normalizedCurrent = KtorUrlUtils.normalizeUrl(currentUrl)
-            when (val step = executeSingleHop(currentUrl, currentHeaders)) {
+            when (val step = executeSingleHop(currentUrl, currentHeaders, stripSensitiveOnHop)) {
                 is StepOutcome.Success -> return step.bytes
                 is StepOutcome.OpaqueResponse ->
                     throw CoreHttpException(
@@ -351,22 +429,24 @@ internal constructor(
                             location = step.location,
                             statusCode = step.statusCode,
                         )
+                    val currentNormalized =
+                        normalizedCurrent ?: KtorUrlUtils.normalizeUrl(currentUrl)
                     val normalizedNext = KtorUrlUtils.normalizeUrl(nextUrl)
-                    if (normalizedNext == normalizedCurrent || normalizedNext in visitedUrls) {
+                    val visited = visitedUrls ?: HashSet<String>().also { visitedUrls = it }
+                    if (normalizedNext == currentNormalized || normalizedNext in visited) {
                         throw CoreHttpException("In re-direct loop", CoreHttpException.UNKNOWN)
                     }
-                    visitedUrls.add(normalizedCurrent)
-                    currentHeaders =
-                        if (config.stripSensitiveHeadersOnCrossOriginRedirects) {
-                            filterRedirectHeadersForHop(
-                                currentUrl = currentUrl,
-                                nextUrl = nextUrl,
-                                headers = currentHeaders,
-                            )
-                        } else {
-                            currentHeaders
-                        }
+                    visited.add(currentNormalized)
+                    if (
+                        config.stripSensitiveHeadersOnCrossOriginRedirects &&
+                            !KtorUrlUtils.isSameOrigin(currentUrl, nextUrl)
+                    ) {
+                        stripSensitiveOnHop = true
+                        currentHeaders =
+                            KtorFetcherHelpers.stripSensitiveHeadersFromMap(currentHeaders)
+                    }
                     currentUrl = nextUrl
+                    normalizedCurrent = normalizedNext
                     redirectCount++
                 }
             }
@@ -377,12 +457,19 @@ internal constructor(
     private suspend fun executeSingleHop(
         url: String,
         requestHeaders: Map<String, String>,
+        stripSensitiveHeaders: Boolean,
     ): StepOutcome =
         try {
-            effectiveClient
+            httpClient
                 .prepareGet(url) {
                     expectSuccess = false
-                    configurePlatformSingleHopRequest(this, effectiveClient)
+                    if (needsRedirectMasking) {
+                        attributes.put(KtorPipelineHooks.directHopKey, Unit)
+                    }
+                    if (stripSensitiveHeaders) {
+                        attributes.put(KtorPipelineHooks.stripSensitiveHeadersKey, Unit)
+                    }
+                    configurePlatformSingleHopRequest(this, httpClient)
                     for ((name, value) in requestHeaders) {
                         headers[name] = value
                     }
@@ -390,8 +477,9 @@ internal constructor(
                 .execute { response ->
                     val statusCode = response.status.value
                     when {
-                        isHttpOk(statusCode) -> StepOutcome.Success(response.readRawBytes())
-                        isHttpRedirect(statusCode) ->
+                        KtorFetcherHelpers.isHttpOk(statusCode) ->
+                            StepOutcome.Success(response.readRawBytes())
+                        KtorFetcherHelpers.isHttpRedirect(statusCode) ->
                             StepOutcome.Redirect(
                                 statusCode = statusCode,
                                 location = response.headers[HttpHeaders.Location],
@@ -411,6 +499,8 @@ internal constructor(
             throw e
         } catch (e: Exception) {
             throw CoreHttpException("Failed to fetch $url", CoreHttpException.UNKNOWN, e)
+        } catch (t: Throwable) {
+            throw mapPlatformFetchThrowable(t, url) ?: t
         }
 
     private fun resolveLoadScope(): CoroutineScope {
@@ -423,85 +513,186 @@ internal constructor(
                 existing
             } else {
                 val created =
-                    CoroutineScope(SupervisorJob() + effectiveClient.coroutineContext.minusKey(Job))
+                    CoroutineScope(SupervisorJob() + httpClient.coroutineContext.minusKey(Job))
                 ownedLoadScope = created
                 created
             }
         }
     }
-
-    private fun closeDerivedClientIfOwned() {
-        if (ownsDerivedClient && derivedClientClosed.compareAndSet(false, true)) {
-            effectiveClient.close()
-        }
-    }
 }
-
-private val MaskRedirectSendPhase = PipelinePhase("GlideMaskRedirect")
-private val UnmaskRedirectRequestPhase = PipelinePhase("GlideUnmaskRedirect")
 
 internal fun needsNoRedirectDerivation(httpClient: HttpClient): Boolean =
     !isBrowserFetchEngine(httpClient) && httpClient.pluginOrNull(HttpRedirect) != null
 
 internal fun deriveNoRedirectClientIfNeeded(httpClient: HttpClient): HttpClient =
-    if (!needsNoRedirectDerivation(httpClient)) {
-        httpClient
-    } else {
-        httpClient
-            .config {
-                followRedirects = false
-                expectSuccess = false
-            }
-            .also { derived ->
-                if (derived.pluginOrNull(HttpRedirect) != null) {
-                    neutralizeHttpRedirectPlugin(derived)
-                }
-            }
-    }
+    httpClient.also { KtorPipelineHooks.ensureInstalled(it) }
 
 internal fun filterRedirectHeadersForHop(
     currentUrl: String,
     nextUrl: String,
     headers: Map<String, String>,
-): Map<String, String> {
-    val policyFiltered =
-        HttpRedirectPolicy.filterRedirectHeaders(
-            currentUrl = currentUrl,
-            redirectUrl = nextUrl,
-            headers = headers,
-        )
-    return if (KtorUrlUtils.isSameOrigin(currentUrl, nextUrl)) {
-        policyFiltered
+): Map<String, String> =
+    if (headers.isEmpty() || KtorUrlUtils.isSameOrigin(currentUrl, nextUrl)) {
+        headers
     } else {
-        policyFiltered.filterKeys { name -> !HttpRedirectPolicy.isSensitiveHeader(name) }
+        KtorFetcherHelpers.stripSensitiveHeadersFromMap(headers)
     }
-}
 
-private fun neutralizeHttpRedirectPlugin(client: HttpClient) {
-    client.sendPipeline.insertPhaseAfter(HttpSendPipeline.Phases.Receive, MaskRedirectSendPhase)
-    client.sendPipeline.intercept(MaskRedirectSendPhase) { subject ->
-        if (subject is HttpClientCall && isKtorRedirectStatus(subject.response.status.value)) {
-            proceedWith(RedirectMaskedHttpClientCall(client, subject))
+private object KtorPipelineHooks {
+    private val hooksInstalledKey = AttributeKey<Unit>("GlideKtorPipelineHooksInstalled")
+    val directHopKey = AttributeKey<Unit>("GlideKtorDirectHop")
+    val stripSensitiveHeadersKey = AttributeKey<Unit>("GlideKtorStripSensitiveHeaders")
+
+    private val stripBeforeCookiesRequestPhase = PipelinePhase("GlideStripBeforeCookies")
+    private val unmaskRedirectRequestPhase = PipelinePhase("GlideUnmaskRedirect")
+    private val stripSensitiveHeadersSendPhase = PipelinePhase("GlideStripSensitiveHeaders")
+    private val maskRedirectSendPhase = PipelinePhase("GlideMaskRedirect")
+    private val installLock = ReentrantLock()
+
+    fun ensureInstalled(httpClient: HttpClient) {
+        if (isBrowserFetchEngine(httpClient) || httpClient.attributes.contains(hooksInstalledKey)) {
+            return
+        }
+        installLock.withLock {
+            if (!httpClient.attributes.contains(hooksInstalledKey)) {
+                installSensitiveHeaderStrippingHooks(httpClient)
+                if (httpClient.pluginOrNull(HttpRedirect) != null) {
+                    installRedirectMaskingHooks(httpClient)
+                }
+                httpClient.attributes.put(hooksInstalledKey, Unit)
+            }
         }
     }
 
-    client.requestPipeline.insertPhaseAfter(
-        HttpRequestPipeline.Phases.Send,
-        UnmaskRedirectRequestPhase,
-    )
-    client.requestPipeline.intercept(UnmaskRedirectRequestPhase) { subject ->
-        if (subject is RedirectMaskedHttpClientCall) {
-            proceedWith(subject.originalCall)
+    private fun installSensitiveHeaderStrippingHooks(httpClient: HttpClient) {
+        httpClient.requestPipeline.insertPhaseBefore(
+            HttpRequestPipeline.Phases.State,
+            stripBeforeCookiesRequestPhase,
+        )
+        httpClient.requestPipeline.intercept(stripBeforeCookiesRequestPhase) {
+            if (context.attributes.contains(stripSensitiveHeadersKey)) {
+                stripSensitiveHeaders(context.headers)
+            }
+        }
+
+        httpClient.sendPipeline.insertPhaseBefore(
+            HttpSendPipeline.Phases.Engine,
+            stripSensitiveHeadersSendPhase,
+        )
+        httpClient.sendPipeline.intercept(stripSensitiveHeadersSendPhase) {
+            if (context.attributes.contains(stripSensitiveHeadersKey)) {
+                stripSensitiveHeaders(context.headers)
+            }
+        }
+    }
+
+    private fun installRedirectMaskingHooks(httpClient: HttpClient) {
+        httpClient.sendPipeline.insertPhaseAfter(
+            HttpSendPipeline.Phases.Receive,
+            maskRedirectSendPhase,
+        )
+        httpClient.sendPipeline.intercept(maskRedirectSendPhase) { subject ->
+            if (
+                context.attributes.contains(directHopKey) &&
+                    subject is HttpClientCall &&
+                    isKtorRedirectStatus(subject.response.status.value)
+            ) {
+                proceedWith(RedirectMaskedHttpClientCall(httpClient, subject))
+            }
+        }
+
+        httpClient.requestPipeline.insertPhaseAfter(
+            HttpRequestPipeline.Phases.Send,
+            unmaskRedirectRequestPhase,
+        )
+        httpClient.requestPipeline.intercept(unmaskRedirectRequestPhase) { subject ->
+            if (subject is RedirectMaskedHttpClientCall) {
+                proceedWith(subject.originalCall)
+            }
+        }
+    }
+
+    private fun stripSensitiveHeaders(headers: HeadersBuilder) {
+        if (headers.isEmpty()) {
+            return
+        }
+        headers.remove(HttpHeaders.Authorization)
+        headers.remove(HttpHeaders.ProxyAuthorization)
+        headers.remove(HttpHeaders.Cookie)
+        headers.remove("Cookie2")
+    }
+
+    private fun isKtorRedirectStatus(statusCode: Int): Boolean =
+        statusCode == HttpStatusCode.MovedPermanently.value ||
+            statusCode == HttpStatusCode.Found.value ||
+            statusCode == HttpStatusCode.SeeOther.value ||
+            statusCode == HttpStatusCode.TemporaryRedirect.value ||
+            statusCode == HttpStatusCode.PermanentRedirect.value
+}
+
+private object KtorFetcherHelpers {
+    private const val HTTP_OK_CLASS = 2
+    private const val HTTP_REDIRECT_CLASS = 3
+    private const val HTTP_STATUS_CLASS_DIVISOR = 100
+
+    fun isHttpOk(statusCode: Int): Boolean = statusCode / HTTP_STATUS_CLASS_DIVISOR == HTTP_OK_CLASS
+
+    fun isHttpRedirect(statusCode: Int): Boolean =
+        statusCode / HTTP_STATUS_CLASS_DIVISOR == HTTP_REDIRECT_CLASS
+
+    fun toExternalCancellationException(cause: CancellationException): CoreHttpException =
+        CoreHttpException(
+            cause.message ?: "HTTP request was cancelled",
+            CoreHttpException.UNKNOWN,
+            cause,
+        )
+
+    fun mapLoadThrowable(cause: Throwable, url: String): Exception? =
+        when (cause) {
+            is CoreHttpException -> cause
+            is CancellationException -> toExternalCancellationException(cause)
+            is Exception -> cause
+            else -> mapPlatformFetchThrowable(cause, url)
+        }
+
+    fun stripSensitiveHeadersFromMap(headers: Map<String, String>): Map<String, String> {
+        if (headers.isEmpty() || headers.keys.none(HttpRedirectPolicy::isSensitiveHeader)) {
+            return headers
+        }
+        val sanitized = LinkedHashMap<String, String>(headers.size)
+        for ((name, value) in headers) {
+            if (!HttpRedirectPolicy.isSensitiveHeader(name)) {
+                sanitized[name] = value
+            }
+        }
+        return sanitized
+    }
+
+    fun notifyLoadFailedIfActive(
+        stateLock: ReentrantLock,
+        cancelled: AtomicBoolean,
+        callback: CoreDataFetcher.DataCallback<in BufferedSource>,
+        callbackNotified: AtomicBoolean,
+        exception: Exception,
+    ) {
+        val shouldNotify =
+            stateLock.withLock { !cancelled.value && callbackNotified.compareAndSet(false, true) }
+        if (shouldNotify) {
+            callback.onLoadFailed(exception)
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    fun closeQuietly(source: BufferedSource?) {
+        if (source != null) {
+            try {
+                source.close()
+            } catch (_: Exception) {
+                // Best-effort close.
+            }
         }
     }
 }
-
-private fun isKtorRedirectStatus(statusCode: Int): Boolean =
-    statusCode == HttpStatusCode.MovedPermanently.value ||
-        statusCode == HttpStatusCode.Found.value ||
-        statusCode == HttpStatusCode.SeeOther.value ||
-        statusCode == HttpStatusCode.TemporaryRedirect.value ||
-        statusCode == HttpStatusCode.PermanentRedirect.value
 
 private class RedirectMaskedHttpClientCall(client: HttpClient, val originalCall: HttpClientCall) :
     HttpClientCall(client) {
@@ -537,25 +728,4 @@ private class RedirectMaskedHttpResponse(
 
     override val coroutineContext: CoroutineContext
         get() = originalResponse.coroutineContext
-}
-
-private const val HTTP_OK_CLASS = 2
-private const val HTTP_REDIRECT_CLASS = 3
-private const val HTTP_STATUS_CLASS_DIVISOR = 100
-
-private fun isHttpOk(statusCode: Int): Boolean =
-    statusCode / HTTP_STATUS_CLASS_DIVISOR == HTTP_OK_CLASS
-
-private fun isHttpRedirect(statusCode: Int): Boolean =
-    statusCode / HTTP_STATUS_CLASS_DIVISOR == HTTP_REDIRECT_CLASS
-
-@Suppress("TooGenericExceptionCaught")
-private fun closeQuietly(source: BufferedSource?) {
-    if (source != null) {
-        try {
-            source.close()
-        } catch (_: Exception) {
-            // Best-effort close.
-        }
-    }
 }

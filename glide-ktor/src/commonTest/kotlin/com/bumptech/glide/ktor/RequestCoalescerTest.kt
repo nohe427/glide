@@ -13,11 +13,13 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.test.runTest
 
@@ -307,5 +309,350 @@ public class RequestCoalescerTest {
             coalescer.close()
             client.close()
         }
+    }
+
+    @Test
+    public fun scopedRequestKey_equalityDistinguishesPolicyAndNormalizesUrlHeaders() {
+        val url = "HTTPS://CDN.EXAMPLE.COM:443/policy.png"
+        val headers = mapOf("Accept" to "image/png", "Authorization" to "Bearer secret")
+        val defaultKey = RequestCoalescer.ScopedRequestKey.from(url, headers)
+        val maxOneKey = RequestCoalescer.ScopedRequestKey.from(url, headers, maxRedirects = 1)
+        val noStripKey =
+            RequestCoalescer.ScopedRequestKey.from(
+                url,
+                headers,
+                stripSensitiveHeadersOnCrossOriginRedirects = false,
+            )
+        val publicKey = RequestCoalescer.RequestKey.from(url, headers)
+
+        assertNotEquals(defaultKey, maxOneKey)
+        assertNotEquals(defaultKey, noStripKey)
+        assertNotEquals(maxOneKey, noStripKey)
+        assertEquals(defaultKey, RequestCoalescer.ScopedRequestKey.from(publicKey))
+    }
+
+    @Test
+    public fun scopedRequestKey_distinctRedirectPoliciesDoNotCoalesce_matchingPoliciesDo() =
+        runTest {
+            val coalescer = RequestCoalescer(coroutineContext)
+            try {
+                val url = "HTTPS://CDN.EXAMPLE.COM:443/policy.png"
+                val headers = mapOf("Accept" to "image/png", "Authorization" to "Bearer secret")
+                val defaultKey = RequestCoalescer.ScopedRequestKey.from(url, headers)
+                val maxOneKey =
+                    RequestCoalescer.ScopedRequestKey.from(url, headers, maxRedirects = 1)
+                val noStripKey =
+                    RequestCoalescer.ScopedRequestKey.from(
+                        url,
+                        headers,
+                        stripSensitiveHeadersOnCrossOriginRedirects = false,
+                    )
+                val publicKey = RequestCoalescer.RequestKey.from(url, headers)
+
+                val gates = List(3) { CompletableDeferred<Unit>() }
+                val release = CompletableDeferred<Unit>()
+                val calls = AtomicInt(0)
+
+                val jobPublic = async {
+                    coalescer.coalesce(publicKey) {
+                        calls.incrementAndGet()
+                        gates[0].complete(Unit)
+                        release.await()
+                        "default-policy".encodeToByteArray()
+                    }
+                }
+                val jobScoped = async { coalescer.coalesceSource(defaultKey) { ByteArray(0) } }
+                val jobMaxOne = async {
+                    coalescer.coalesce(maxOneKey) {
+                        calls.incrementAndGet()
+                        gates[1].complete(Unit)
+                        release.await()
+                        "max-one".encodeToByteArray()
+                    }
+                }
+                val jobNoStrip = async {
+                    coalescer.coalesce(noStripKey) {
+                        calls.incrementAndGet()
+                        gates[2].complete(Unit)
+                        release.await()
+                        "no-strip".encodeToByteArray()
+                    }
+                }
+
+                gates.forEach { it.await() }
+                assertEquals(3, coalescer.inFlightCount)
+                release.complete(Unit)
+
+                assertEquals("default-policy", jobPublic.await().decodeToString())
+                assertEquals("default-policy", jobScoped.await().readByteArray().decodeToString())
+                assertEquals("max-one", jobMaxOne.await().decodeToString())
+                assertEquals("no-strip", jobNoStrip.await().decodeToString())
+                assertEquals(3, calls.value)
+                assertEquals(0, coalescer.inFlightCount)
+            } finally {
+                coalescer.close()
+            }
+        }
+
+    @Test
+    public fun perCallerTimeout_shortWaiterTimesOutWithoutCancellingLongerOrNullWaiter() = runTest {
+        val coalescer = RequestCoalescer(coroutineContext)
+        try {
+            val key =
+                RequestCoalescer.ScopedRequestKey.from(
+                    url = "https://cdn.example.com/slow-shared.png",
+                    maxRedirects = 5,
+                    stripSensitiveHeadersOnCrossOriginRedirects = true,
+                )
+            val fetchStarted = CompletableDeferred<Unit>()
+            val releaseFetch = CompletableDeferred<Unit>()
+            val fetchCount = AtomicInt(0)
+            val payload = "shared-slow-payload".encodeToByteArray()
+
+            supervisorScope {
+                val shortTimeoutWaiter = async {
+                    coalescer.coalesce(key, timeoutMillis = 50L) {
+                        fetchCount.incrementAndGet()
+                        fetchStarted.complete(Unit)
+                        releaseFetch.await()
+                        payload
+                    }
+                }
+                fetchStarted.await()
+
+                val longTimeoutWaiter = async {
+                    coalescer.coalesceSource(key, timeoutMillis = 5_000L) {
+                        fetchCount.incrementAndGet()
+                        ByteArray(0)
+                    }
+                }
+                val noTimeoutWaiter = async {
+                    coalescer.coalesce(key, timeoutMillis = null) {
+                        fetchCount.incrementAndGet()
+                        ByteArray(0)
+                    }
+                }
+
+                // Caller A times out at 50 ms while Caller B & C continue waiting.
+                val timeoutError = assertFailsWith<CoreHttpException> { shortTimeoutWaiter.await() }
+                assertEquals(CoreHttpException.UNKNOWN, timeoutError.statusCode)
+                assertTrue(timeoutError.message?.contains("timed out", ignoreCase = true) == true)
+                assertEquals(1, coalescer.inFlightCount)
+
+                // Release underlying fetch at 200 ms; longer & null-timeout waiters still succeed.
+                delay(150L)
+                releaseFetch.complete(Unit)
+
+                assertContentEquals(payload, longTimeoutWaiter.await().readByteArray())
+                assertContentEquals(payload, noTimeoutWaiter.await())
+                assertEquals(1, fetchCount.value)
+                assertEquals(0, coalescer.inFlightCount)
+            }
+        } finally {
+            coalescer.close()
+        }
+    }
+
+    @Test
+    public fun perCallerTimeout_onlyOrLastWaiterTimingOut_cancelsUnderlyingFetch() = runTest {
+        val coalescer = RequestCoalescer(coroutineContext)
+        try {
+            val key =
+                RequestCoalescer.ScopedRequestKey.from("https://cdn.example.com/abort-timeout.png")
+            val fetchStarted = CompletableDeferred<Unit>()
+            val fetchAborted = CompletableDeferred<Unit>()
+
+            supervisorScope {
+                val firstWaiter = async {
+                    coalescer.coalesce(key, timeoutMillis = 50L) {
+                        fetchStarted.complete(Unit)
+                        try {
+                            awaitCancellation()
+                        } catch (e: CancellationException) {
+                            fetchAborted.complete(Unit)
+                            throw e
+                        }
+                    }
+                }
+                fetchStarted.await()
+                val secondWaiter = async {
+                    coalescer.coalesceSource(key, timeoutMillis = 120L) { ByteArray(0) }
+                }
+
+                assertFailsWith<CoreHttpException> { firstWaiter.await() }
+                // Second waiter is still active; underlying fetch must remain alive at 80 ms.
+                delay(30L)
+                assertTrue(!fetchAborted.isCompleted)
+                assertEquals(1, coalescer.inFlightCount)
+
+                // Once second (last) waiter times out at 120 ms, underlying fetch is cancelled.
+                assertFailsWith<CoreHttpException> { secondWaiter.await() }
+                fetchAborted.await()
+                assertEquals(0, coalescer.inFlightCount)
+            }
+        } finally {
+            coalescer.close()
+        }
+    }
+
+    @Test
+    public fun perCallerTimeout_boundaryCompletion_completesCleanlyWithoutLeaks() = runTest {
+        val coalescer = RequestCoalescer(coroutineContext)
+        try {
+            val boundaryKey =
+                RequestCoalescer.ScopedRequestKey.from("https://cdn.example.com/boundary.png")
+            val expected = "boundary-ok".encodeToByteArray()
+            supervisorScope {
+                val shortAtBoundary = async {
+                    coalescer.coalesce(boundaryKey, timeoutMillis = 50L) {
+                        delay(50L)
+                        expected
+                    }
+                }
+                val longerWaiter = async {
+                    coalescer.coalesce(boundaryKey, timeoutMillis = 500L) { expected }
+                }
+                val shortOutcome = runCatching { shortAtBoundary.await() }
+                if (shortOutcome.isSuccess) {
+                    assertContentEquals(expected, shortOutcome.getOrThrow())
+                } else {
+                    assertTrue(shortOutcome.exceptionOrNull() is CoreHttpException)
+                }
+                assertContentEquals(expected, longerWaiter.await())
+                assertEquals(0, coalescer.inFlightCount)
+            }
+        } finally {
+            coalescer.close()
+        }
+    }
+
+    @Test
+    public fun perCallerTimeout_errorsAndNonPositiveTimeout_propagateCleanlyWithoutLeaks() =
+        runTest {
+            val coalescer = RequestCoalescer(coroutineContext)
+            try {
+                val failKey =
+                    RequestCoalescer.ScopedRequestKey.from("https://cdn.example.com/fail-fast.png")
+                val err =
+                    assertFailsWith<CoreHttpException> {
+                        coalescer.coalesceSource(failKey, timeoutMillis = 5_000L) {
+                            throw CoreHttpException("Not Found", 404)
+                        }
+                    }
+                assertEquals(404, err.statusCode)
+                assertEquals(0, coalescer.inFlightCount)
+
+                val cancelKey =
+                    RequestCoalescer.ScopedRequestKey.from(
+                        "https://cdn.example.com/cancel-fast.png"
+                    )
+                assertFailsWith<CancellationException> {
+                    coalescer.coalesce(cancelKey, timeoutMillis = 5_000L) {
+                        throw CancellationException("upstream cancelled")
+                    }
+                }
+                assertEquals(0, coalescer.inFlightCount)
+
+                var invoked = false
+                assertFailsWith<CoreHttpException> {
+                    coalescer.coalesce(
+                        RequestCoalescer.ScopedRequestKey.from("https://cdn.example.com/zero.png"),
+                        timeoutMillis = 0L,
+                    ) {
+                        invoked = true
+                        ByteArray(0)
+                    }
+                }
+                assertTrue(!invoked)
+                assertEquals(0, coalescer.inFlightCount)
+            } finally {
+                coalescer.close()
+            }
+        }
+
+    @Test
+    public fun close_concurrentWithActiveWaitersAndTimeouts_cancelsPromptlyAndIsIdempotent() =
+        runTest {
+            val coalescer = RequestCoalescer(coroutineContext)
+            val fetchStarted = CompletableDeferred<Unit>()
+            val fetchCancelled = CompletableDeferred<Unit>()
+            val key = RequestCoalescer.ScopedRequestKey.from("https://cdn.example.com/closing.png")
+
+            val waiterNoTimeout = async {
+                coalescer.coalesce(key, timeoutMillis = null) {
+                    fetchStarted.complete(Unit)
+                    try {
+                        awaitCancellation()
+                    } catch (e: CancellationException) {
+                        fetchCancelled.complete(Unit)
+                        throw e
+                    }
+                }
+            }
+            fetchStarted.await()
+            val waiterWithTimeout = async {
+                coalescer.coalesceSource(key, timeoutMillis = 10_000L) { ByteArray(0) }
+            }
+
+            assertEquals(1, coalescer.inFlightCount)
+            coalescer.close()
+            coalescer.close() // Idempotent.
+
+            assertEquals(0, coalescer.inFlightCount)
+            fetchCancelled.await()
+            assertFailsWith<CancellationException> { waiterNoTimeout.await() }
+            assertFailsWith<CancellationException> { waiterWithTimeout.await() }
+
+            // Subsequent requests after close fail immediately without invoking fetch.
+            var postCloseInvoked = false
+            assertFailsWith<CancellationException> {
+                coalescer.coalesce(key) {
+                    postCloseInvoked = true
+                    ByteArray(0)
+                }
+            }
+            assertTrue(!postCloseInvoked)
+            assertEquals(0, coalescer.inFlightCount)
+        }
+
+    @Test
+    public fun canonicalization_handlesZeroOneTwoAndManyHeadersDeterministically() = runTest {
+        val url = "https://cdn.example.com/headers.png"
+        val emptyKey = RequestCoalescer.RequestKey.from(url)
+        assertTrue(emptyKey.canonicalHeaders.isEmpty())
+
+        val oneKey = RequestCoalescer.RequestKey.from(url, mapOf("  Authorization " to "Bearer 1"))
+        assertEquals(listOf("authorization" to "Bearer 1"), oneKey.canonicalHeaders)
+
+        val twoKeyA =
+            RequestCoalescer.RequestKey.from(url, mapOf("X-B" to "2", "accept" to "image/webp"))
+        val twoKeyB =
+            RequestCoalescer.RequestKey.from(url, mapOf("Accept" to "image/webp", "x-b" to "2"))
+        assertEquals(twoKeyA, twoKeyB)
+        assertEquals(listOf("accept" to "image/webp", "x-b" to "2"), twoKeyA.canonicalHeaders)
+
+        val manyKeyA =
+            RequestCoalescer.RequestKey.from(
+                url,
+                mapOf(
+                    "X-Z" to "z",
+                    "Accept" to "image/*",
+                    "X-A" to "2",
+                    "x-a" to "1",
+                    "User-Agent" to "Glide",
+                ),
+            )
+        val manyKeyB =
+            RequestCoalescer.RequestKey.from(
+                url,
+                mapOf(
+                    "user-agent" to "Glide",
+                    "x-a" to "1",
+                    "X-A" to "2",
+                    "accept" to "image/*",
+                    "x-z" to "z",
+                ),
+            )
+        assertEquals(manyKeyA, manyKeyB)
     }
 }
