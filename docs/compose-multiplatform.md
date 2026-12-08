@@ -19,7 +19,7 @@
 | **Desktop (JVM)** | `jvm` | Bytecode target JVM 11 (compiled with JDK 21 toolchain); renders via Skiko (`skiko-awt-runtime-*`). |
 | **iOS (Device)** | `iosArm64` | Publishes KLIB; static framework (`baseName = "GlideCompose"`, `isStatic = true`). |
 | **iOS (Simulator)** | `iosSimulatorArm64` | Publishes KLIB; static framework (`baseName = "GlideCompose"`, `isStatic = true`). |
-| **macOS** | `macosArm64` | Publishes KLIB; static framework (`baseName = "GlideCompose"`, `isStatic = true`). For `:glide-compose-resources` on macOS, `org.jetbrains.compose.experimental.macos.enabled=true` is enabled in `gradle.properties`. |
+| **macOS** | `macosArm64` | Publishes KLIB; static framework (`baseName = "GlideCompose"`, `isStatic = true`). For `:glide-compose-resources` on macOS, `org.jetbrains.compose.experimental.macos.enabled=true` is enabled in `glide-compose-resources/gradle.properties`. |
 | **Web (WasmJs)** | `wasmJs` | `browser` and `nodejs` Kotlin/Wasm targets backed by CanvasKit/Skiko Wasm, Web `CacheStorage`, and Fetch/`HttpClient`. |
 
 ---
@@ -633,7 +633,7 @@ private fun PhotoCardPreview() {
 
 ### 10. Semantics & RTL `LayoutDirection`
 
-- **Semantics (`GlideSemanticsKt`)**: When `contentDescription` is non-null, `GlideImage` sets `Role.Image` and `contentDescription`. It also exposes `DisplayedImageKey` (`SemanticsPropertyReceiver.displayedImage`) and `GlideRequestStateKey` (`SemanticsPropertyReceiver.glideRequestState`), letting UI tests assert on the exact rendered `PlatformImage` or `RequestState` without flaky sleeps.
+- **Semantics (`GlideSemantics.kt`)**: `GlideImage` sets `Role.Image` (and `contentDescription` when non-null). It also exposes `DisplayedImageKey` (`SemanticsPropertyReceiver.displayedImage`) and `GlideRequestStateKey` (`SemanticsPropertyReceiver.glideRequestState`), letting UI tests assert on the exact rendered `PlatformImage` or `RequestState` without flaky sleeps.
 - **RTL Layout**: `GlideImage` and `GlideSubcomposition` delegate layout constraints and `Alignment` directly to Compose, so `Alignment.CenterStart`, `Alignment.TopEnd`, and surrounding RTL modifiers mirror automatically when `LocalLayoutDirection` is `LayoutDirection.Rtl`.
 
 ---
@@ -647,7 +647,7 @@ private fun PhotoCardPreview() {
   - `UIApplicationDidEnterBackgroundNotification` calls `GlideCore.trimMemory(MemoryPressure.UI_HIDDEN)` (evicting caches before clearing pools).
   - On iOS, `PlatformImagePainter` also listens to `UIApplicationDidReceiveMemoryWarningNotification` to purge idle scratch buffers while leaving active painters intact.
 - **Retina Scale & EXIF Orientation**: `AppleImageIoDecoder` decodes images eagerly (`kCGImageSourceShouldCacheImmediately`) and honors EXIF orientation (`kCGImageSourceCreateThumbnailWithTransform`). `UIImage.toPainter()` respects `UIImage.scale` (`@2x`/`@3x`) and `NSImage.toPainter()` computes scale from backing pixels inside `autoreleasepool`, exposing logical point sizes as `RetinaScaledPainter.intrinsicSize`.
-- **Static Framework & SwiftUI Hosting**: Module binaries configure `isStatic = true` (`GlideCompose`, `GlideCore`, `GlideKtor`, `GlideComposeResources`). For an iOS host app (as in `:samples:kmp-gallery:iosApp`), export a shared umbrella static framework embedded via Xcode's `embedAndSignAppleFrameworkForXcode` task and mount `ComposeUIViewController` inside a SwiftUI `UIViewControllerRepresentable`.
+- **Static Framework & SwiftUI Hosting**: Module binaries configure `isStatic = true` (`GlideCompose`, `GlideCore`, `GlideKtor`, `GlideComposeResources`). For an iOS host app (as in `samples/kmp-gallery/iosApp`), export a shared umbrella static framework embedded via Xcode's `embedAndSignAppleFrameworkForXcode` task and mount `ComposeUIViewController` inside a SwiftUI `UIViewControllerRepresentable`.
 
 ### Web (`wasmJs`)
 
@@ -677,8 +677,8 @@ See the working multiplatform gallery under [`samples/kmp-gallery`](../samples/k
 # Android (AGP 9 app host)
 ./gradlew :samples:kmp-gallery:androidApp:installDebug
 
-# Desktop JVM (Compose Hot Run)
-./gradlew :samples:kmp-gallery:shared:hotRunDesktop --mainClass=com.bumptech.glide.samples.kmpgallery.MainKt
+# Desktop JVM
+./gradlew :samples:kmp-gallery:shared:runDesktop
 
 # Web (WasmJs webpack dev server)
 ./gradlew :samples:kmp-gallery:wasmJsApp:wasmJsBrowserDevelopmentRun
