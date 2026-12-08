@@ -1,11 +1,12 @@
 package com.bumptech.glide.load.resource.bitmap;
 
 import android.app.Application;
-import android.os.ParcelFileDescriptor;
 import androidx.benchmark.BenchmarkState;
 import androidx.benchmark.junit4.BenchmarkRule;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.bumptech.glide.benchmark.BenchmarkTimingController;
+import com.bumptech.glide.benchmark.BenchmarkTimingController.BenchmarkStateAdapter;
 import com.bumptech.glide.benchmark.R;
 import com.bumptech.glide.benchmark.data.DataOpener;
 import com.bumptech.glide.benchmark.data.DataOpener.ByteArrayBufferOpener;
@@ -15,16 +16,17 @@ import com.bumptech.glide.benchmark.data.DataOpener.InputStreamOverByteArrayBuff
 import com.bumptech.glide.benchmark.data.DataOpener.MemoryMappedByteBufferOpener;
 import com.bumptech.glide.benchmark.data.DataOpener.ParcelFileDescriptorOpener;
 import com.bumptech.glide.benchmark.data.DataOpener.StreamOpener;
-import com.bumptech.glide.load.ImageHeaderParser;
-import com.bumptech.glide.load.Options;
-import com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool;
-import com.bumptech.glide.load.engine.bitmap_recycle.LruBitmapPool;
+import com.bumptech.glide.load.resource.bitmap.DownsamplerBenchmarkSupport.ByteArrayDecoder;
+import com.bumptech.glide.load.resource.bitmap.DownsamplerBenchmarkSupport.ByteBufferDecoder;
+import com.bumptech.glide.load.resource.bitmap.DownsamplerBenchmarkSupport.Decoder;
+import com.bumptech.glide.load.resource.bitmap.DownsamplerBenchmarkSupport.FileDecoder;
+import com.bumptech.glide.load.resource.bitmap.DownsamplerBenchmarkSupport.InputStreamDecoder;
+import com.bumptech.glide.load.resource.bitmap.DownsamplerBenchmarkSupport.ParcelFileDescriptorDecoder;
+import com.bumptech.glide.load.resource.bitmap.DownsamplerBenchmarkSupport.Session;
 import com.bumptech.glide.request.target.Target;
-import com.google.common.collect.ImmutableList;
-import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.ByteBuffer;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -37,6 +39,21 @@ public class BenchmarkDownsampler {
   private final Application app = ApplicationProvider.getApplicationContext();
 
   @Rule public BenchmarkRule mBenchmarkRule = new BenchmarkRule();
+
+  private Session session;
+
+  @Before
+  public void setUp() {
+    session = DownsamplerBenchmarkSupport.createSession(app);
+  }
+
+  @After
+  public void tearDown() {
+    if (session != null) {
+      session.clearMemory();
+      session = null;
+    }
+  }
 
   @Test
   public void inputStream() throws IOException {
@@ -76,74 +93,9 @@ public class BenchmarkDownsampler {
 
   private <T> void runBenchmark(DataOpener<T> opener, Decoder<T> decoder) throws IOException {
     final BenchmarkState state = mBenchmarkRule.getState();
+    final BenchmarkTimingController timing = new BenchmarkStateAdapter(state);
     while (state.keepRunning()) {
-      state.pauseTiming();
-      T data = null;
-      try {
-        data = opener.acquire(RESOURCE_ID);
-        Downsampler downsampler = newDownsampler();
-        state.resumeTiming();
-
-        decoder.decode(downsampler, data, SIZE, SIZE);
-      } finally {
-        state.pauseTiming();
-        opener.close(data);
-        state.resumeTiming();
-      }
+      session.runSingleIteration(timing, opener, decoder, RESOURCE_ID, SIZE, SIZE);
     }
-  }
-
-  private interface Decoder<T> {
-    void decode(Downsampler downsampler, T data, int width, int height) throws IOException;
-  }
-
-  private static final class ByteBufferDecoder implements Decoder<ByteBuffer> {
-    @Override
-    public void decode(Downsampler downsampler, ByteBuffer data, int width, int height)
-        throws IOException {
-      downsampler.decode(data, width, height, new Options());
-    }
-  }
-
-  private static final class InputStreamDecoder implements Decoder<InputStream> {
-    @Override
-    public void decode(Downsampler downsampler, InputStream data, int width, int height)
-        throws IOException {
-      downsampler.decode(data, width, height, new Options());
-    }
-  }
-
-  private static final class ParcelFileDescriptorDecoder implements Decoder<ParcelFileDescriptor> {
-    @Override
-    public void decode(Downsampler downsampler, ParcelFileDescriptor data, int width, int height)
-        throws IOException {
-      downsampler.decode(data, width, height, new Options());
-    }
-  }
-
-  private static final class FileDecoder implements Decoder<File> {
-    @Override
-    public void decode(Downsampler downsampler, File data, int width, int height)
-        throws IOException {
-      downsampler.decode(data, width, height, new Options());
-    }
-  }
-
-  private static final class ByteArrayDecoder implements Decoder<byte[]> {
-    @Override
-    public void decode(Downsampler downsampler, byte[] data, int width, int height)
-        throws IOException {
-      downsampler.decode(data, width, height, new Options());
-    }
-  }
-
-  private Downsampler newDownsampler() {
-    ImmutableList<ImageHeaderParser> imageHeaderParsers =
-        ImmutableList.of(new DefaultImageHeaderParser(), new ExifInterfaceImageHeaderParser());
-    return new Downsampler(
-        imageHeaderParsers,
-        app.getResources().getDisplayMetrics(),
-        new LruBitmapPool(20 * 1024 * 1024),
-        new LruArrayPool(5 * 1024 * 1024));
   }
 }

@@ -1,22 +1,16 @@
 package com.bumptech.glide.benchmark;
 
 import android.app.Application;
-import android.content.ContentResolver;
-import android.content.ContentValues;
-import android.database.Cursor;
 import android.net.Uri;
-import android.provider.MediaStore;
 import androidx.annotation.RawRes;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.bumptech.glide.benchmark.GlideBenchmarkRule.AfterStep;
 import com.bumptech.glide.benchmark.GlideBenchmarkRule.BeforeStep;
 import com.bumptech.glide.benchmark.data.DataOpener.FileOpener;
-import com.google.common.base.Preconditions;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
+import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -57,13 +51,13 @@ public class BenchmarkModels {
 
   @Test
   public void smallAsResourceUri() throws Exception {
-    Uri uri = resourceUriFromId(smallResourceId);
+    Uri uri = MediaStoreBenchmarkHelper.resourceUriFromId(app, smallResourceId);
     benchmarkModel(uri);
   }
 
   @Test
   public void hugeHeaderAsResourceUri() throws Exception {
-    Uri uri = resourceUriFromId(hugeHeaderResourceId);
+    Uri uri = MediaStoreBenchmarkHelper.resourceUriFromId(app, hugeHeaderResourceId);
     benchmarkModel(uri);
   }
 
@@ -117,102 +111,25 @@ public class BenchmarkModels {
     benchmarkAsMediaStoreFilepath(hugeHeaderResourceId);
   }
 
-  private Uri resourceUriFromId(@RawRes int resourceId) {
-    glideBenchmarkRule.pauseTiming();
-    try {
-      return new Uri.Builder()
-          .scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
-          .authority(app.getPackageName())
-          .appendPath(app.getResources().getResourceTypeName(resourceId))
-          .appendPath(app.getResources().getResourceEntryName(resourceId))
-          .build();
-    } finally {
-      glideBenchmarkRule.resumeTiming();
-    }
-  }
-
-  private Uri mediaStoreUriFromId(@RawRes int resourceId) throws IOException {
-    glideBenchmarkRule.pauseTiming();
-    try {
-      Uri mediaStoreUri =
-          app.getContentResolver()
-              .insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, new ContentValues());
-      InputStream is = null;
-      OutputStream os = null;
-      try {
-        is = app.getResources().openRawResource(resourceId);
-        os = app.getContentResolver().openOutputStream(mediaStoreUri);
-        byte[] buffer = new byte[1024 * 1024];
-        int read;
-        while ((read = is.read(buffer, /* off= */ 0, buffer.length)) != -1) {
-          os.write(buffer, /* off= */ 0, read);
-        }
-        // Make sure we actually write all of the data or fail by throwing immediately.
-        os.close();
-        return mediaStoreUri;
-      } finally {
-        if (is != null) {
-          try {
-            is.close();
-          } catch (IOException e) {
-            // Ignored.
-          }
-        }
-        if (os != null) {
-          try {
-            os.close();
-          } catch (IOException e) {
-            // Ignored.
-          }
-        }
-      }
-    } finally {
-      glideBenchmarkRule.resumeTiming();
-    }
-  }
-
   private void benchmarkAsMediaStoreUri(@RawRes int resourceId) throws Exception {
-    Uri mediaStoreUri = mediaStoreUriFromId(resourceId);
+    Uri mediaStoreUri = MediaStoreBenchmarkHelper.insertMediaStoreImage(app, resourceId);
+    Assume.assumeNotNull("MediaStore insertion unavailable in this environment", mediaStoreUri);
     try {
       benchmarkModel(mediaStoreUri);
     } finally {
-      cleanupMediaStoreUri(mediaStoreUri);
+      MediaStoreBenchmarkHelper.deleteMediaStoreUri(app, mediaStoreUri);
     }
-  }
-
-  private void cleanupMediaStoreUri(Uri mediaStoreUri) {
-    glideBenchmarkRule.pauseTiming();
-    int result = app.getContentResolver().delete(mediaStoreUri, /* extras= */ null);
-    Preconditions.checkState(result == 1);
-    glideBenchmarkRule.resumeTiming();
   }
 
   private void benchmarkAsMediaStoreFilepath(@RawRes int resourceId) throws Exception {
-    Uri mediaStoreUri = mediaStoreUriFromId(resourceId);
+    Uri mediaStoreUri = MediaStoreBenchmarkHelper.insertMediaStoreImage(app, resourceId);
+    Assume.assumeNotNull("MediaStore insertion unavailable in this environment", mediaStoreUri);
     try {
-      benchmarkModel(getMediaStoreFilepath(mediaStoreUri));
+      String filepath = MediaStoreBenchmarkHelper.getMediaStoreFilepath(app, mediaStoreUri);
+      Assume.assumeNotNull("MediaStore filepath unavailable in this environment", filepath);
+      benchmarkModel(filepath);
     } finally {
-      cleanupMediaStoreUri(mediaStoreUri);
-    }
-  }
-
-  private String getMediaStoreFilepath(Uri mediaStoreUri) {
-    glideBenchmarkRule.pauseTiming();
-    String[] projection = new String[] {MediaStore.Images.Media.DATA};
-    Cursor cursor =
-        app.getContentResolver()
-            .query(
-                mediaStoreUri,
-                projection,
-                /* selection= */ null,
-                /* selectionArgs= */ null,
-                /* sortOrder= */ null);
-    try {
-      Preconditions.checkState(cursor.moveToFirst());
-      return cursor.getString(0);
-    } finally {
-      cursor.close();
-      glideBenchmarkRule.resumeTiming();
+      MediaStoreBenchmarkHelper.deleteMediaStoreUri(app, mediaStoreUri);
     }
   }
 

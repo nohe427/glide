@@ -7,6 +7,14 @@ glideBase {
   enableKtfmt.set(false)
 }
 
+glideJavaQuality {
+  enableErrorProne.set(true)
+  errorProneDisabledChecks.addAll(
+    "ObjectToString",
+    "UnnecessaryAnonymousClass",
+  )
+}
+
 android {
   namespace = "com.bumptech.glide.benchmark"
 
@@ -24,17 +32,33 @@ android {
       )
     }
   }
+
+  testOptions.unitTests.isIncludeAndroidResources = true
+}
+
+tasks.withType<Test>().configureEach {
+  if (name == "testReleaseUnitTest") {
+    enabled = true
+  }
 }
 
 dependencies {
   implementation(libs.androidx.multidex)
+  implementation(project(":library"))
+  implementation(project(":testutil"))
+  implementation(libs.androidx.benchmark.junit)
+  implementation(libs.androidx.test.core)
+  implementation(libs.guava)
+  implementation(libs.junit)
 
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(libs.androidx.junit)
-  androidTestImplementation(libs.junit)
+  androidTestAnnotationProcessor(libs.errorprone.core)
 
-  androidTestImplementation(project(":library"))
-  androidTestImplementation(project(":testutil"))
-  androidTestImplementation(libs.androidx.benchmark.junit)
-  androidTestImplementation(libs.guava)
+  testImplementation(libs.junit)
+  testImplementation(libs.truth)
+  testImplementation(libs.robolectric)
+  testImplementation(libs.mockito.core)
+  testImplementation(libs.androidx.junit)
+  testImplementation(libs.androidx.test.runner)
 }

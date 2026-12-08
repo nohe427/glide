@@ -117,8 +117,11 @@ public class BenchmarkGifDecode {
         throw new IllegalStateException("ByteBufferGifDecoder returned null resource");
       }
       state.pauseTiming();
-      resource.recycle();
-      state.resumeTiming();
+      try {
+        resource.recycle();
+      } finally {
+        state.resumeTiming();
+      }
     }
   }
 }

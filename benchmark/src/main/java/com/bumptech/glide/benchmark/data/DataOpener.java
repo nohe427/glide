@@ -15,7 +15,7 @@ import java.nio.ByteBuffer;
 public interface DataOpener<T> {
   T acquire(@RawRes int resourceId) throws IOException;
 
-  void close(T data) throws IOException;
+  void close(@Nullable T data) throws IOException;
 
   final class StreamOpener implements DataOpener<InputStream> {
 
@@ -25,8 +25,10 @@ public interface DataOpener<T> {
     }
 
     @Override
-    public void close(InputStream data) throws IOException {
-      data.close();
+    public void close(@Nullable InputStream data) throws IOException {
+      if (data != null) {
+        data.close();
+      }
     }
   }
 
@@ -50,7 +52,7 @@ public interface DataOpener<T> {
     }
 
     @Override
-    public void close(ByteBuffer data) {}
+    public void close(@Nullable ByteBuffer data) {}
   }
 
   final class InputStreamOverByteArrayBufferOpener implements DataOpener<InputStream> {
@@ -65,10 +67,16 @@ public interface DataOpener<T> {
     }
 
     @Override
-    public void close(InputStream data) throws IOException {
-      data.close();
-      if (buffer != null) {
-        byteArrayBufferOpener.close(buffer);
+    public void close(@Nullable InputStream data) throws IOException {
+      try {
+        if (data != null) {
+          data.close();
+        }
+      } finally {
+        if (buffer != null) {
+          byteArrayBufferOpener.close(buffer);
+          buffer = null;
+        }
       }
     }
   }
@@ -81,13 +89,18 @@ public interface DataOpener<T> {
       File tempFile =
           File.createTempFile(
               "memory_mapped", "jpg", ApplicationProvider.getApplicationContext().getCacheDir());
-      ByteBufferUtil.toFile(byteBuffer, tempFile);
-      return tempFile;
+      try {
+        ByteBufferUtil.toFile(byteBuffer, tempFile);
+        return tempFile;
+      } catch (IOException | RuntimeException e) {
+        tempFile.delete();
+        throw e;
+      }
     }
 
     @Override
-    public void close(File data) {
-      if (!data.delete()) {
+    public void close(@Nullable File data) {
+      if (data != null && !data.delete()) {
         throw new IllegalStateException("Failed to delete: " + data);
       }
     }
@@ -119,7 +132,7 @@ public interface DataOpener<T> {
     }
 
     @Override
-    public void close(byte[] data) {}
+    public void close(@Nullable byte[] data) {}
   }
 
   final class ParcelFileDescriptorOpener implements DataOpener<ParcelFileDescriptor> {
@@ -130,14 +143,28 @@ public interface DataOpener<T> {
     @Override
     public ParcelFileDescriptor acquire(@RawRes int resourceId) throws IOException {
       file = fileOpener.acquire(resourceId);
-      return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+      try {
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+      } catch (IOException | RuntimeException e) {
+        File createdFile = file;
+        file = null;
+        fileOpener.close(createdFile);
+        throw e;
+      }
     }
 
     @Override
-    public void close(ParcelFileDescriptor data) throws IOException {
-      data.close();
-      if (file != null) {
-        fileOpener.close(file);
+    public void close(@Nullable ParcelFileDescriptor data) throws IOException {
+      try {
+        if (data != null) {
+          data.close();
+        }
+      } finally {
+        if (file != null) {
+          File createdFile = file;
+          file = null;
+          fileOpener.close(createdFile);
+        }
       }
     }
   }
@@ -150,13 +177,22 @@ public interface DataOpener<T> {
     @Override
     public ByteBuffer acquire(@RawRes int resourceId) throws IOException {
       file = fileOpener.acquire(resourceId);
-      return ByteBufferUtil.fromFile(file);
+      try {
+        return ByteBufferUtil.fromFile(file);
+      } catch (IOException | RuntimeException e) {
+        File createdFile = file;
+        file = null;
+        fileOpener.close(createdFile);
+        throw e;
+      }
     }
 
     @Override
-    public void close(ByteBuffer data) {
+    public void close(@Nullable ByteBuffer data) {
       if (file != null) {
-        fileOpener.close(file);
+        File createdFile = file;
+        file = null;
+        fileOpener.close(createdFile);
       }
     }
   }
