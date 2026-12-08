@@ -25,6 +25,9 @@ final class SizeJournal {
           + " + ?";
   private static final int UPDATE_CACHE_SIZE_SIZE_INCREMENT_IDX = 1;
 
+  private static final String CLEAR_CACHE_SIZE_SQL =
+      "UPDATE " + SizeTable.TABLE_NAME + " SET " + SizeTable.Columns.SIZE + " = 0";
+
   private static final String CONTAINS_SIZE_QUERY = "SELECT COUNT(*) FROM " + SizeTable.TABLE_NAME;
   private static final String CACHE_SIZE_QUERY =
       "SELECT " + SizeTable.Columns.SIZE + " FROM " + SizeTable.TABLE_NAME;
@@ -58,26 +61,47 @@ final class SizeJournal {
     this.updateCacheSizePool = updateCacheSizePool;
   }
 
-  void open() {
-    SQLiteDatabase db = dbHelper.getReadableDatabase();
-    boolean containsSize =
-        0 != DatabaseUtils.longForQuery(db, CONTAINS_SIZE_QUERY, null /*selectionArgs*/);
-    final long currentSize;
-    if (!containsSize) {
-      ContentValues values = new ContentValues();
-      values.put(SizeTable.Columns.SIZE, 0);
-      db.insert(SizeTable.TABLE_NAME, null /*nullColumnHack*/, values);
-      currentSize = 0;
-    } else {
-      currentSize = DatabaseUtils.longForQuery(db, CACHE_SIZE_QUERY, null /*selectionArgs*/);
+  synchronized void open() {
+    SQLiteDatabase db = dbHelper.getWritableDatabase();
+    db.beginTransactionNonExclusive();
+    try {
+      boolean containsSize =
+          0 != DatabaseUtils.longForQuery(db, CONTAINS_SIZE_QUERY, null /*selectionArgs*/);
+      final long currentSize;
+      if (!containsSize) {
+        insertZeroSizeRow(db);
+        currentSize = 0;
+      } else {
+        currentSize = DatabaseUtils.longForQuery(db, CACHE_SIZE_QUERY, null /*selectionArgs*/);
+      }
+      size.set(currentSize);
+      db.setTransactionSuccessful();
+    } finally {
+      db.endTransaction();
     }
-    size.set(currentSize);
   }
 
-  void clearInTransaction() {
-    SQLiteDatabase db = dbHelper.getReadableDatabase();
-    db.delete(SizeTable.TABLE_NAME, null /*whereClause*/, null /*whereArgs*/);
-    size.set(0);
+  void clearInTransaction(SizeSQLiteTransactionListener sizeListener) {
+    sizeListener.getVerifier().throwIfRecycled();
+    SQLiteStatement clearStatement = updateCacheSizePool.obtain(CLEAR_CACHE_SIZE_SQL);
+    try {
+      int updatedRows = clearStatement.executeUpdateDelete();
+      if (updatedRows == 0) {
+        insertZeroSizeRow(dbHelper.getWritableDatabase());
+      }
+      long previousSize = size.getAndSet(0);
+      if (previousSize != 0) {
+        sizeListener.recordSizeUpdate(-previousSize);
+      }
+    } finally {
+      updateCacheSizePool.offer(CLEAR_CACHE_SIZE_SQL, clearStatement);
+    }
+  }
+
+  private static void insertZeroSizeRow(SQLiteDatabase db) {
+    ContentValues values = new ContentValues();
+    values.put(SizeTable.Columns.SIZE, 0);
+    db.insert(SizeTable.TABLE_NAME, null /*nullColumnHack*/, values);
   }
 
   long getCacheSizeBytes() {

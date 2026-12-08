@@ -53,6 +53,53 @@ public class SizeJournalTest {
   }
 
   @Test
+  public void clearInTransaction_updatesSizeTableInPlaceAndRevertsOnRollback() {
+    sizeJournal.open();
+    commitSizeDelta(sizeJournal, 500L);
+
+    SQLiteDatabase db = dbHelper.getWritableDatabase();
+    SizeSQLiteTransactionListener rollbackListener = sizeJournal.prepareSizeTransaction();
+    db.beginTransactionWithListenerNonExclusive(rollbackListener);
+    try {
+      sizeJournal.clearInTransaction(rollbackListener);
+      assertThat(sizeJournal.getCacheSizeBytes()).isEqualTo(0L);
+      assertThat(queryDatabaseSizeBytes()).isEqualTo(0L);
+      assertThat(querySizeTableRowCount()).isEqualTo(1L);
+      // Do not mark successful so rollback runs.
+    } finally {
+      db.endTransaction();
+      sizeJournal.endSizeTransaction(rollbackListener);
+    }
+
+    assertThat(sizeJournal.getCacheSizeBytes()).isEqualTo(500L);
+    assertThat(queryDatabaseSizeBytes()).isEqualTo(500L);
+    assertThat(querySizeTableRowCount()).isEqualTo(1L);
+
+    SizeSQLiteTransactionListener commitListener = sizeJournal.prepareSizeTransaction();
+    db.beginTransactionWithListenerNonExclusive(commitListener);
+    try {
+      sizeJournal.clearInTransaction(commitListener);
+      db.setTransactionSuccessful();
+    } finally {
+      db.endTransaction();
+      sizeJournal.endSizeTransaction(commitListener);
+    }
+
+    assertThat(sizeJournal.getCacheSizeBytes()).isEqualTo(0L);
+    assertThat(queryDatabaseSizeBytes()).isEqualTo(0L);
+    assertThat(querySizeTableRowCount()).isEqualTo(1L);
+  }
+
+  private long querySizeTableRowCount() {
+    SQLiteDatabase db = dbHelper.getReadableDatabase();
+    try (Cursor cursor =
+        db.rawQuery("SELECT COUNT(*) FROM " + SizeTable.TABLE_NAME, null)) {
+      assertThat(cursor.moveToFirst()).isTrue();
+      return cursor.getLong(0);
+    }
+  }
+
+  @Test
   public void incrementSizeInTransaction_onCommit_updatesInMemoryAndDatabaseSize() {
     sizeJournal.open();
 

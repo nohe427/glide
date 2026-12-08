@@ -12,6 +12,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.TreeSet;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * An Lru disk cache that stores each entry as a single File and uses a SQL based journal to track
@@ -50,8 +52,10 @@ final class JournaledLruDiskCache {
   private final EvictionManager evictionManager;
   private final RecoveryManager recoveryManager;
   private final EntryCache entries = new EntryCache();
+  private final ReentrantReadWriteLock lifecycleLock = new ReentrantReadWriteLock();
 
   private volatile boolean isOpen;
+  private volatile long clearGeneration;
 
   /**
    * @param cacheDirectory The directory in which the cache should store its files (Warning: the
@@ -122,18 +126,26 @@ final class JournaledLruDiskCache {
   @SuppressWarnings("checkstyle:UnnecessaryParentheses") // Readability
   private void openIfNotOpen() {
     if (!isOpen) {
-      synchronized (this) {
+      lifecycleLock.writeLock().lock();
+      try {
         if (!isOpen) {
-          boolean createdDirectory =
-              cacheDirectory.mkdirs() || (cacheDirectory.exists() && cacheDirectory.isDirectory());
-          if (!createdDirectory) {
-            throw new IllegalStateException("Failed to create cache directory: " + cacheDirectory);
-          }
+          ensureCacheDirectoryExists();
           journal.open();
           isOpen = true;
           recoveryManager.triggerRecovery();
         }
+      } finally {
+        lifecycleLock.writeLock().unlock();
       }
+    }
+  }
+
+  @SuppressWarnings("checkstyle:UnnecessaryParentheses") // Readability
+  private void ensureCacheDirectoryExists() {
+    boolean createdDirectory =
+        cacheDirectory.mkdirs() || (cacheDirectory.exists() && cacheDirectory.isDirectory());
+    if (!createdDirectory) {
+      throw new IllegalStateException("Failed to create cache directory: " + cacheDirectory);
     }
   }
 
@@ -143,7 +155,8 @@ final class JournaledLruDiskCache {
       return;
     }
 
-    synchronized (this) {
+    lifecycleLock.writeLock().lock();
+    try {
       if (fileSystem.exists(canaryFile)) {
         return;
       }
@@ -151,6 +164,8 @@ final class JournaledLruDiskCache {
         Log.w(TAG, "Failed to find canary file, clearing disk cache");
       }
       clear();
+    } finally {
+      lifecycleLock.writeLock().unlock();
     }
   }
 
@@ -167,7 +182,13 @@ final class JournaledLruDiskCache {
   }
 
   long getCurrentSizeBytes() {
-    return journal.getCurrentSizeBytes();
+    openIfNotOpen();
+    lifecycleLock.readLock().lock();
+    try {
+      return journal.getCurrentSizeBytes();
+    } finally {
+      lifecycleLock.readLock().unlock();
+    }
   }
 
   /**
@@ -175,16 +196,22 @@ final class JournaledLruDiskCache {
    *
    * <p>In progress writes may still complete and/or leave behind partial data.
    */
-  public synchronized void clear() {
-    if (LOG_WARN) {
-      Log.w(TAG, "Clearing cache and deleting all entries!");
+  public void clear() {
+    lifecycleLock.writeLock().lock();
+    try {
+      if (LOG_WARN) {
+        Log.w(TAG, "Clearing cache and deleting all entries!");
+      }
+      openIfNotOpen();
+      fileSystem.deleteAll(cacheDirectory);
+      journal.clear();
+      entries.clear();
+      ensureCacheDirectoryExists();
+      touchCanaryFile();
+      clearGeneration++;
+    } finally {
+      lifecycleLock.writeLock().unlock();
     }
-    fileSystem.deleteAll(cacheDirectory);
-    journal.clear();
-    isOpen = false;
-    entries.clear();
-    openIfNotOpen();
-    touchCanaryFile();
   }
 
   /**
@@ -198,24 +225,52 @@ final class JournaledLruDiskCache {
   }
 
   List<String> delete(List<String> keys) {
-    journal.markPendingDelete(keys);
-    List<String> successfullyDeleted = new ArrayList<>(keys.size());
-    for (String key : keys) {
-      EntryCache.Entry entry = entries.acquireWriteLock(key);
+    openIfNotOpen();
+    if (keys.isEmpty()) {
+      return Collections.emptyList();
+    }
+    if (keys.size() == 1) {
+      return deleteSortedBatch(keys);
+    }
+    List<String> sortedUniqueKeys = new ArrayList<>(new TreeSet<>(keys));
+    List<String> successfullyDeleted = new ArrayList<>(sortedUniqueKeys.size());
+    for (int start = 0; start < sortedUniqueKeys.size(); start += Journal.DELETE_BATCH_SIZE) {
+      int end = Math.min(sortedUniqueKeys.size(), start + Journal.DELETE_BATCH_SIZE);
+      successfullyDeleted.addAll(deleteSortedBatch(sortedUniqueKeys.subList(start, end)));
+    }
+    return successfullyDeleted;
+  }
+
+  private List<String> deleteSortedBatch(List<String> batch) {
+    List<EntryCache.Entry> lockedEntries = new ArrayList<>(batch.size());
+    try {
+      for (int i = 0; i < batch.size(); i++) {
+        lockedEntries.add(entries.acquireWriteLock(batch.get(i)));
+      }
+      lifecycleLock.readLock().lock();
       try {
-        File file = getCacheFile(key);
-        if (fileSystem.delete(file) || !fileSystem.exists(file)) {
-          successfullyDeleted.add(key);
-        } else if (LOG_WARN) {
-          Log.w(TAG, "Failed to delete file: " + file);
+        journal.markPendingDelete(batch);
+        List<String> successfullyDeleted = new ArrayList<>(batch.size());
+        for (int i = 0; i < batch.size(); i++) {
+          String key = batch.get(i);
+          File file = getCacheFile(key);
+          if (fileSystem.delete(file) || !fileSystem.exists(file)) {
+            successfullyDeleted.add(key);
+          } else if (LOG_WARN) {
+            Log.w(TAG, "Failed to delete file: " + file);
+          }
+          lockedEntries.get(i).setNotPresent();
         }
-        entry.setNotPresent();
+        journal.delete(successfullyDeleted);
+        return successfullyDeleted;
       } finally {
-        entry.releaseWriteLock();
+        lifecycleLock.readLock().unlock();
+      }
+    } finally {
+      for (int i = lockedEntries.size() - 1; i >= 0; i--) {
+        lockedEntries.get(i).releaseWriteLock();
       }
     }
-    journal.delete(successfullyDeleted);
-    return successfullyDeleted;
   }
 
   /**
@@ -228,6 +283,7 @@ final class JournaledLruDiskCache {
     long startTime = getLogTime();
     openIfNotOpen();
     final File result;
+    boolean canaryMissing = false;
     EntryCache.Entry entry = entries.acquireReadLock(key);
     try {
       final boolean isStateKnown;
@@ -241,7 +297,16 @@ final class JournaledLruDiskCache {
         generation = entry.getGeneration();
       }
       if (isStateKnown) {
-        result = isPresent ? cachedFile : null;
+        if (isPresent) {
+          if (fileSystem.exists(canaryFile)) {
+            result = cachedFile;
+          } else {
+            canaryMissing = true;
+            result = null;
+          }
+        } else {
+          result = null;
+        }
       } else {
         File cacheFile = getCacheFile(key);
         if (fileSystem.exists(cacheFile)) {
@@ -260,6 +325,10 @@ final class JournaledLruDiskCache {
       }
     } finally {
       entry.releaseReadLock();
+    }
+    if (canaryMissing) {
+      verifyCanaryOrClear();
+      return null;
     }
 
     return result;
@@ -301,13 +370,15 @@ final class JournaledLruDiskCache {
     long startTime = getLogTime();
     openIfNotOpen();
     verifyCanaryOrClear();
-    entries.acquireWriteLock(key);
+    EntryCache.Entry entry = entries.acquireWriteLock(key);
 
     File permanentFile = getCacheFile(key);
     if (fileSystem.exists(permanentFile)) {
+      entry.setPresent(permanentFile);
       return null;
     }
 
+    entry.beginWrite(clearGeneration);
     File result = getTempFile(key);
     if (LOG_VERBOSE) {
       Log.v(TAG, "Completed begin put in: " + getElapsedTime(startTime) + ", key: " + key);
@@ -348,27 +419,38 @@ final class JournaledLruDiskCache {
    */
   public void commitPut(String key, File temp) {
     long startTime = getLogTime();
-
-    long totalBytesAdded = fileSystem.length(temp);
-    journal.put(key, totalBytesAdded);
-
-    if (LOG_VERBOSE) {
-      Log.v(TAG, "Completed insertIntoDb in: " + getElapsedTime(startTime));
-    }
-
-    long startRenameTime = getLogTime();
-    File permanentFile = getCacheFile(key);
-
-    boolean isRenameSuccessful = fileSystem.rename(temp, permanentFile);
-    // If we fail to rename the file, we will try to recover in our next recovery phase.
-    if (isRenameSuccessful) {
-      if (LOG_VERBOSE) {
-        Log.v(TAG, "Successfully renamed in: " + getElapsedTime(startRenameTime));
+    EntryCache.Entry entry = entries.get(key);
+    lifecycleLock.readLock().lock();
+    try {
+      long totalBytesAdded = fileSystem.length(temp);
+      boolean shouldVerifyTempExists =
+          totalBytesAdded == 0L || entry.getBeginPutClearGeneration() != clearGeneration;
+      if (shouldVerifyTempExists && !fileSystem.exists(temp)) {
+        return;
       }
-      EntryCache.Entry entry = entries.get(key);
-      entry.setPresent(permanentFile);
-    } else if (LOG_WARN) {
-      Log.w(TAG, "Failed to rename file" + ", from: " + temp + ", to: " + permanentFile);
+
+      journal.put(key, totalBytesAdded);
+      entry.setHasUncommittedJournalPut();
+
+      if (LOG_VERBOSE) {
+        Log.v(TAG, "Completed insertIntoDb in: " + getElapsedTime(startTime));
+      }
+
+      long startRenameTime = getLogTime();
+      File permanentFile = getCacheFile(key);
+
+      boolean isRenameSuccessful = fileSystem.rename(temp, permanentFile);
+      // If we fail to rename the file, we will try to recover in our next recovery phase.
+      if (isRenameSuccessful) {
+        if (LOG_VERBOSE) {
+          Log.v(TAG, "Successfully renamed in: " + getElapsedTime(startRenameTime));
+        }
+        entry.setPresent(permanentFile);
+      } else if (LOG_WARN) {
+        Log.w(TAG, "Failed to rename file" + ", from: " + temp + ", to: " + permanentFile);
+      }
+    } finally {
+      lifecycleLock.readLock().unlock();
     }
 
     evictionManager.maybeScheduleEviction();
@@ -392,17 +474,20 @@ final class JournaledLruDiskCache {
    * <p>A write is assumed to have not been committed if the given temporary File still exists.
    */
   public void abortPutIfNotCommitted(String key, File temp) {
+    EntryCache.Entry entry = entries.get(key);
     try {
-      // If the temporary File still exists, we haven't committed. If it doesn't exist, we either
-      // didn't start writing and have nothing to roll back, or we finished writing and finished
-      // the rename so the edit is committed.
-      if (temp != null && fileSystem.delete(temp)) {
-        journal.abortPut(key);
-        EntryCache.Entry entry = entries.get(key);
-        entry.setUnknown();
+      lifecycleLock.readLock().lock();
+      try {
+        // If the temporary File still exists, or we inserted a journal entry whose rename did not
+        // succeed, roll back the journal entry and clear any stale Entry state.
+        if (temp != null && (fileSystem.delete(temp) || entry.hasUncommittedJournalPut())) {
+          journal.abortPut(key);
+          entry.setUnknown();
+        }
+      } finally {
+        lifecycleLock.readLock().unlock();
       }
     } finally {
-      EntryCache.Entry entry = entries.get(key);
       entry.releaseWriteLock();
     }
   }
@@ -453,6 +538,8 @@ final class JournaledLruDiskCache {
    * size, not the maximum size at scheduling.
    */
   public void setMaximumSizeBytes(long newMaximumSizeBytes) {
+    Preconditions.checkArgument(newMaximumSizeBytes >= 0, "newMaximumSizeBytes must be >= 0");
+    openIfNotOpen();
     evictionManager.setMaximumSizeBytes(newMaximumSizeBytes);
   }
 

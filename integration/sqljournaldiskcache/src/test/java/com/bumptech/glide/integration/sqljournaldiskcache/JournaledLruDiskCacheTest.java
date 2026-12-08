@@ -4,8 +4,10 @@ import static com.google.common.truth.Truth.assertThat;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
@@ -17,11 +19,15 @@ import android.os.Looper;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.bumptech.glide.integration.sqljournaldiskcache.DiskCacheUtils.DiskCacheDirRule;
+import com.bumptech.glide.load.Key;
 import com.bumptech.glide.util.Preconditions;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -1112,15 +1118,509 @@ public class JournaledLruDiskCacheTest {
       executor.shutdownNow();
     }
     onIdleWorkerThread();
+    assertThat(querySizeTableRowCount()).isEqualTo(1L);
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo(querySizeTableBytes());
+    assertThat(queryNonPendingJournalSum()).isEqualTo(cache.getCurrentSizeBytes());
+    assertThat(countPendingDeleteRows()).isEqualTo(0);
+    assertThat(getSize(cacheDir)).isEqualTo(cache.getCurrentSizeBytes());
   }
 
-  private void putEntry(String key, String data) {
+  @Test
+  public void delete_whilePutInProgress_blocksUntilPutCommitsAndKeepsSizeConsistent()
+      throws Exception {
+    String key = "raceDeletePutKey";
     File temp = cache.beginPut(key);
+    assertThat(temp).isNotNull();
+    DiskCacheUtils.writeToFile(temp, "hello");
+
+    CountDownLatch deleteStarted = new CountDownLatch(1);
+    CountDownLatch deleteDone = new CountDownLatch(1);
+    Thread deleter =
+        new Thread(
+            () -> {
+              deleteStarted.countDown();
+              cache.delete(Collections.singletonList(key));
+              deleteDone.countDown();
+            },
+            "disk-cache-deleter");
+    deleter.start();
+
+    assertThat(deleteStarted.await(10, SECONDS)).isTrue();
+    awaitWaitingOrFinished(deleter, deleteDone);
+
     try {
-      DiskCacheUtils.writeToFile(temp, data);
       cache.commitPut(key, temp);
     } finally {
       cache.abortPutIfNotCommitted(key, temp);
+    }
+
+    assertThat(deleteDone.await(10, SECONDS)).isTrue();
+    deleter.join(SECONDS.toMillis(10));
+
+    assertThat(cache.get(key)).isNull();
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo(0L);
+    assertThat(querySizeTableBytes()).isEqualTo(0L);
+    assertThat(countJournalRows(key)).isEqualTo(0);
+    assertThat(new File(cacheDir, key).exists()).isFalse();
+  }
+
+  @Test
+  public void delete_multiKeyBatch_blocksConcurrentPutUntilJournalDeleteCompletes()
+      throws Exception {
+    putEntry("k1", "first");
+    putEntry("k2", "secon");
+
+    File k2File = new File(cacheDir, "k2");
+    CountDownLatch startPut = new CountDownLatch(1);
+    CountDownLatch putDone = new CountDownLatch(1);
+    Thread putter =
+        new Thread(
+            () -> {
+              try {
+                assertThat(startPut.await(10, SECONDS)).isTrue();
+                putEntry("k1", "new-data");
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException(e);
+              } finally {
+                putDone.countDown();
+              }
+            },
+            "disk-cache-putter");
+    putter.start();
+
+    doAnswer(
+            invocation -> {
+              startPut.countDown();
+              awaitWaitingOrFinished(putter, putDone);
+              return invocation.callRealMethod();
+            })
+        .when(fileSystem)
+        .delete(k2File);
+
+    cache.delete(Arrays.asList("k1", "k2"));
+
+    assertThat(putDone.await(10, SECONDS)).isTrue();
+    putter.join(SECONDS.toMillis(10));
+
+    File result = cache.get("k1");
+    assertThat(result).isNotNull();
+    assertThat(readFromFile(result)).isEqualTo("new-data");
+    assertThat(countJournalRows("k1")).isEqualTo(1);
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo(8L);
+    assertThat(querySizeTableBytes()).isEqualTo(8L);
+    assertThat(queryNonPendingJournalSum()).isEqualTo(8L);
+  }
+
+  @Test
+  public void delete_concurrentMultiKeyReversedOrder_neverDeadlocks() throws Exception {
+    List<String> forward = Arrays.asList("a", "b", "c", "d");
+    List<String> reversed = Arrays.asList("d", "c", "b", "a");
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      for (int round = 0; round < 30; round++) {
+        for (String key : forward) {
+          putEntry(key, "val-" + key);
+        }
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        Future<List<String>> f1 =
+            executor.submit(
+                () -> {
+                  barrier.await(10, SECONDS);
+                  return cache.delete(forward);
+                });
+        Future<List<String>> f2 =
+            executor.submit(
+                () -> {
+                  barrier.await(10, SECONDS);
+                  return cache.delete(reversed);
+                });
+        f1.get(10, SECONDS);
+        f2.get(10, SECONDS);
+        assertThat(cache.getCurrentSizeBytes()).isEqualTo(0L);
+        assertThat(querySizeTableBytes()).isEqualTo(0L);
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  public void clear_whilePutInProgressWithoutSecondWriter_leavesNoPhantomJournalRowOrSize() {
+    String key = "phantomKey";
+    File temp = cache.beginPut(key);
+    assertThat(temp).isNotNull();
+    DiskCacheUtils.writeToFile(temp, "first");
+
+    cache.clear();
+
+    try {
+      cache.commitPut(key, temp);
+    } finally {
+      cache.abortPutIfNotCommitted(key, temp);
+    }
+
+    assertThat(cache.get(key)).isNull();
+    assertThat(countJournalRows(key)).isEqualTo(0);
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo(0L);
+    assertThat(querySizeTableBytes()).isEqualTo(0L);
+    assertThat(querySizeTableRowCount()).isEqualTo(1L);
+  }
+
+  @Test
+  public void clear_whileCommitPutInProgress_neverLeavesEmptySizeTableOrPhantomSize()
+      throws Exception {
+    String key = "commitClearRace";
+    File temp = cache.beginPut(key);
+    assertThat(temp).isNotNull();
+    DiskCacheUtils.writeToFile(temp, "payload");
+    File permanentFile = new File(cacheDir, key);
+
+    CountDownLatch startClear = new CountDownLatch(1);
+    CountDownLatch clearDone = new CountDownLatch(1);
+    Thread clearer =
+        new Thread(
+            () -> {
+              try {
+                assertThat(startClear.await(10, SECONDS)).isTrue();
+                cache.clear();
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException(e);
+              } finally {
+                clearDone.countDown();
+              }
+            },
+            "disk-cache-clearer");
+    clearer.start();
+
+    doAnswer(
+            invocation -> {
+              startClear.countDown();
+              awaitWaitingOrFinished(clearer, clearDone);
+              return invocation.callRealMethod();
+            })
+        .when(fileSystem)
+        .rename(temp, permanentFile);
+
+    try {
+      cache.commitPut(key, temp);
+    } finally {
+      cache.abortPutIfNotCommitted(key, temp);
+    }
+
+    assertThat(clearDone.await(10, SECONDS)).isTrue();
+    clearer.join(SECONDS.toMillis(10));
+
+    assertThat(querySizeTableRowCount()).isEqualTo(1L);
+    assertThat(querySizeTableBytes()).isEqualTo(0L);
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo(0L);
+    assertThat(countJournalRows(key)).isEqualTo(0);
+    assertThat(permanentFile.exists()).isFalse();
+    assertThat(temp.exists()).isFalse();
+
+    putEntry("afterClear", "ok");
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo(2L);
+    assertThat(querySizeTableBytes()).isEqualTo(2L);
+  }
+
+  @Test
+  public void commitPut_afterFailedPreviousRename_updatesSizeToReplacementSize() {
+    String key = "replaceKey";
+    File temp = cache.beginPut(key);
+    assertThat(temp).isNotNull();
+    when(fileSystem.rename(temp, new File(cacheDir, key))).thenReturn(false).thenCallRealMethod();
+    DiskCacheUtils.writeToFile(temp, "first data");
+    cache.commitPut(key, temp);
+
+    // Simulate process crash before abortPutIfNotCommitted and immediate overwrite on restart.
+    cache = newCache();
+    String expectedData = "second data";
+    temp = cache.beginPut(key);
+    assertThat(temp).isNotNull();
+    try {
+      DiskCacheUtils.writeToFile(temp, expectedData);
+      cache.commitPut(key, temp);
+    } finally {
+      cache.abortPutIfNotCommitted(key, temp);
+    }
+
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo((long) expectedData.length());
+    assertThat(querySizeTableBytes()).isEqualTo((long) expectedData.length());
+    assertThat(queryNonPendingJournalSum()).isEqualTo((long) expectedData.length());
+  }
+
+  @Test
+  public void getCurrentSizeBytes_onNewlyConstructedCache_returnsPersistedSize() {
+    putEntry("k1", "persisted");
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo(9L);
+
+    cache = newCache();
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo(9L);
+  }
+
+  @Test
+  public void setMaximumSizeBytes_onNewlyConstructedCache_evictsPersistedEntries() {
+    byte[] payload = new byte[size / 2];
+    putBytes("k1", payload);
+    testClock.advance(Duration.ofMillis(1));
+    putBytes("k2", payload);
+
+    cache = newCache();
+    cache.setMaximumSizeBytes(size / 2);
+    onIdleWorkerThread();
+
+    assertThat(cache.getCurrentSizeBytes()).isAtMost((long) (size / 2));
+    assertThat(querySizeTableBytes()).isEqualTo(cache.getCurrentSizeBytes());
+  }
+
+  @Test
+  public void delete_onNewlyConstructedCache_updatesPersistedSizeWithoutClobbering() {
+    putEntry("k1", "12345");
+    putEntry("k2", "1234567890");
+
+    cache = newCache();
+    cache.delete("k1");
+
+    assertThat(cache.get("k1")).isNull();
+    assertThat(cache.get("k2")).isNotNull();
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo(10L);
+    assertThat(querySizeTableBytes()).isEqualTo(10L);
+  }
+
+  @Test
+  public void concurrentFirstAccess_acrossGetDeleteAndGetSize_neverClobbersSizeJournal()
+      throws Exception {
+    for (int round = 0; round < 20; round++) {
+      cache.clear();
+      for (int i = 0; i < 4; i++) {
+        putEntry("k" + i, "0123456789");
+      }
+
+      JournaledLruDiskCache freshCache = newCache();
+      CyclicBarrier barrier = new CyclicBarrier(3);
+      ExecutorService executor = Executors.newFixedThreadPool(3);
+      try {
+        Future<Long> sizeFuture =
+            executor.submit(
+                () -> {
+                  barrier.await(10, SECONDS);
+                  return freshCache.getCurrentSizeBytes();
+                });
+        Future<File> getFuture =
+            executor.submit(
+                () -> {
+                  barrier.await(10, SECONDS);
+                  return freshCache.get("k1");
+                });
+        Future<Void> deleteFuture =
+            executor.submit(
+                () -> {
+                  barrier.await(10, SECONDS);
+                  freshCache.delete("k0");
+                  return null;
+                });
+
+        long observedSize = sizeFuture.get(10, SECONDS);
+        assertThat(observedSize).isAnyOf(30L, 40L);
+        assertThat(getFuture.get(10, SECONDS)).isNotNull();
+        deleteFuture.get(10, SECONDS);
+      } finally {
+        executor.shutdownNow();
+      }
+
+      assertThat(freshCache.getCurrentSizeBytes()).isEqualTo(30L);
+      assertThat(querySizeTableBytes()).isEqualTo(30L);
+      assertThat(queryNonPendingJournalSum()).isEqualTo(30L);
+    }
+  }
+
+  @Test
+  public void get_warmEntryCacheHitAfterOsCacheWipe_returnsNullAndResetsSize() {
+    putEntry("k1", "hello-data");
+    putEntry("k2", "world-data");
+
+    assertThat(cache.get("k1")).isNotNull();
+    assertThat(cache.get("k2")).isNotNull();
+    assertThat(cache.get("missing")).isNull();
+
+    File canaryFile = new File(cacheDir, "cache_canary");
+    File k1File = new File(cacheDir, "k1");
+    File missingFile = new File(cacheDir, "missing");
+    clearInvocations(fileSystem);
+
+    assertThat(cache.get("k1")).isNotNull();
+    verify(fileSystem, times(1)).exists(canaryFile);
+    verify(fileSystem, never()).exists(k1File);
+
+    assertThat(cache.get("missing")).isNull();
+    verify(fileSystem, times(1)).exists(canaryFile);
+    verify(fileSystem, never()).exists(missingFile);
+
+    // Simulate OS wiping cache directory while process stays alive with warm EntryCache.
+    diskCacheDirRule.cleanup();
+
+    assertThat(cache.get("k1")).isNull();
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo(0L);
+    assertThat(querySizeTableBytes()).isEqualTo(0L);
+    assertThat(countJournalRows("k1")).isEqualTo(0);
+    assertThat(countJournalRows("k2")).isEqualTo(0);
+    assertThat(cache.get("k2")).isNull();
+    assertThat(canaryFile.exists()).isTrue();
+
+    putEntry("k1", "fresh");
+    assertThat(cache.get("k1")).isNotNull();
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo(5L);
+  }
+
+  @Test
+  public void wrapper_getCurrentSizeBytesAndDeleteBeforeGetOrPut_initializesFromPersistedDb()
+      throws Exception {
+    GlideJournaledLruDiskCacheWrapper firstWrapper =
+        new GlideJournaledLruDiskCacheWrapper(
+            cacheDir,
+            dbHelper,
+            Looper.getMainLooper(),
+            /* staleEvictionThresholdMs= */ Long.MAX_VALUE,
+            testClock);
+    Key firstKey = new TestKey("key1");
+    Key secondKey = new TestKey("key2");
+
+    firstWrapper.put(
+        firstKey,
+        file -> {
+          DiskCacheUtils.writeToFile(file, "12345");
+          return true;
+        });
+    firstWrapper.put(
+        secondKey,
+        file -> {
+          DiskCacheUtils.writeToFile(file, "1234567");
+          return true;
+        });
+    assertThat(firstWrapper.getCurrentSizeBytes()).isEqualTo(12L);
+
+    // Re-instantiate wrapper over existing persisted database and files.
+    GlideJournaledLruDiskCacheWrapper reopened =
+        new GlideJournaledLruDiskCacheWrapper(
+            cacheDir,
+            dbHelper,
+            Looper.getMainLooper(),
+            /* staleEvictionThresholdMs= */ Long.MAX_VALUE,
+            testClock);
+    assertThat(reopened.getCurrentSizeBytes()).isEqualTo(12L);
+
+    GlideJournaledLruDiskCacheWrapper reopenedForDelete =
+        new GlideJournaledLruDiskCacheWrapper(
+            cacheDir,
+            dbHelper,
+            Looper.getMainLooper(),
+            /* staleEvictionThresholdMs= */ Long.MAX_VALUE,
+            testClock);
+    reopenedForDelete.delete(firstKey);
+    assertThat(reopenedForDelete.getCurrentSizeBytes()).isEqualTo(7L);
+    assertThat(reopenedForDelete.get(firstKey)).isNull();
+    assertThat(reopenedForDelete.get(secondKey)).isNotNull();
+
+    // Calling setMaximumSizeBytes from a background thread also initializes persisted state.
+    GlideJournaledLruDiskCacheWrapper reopenedForSetMax =
+        new GlideJournaledLruDiskCacheWrapper(
+            cacheDir,
+            dbHelper,
+            Looper.getMainLooper(),
+            /* staleEvictionThresholdMs= */ Long.MAX_VALUE,
+            testClock);
+    ExecutorService bg = Executors.newSingleThreadExecutor();
+    try {
+      bg.submit(() -> reopenedForSetMax.setMaximumSizeBytes(100L)).get(10, SECONDS);
+    } finally {
+      bg.shutdownNow();
+    }
+    assertThat(reopenedForSetMax.getCurrentSizeBytes()).isEqualTo(7L);
+  }
+
+  private static final class TestKey implements Key {
+    private final String id;
+
+    TestKey(String id) {
+      this.id = id;
+    }
+
+    @Override
+    public void updateDiskCacheKey(MessageDigest messageDigest) {
+      messageDigest.update(id.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof TestKey && id.equals(((TestKey) other).id);
+    }
+
+    @Override
+    public int hashCode() {
+      return id.hashCode();
+    }
+  }
+
+  private void putEntry(String key, String data) {
+    putBytes(key, data.getBytes());
+  }
+
+  private void putBytes(String key, byte[] bytes) {
+    File temp = cache.beginPut(key);
+    try {
+      DiskCacheUtils.writeToFile(temp, bytes);
+      cache.commitPut(key, temp);
+    } finally {
+      cache.abortPutIfNotCommitted(key, temp);
+    }
+  }
+
+  private static void awaitWaitingOrFinished(Thread thread, CountDownLatch doneLatch) {
+    long deadlineNanos = System.nanoTime() + SECONDS.toNanos(10);
+    while (doneLatch.getCount() > 0
+        && thread.getState() != Thread.State.WAITING
+        && thread.getState() != Thread.State.TIMED_WAITING) {
+      assertThat(System.nanoTime()).isLessThan(deadlineNanos);
+      Thread.yield();
+    }
+  }
+
+  private long querySizeTableBytes() {
+    try (Cursor cursor =
+        dbHelper
+            .getReadableDatabase()
+            .rawQuery("SELECT " + SizeTable.Columns.SIZE + " FROM " + SizeTable.TABLE_NAME, null)) {
+      assertThat(cursor.moveToFirst()).isTrue();
+      return cursor.getLong(0);
+    }
+  }
+
+  private long querySizeTableRowCount() {
+    try (Cursor cursor =
+        dbHelper
+            .getReadableDatabase()
+            .rawQuery("SELECT COUNT(*) FROM " + SizeTable.TABLE_NAME, null)) {
+      assertThat(cursor.moveToFirst()).isTrue();
+      return cursor.getLong(0);
+    }
+  }
+
+  private long queryNonPendingJournalSum() {
+    try (Cursor cursor =
+        dbHelper
+            .getReadableDatabase()
+            .rawQuery(
+                "SELECT COALESCE(SUM("
+                    + JournalTable.Columns.SIZE
+                    + "), 0) FROM "
+                    + JournalTable.TABLE_NAME
+                    + " WHERE "
+                    + JournalTable.Columns.PENDING_DELETE
+                    + " = 0",
+                null)) {
+      assertThat(cursor.moveToFirst()).isTrue();
+      return cursor.getLong(0);
     }
   }
 

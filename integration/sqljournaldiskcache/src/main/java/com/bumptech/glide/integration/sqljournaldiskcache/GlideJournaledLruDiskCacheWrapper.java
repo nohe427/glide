@@ -2,6 +2,8 @@ package com.bumptech.glide.integration.sqljournaldiskcache;
 
 import android.content.Context;
 import android.database.sqlite.SQLiteDatabase;
+import android.os.Looper;
+import androidx.annotation.VisibleForTesting;
 import com.bumptech.glide.load.Key;
 import com.bumptech.glide.load.engine.cache.DiskCache;
 import com.bumptech.glide.load.engine.cache.SafeKeyGenerator;
@@ -41,15 +43,42 @@ public final class GlideJournaledLruDiskCacheWrapper implements DiskCache {
       DiskCacheDbHelper diskCacheDbHelper,
       long staleEvictionThresholdMs,
       Clock clock) {
-    this.diskCacheDbHelper = diskCacheDbHelper;
-    this.safeKeyGenerator = new SafeKeyGenerator();
-    this.diskCache =
+    this(
+        diskCacheDbHelper,
         new JournaledLruDiskCache(
             diskCacheDir,
             diskCacheDbHelper,
             DEFAULT_GLIDE_CACHE_SIZE_BYTES,
             staleEvictionThresholdMs,
-            clock);
+            clock));
+  }
+
+  @VisibleForTesting
+  GlideJournaledLruDiskCacheWrapper(
+      File diskCacheDir,
+      DiskCacheDbHelper diskCacheDbHelper,
+      Looper workLooper,
+      long staleEvictionThresholdMs,
+      Clock clock) {
+    this(
+        diskCacheDbHelper,
+        new JournaledLruDiskCache(
+            diskCacheDir,
+            diskCacheDbHelper,
+            new FileSystem() {},
+            DEFAULT_GLIDE_CACHE_SIZE_BYTES,
+            workLooper,
+            /* slopMultiplier= */ 0.05f,
+            /* updateModifiedTimeBatchSize= */ 20,
+            staleEvictionThresholdMs,
+            clock));
+  }
+
+  private GlideJournaledLruDiskCacheWrapper(
+      DiskCacheDbHelper diskCacheDbHelper, JournaledLruDiskCache diskCache) {
+    this.diskCacheDbHelper = diskCacheDbHelper;
+    this.safeKeyGenerator = new SafeKeyGenerator();
+    this.diskCache = diskCache;
   }
 
   /**

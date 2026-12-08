@@ -32,8 +32,11 @@ interface FileSystem {
   default long getDirectorySize(File file) {
     long size = 0;
     if (file.isDirectory()) {
-      for (File f : file.listFiles()) {
-        size += getDirectorySize(f);
+      File[] files = file.listFiles();
+      if (files != null) {
+        for (File f : files) {
+          size += getDirectorySize(f);
+        }
       }
     } else {
       size = file.length();
@@ -44,7 +47,11 @@ interface FileSystem {
   default boolean deleteAll(File file) {
     boolean result = true;
     if (file.isDirectory()) {
-      for (File f : file.listFiles()) {
+      File[] files = file.listFiles();
+      if (files == null) {
+        return false;
+      }
+      for (File f : files) {
         result = deleteAll(f) && result;
       }
     } else {

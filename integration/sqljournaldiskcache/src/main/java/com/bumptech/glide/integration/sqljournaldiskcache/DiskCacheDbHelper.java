@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
+import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 /** The database helper for managing tables for {@link JournaledLruDiskCache}. */
@@ -19,13 +20,27 @@ final class DiskCacheDbHelper extends SQLiteOpenHelper {
     return new DiskCacheDbHelper(context, /* isInMemory= */ true);
   }
 
+  static DiskCacheDbHelper forTesting(
+      Context context, @Nullable SQLiteDatabase.CursorFactory factory) {
+    return new DiskCacheDbHelper(context, /* isInMemory= */ true, DATABASE_VERSION, factory);
+  }
+
   private DiskCacheDbHelper(Context context, boolean isInMemory) {
     this(context, isInMemory, DATABASE_VERSION);
   }
 
   @VisibleForTesting
   DiskCacheDbHelper(Context context, boolean isInMemory, int databaseVersion) {
-    super(context, isInMemory ? null : DATABASE_NAME, /* factory= */ null, databaseVersion);
+    this(context, isInMemory, databaseVersion, /* factory= */ null);
+  }
+
+  @VisibleForTesting
+  DiskCacheDbHelper(
+      Context context,
+      boolean isInMemory,
+      int databaseVersion,
+      @Nullable SQLiteDatabase.CursorFactory factory) {
+    super(context, isInMemory ? null : DATABASE_NAME, factory, databaseVersion);
     setWriteAheadLoggingEnabled(true);
   }
 

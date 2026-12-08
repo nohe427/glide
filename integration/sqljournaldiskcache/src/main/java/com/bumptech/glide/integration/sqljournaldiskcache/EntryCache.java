@@ -120,6 +120,12 @@ final class EntryCache {
     @GuardedBy("this")
     private int generation;
 
+    @GuardedBy("this")
+    private boolean hasUncommittedJournalPut;
+
+    @GuardedBy("this")
+    private long beginPutClearGeneration;
+
     Entry(String key, EntryCache cache) {
       this.key = key;
       this.cache = cache;
@@ -146,6 +152,7 @@ final class EntryCache {
       Preconditions.checkNotNull(file);
       this.file = file;
       state = State.PRESENT;
+      hasUncommittedJournalPut = false;
     }
 
     synchronized boolean setPresentIfGenerationMatches(File file, int expectedGeneration) {
@@ -156,18 +163,42 @@ final class EntryCache {
       if (state == State.UNKNOWN) {
         this.file = file;
         state = State.PRESENT;
+        hasUncommittedJournalPut = false;
       }
       return true;
+    }
+
+    synchronized void beginWrite(long clearGeneration) {
+      if (state == State.PRESENT) {
+        state = State.NOT_PRESENT;
+        file = null;
+      }
+      hasUncommittedJournalPut = false;
+      beginPutClearGeneration = clearGeneration;
+    }
+
+    synchronized long getBeginPutClearGeneration() {
+      return beginPutClearGeneration;
+    }
+
+    synchronized void setHasUncommittedJournalPut() {
+      hasUncommittedJournalPut = true;
+    }
+
+    synchronized boolean hasUncommittedJournalPut() {
+      return hasUncommittedJournalPut;
     }
 
     synchronized void setUnknown() {
       state = State.UNKNOWN;
       file = null;
+      hasUncommittedJournalPut = false;
     }
 
     synchronized void setNotPresent() {
       state = State.NOT_PRESENT;
       file = null;
+      hasUncommittedJournalPut = false;
     }
 
     synchronized void setNotPresentIfGenerationMatches(int expectedGeneration) {
@@ -179,6 +210,7 @@ final class EntryCache {
     synchronized void clearState() {
       state = State.UNKNOWN;
       file = null;
+      hasUncommittedJournalPut = false;
       generation++;
     }
 

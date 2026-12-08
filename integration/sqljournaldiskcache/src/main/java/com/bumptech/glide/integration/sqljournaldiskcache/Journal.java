@@ -32,10 +32,20 @@ final class Journal {
   private static final String WHERE_KEY = JournalTable.Columns.KEY + " = ?";
   private static final String WHERE_PENDING_DELETE = JournalTable.Columns.PENDING_DELETE + " != 0";
 
+  private static final String INSERT_OR_IGNORE_KEY_SQL =
+      "INSERT OR IGNORE INTO "
+          + JournalTable.TABLE_NAME
+          + "("
+          + JournalTable.Columns.KEY
+          + ", "
+          + JournalTable.Columns.LAST_MODIFIED_TIME
+          + ", "
+          + JournalTable.Columns.SIZE
+          + ") VALUES (?, ?, ?)";
   // If a commit fails (renameTo returns false) and then the app dies before the commit is aborted,
   // we will end up with a temp file and an entry in the journal for a key. New puts for that key
-  // should be able to complete successfully, so we use insert or replace to allow the entry to be
-  // updated. We don't normally expect to be replacing entries.
+  // should be able to complete successfully, so we use insert or replace when an entry already
+  // exists. We don't normally expect to be replacing entries.
   private static final String INSERT_NEW_KEY_SQL =
       "INSERT OR REPLACE INTO "
           + JournalTable.TABLE_NAME
@@ -81,7 +91,6 @@ final class Journal {
   private static final String LRU_ORDER_BY =
       JournalTable.Columns.LAST_MODIFIED_TIME + " ASC, rowid ASC";
   private static final String STALE_ORDER_BY = ROW_ID + " ASC";
-  private static final int LRU_BATCH_SIZE = 25;
   private static final int STALE_BATCH_SIZE = 25;
 
   private static final String SUM_SIZE_WHERE_NOT_PENDING_DELETE =
@@ -95,7 +104,7 @@ final class Journal {
 
   private static final String[] PENDING_DELETE_PROJECTION = new String[] {JournalTable.Columns.KEY};
 
-  private static final int DELETE_BATCH_SIZE = 200;
+  static final int DELETE_BATCH_SIZE = 200;
 
   private final DiskCacheDbHelper dbHelper;
   private final SqliteStatementPool statementPool;
@@ -129,13 +138,15 @@ final class Journal {
 
   void clear() {
     SQLiteDatabase db = dbHelper.getWritableDatabase();
-    db.beginTransactionNonExclusive();
+    SizeSQLiteTransactionListener sizeListener = sizeJournal.prepareSizeTransaction();
+    db.beginTransactionWithListenerNonExclusive(sizeListener);
     try {
       db.delete(JournalTable.TABLE_NAME, null /*whereClause*/, null /*whereArgs*/);
-      sizeJournal.clearInTransaction();
+      sizeJournal.clearInTransaction(sizeListener);
       db.setTransactionSuccessful();
     } finally {
       db.endTransaction();
+      sizeJournal.endSizeTransaction(sizeListener);
     }
   }
 
@@ -146,22 +157,57 @@ final class Journal {
   void put(String key, long sizeBytes) {
     Preconditions.checkArgument(!TextUtils.isEmpty(key));
     SQLiteDatabase db = dbHelper.getWritableDatabase();
-    SQLiteStatement insertStatement = statementPool.obtain(INSERT_NEW_KEY_SQL);
-    insertStatement.bindString(INSERT_NEW_KEY_KEY_IDX, key);
-    insertStatement.bindLong(INSERT_NEW_KEY_MODIFIED_TIME_IDX, clock.currentTimeMillis());
-    insertStatement.bindLong(INSERT_NEW_KEY_SIZE_IDX, sizeBytes);
+    long modifiedTime = clock.currentTimeMillis();
+    SQLiteStatement insertIgnoreStatement = statementPool.obtain(INSERT_OR_IGNORE_KEY_SQL);
+    bindPutStatement(insertIgnoreStatement, key, modifiedTime, sizeBytes);
 
+    SQLiteStatement selectSizeStatement = null;
+    SQLiteStatement replaceStatement = null;
     SizeSQLiteTransactionListener sizeListener = sizeJournal.prepareSizeTransaction();
     db.beginTransactionWithListenerNonExclusive(sizeListener);
     try {
-      insertStatement.executeInsert();
-      sizeJournal.incrementSizeInTransaction(sizeListener, sizeBytes);
+      long insertedRowId = insertIgnoreStatement.executeInsert();
+      final long sizeDelta;
+      if (insertedRowId != -1L) {
+        sizeDelta = sizeBytes;
+      } else {
+        selectSizeStatement = statementPool.obtain(SELECT_ENTRY_SIZE_NOT_PENDING_SQL);
+        selectSizeStatement.bindString(SELECT_ENTRY_SIZE_NOT_PENDING_KEY_IDX, key);
+        long existingNonPendingSize;
+        try {
+          existingNonPendingSize = selectSizeStatement.simpleQueryForLong();
+        } catch (SQLiteDoneException e) {
+          existingNonPendingSize = 0L;
+        }
+
+        replaceStatement = statementPool.obtain(INSERT_NEW_KEY_SQL);
+        bindPutStatement(replaceStatement, key, modifiedTime, sizeBytes);
+        replaceStatement.executeInsert();
+
+        sizeDelta = sizeBytes - existingNonPendingSize;
+      }
+      if (sizeDelta != 0L) {
+        sizeJournal.incrementSizeInTransaction(sizeListener, sizeDelta);
+      }
       db.setTransactionSuccessful();
     } finally {
       db.endTransaction();
-      statementPool.offer(INSERT_NEW_KEY_SQL, insertStatement);
+      statementPool.offer(INSERT_OR_IGNORE_KEY_SQL, insertIgnoreStatement);
+      if (selectSizeStatement != null) {
+        statementPool.offer(SELECT_ENTRY_SIZE_NOT_PENDING_SQL, selectSizeStatement);
+      }
+      if (replaceStatement != null) {
+        statementPool.offer(INSERT_NEW_KEY_SQL, replaceStatement);
+      }
       sizeJournal.endSizeTransaction(sizeListener);
     }
+  }
+
+  private static void bindPutStatement(
+      SQLiteStatement statement, String key, long modifiedTime, long sizeBytes) {
+    statement.bindString(INSERT_NEW_KEY_KEY_IDX, key);
+    statement.bindLong(INSERT_NEW_KEY_MODIFIED_TIME_IDX, modifiedTime);
+    statement.bindLong(INSERT_NEW_KEY_SIZE_IDX, sizeBytes);
   }
 
   List<String> getPendingDeleteKeys() {
@@ -200,40 +246,27 @@ final class Journal {
     SQLiteDatabase db = dbHelper.getReadableDatabase();
     List<String> keys = new ArrayList<>();
     long currentByteCount = 0;
-    int currentOffset = 0;
-    boolean isOutOfEntries = false;
-    while (!isOutOfEntries && currentByteCount < targetByteCount) {
-      Cursor cursor =
-          db.query(
-              JournalTable.TABLE_NAME,
-              LRU_PROJECTION,
-              LRU_WHERE,
-              null /*selectionArgs*/,
-              null /*groupBy*/,
-              null /*having*/,
-              LRU_ORDER_BY,
-              currentOffset + ", " + LRU_BATCH_SIZE);
-      try {
-        int keyIdx = cursor.getColumnIndexOrThrow(JournalTable.Columns.KEY);
-        int sizeIdx = cursor.getColumnIndexOrThrow(JournalTable.Columns.SIZE);
-        while (cursor.moveToNext() && currentByteCount < targetByteCount) {
-          String key = cursor.getString(keyIdx);
-          keys.add(key);
-
-          long sizeBytes = cursor.getLong(sizeIdx);
-          currentByteCount += sizeBytes;
-        }
-        isOutOfEntries = cursor.getCount() < LRU_BATCH_SIZE;
-      } finally {
-        cursor.close();
+    try (Cursor cursor =
+        db.query(
+            JournalTable.TABLE_NAME,
+            LRU_PROJECTION,
+            LRU_WHERE,
+            null /*selectionArgs*/,
+            null /*groupBy*/,
+            null /*having*/,
+            LRU_ORDER_BY)) {
+      int keyIdx = cursor.getColumnIndexOrThrow(JournalTable.Columns.KEY);
+      int sizeIdx = cursor.getColumnIndexOrThrow(JournalTable.Columns.SIZE);
+      while (cursor.moveToNext() && currentByteCount < targetByteCount) {
+        keys.add(cursor.getString(keyIdx));
+        currentByteCount += cursor.getLong(sizeIdx);
       }
-      currentOffset += LRU_BATCH_SIZE;
     }
 
     // A concurrent delete()/clear() or a temporary mismatch between the tracked cache size and the
     // rows remaining in the journal can leave fewer bytes than targetByteCount. Return whatever
     // entries are available rather than crashing the background thread.
-    if (isOutOfEntries && currentByteCount < targetByteCount && LOG_WARN) {
+    if (currentByteCount < targetByteCount && LOG_WARN) {
       Log.w(
           TAG,
           "Size mismatch"
@@ -352,7 +385,10 @@ final class Journal {
       db.beginTransactionNonExclusive();
       try {
         int deleted =
-            db.delete(JournalTable.TABLE_NAME, buildKeySelectionSet(batchSize), keysToDelete);
+            db.delete(
+                JournalTable.TABLE_NAME,
+                WHERE_PENDING_DELETE + " AND " + buildKeySelectionSet(batchSize),
+                keysToDelete);
         if (deleted != keysToDelete.length && LOG_WARN) {
           Log.w(
               TAG,
@@ -407,8 +443,14 @@ final class Journal {
         long sumOfSizesOfNewlyPendingEntries =
             DatabaseUtils.longForQuery(
                 db, SUM_SIZE_WHERE_NOT_PENDING_DELETE + " AND " + keySelectionSet, keysToDelete);
-        sizeJournal.decrementSizeInTransaction(sizeListener, sumOfSizesOfNewlyPendingEntries);
-        db.update(JournalTable.TABLE_NAME, values, keySelectionSet, keysToDelete);
+        if (sumOfSizesOfNewlyPendingEntries != 0L) {
+          sizeJournal.decrementSizeInTransaction(sizeListener, sumOfSizesOfNewlyPendingEntries);
+        }
+        db.update(
+            JournalTable.TABLE_NAME,
+            values,
+            JournalTable.Columns.PENDING_DELETE + " = 0 AND " + keySelectionSet,
+            keysToDelete);
         db.setTransactionSuccessful();
       } finally {
         db.endTransaction();
