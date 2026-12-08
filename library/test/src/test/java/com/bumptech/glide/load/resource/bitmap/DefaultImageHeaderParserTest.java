@@ -12,11 +12,13 @@ import com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool;
 import com.bumptech.glide.testutil.GlideLoggerRule;
 import com.bumptech.glide.testutil.TestResourceUtil;
 import com.google.common.io.ByteStreams;
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -1175,6 +1177,151 @@ public class DefaultImageHeaderParserTest {
         });
   }
 
+  @Test
+  public void getType_doesNotEagerlyBufferOrDiscardTrailingBytes() throws IOException {
+    byte[] tail = buildTrailingPayload(16 * 1024);
+    assertGetTypeReadsExactHeaderAndPreservesTail(
+        new byte[] {(byte) 0xFF, (byte) 0xD8}, ImageType.JPEG, tail);
+    assertGetTypeReadsExactHeaderAndPreservesTail(
+        new byte[] {'G', 'I', 'F'}, ImageType.GIF, tail);
+    assertGetTypeReadsExactHeaderAndPreservesTail(
+        generatePngHeaderWithIhdr(6), ImageType.PNG_A, tail);
+  }
+
+  @Test
+  public void getType_withSmallMarkLimitOnBufferedInputStream_preservesMark() throws IOException {
+    byte[] header = new byte[] {(byte) 0xFF, (byte) 0xD8};
+    byte[] data = concat(header, buildTrailingPayload(16 * 1024));
+    DefaultImageHeaderParser parser = new DefaultImageHeaderParser();
+
+    CountingInputStream counting = new CountingInputStream(new ByteArrayInputStream(data));
+    BufferedInputStream bis = new BufferedInputStream(counting, 32);
+    bis.mark(64);
+    assertEquals(ImageType.JPEG, parser.getType(bis));
+    assertThat(counting.bytesRead).isLessThan(8192);
+    bis.reset();
+    assertThat(ByteStreams.toByteArray(bis)).isEqualTo(data);
+
+    CountingInputStream recyclableCounting = new CountingInputStream(new ByteArrayInputStream(data));
+    RecyclableBufferedInputStream recyclableBis =
+        new RecyclableBufferedInputStream(recyclableCounting, byteArrayPool, 32);
+    recyclableBis.mark(64);
+    assertEquals(ImageType.JPEG, parser.getType(recyclableBis));
+    assertThat(recyclableCounting.bytesRead).isLessThan(8192);
+    recyclableBis.reset();
+    assertThat(ByteStreams.toByteArray(recyclableBis)).isEqualTo(data);
+  }
+
+  @Test
+  public void getOrientation_doesNotEagerlyBufferOrDiscardTrailingBytesAndPreservesMark()
+      throws IOException {
+    byte[] header = buildJpegWithExifOrientation(6);
+    byte[] tail = buildTrailingPayload(16 * 1024);
+    byte[] data = concat(header, tail);
+    DefaultImageHeaderParser parser = new DefaultImageHeaderParser();
+
+    CountingInputStream counting = new CountingInputStream(new ByteArrayInputStream(data));
+    assertEquals(6, parser.getOrientation(counting, byteArrayPool));
+    assertThat(counting.bytesRead).isEqualTo(header.length);
+    assertThat(counting.bytesRead).isLessThan(8192);
+    assertThat(ByteStreams.toByteArray(counting)).isEqualTo(tail);
+
+    CountingInputStream bufferedUnderlying = new CountingInputStream(new ByteArrayInputStream(data));
+    BufferedInputStream bis = new BufferedInputStream(bufferedUnderlying, 64);
+    bis.mark(128);
+    assertEquals(6, parser.getOrientation(bis, byteArrayPool));
+    assertThat(bufferedUnderlying.bytesRead).isLessThan(8192);
+    bis.reset();
+    assertThat(ByteStreams.toByteArray(bis)).isEqualTo(data);
+  }
+
+  @Test
+  public void hasJpegMpf_doesNotEagerlyBufferOrDiscardTrailingBytesAndPreservesMark()
+      throws IOException {
+    byte[] header = buildJpegWithMpfSegment();
+    byte[] tail = buildTrailingPayload(16 * 1024);
+    byte[] data = concat(header, tail);
+    DefaultImageHeaderParser parser = new DefaultImageHeaderParser();
+
+    CountingInputStream counting = new CountingInputStream(new ByteArrayInputStream(data));
+    assertEquals(true, parser.hasJpegMpf(counting, byteArrayPool));
+    assertThat(counting.bytesRead).isEqualTo(header.length);
+    assertThat(counting.bytesRead).isLessThan(8192);
+    assertThat(ByteStreams.toByteArray(counting)).isEqualTo(tail);
+
+    CountingInputStream bufferedUnderlying = new CountingInputStream(new ByteArrayInputStream(data));
+    BufferedInputStream bis = new BufferedInputStream(bufferedUnderlying, 64);
+    bis.mark(128);
+    assertEquals(true, parser.hasJpegMpf(bis, byteArrayPool));
+    assertThat(bufferedUnderlying.bytesRead).isLessThan(8192);
+    bis.reset();
+    assertThat(ByteStreams.toByteArray(bis)).isEqualTo(data);
+  }
+
+  private static void assertGetTypeReadsExactHeaderAndPreservesTail(
+      byte[] header, ImageType expectedType, byte[] tail) throws IOException {
+    byte[] data = concat(header, tail);
+    DefaultImageHeaderParser parser = new DefaultImageHeaderParser();
+    CountingInputStream counting = new CountingInputStream(new ByteArrayInputStream(data));
+    assertEquals(expectedType, parser.getType(counting));
+    assertThat(counting.bytesRead).isEqualTo(header.length);
+    assertThat(ByteStreams.toByteArray(counting)).isEqualTo(tail);
+  }
+
+  private static byte[] buildTrailingPayload(int length) {
+    byte[] tail = new byte[length];
+    for (int i = 0; i < length; i++) {
+      tail[i] = (byte) ((i % 251) + 1);
+    }
+    return tail;
+  }
+
+  private static byte[] concat(byte[] first, byte[] second) {
+    byte[] combined = Arrays.copyOf(first, first.length + second.length);
+    System.arraycopy(second, 0, combined, first.length, second.length);
+    return combined;
+  }
+
+  private static byte[] buildJpegWithExifOrientation(int orientation) {
+    byte[] preamble = DefaultImageHeaderParser.JPEG_EXIF_SEGMENT_PREAMBLE_BYTES;
+    int tiffLength = 22;
+    int segmentLength = 2 + preamble.length + tiffLength;
+    ByteBuffer buffer = ByteBuffer.allocate(2 + 2 + segmentLength);
+    buffer
+        .putShort((short) DefaultImageHeaderParser.EXIF_MAGIC_NUMBER)
+        .put((byte) DefaultImageHeaderParser.SEGMENT_START_ID)
+        .put((byte) DefaultImageHeaderParser.EXIF_SEGMENT_TYPE)
+        .putShort((short) segmentLength)
+        .put(preamble)
+        // Big-endian TIFF ("MM"), magic 0x002A, IFD0 offset 8
+        .put((byte) 'M')
+        .put((byte) 'M')
+        .putShort((short) 0x002A)
+        .putInt(8)
+        // 1 IFD entry: tag 0x0112 (Orientation), SHORT (3), count 1, value = orientation
+        .putShort((short) 1)
+        .putShort((short) 0x0112)
+        .putShort((short) 3)
+        .putInt(1)
+        .putShort((short) orientation)
+        .putShort((short) 0);
+    return buffer.array();
+  }
+
+  private static byte[] buildJpegWithMpfSegment() {
+    byte[] preamble = DefaultImageHeaderParser.JPEG_MPF_SEGMENT_PREAMBLE_BYTES;
+    int segmentLength = 2 + preamble.length + 1;
+    ByteBuffer buffer = ByteBuffer.allocate(2 + 2 + segmentLength);
+    buffer
+        .putShort((short) DefaultImageHeaderParser.EXIF_MAGIC_NUMBER)
+        .put((byte) DefaultImageHeaderParser.SEGMENT_START_ID)
+        .put((byte) DefaultImageHeaderParser.APP2_SEGMENT_TYPE)
+        .putShort((short) segmentLength)
+        .put(preamble)
+        .put((byte) 0);
+    return buffer.array();
+  }
+
   private static ByteBuffer getExifMagicNumber() {
     ByteBuffer jpegHeaderBytes = ByteBuffer.allocate(2);
     jpegHeaderBytes.putShort((short) DefaultImageHeaderParser.EXIF_MAGIC_NUMBER);
@@ -1256,6 +1403,41 @@ public class DefaultImageHeaderParserTest {
         toActuallyRead = 1;
       }
       return super.read(buffer, byteOffset, toActuallyRead);
+    }
+  }
+
+  private static class CountingInputStream extends FilterInputStream {
+    int bytesRead;
+
+    CountingInputStream(InputStream in) {
+      super(in);
+    }
+
+    @Override
+    public int read() throws IOException {
+      int result = super.read();
+      if (result != -1) {
+        bytesRead++;
+      }
+      return result;
+    }
+
+    @Override
+    public int read(@NonNull byte[] buffer, int byteOffset, int byteCount) throws IOException {
+      int read = super.read(buffer, byteOffset, byteCount);
+      if (read > 0) {
+        bytesRead += read;
+      }
+      return read;
+    }
+
+    @Override
+    public long skip(long byteCount) throws IOException {
+      long skipped = super.skip(byteCount);
+      if (skipped > 0) {
+        bytesRead += (int) skipped;
+      }
+      return skipped;
     }
   }
 }

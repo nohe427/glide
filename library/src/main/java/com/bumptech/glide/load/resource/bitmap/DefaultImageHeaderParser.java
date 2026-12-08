@@ -40,7 +40,7 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
   @NonNull
   @Override
   public ImageType getType(@NonNull InputStream is) throws IOException {
-    BufferedSource source = Okio.buffer(Okio.source(Preconditions.checkNotNull(is)));
+    BufferedSource source = unbufferedSource(is);
     try {
       return CoreEnumMappers.fromCore(delegate.getType(source));
     } finally {
@@ -66,7 +66,7 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
   @Override
   public int getOrientation(@NonNull InputStream is, @NonNull ArrayPool byteArrayPool)
       throws IOException {
-    BufferedSource source = Okio.buffer(Okio.source(Preconditions.checkNotNull(is)));
+    BufferedSource source = unbufferedSource(is);
     try {
       return delegate.getOrientation(source, resolveCoreArrayPool(byteArrayPool));
     } finally {
@@ -93,7 +93,7 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
   @Override
   public boolean hasJpegMpf(@NonNull InputStream is, @NonNull ArrayPool byteArrayPool)
       throws IOException {
-    BufferedSource source = Okio.buffer(Okio.source(Preconditions.checkNotNull(is)));
+    BufferedSource source = unbufferedSource(is);
     try {
       return delegate.hasJpegMpf(source, resolveCoreArrayPool(byteArrayPool));
     } finally {
@@ -131,12 +131,61 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
   }
 
   @NonNull
+  private static BufferedSource unbufferedSource(@NonNull InputStream is) {
+    return Okio.buffer(new UnbufferedInputStreamSource(Preconditions.checkNotNull(is)));
+  }
+
+  @Synthetic
+  static void validateByteCount(long byteCount) {
+    if (byteCount < 0L) {
+      throw new IllegalArgumentException("byteCount < 0: " + byteCount);
+    }
+  }
+
+  @NonNull
   private static CoreLruArrayPool resolveCoreArrayPool(@NonNull ArrayPool byteArrayPool) {
     ArrayPool checked = Preconditions.checkNotNull(byteArrayPool);
     if (checked instanceof LruArrayPool) {
       return ((LruArrayPool) checked).getCoreArrayPool();
     }
     return new CoreLruArrayPool(FALLBACK_POOL_SIZE_BYTES);
+  }
+
+  private static final class UnbufferedInputStreamSource implements Source {
+    private final InputStream inputStream;
+
+    @Synthetic
+    UnbufferedInputStreamSource(@NonNull InputStream inputStream) {
+      this.inputStream = inputStream;
+    }
+
+    @Override
+    public long read(@NonNull Buffer sink, long byteCount) throws IOException {
+      validateByteCount(byteCount);
+      if (byteCount == 0L) {
+        return 0L;
+      }
+      // Okio's RealBufferedSource requests up to Segment.SIZE (8192) bytes per read(); read a
+      // single byte per call so we never eagerly buffer unread tail bytes or exceed small
+      // InputStream.mark(readLimit) bounds.
+      int nextByte = inputStream.read();
+      if (nextByte == -1) {
+        return -1L;
+      }
+      sink.writeByte(nextByte);
+      return 1L;
+    }
+
+    @NonNull
+    @Override
+    public Timeout timeout() {
+      return Timeout.NONE;
+    }
+
+    @Override
+    public void close() {
+      // Caller owns the InputStream lifecycle.
+    }
   }
 
   private static final class ByteBufferSource implements Source {
@@ -149,9 +198,7 @@ public final class DefaultImageHeaderParser implements ImageHeaderParser {
 
     @Override
     public long read(@NonNull Buffer sink, long byteCount) {
-      if (byteCount < 0L) {
-        throw new IllegalArgumentException("byteCount < 0: " + byteCount);
-      }
+      validateByteCount(byteCount);
       if (byteCount == 0L) {
         return 0L;
       }
