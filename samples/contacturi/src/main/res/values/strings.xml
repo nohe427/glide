@@ -8,4 +8,13 @@
     <string name="image_display_photo">Image based on display photo Uri, possibly 512x512px</string>
     <string name="hint_number_entry">Find by phone number</string>
     <string name="button_search_phone">Find</string>
+    <string name="permission_contacts_rationale_title">Contacts permission required</string>
+    <string name="permission_contacts_rationale_message">Contacts permission is needed to load contact photos when you pick or search for a contact.</string>
+    <string name="permission_contacts_settings_message">Contacts permission was denied. Enable Contacts permission in App Settings to load contact photos.</string>
+    <string name="permission_grant">Grant</string>
+    <string name="permission_open_settings">Open Settings</string>
+    <string name="permission_settings_unavailable">Unable to open App Settings. Enable Contacts permission manually.</string>
+    <string name="error_no_contact_picker">No contacts picker app available.</string>
+    <string name="error_contact_load_failed">Unable to load selected contact.</string>
+    <string name="error_empty_phone_number">Enter a phone number to search.</string>
 </resources>

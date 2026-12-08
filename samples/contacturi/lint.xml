@@ -4,5 +4,4 @@
     <issue id="GradleDependency" severity="ignore"/>
     <issue id="Autofill" severity="ignore"/>
     <issue id="DataExtractionRules" severity="ignore"/>
-    <issue id="Range" severity="ignore"/>
 </lint>
