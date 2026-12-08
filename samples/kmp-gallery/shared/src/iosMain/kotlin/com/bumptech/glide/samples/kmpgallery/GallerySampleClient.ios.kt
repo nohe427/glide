@@ -10,7 +10,8 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.darwin.Darwin
 import okio.Path
 
-actual fun createPlatformHttpClient(): HttpClient = HttpClient(Darwin)
+actual fun createPlatformHttpClient(tracker: GalleryRequestTracker?): HttpClient =
+    HttpClient(Darwin).withGalleryRequestTracker(tracker)
 
 class IosGalleryPlatformContext(val cacheDirectory: Path? = null) : GalleryPlatformContext
 

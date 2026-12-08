@@ -11,8 +11,18 @@ import com.bumptech.glide.ktor.installKtor
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.js.Js
 
-/** Creates a live browser Fetch-backed Ktor [HttpClient] using Ktor's `Js` engine on WasmJs. */
-actual fun createPlatformHttpClient(): HttpClient = HttpClient(Js)
+/**
+ * Creates a live browser Fetch-backed Ktor [HttpClient] using Ktor's `Js` engine on WasmJs,
+ * optionally wiring [tracker] into Ktor's `HttpSend` pipeline.
+ */
+actual fun createPlatformHttpClient(tracker: GalleryRequestTracker?): HttpClient =
+    HttpClient(Js).withGalleryRequestTracker(tracker)
+
+/** Returns an isolated browser `CacheStorage` bucket name scoped to [modeName]. */
+fun wasmCacheNameForMode(
+    modeName: String,
+    cacheNamePrefix: String = DEFAULT_WASM_DISK_CACHE_NAME,
+): String = "$cacheNamePrefix-$modeName"
 
 /**
  * [GalleryPlatformContext] for WasmJs configuring browser `CacheStorage` bucket [cacheName] and

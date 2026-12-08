@@ -6,9 +6,13 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.HttpSend
+import io.ktor.client.plugins.plugin
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.http.isSuccess
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -108,10 +112,34 @@ fun createOfflineHttpClient(
 ): HttpClient = HttpClient(createOfflineMockEngine(tracker, responseDelayMillis))
 
 /**
- * Creates a live platform-native Ktor [HttpClient] (CIO on Android/Desktop, Darwin on iOS, Js on
- * WasmJs).
+ * Installs an [HttpSend] interceptor on this [HttpClient] recording every completed or failed HTTP
+ * request into [tracker] while preserving coroutine cancellation.
  */
-expect fun createPlatformHttpClient(): HttpClient
+@Suppress("TooGenericExceptionCaught")
+internal fun HttpClient.withGalleryRequestTracker(tracker: GalleryRequestTracker?): HttpClient {
+    if (tracker != null) {
+        plugin(HttpSend).intercept { request ->
+            val url = request.url.buildString()
+            try {
+                val call = execute(request)
+                tracker.record(url = url, succeeded = call.response.status.isSuccess())
+                call
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                tracker.record(url = url, succeeded = false)
+                throw t
+            }
+        }
+    }
+    return this
+}
+
+/**
+ * Creates a live platform-native Ktor [HttpClient] (CIO on Android/Desktop, Darwin on iOS, Js on
+ * WasmJs), optionally wiring [tracker] into Ktor's `HttpSend` pipeline.
+ */
+expect fun createPlatformHttpClient(tracker: GalleryRequestTracker? = null): HttpClient
 
 /** Platform context required to initialize platform-default [GlideCore] pipelines. */
 interface GalleryPlatformContext

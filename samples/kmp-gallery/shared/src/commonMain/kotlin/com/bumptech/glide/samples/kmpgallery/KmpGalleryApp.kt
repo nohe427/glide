@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -40,10 +41,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.bumptech.glide.compose.CrossFade
 import com.bumptech.glide.compose.GlideImage
 import com.bumptech.glide.compose.GlideRequestManager
@@ -54,6 +53,7 @@ import com.bumptech.glide.compose.RequestState
 import com.bumptech.glide.compose.resources.ProvideGlideResourcesRequestManager
 import com.bumptech.glide.compose.resources.placeholder
 import com.bumptech.glide.core.MemoryPressure
+import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.samples.kmpgallery.resources.Res
 import com.bumptech.glide.samples.kmpgallery.resources.sample_error_placeholder
 import com.bumptech.glide.samples.kmpgallery.resources.sample_loading_placeholder
@@ -82,16 +82,28 @@ object KmpGalleryTestTags {
     fun animatedBadge(id: String): String = "kmp_gallery_gif_badge_$id"
 }
 
-private val SurfaceBackground = Color(0xFF0F172A)
+internal val SurfaceBackground = Color(0xFF0F172A)
 private val CardBackground = Color(0xFF1E293B)
-private val CardBorder = Color(0xFF334155)
+internal val CardBorder = Color(0xFF334155)
 private val AccentColor = Color(0xFF38BDF8)
 private val GifBadgeColor = Color(0xFFF59E0B)
 private val ErrorBadgeColor = Color(0xFFEF4444)
 private val LoadingPlaceholderColor = Color(0xFF334155)
 private val FailurePlaceholderColor = Color(0xFF7F1D1D)
-private val PrimaryTextColor = Color(0xFFF8FAFC)
-private val SecondaryTextColor = Color(0xFF94A3B8)
+internal val PrimaryTextColor = Color(0xFFF8FAFC)
+internal val SecondaryTextColor = Color(0xFF94A3B8)
+
+private val CardShape = RoundedCornerShape(10.dp)
+internal val SmallCardShape = RoundedCornerShape(8.dp)
+internal val BadgeShape = RoundedCornerShape(4.dp)
+
+private const val TEXT_TITLE_SP = 18
+private const val TEXT_SUBHEADER_SP = 16
+private const val TEXT_BODY_SP = 14
+private const val TEXT_CARD_TITLE_SP = 13
+private const val TEXT_LABEL_SP = 12
+private const val TEXT_CAPTION_SP = 11
+private const val TEXT_BADGE_SP = 10
 
 private const val GRID_COLUMNS = 2
 private const val GRID_THUMBNAIL_PX = 160
@@ -118,32 +130,26 @@ fun KmpGalleryApp(
 ) {
     val ownedTracker = remember(requestTracker) { requestTracker ?: GalleryRequestTracker() }
     val requestStats by ownedTracker.stats.collectAsState()
+    val inspectionOnly = LocalInspectionMode.current && requestManager == null
+    val baseManager =
+        if (inspectionOnly) {
+            null
+        } else {
+            rememberEffectiveRequestManager(requestManager, ownedTracker)
+        }
 
-    if (LocalInspectionMode.current && requestManager == null) {
-        ProvideGlideResourcesRequestManager(
-            glideCoreFactory = { error("GlideCore must not be initialized in LocalInspectionMode") }
-        ) {
-            KmpGalleryContent(
-                items = items,
-                requestManager = null,
-                requestStats = requestStats,
-                modifier = modifier,
-            )
-        }
-    } else {
-        val baseManager = rememberEffectiveRequestManager(requestManager, ownedTracker)
-        ProvideGlideResourcesRequestManager(
-            glideCore = baseManager.glideCore,
-            defaultConfig = baseManager.defaultConfig,
-        ) {
-            val providedManager = LocalGlideRequestManager.current ?: baseManager
-            KmpGalleryContent(
-                items = items,
-                requestManager = providedManager,
-                requestStats = requestStats,
-                modifier = modifier,
-            )
-        }
+    ProvideGlideResourcesRequestManager(
+        glideCore = baseManager?.glideCore,
+        defaultConfig = baseManager?.defaultConfig ?: RequestConfig.DEFAULT,
+    ) {
+        val providedManager =
+            if (baseManager == null) null else LocalGlideRequestManager.current ?: baseManager
+        KmpGalleryContent(
+            items = items,
+            requestManager = providedManager,
+            requestStats = requestStats,
+            modifier = modifier,
+        )
     }
 }
 
@@ -187,7 +193,7 @@ private fun KmpGalleryContent(
     modifier: Modifier = Modifier,
 ) {
     val gridState = rememberLazyGridState()
-    var selectedItem by remember { mutableStateOf<GalleryItem?>(null) }
+    var selectedItem by remember(requestManager, items) { mutableStateOf<GalleryItem?>(null) }
     val cacheState =
         remember(requestManager) {
             GalleryCacheControlsState(requestManager?.glideCore?.memoryCache?.currentSize ?: 0L)
@@ -212,11 +218,9 @@ private fun KmpGalleryContent(
     ) {
         GalleryHeaderAndControls(
             requestStats = requestStats,
-            memoryCacheBytes = cacheState.memoryCacheBytes,
+            cacheState = cacheState,
             activePreloadCount = activePreloadCount,
-            cacheActionStatus = cacheState.status,
-            onTrimMemory = { cacheState.trim(requestManager) },
-            onClearMemory = { cacheState.clear(requestManager) },
+            requestManager = requestManager,
         )
         Spacer(modifier = Modifier.height(10.dp))
         val activeSelection = selectedItem
@@ -271,24 +275,21 @@ private fun rememberEffectiveRequestManager(
 @Composable
 private fun GalleryHeaderAndControls(
     requestStats: GalleryRequestStats,
-    memoryCacheBytes: Long,
+    cacheState: GalleryCacheControlsState,
     activePreloadCount: Int,
-    cacheActionStatus: String,
-    onTrimMemory: () -> Unit,
-    onClearMemory: () -> Unit,
+    requestManager: GlideRequestManager?,
 ) {
     Column(
         modifier =
             Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(CardShape)
                 .background(CardBackground)
-                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                .border(1.dp, CardBorder, CardShape)
                 .padding(12.dp)
     ) {
         BasicText(
             text = "Glide KMP Gallery",
-            style =
-                TextStyle(color = PrimaryTextColor, fontSize = 18.sp, fontWeight = FontWeight.Bold),
+            style = galleryTextStyle(PrimaryTextColor, TEXT_TITLE_SP, FontWeight.Bold),
         )
         Spacer(modifier = Modifier.height(4.dp))
         BasicText(
@@ -296,44 +297,40 @@ private fun GalleryHeaderAndControls(
                 "Requests: ${requestStats.totalRequests} | " +
                     "Failed: ${requestStats.failedRequests} | " +
                     "Preload: $activePreloadCount | " +
-                    "Mem: ${memoryCacheBytes}B",
-            style = TextStyle(color = SecondaryTextColor, fontSize = 12.sp),
+                    "Mem: ${cacheState.memoryCacheBytes}B",
+            style = galleryTextStyle(SecondaryTextColor, TEXT_LABEL_SP, FontWeight.Normal),
             modifier = Modifier.testTag(KmpGalleryTestTags.STATS_BAR),
         )
         Spacer(modifier = Modifier.height(4.dp))
         BasicText(
-            text = cacheActionStatus,
-            style = TextStyle(color = AccentColor, fontSize = 12.sp),
+            text = cacheState.status,
+            style = galleryTextStyle(AccentColor, TEXT_LABEL_SP, FontWeight.Normal),
             modifier = Modifier.testTag(KmpGalleryTestTags.CACHE_ACTION_STATUS),
         )
         Spacer(modifier = Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ActionPillButton(
                 label = "Trim Memory",
-                onClick = onTrimMemory,
+                onClick = { cacheState.trim(requestManager) },
                 testTag = KmpGalleryTestTags.TRIM_MEMORY_BUTTON,
             )
             ActionPillButton(
                 label = "Clear Memory",
-                onClick = onClearMemory,
+                onClick = { cacheState.clear(requestManager) },
                 testTag = KmpGalleryTestTags.CLEAR_MEMORY_BUTTON,
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
-        ComposeResourcesShowcaseRow(
-            surfaceColor = SurfaceBackground,
-            borderColor = CardBorder,
-            primaryTextColor = PrimaryTextColor,
-            secondaryTextColor = SecondaryTextColor,
-        )
+        ComposeResourcesShowcaseRow()
     }
 }
 
 @Composable
+@NonRestartableComposable
 private fun ActionPillButton(label: String, onClick: () -> Unit, testTag: String) {
     Box(
         modifier =
-            Modifier.clip(RoundedCornerShape(8.dp))
+            Modifier.clip(SmallCardShape)
                 .background(AccentColor)
                 .clickable(onClick = onClick)
                 .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -341,22 +338,18 @@ private fun ActionPillButton(label: String, onClick: () -> Unit, testTag: String
     ) {
         BasicText(
             text = label,
-            style =
-                TextStyle(
-                    color = SurfaceBackground,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
+            style = galleryTextStyle(SurfaceBackground, TEXT_LABEL_SP, FontWeight.SemiBold),
         )
     }
 }
 
 @Composable
+@NonRestartableComposable
 private fun GalleryGrid(
     items: List<GalleryItem>,
     gridState: LazyGridState,
     onItemSelected: (GalleryItem) -> Unit,
-    modifier: Modifier = Modifier,
+    modifier: Modifier,
 ) {
     LazyVerticalGrid(
         columns = GridCells.Fixed(GRID_COLUMNS),
@@ -373,13 +366,14 @@ private fun GalleryGrid(
 }
 
 @Composable
+@NonRestartableComposable
 private fun GalleryGridCard(item: GalleryItem, onClick: () -> Unit) {
     Column(
         modifier =
             Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(CardShape)
                 .background(CardBackground)
-                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                .border(1.dp, CardBorder, CardShape)
                 .clickable(onClick = onClick)
                 .padding(8.dp)
                 .testTag(KmpGalleryTestTags.gridItem(item.id))
@@ -388,21 +382,17 @@ private fun GalleryGridCard(item: GalleryItem, onClick: () -> Unit) {
         Spacer(modifier = Modifier.height(6.dp))
         BasicText(
             text = item.title,
-            style =
-                TextStyle(
-                    color = PrimaryTextColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                ),
+            style = galleryTextStyle(PrimaryTextColor, TEXT_CARD_TITLE_SP, FontWeight.Medium),
         )
         BasicText(
             text = item.format.label,
-            style = TextStyle(color = SecondaryTextColor, fontSize = 11.sp),
+            style = galleryTextStyle(SecondaryTextColor, TEXT_CAPTION_SP, FontWeight.Normal),
         )
     }
 }
 
 @Composable
+@NonRestartableComposable
 private fun GalleryGridThumbnail(item: GalleryItem) {
     Box(
         modifier =
@@ -443,13 +433,13 @@ private fun GalleryGridThumbnail(item: GalleryItem) {
 }
 
 @Composable
-private fun FormatBadge(label: String, backgroundColor: Color, modifier: Modifier = Modifier) {
-    val badgeStyle =
-        TextStyle(color = SurfaceBackground, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+@NonRestartableComposable
+private fun FormatBadge(label: String, backgroundColor: Color, modifier: Modifier) {
+    val badgeStyle = galleryTextStyle(SurfaceBackground, TEXT_BADGE_SP, FontWeight.Bold)
     Box(
         modifier =
             modifier
-                .clip(RoundedCornerShape(4.dp))
+                .clip(BadgeShape)
                 .background(backgroundColor)
                 .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
@@ -458,18 +448,15 @@ private fun FormatBadge(label: String, backgroundColor: Color, modifier: Modifie
 }
 
 @Composable
-private fun GalleryDetailView(
-    item: GalleryItem,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+@NonRestartableComposable
+private fun GalleryDetailView(item: GalleryItem, onBack: () -> Unit, modifier: Modifier) {
     Column(
         modifier =
             modifier
                 .fillMaxSize()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(CardShape)
                 .background(CardBackground)
-                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                .border(1.dp, CardBorder, CardShape)
                 .padding(12.dp)
                 .testTag(KmpGalleryTestTags.DETAIL_SCREEN)
     ) {
@@ -483,16 +470,11 @@ private fun GalleryDetailView(
             Column {
                 BasicText(
                     text = item.title,
-                    style =
-                        TextStyle(
-                            color = PrimaryTextColor,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
+                    style = galleryTextStyle(PrimaryTextColor, TEXT_SUBHEADER_SP, FontWeight.Bold),
                 )
                 BasicText(
                     text = item.subtitle,
-                    style = TextStyle(color = SecondaryTextColor, fontSize = 12.sp),
+                    style = galleryTextStyle(SecondaryTextColor, TEXT_LABEL_SP, FontWeight.Normal),
                 )
             }
         }
@@ -502,7 +484,7 @@ private fun GalleryDetailView(
             modifier =
                 Modifier.fillMaxWidth()
                     .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(SmallCardShape)
                     .background(LoadingPlaceholderColor)
                     .testTag(KmpGalleryTestTags.DETAIL_SUBCOMPOSITION),
             transition = CrossFade(durationMillis = DETAIL_CROSSFADE_MS),
@@ -516,6 +498,7 @@ private fun GalleryDetailView(
 }
 
 @Composable
+@NonRestartableComposable
 private fun DetailSubcompositionContent(
     item: GalleryItem,
     state: RequestState,
@@ -529,7 +512,7 @@ private fun DetailSubcompositionContent(
             ) {
                 BasicText(
                     text = "Loading ${item.format.label}...",
-                    style = TextStyle(color = PrimaryTextColor, fontSize = 14.sp),
+                    style = galleryTextStyle(PrimaryTextColor, TEXT_BODY_SP, FontWeight.Normal),
                 )
             }
         is RequestState.Success ->
@@ -559,7 +542,8 @@ private fun DetailSubcompositionContent(
             ) {
                 BasicText(
                     text = "Failed: ${state.throwable?.message ?: "Image load error"}",
-                    style = TextStyle(color = PrimaryTextColor, fontSize = 13.sp),
+                    style =
+                        galleryTextStyle(PrimaryTextColor, TEXT_CARD_TITLE_SP, FontWeight.Normal),
                 )
             }
     }

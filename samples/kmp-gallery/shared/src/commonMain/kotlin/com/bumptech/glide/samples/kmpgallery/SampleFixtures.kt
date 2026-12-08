@@ -35,6 +35,8 @@ object SampleFixtures {
 
     private const val DEFAULT_CATALOG_SIZE = 24
     private const val ERROR_ITEM_INDEX = 3
+    private const val VIOLET_PNG_INDEX_A = 6
+    private const val VIOLET_PNG_INDEX_B = 12
     private const val FORMAT_CYCLE_COUNT = 3
     private const val CYCLE_INDEX_PNG = 0
     private const val CYCLE_INDEX_JPEG = 1
@@ -81,14 +83,51 @@ object SampleFixtures {
 
     /** Deterministic offline catalog exercising PNG, JPEG, animated GIF, error, and preloading. */
     fun defaultCatalog(count: Int = DEFAULT_CATALOG_SIZE): List<GalleryItem> =
+        buildCatalog(count = count) { index, format ->
+            when (format) {
+                SampleImageFormat.ERROR -> "$OFFLINE_HOST/item/$index-error.png"
+                SampleImageFormat.PNG -> "$OFFLINE_HOST/item/$index.png"
+                SampleImageFormat.JPEG -> "$OFFLINE_HOST/item/$index.jpg"
+                SampleImageFormat.ANIMATED_GIF -> "$OFFLINE_HOST/item/$index.gif"
+            }
+        }
+
+    /**
+     * Live HTTP/HTTPS catalog serving static image assets hosted under [baseUrl] for browser
+     * `fetch()` mode without synthetic `offline.glide.sample` hosts.
+     */
+    fun liveCatalog(baseUrl: String, count: Int = DEFAULT_CATALOG_SIZE): List<GalleryItem> {
+        val cleanBase = baseUrl.trimEnd('/')
+        return buildCatalog(count = count) { index, format ->
+            when (format) {
+                SampleImageFormat.ERROR -> "$cleanBase/live-assets/missing-error-$index.png"
+                SampleImageFormat.PNG -> {
+                    val asset =
+                        if (index == VIOLET_PNG_INDEX_A || index == VIOLET_PNG_INDEX_B) {
+                            "png-violet.png"
+                        } else {
+                            "png-teal.png"
+                        }
+                    "$cleanBase/live-assets/$asset?item=$index"
+                }
+                SampleImageFormat.JPEG -> "$cleanBase/live-assets/jpg-coral.jpg?item=$index"
+                SampleImageFormat.ANIMATED_GIF -> "$cleanBase/live-assets/gif-anim.gif?item=$index"
+            }
+        }
+    }
+
+    private inline fun buildCatalog(
+        count: Int,
+        urlForItem: (index: Int, format: SampleImageFormat) -> String,
+    ): List<GalleryItem> =
         List(count) { index ->
             when {
                 index == ERROR_ITEM_INDEX ->
                     GalleryItem(
                         id = ERROR_ITEM_ID,
                         title = "Simulated Error #$index",
-                        subtitle = "Deterministic HTTP 500 failure fixture",
-                        url = "$OFFLINE_HOST/item/$index-error.png",
+                        subtitle = "Deterministic failure fixture",
+                        url = urlForItem(index, SampleImageFormat.ERROR),
                         format = SampleImageFormat.ERROR,
                     )
                 index % FORMAT_CYCLE_COUNT == CYCLE_INDEX_PNG ->
@@ -96,7 +135,7 @@ object SampleFixtures {
                         id = "png-$index",
                         title = "PNG Sample #$index",
                         subtitle = "Lossless 16x16 RGBA PNG fixture",
-                        url = "$OFFLINE_HOST/item/$index.png",
+                        url = urlForItem(index, SampleImageFormat.PNG),
                         format = SampleImageFormat.PNG,
                     )
                 index % FORMAT_CYCLE_COUNT == CYCLE_INDEX_JPEG ->
@@ -104,7 +143,7 @@ object SampleFixtures {
                         id = "jpg-$index",
                         title = "JPEG Sample #$index",
                         subtitle = "Baseline 16x16 RGB JPEG fixture",
-                        url = "$OFFLINE_HOST/item/$index.jpg",
+                        url = urlForItem(index, SampleImageFormat.JPEG),
                         format = SampleImageFormat.JPEG,
                     )
                 else ->
@@ -112,7 +151,7 @@ object SampleFixtures {
                         id = "gif-$index",
                         title = "Animated GIF #$index",
                         subtitle = "2-frame looping GIF89a fixture",
-                        url = "$OFFLINE_HOST/item/$index.gif",
+                        url = urlForItem(index, SampleImageFormat.ANIMATED_GIF),
                         format = SampleImageFormat.ANIMATED_GIF,
                         isAnimated = true,
                     )

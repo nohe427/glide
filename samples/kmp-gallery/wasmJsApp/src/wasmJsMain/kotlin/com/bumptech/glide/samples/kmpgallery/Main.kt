@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalWasmJsInterop::class)
+
 package com.bumptech.glide.samples.kmpgallery
 
 import androidx.compose.foundation.background
@@ -30,6 +32,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.ComposeViewport
 import com.bumptech.glide.compose.GlideRequestManager
+import com.bumptech.glide.core.load.engine.cache.DEFAULT_WASM_DISK_CACHE_NAME
+import kotlin.js.ExperimentalWasmJsInterop
+import kotlin.js.js
 import kotlinx.browser.document
 import kotlinx.browser.window
 import org.w3c.dom.Element
@@ -99,22 +104,62 @@ internal fun mountGalleryViewport(
     ComposeViewport(viewportContainer) { WasmGalleryRoot(initialMode = initialMode) }
 }
 
+private const val DEFAULT_FALLBACK_LIVE_BASE_URL = "http://localhost"
+
+internal fun resolveWasmLiveBaseUrl(locationHref: String = window.location.href): String {
+    val resolved = jsResolveDirectoryUrl(locationHref)
+    return if (
+        resolved.startsWith("http://", ignoreCase = true) ||
+            resolved.startsWith("https://", ignoreCase = true)
+    ) {
+        resolved.trimEnd('/')
+    } else {
+        DEFAULT_FALLBACK_LIVE_BASE_URL
+    }
+}
+
+private fun jsResolveDirectoryUrl(locationHref: String): String =
+    js(
+        """(() => {
+            try {
+                return new URL('.', locationHref).href;
+            } catch (_e) {
+                return '';
+            }
+        })()"""
+    )
+
 @Composable
 internal fun WasmGalleryRoot(
     initialMode: GalleryLaunchMode = GalleryLaunchMode.OFFLINE,
-    items: List<GalleryItem> = remember { SampleFixtures.defaultCatalog() },
+    items: List<GalleryItem>? = null,
+    cacheNamePrefix: String = DEFAULT_WASM_DISK_CACHE_NAME,
+    liveBaseUrl: String = remember { resolveWasmLiveBaseUrl() },
+    requestTracker: GalleryRequestTracker? = null,
     modifier: Modifier = Modifier,
 ) {
     var activeMode by remember(initialMode) { mutableStateOf(initialMode) }
-    val tracker = remember { GalleryRequestTracker() }
-    val platformContext = rememberGalleryPlatformContext()
+    val activeItems =
+        remember(activeMode, items, liveBaseUrl) {
+            items
+                ?: when (activeMode) {
+                    GalleryLaunchMode.OFFLINE -> SampleFixtures.defaultCatalog()
+                    GalleryLaunchMode.LIVE -> SampleFixtures.liveCatalog(baseUrl = liveBaseUrl)
+                }
+        }
+    val tracker = remember(requestTracker) { requestTracker ?: GalleryRequestTracker() }
+    val platformContext =
+        remember(activeMode, cacheNamePrefix) {
+            WasmGalleryPlatformContext(
+                cacheName = wasmCacheNameForMode(activeMode.queryValue, cacheNamePrefix)
+            )
+        }
     val requestManager =
         remember(activeMode, platformContext, tracker) {
-            tracker.reset()
             val httpClient =
                 when (activeMode) {
                     GalleryLaunchMode.OFFLINE -> createOfflineHttpClient(tracker = tracker)
-                    GalleryLaunchMode.LIVE -> createPlatformHttpClient()
+                    GalleryLaunchMode.LIVE -> createPlatformHttpClient(tracker = tracker)
                 }
             val core =
                 createSampleGlideCore(
@@ -125,7 +170,10 @@ internal fun WasmGalleryRoot(
             GlideRequestManager(core)
         }
 
-    DisposableEffect(requestManager) { onDispose { requestManager.glideCore.shutdown() } }
+    DisposableEffect(requestManager, tracker) {
+        tracker.reset()
+        onDispose { requestManager.glideCore.shutdown() }
+    }
 
     Column(modifier = modifier.fillMaxSize().background(SurfaceBackground)) {
         WasmModeToolbar(
@@ -139,7 +187,7 @@ internal fun WasmGalleryRoot(
             },
         )
         KmpGalleryApp(
-            items = items,
+            items = activeItems,
             requestManager = requestManager,
             requestTracker = tracker,
             modifier = Modifier.weight(1f).fillMaxWidth(),

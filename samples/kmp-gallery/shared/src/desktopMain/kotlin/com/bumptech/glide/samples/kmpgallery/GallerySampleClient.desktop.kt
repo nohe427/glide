@@ -10,7 +10,8 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import okio.Path
 
-actual fun createPlatformHttpClient(): HttpClient = HttpClient(CIO)
+actual fun createPlatformHttpClient(tracker: GalleryRequestTracker?): HttpClient =
+    HttpClient(CIO).withGalleryRequestTracker(tracker)
 
 class DesktopGalleryPlatformContext(val cacheDirectory: Path? = null) : GalleryPlatformContext
 

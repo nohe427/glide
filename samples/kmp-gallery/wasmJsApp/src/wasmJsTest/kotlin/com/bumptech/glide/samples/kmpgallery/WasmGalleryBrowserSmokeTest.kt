@@ -6,7 +6,6 @@ import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
@@ -22,7 +21,6 @@ import com.bumptech.glide.core.gifdecoder.WasmGifImageAdapter
 import com.bumptech.glide.core.load.CoreDataSource
 import kotlin.coroutines.resume
 import kotlin.js.ExperimentalWasmJsInterop
-import kotlin.js.JsAny
 import kotlin.js.js
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -57,9 +55,7 @@ class WasmGalleryBrowserSmokeTest {
                 viewportContainer = container,
                 initialMode = GalleryLaunchMode.OFFLINE,
             )
-            awaitBrowserCondition(timeoutMillis = BROWSER_WAIT_TIMEOUT_MS) {
-                jsHasMountedCanvasWithSize(container)
-            }
+            awaitPollingCondition { jsHasMountedCanvasWithSize(container) }
             // Allow initial ComposeViewport frame and Skiko WASM draw pass to run.
             awaitBrowserAnimationFrames(FRAME_SETTLE_COUNT)
             assertTrue(
@@ -105,7 +101,7 @@ class WasmGalleryBrowserSmokeTest {
                     )
                     .assertIsDisplayed()
 
-                awaitUiCondition { tracker.totalRequests > 0 }
+                awaitPollingCondition(pollTick = { waitForIdle() }) { tracker.totalRequests > 0 }
                 verifyComposeResourcesShowcaseLoaded()
                 verifyDetailSubcompositionNavigation(SampleFixtures.PRIMARY_PNG_ITEM_ID)
                 verifyDetailSubcompositionNavigation(SampleFixtures.ANIMATED_GIF_ITEM_ID)
@@ -123,7 +119,7 @@ class WasmGalleryBrowserSmokeTest {
         onNodeWithTag(KmpGalleryTestTags.COMPOSE_RESOURCES_CARD).assertIsDisplayed()
         onNodeWithTag(KmpGalleryTestTags.COMPOSE_RESOURCE_IMAGE).assertIsDisplayed()
         onNodeWithTag(KmpGalleryTestTags.COMPOSE_RESOURCE_DIRECT_IMAGE).assertIsDisplayed()
-        awaitUiCondition {
+        awaitPollingCondition(pollTick = { waitForIdle() }) {
             onNodeWithTag(KmpGalleryTestTags.COMPOSE_RESOURCE_STATUS)
                 .fetchSemanticsNode()
                 .config
@@ -133,22 +129,8 @@ class WasmGalleryBrowserSmokeTest {
             .assertTextContains("Compose Res: Loaded", substring = true)
     }
 
-    private suspend fun ComposeUiTest.verifyDetailSubcompositionNavigation(itemId: String) {
-        onNodeWithTag(KmpGalleryTestTags.gridItem(itemId)).performClick()
-        onNodeWithTag(KmpGalleryTestTags.DETAIL_SCREEN).assertIsDisplayed()
-        onNodeWithTag(KmpGalleryTestTags.DETAIL_SUBCOMPOSITION).assertIsDisplayed()
-        awaitUiCondition {
-            onAllNodesWithTag(KmpGalleryTestTags.DETAIL_STATE_SUCCESS)
-                .fetchSemanticsNodes()
-                .isNotEmpty()
-        }
-        onNodeWithTag(KmpGalleryTestTags.DETAIL_STATE_SUCCESS).assertIsDisplayed()
-        onNodeWithTag(KmpGalleryTestTags.DETAIL_BACK_BUTTON).performClick()
-        onNodeWithTag(KmpGalleryTestTags.GRID).assertIsDisplayed()
-    }
-
     private suspend fun ComposeUiTest.verifyClearMemoryAction(core: GlideCore) {
-        awaitUiCondition { core.memoryCache.currentSize > 0L }
+        awaitPollingCondition(pollTick = { waitForIdle() }) { core.memoryCache.currentSize > 0L }
         onNodeWithTag(KmpGalleryTestTags.CLEAR_MEMORY_BUTTON).performClick()
         onNodeWithTag(KmpGalleryTestTags.CACHE_ACTION_STATUS).assertTextContains("Cleared #1")
         onNodeWithTag(KmpGalleryTestTags.STATS_BAR).assertTextContains("Mem: 0B", substring = true)
@@ -223,71 +205,9 @@ class WasmGalleryBrowserSmokeTest {
         }
     }
 
-    private suspend fun ComposeUiTest.awaitUiCondition(
-        timeoutMillis: Long = BROWSER_WAIT_TIMEOUT_MS,
-        condition: () -> Boolean,
-    ) {
-        val startMs = jsEpochNowMs()
-        while (!condition()) {
-            waitForIdle()
-            if (condition()) {
-                return
-            }
-            val elapsed = jsEpochNowMs() - startMs
-            check(elapsed < timeoutMillis) {
-                "Timed out after $timeoutMillis ms waiting for browser UI condition"
-            }
-            awaitBrowserDelayMs(POLL_INTERVAL_MS)
-        }
-    }
-
-    private suspend fun awaitBrowserCondition(
-        timeoutMillis: Long = BROWSER_WAIT_TIMEOUT_MS,
-        condition: () -> Boolean,
-    ) {
-        val startMs = jsEpochNowMs()
-        while (!condition()) {
-            val elapsed = jsEpochNowMs() - startMs
-            check(elapsed < timeoutMillis) {
-                "Timed out after $timeoutMillis ms waiting for browser DOM condition"
-            }
-            awaitBrowserDelayMs(POLL_INTERVAL_MS)
-        }
-    }
-
     private companion object {
         private var cacheCounter: Int = 0
-        private const val BROWSER_WAIT_TIMEOUT_MS = 10_000L
-        private const val POLL_INTERVAL_MS = 16
         private const val FRAME_SETTLE_COUNT = 3
-    }
-}
-
-private class BrowserErrorRecorder private constructor(private val state: JsAny) {
-    fun assertZeroErrors() {
-        val count = jsErrorCount(state)
-        if (count > 0) {
-            val joined = jsErrorSummary(state)
-            throw AssertionError("Expected zero browser/WASM console errors, saw $count:\n$joined")
-        }
-    }
-
-    fun restore() {
-        jsRestoreBrowserErrorRecorder(state)
-    }
-
-    companion object {
-        fun install(): BrowserErrorRecorder = BrowserErrorRecorder(jsInstallBrowserErrorRecorder())
-    }
-}
-
-private suspend fun awaitBrowserDelayMs(ms: Int) {
-    suspendCancellableCoroutine { continuation ->
-        jsScheduleTimeout(ms) {
-            if (continuation.isActive) {
-                continuation.resume(Unit)
-            }
-        }
     }
 }
 
@@ -303,58 +223,11 @@ private suspend fun awaitBrowserAnimationFrames(count: Int) {
     }
 }
 
-private fun jsEpochNowMs(): Double = js("Date.now()")
-
-private fun jsScheduleTimeout(ms: Int, action: () -> Unit): Unit =
-    js("{ globalThis.setTimeout(action, ms); }")
-
 private fun jsRequestAnimationFrame(action: () -> Unit): Unit =
     js(
         "{ if (typeof globalThis.requestAnimationFrame === 'function') { " +
             "globalThis.requestAnimationFrame(function() { action(); }); " +
             "} else { globalThis.setTimeout(action, 16); } }"
-    )
-
-private fun jsInstallBrowserErrorRecorder(): JsAny =
-    js(
-        """(() => {
-            const errors = [];
-            const origConsoleError = console.error;
-            const onError = (ev) => {
-                const msg = ev && (ev.message || (ev.error && ev.error.message)) || String(ev);
-                errors.push('window.error: ' + msg);
-            };
-            const onRejection = (ev) => {
-                const reason = ev && ev.reason;
-                const msg = reason && reason.message ? reason.message : String(reason);
-                errors.push('unhandledrejection: ' + msg);
-            };
-            const knownDeprecation =
-                'Accessing `memory` via `wasmExports` is deprecated';
-            console.error = function(...args) {
-                const msg = args.map((a) => String(a)).join(' ');
-                if (!msg.includes(knownDeprecation)) {
-                    errors.push('console.error: ' + msg);
-                }
-                return origConsoleError.apply(console, args);
-            };
-            window.addEventListener('error', onError);
-            window.addEventListener('unhandledrejection', onRejection);
-            return { errors, origConsoleError, onError, onRejection };
-        })()"""
-    )
-
-private fun jsErrorCount(state: JsAny): Int = js("state.errors.length | 0")
-
-private fun jsErrorSummary(state: JsAny): String = js("state.errors.join('\\n')")
-
-private fun jsRestoreBrowserErrorRecorder(state: JsAny): Unit =
-    js(
-        """{
-            console.error = state.origConsoleError;
-            window.removeEventListener('error', state.onError);
-            window.removeEventListener('unhandledrejection', state.onRejection);
-        }"""
     )
 
 private fun jsHasMountedCanvasWithSize(container: HTMLElement): Boolean =
