@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -52,6 +53,8 @@ import com.bumptech.glide.compose.resources.ProvideGlideResourcesRequestManager
 import com.bumptech.glide.samples.kmpsvg.resources.Res
 import com.bumptech.glide.samples.kmpsvg.resources.image_error
 import com.bumptech.glide.samples.kmpsvg.resources.image_loading
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngine
 import org.jetbrains.compose.resources.painterResource
 
 /** Scale type options cycled by [KmpSvgApp], mirroring `samples/svg` `ImageView.ScaleType`. */
@@ -135,6 +138,18 @@ private data class SvgPanelSpec(
     val badgeTestTag: String,
 )
 
+internal class SvgAppTestHooks(
+    val platformContextOverride: SvgPlatformContext? = null,
+    val offlineEngineFactory: ((SvgRequestTracker) -> HttpClientEngine)? = null,
+    val liveEngineFactory: (() -> HttpClientEngine)? = null,
+    val onRequestManagerResolved: ((GlideRequestManager) -> Unit)? = null,
+)
+
+private class OwnedSvgRequestManagerSession(
+    val manager: GlideRequestManager,
+    val routingEngine: SwitchingSvgHttpClientEngine,
+)
+
 /**
  * Compose Multiplatform SVG sample screen mirroring `samples/svg` `MainActivity`, displaying a
  * local [com.bumptech.glide.samples.kmpsvg.svg.LocalSvgModel] panel and a remote Ktor SVG panel
@@ -146,6 +161,22 @@ fun KmpSvgApp(
     initialRemoteMode: RemoteSvgMode = RemoteSvgMode.OFFLINE_VALID,
     requestTracker: SvgRequestTracker? = null,
     onClearDiskCache: (suspend () -> Unit)? = null,
+) {
+    KmpSvgAppHost(
+        requestManager = requestManager,
+        initialRemoteMode = initialRemoteMode,
+        requestTracker = requestTracker,
+        onClearDiskCache = onClearDiskCache,
+    )
+}
+
+@Composable
+internal fun KmpSvgAppHost(
+    requestManager: GlideRequestManager? = null,
+    initialRemoteMode: RemoteSvgMode = RemoteSvgMode.OFFLINE_VALID,
+    requestTracker: SvgRequestTracker? = null,
+    onClearDiskCache: (suspend () -> Unit)? = null,
+    testHooks: SvgAppTestHooks? = null,
 ) {
     val ownedTracker = remember(requestTracker) { requestTracker ?: SvgRequestTracker() }
     val requestStats by ownedTracker.stats.collectAsState()
@@ -165,12 +196,14 @@ fun KmpSvgApp(
                 injectedManager = requestManager,
                 tracker = ownedTracker,
                 useLiveHttpClient = useLiveClient,
+                testHooks = testHooks,
             )
         ProvideGlideResourcesRequestManager(
             glideCore = baseManager.glideCore,
             defaultConfig = baseManager.defaultConfig,
         ) {
             val providedManager = LocalGlideRequestManager.current ?: baseManager
+            SideEffect { testHooks?.onRequestManagerResolved?.invoke(providedManager) }
             KmpSvgContent(
                 uiState = uiState,
                 providedManager = providedManager,
@@ -186,31 +219,57 @@ private fun rememberEffectiveRequestManager(
     injectedManager: GlideRequestManager?,
     tracker: SvgRequestTracker,
     useLiveHttpClient: Boolean,
+    testHooks: SvgAppTestHooks?,
 ): GlideRequestManager {
-    val platformContext = rememberSvgPlatformContext()
-    val effectiveUseLiveClient = injectedManager == null && useLiveHttpClient
-    val ownedManager =
-        remember(injectedManager, platformContext, tracker, effectiveUseLiveClient) {
+    val defaultPlatformContext = rememberSvgPlatformContext()
+    val platformContext = testHooks?.platformContextOverride ?: defaultPlatformContext
+    val resolvedOfflineFactory =
+        testHooks?.offlineEngineFactory
+            ?: { activeTracker ->
+                createOfflineSvgMockEngine(tracker = activeTracker)
+            }
+    val resolvedLiveFactory = testHooks?.liveEngineFactory ?: ::createPlatformHttpClientEngine
+    val ownedSession =
+        remember(injectedManager, platformContext, tracker) {
             if (injectedManager != null) {
                 null
             } else {
-                val client =
-                    if (effectiveUseLiveClient) {
-                        createPlatformHttpClient()
-                    } else {
-                        createOfflineSvgHttpClient(tracker = tracker)
-                    }
+                val routingEngine =
+                    SwitchingSvgHttpClientEngine(
+                        initialUseLiveClient = useLiveHttpClient,
+                        offlineEngineFactory = { resolvedOfflineFactory(tracker) },
+                        liveEngineFactory = resolvedLiveFactory,
+                    )
+                val client = HttpClient(routingEngine)
                 val core =
                     createSvgGlideCore(
                         platformContext = platformContext,
                         httpClient = client,
                         closeClientOnShutdown = true,
                     )
-                GlideRequestManager(core)
+                core.registerShutdownHook { routingEngine.close() }
+                OwnedSvgRequestManagerSession(
+                    manager = GlideRequestManager(core),
+                    routingEngine = routingEngine,
+                )
             }
         }
-    DisposableEffect(ownedManager) { onDispose { ownedManager?.glideCore?.shutdown() } }
-    return injectedManager ?: requireNotNull(ownedManager)
+    DisposableEffect(ownedSession) {
+        onDispose {
+            ownedSession?.let { session ->
+                try {
+                    session.manager.glideCore.shutdown()
+                } finally {
+                    session.routingEngine.close()
+                }
+            }
+        }
+    }
+    DisposableEffect(ownedSession, useLiveHttpClient) {
+        ownedSession?.routingEngine?.setUseLiveClient(useLiveHttpClient)
+        onDispose {}
+    }
+    return injectedManager ?: requireNotNull(ownedSession).manager
 }
 
 @Composable
@@ -240,13 +299,18 @@ private fun KmpSvgContent(
 
     LaunchedEffect(uiState.clearTriggerCount) {
         if (uiState.clearTriggerCount > 0 && uiState.isClearingCache) {
-            latestManager?.glideCore?.clearMemory()
-            latestManager?.glideCore?.clearDiskCache()
-            latestOnClearDiskCache?.invoke()
-            uiState.refreshMemoryBytes(latestManager)
-            uiState.clearCount++
-            uiState.reloadGeneration++
-            uiState.isClearingCache = false
+            val targetManager = latestManager
+            val targetOnClearDiskCache = latestOnClearDiskCache
+            try {
+                targetManager?.glideCore?.clearMemory()
+                targetManager?.glideCore?.clearDiskCache()
+                targetOnClearDiskCache?.invoke()
+                uiState.refreshMemoryBytes(targetManager)
+                uiState.clearCount++
+                uiState.reloadGeneration++
+            } finally {
+                uiState.isClearingCache = false
+            }
         }
     }
 

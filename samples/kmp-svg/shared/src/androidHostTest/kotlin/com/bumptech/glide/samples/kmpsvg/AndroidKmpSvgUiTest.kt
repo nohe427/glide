@@ -10,6 +10,7 @@ import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runAndroidComposeUiTest
 import androidx.compose.ui.test.v2.runComposeUiTest
 import com.bumptech.glide.core.AndroidPlatformImage
@@ -17,13 +18,19 @@ import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
+import com.sun.net.httpserver.HttpServer
+import io.ktor.client.engine.HttpClientEngine
+import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -129,6 +136,68 @@ class AndroidKmpSvgUiTest : KmpSvgUiTest() {
             }
         }
 
+    @Test
+    fun androidSwitchingEngineExecutesRealCioLoopbackAndClosesCleanly() = runBlocking {
+        val svgBytes = SvgFixtures.GEOMETRIC_SVG.encodeToByteArray()
+        val serverHits = AtomicInteger(0)
+        val server =
+            HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+                createContext("/live.svg") { exchange ->
+                    serverHits.incrementAndGet()
+                    exchange.responseHeaders.add("Content-Type", "image/svg+xml")
+                    exchange.sendResponseHeaders(HTTP_OK, svgBytes.size.toLong())
+                    exchange.responseBody.use { it.write(svgBytes) }
+                }
+                start()
+            }
+        var createdLiveEngine: HttpClientEngine? = null
+        try {
+            verifySwitchingEngineRoutingAndShutdown(
+                liveUrl = "http://127.0.0.1:${server.address.port}/live.svg",
+                liveEngineFactory = {
+                    createPlatformHttpClientEngine().also { createdLiveEngine = it }
+                },
+                assertLiveHandled = { assertEquals(1, serverHits.get()) },
+            )
+        } finally {
+            server.stop(0)
+        }
+        val liveEngine = assertNotNull(createdLiveEngine)
+        withTimeout(ENGINE_CLOSE_TIMEOUT_MS) { liveEngine.coroutineContext[Job]?.join() }
+        assertFalse(liveEngine.coroutineContext[Job]?.isActive == true)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun androidPublicKmpSvgAppWithoutInjectedManagerRetainsSingleCoreAcrossOfflineToggles() =
+        runComposeUiTest {
+            val tracker = SvgRequestTracker()
+            setContent { KmpSvgApp(requestTracker = tracker) }
+
+            awaitSvgUiCondition {
+                hasBadgeText(KmpSvgTestTags.LOCAL_STATE_BADGE, "LOCAL") &&
+                    hasBadgeText(KmpSvgTestTags.REMOTE_STATE_BADGE, "REMOTE") &&
+                    tracker.totalRequests >= 1
+            }
+
+            onNodeWithTag(KmpSvgTestTags.REMOTE_MODE_BUTTON).performClick()
+            awaitSvgUiCondition {
+                hasBadgeText(
+                    KmpSvgTestTags.REMOTE_MODE_STATUS,
+                    "Remote: ${RemoteSvgMode.OFFLINE_MALFORMED.label}",
+                ) && hasBadgeText(KmpSvgTestTags.REMOTE_STATE_BADGE, "Failure")
+            }
+
+            val requestsBeforeClear = tracker.totalRequests
+            onNodeWithTag(KmpSvgTestTags.CLEAR_CACHE_BUTTON).performClick()
+            awaitSvgUiCondition {
+                hasNodeTextContaining(KmpSvgTestTags.CACHE_STATUS, "Clears: 1") &&
+                    tracker.totalRequests > requestsBeforeClear &&
+                    hasBadgeText(KmpSvgTestTags.LOCAL_STATE_BADGE, "LOCAL") &&
+                    hasBadgeText(KmpSvgTestTags.REMOTE_STATE_BADGE, "Failure")
+            }
+        }
+
     @OptIn(ExperimentalTestApi::class)
     private fun ComposeUiTest.assertRootTestTagsAndAccessibilityIds(hostView: View?) {
         val rootNode = onNodeWithTag(KmpSvgTestTags.ROOT).fetchSemanticsNode()
@@ -205,5 +274,7 @@ class AndroidKmpSvgUiTest : KmpSvgUiTest() {
         private const val OVERRIDE_SIZE = 300
         private const val EXPECTED_WIDTH = 200
         private const val EXPECTED_HEIGHT = 300
+        private const val HTTP_OK = 200
+        private const val ENGINE_CLOSE_TIMEOUT_MS = 5_000L
     }
 }

@@ -2,13 +2,23 @@ package com.bumptech.glide.samples.kmpsvg
 
 import androidx.compose.runtime.Composable
 import com.bumptech.glide.core.GlideCore
+import com.bumptech.glide.core.concurrent.ReentrantLock
+import com.bumptech.glide.core.concurrent.withLock
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.ClientEngineClosedException
 import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.engine.HttpClientEngineBase
+import io.ktor.client.engine.HttpClientEngineCapability
+import io.ktor.client.engine.HttpClientEngineConfig
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.HttpTimeoutCapability
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.utils.io.InternalAPI
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -121,8 +131,87 @@ interface SvgPlatformContext
 /** Remembers a platform-appropriate [SvgPlatformContext] in Compose. */
 @Composable expect fun rememberSvgPlatformContext(): SvgPlatformContext
 
+/** Creates a live platform-native Ktor [HttpClientEngine] (CIO on Android and Desktop JVM). */
+expect fun createPlatformHttpClientEngine(): HttpClientEngine
+
 /** Creates a live platform-native Ktor [HttpClient] (CIO on Android and Desktop JVM). */
 expect fun createPlatformHttpClient(): HttpClient
+
+/**
+ * Thread-safe Ktor [HttpClientEngine] that dynamically routes requests between an offline engine
+ * and a lazily constructed live engine according to [isUseLiveClient], allowing a single
+ * [GlideCore] and disk cache instance to stay open across `RemoteSvgMode` toggles.
+ */
+internal class SwitchingSvgHttpClientEngine(
+    initialUseLiveClient: Boolean = false,
+    private val offlineEngineFactory: () -> HttpClientEngine,
+    private val liveEngineFactory: () -> HttpClientEngine = ::createPlatformHttpClientEngine,
+) : HttpClientEngineBase("kmp-svg-switching") {
+    private val stateLock = ReentrantLock()
+    private var useLiveClient: Boolean = initialUseLiveClient
+    private var engineClosed: Boolean = false
+    private var offlineEngine: HttpClientEngine? = null
+    private var liveEngine: HttpClientEngine? = null
+
+    override val config: HttpClientEngineConfig = HttpClientEngineConfig()
+
+    override val supportedCapabilities: Set<HttpClientEngineCapability<*>> =
+        setOf(HttpTimeoutCapability)
+
+    val isUseLiveClient: Boolean
+        get() = stateLock.withLock { useLiveClient }
+
+    val hasCreatedOfflineEngine: Boolean
+        get() = stateLock.withLock { offlineEngine != null }
+
+    val hasCreatedLiveEngine: Boolean
+        get() = stateLock.withLock { liveEngine != null }
+
+    fun setUseLiveClient(useLive: Boolean) {
+        stateLock.withLock { useLiveClient = useLive }
+    }
+
+    @InternalAPI
+    override suspend fun execute(data: HttpRequestData): HttpResponseData {
+        val targetEngine = resolveTargetEngine()
+        return targetEngine.execute(data)
+    }
+
+    override fun close() {
+        val (offlineToClose, liveToClose) =
+            stateLock.withLock {
+                if (engineClosed) {
+                    return
+                }
+                engineClosed = true
+                val pair = offlineEngine to liveEngine
+                offlineEngine = null
+                liveEngine = null
+                pair
+            }
+        try {
+            super.close()
+        } finally {
+            try {
+                offlineToClose?.close()
+            } finally {
+                liveToClose?.close()
+            }
+        }
+    }
+
+    private fun resolveTargetEngine(): HttpClientEngine =
+        stateLock.withLock {
+            if (engineClosed) {
+                throw ClientEngineClosedException()
+            }
+            if (useLiveClient) {
+                liveEngine ?: liveEngineFactory().also { created -> liveEngine = created }
+            } else {
+                offlineEngine ?: offlineEngineFactory().also { created -> offlineEngine = created }
+            }
+        }
+}
 
 /**
  * Creates a [GlideCore] instance configured with platform defaults, `:glide-ktor`'s `installKtor`,

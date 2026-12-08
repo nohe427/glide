@@ -8,8 +8,11 @@ import com.bumptech.glide.core.withJvmDefaults
 import com.bumptech.glide.ktor.installKtor
 import com.bumptech.glide.samples.kmpsvg.svg.registerSvgComponents
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.cio.CIO
 import okio.Path
+
+actual fun createPlatformHttpClientEngine(): HttpClientEngine = CIO.create()
 
 actual fun createPlatformHttpClient(): HttpClient = HttpClient(CIO)
 
