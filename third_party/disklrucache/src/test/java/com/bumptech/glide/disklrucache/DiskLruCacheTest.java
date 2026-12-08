@@ -33,14 +33,25 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
+import java.io.FilterWriter;
+import java.io.IOException;
 import java.io.Reader;
 import java.io.StringWriter;
 import java.io.Writer;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.hamcrest.core.StringStartsWith;
 import org.junit.After;
 import org.junit.Assert;
@@ -717,6 +728,298 @@ public final class DiskLruCacheTest {
   @Test public void aggressiveClearingHandlesRead() throws Exception {
     deleteDirectory(cacheDir);
     assertThat(cache.get("a")).isNull();
+  }
+
+  @Test(timeout = 5000)
+  public void trimToSizeSkipsActivelyEditedOldestEntryAndEvictsNextEntries() throws Exception {
+    cache.close();
+    cache = DiskLruCache.open(cacheDir, appVersion, 10);
+
+    set("a", "aaaa"); // size 4
+    DiskLruCache.Editor aEdit = cache.edit("a");
+    assertThat(aEdit).isNotNull();
+
+    set("b", "bbbb"); // size 8
+    set("c", "cccc"); // size 12 > maxSize 10; lruEntries order: a (editing), b, c
+
+    cache.flush();
+    assertThat(cache.size()).isEqualTo(8);
+    assertAbsent("b");
+    assertValue("a", "aaaa");
+    assertValue("c", "cccc");
+
+    aEdit.set("aaaaaa"); // new size 10
+    aEdit.commit();
+    cache.flush();
+    assertThat(cache.size()).isEqualTo(10);
+    assertValue("a", "aaaaaa");
+    assertValue("c", "cccc");
+  }
+
+  @Test(timeout = 5000)
+  public void trimToSizeTerminatesWhenAllEntriesAreActivelyEdited() throws Exception {
+    cache.close();
+    cache = DiskLruCache.open(cacheDir, appVersion, 10);
+
+    set("a", "aaaaa"); // size 5
+    set("b", "bbbbb"); // size 10
+    DiskLruCache.Editor aEdit = cache.edit("a");
+    DiskLruCache.Editor bEdit = cache.edit("b");
+    assertThat(aEdit).isNotNull();
+    assertThat(bEdit).isNotNull();
+
+    cache.setMaxSize(4);
+    cache.flush();
+    assertThat(cache.size()).isEqualTo(10);
+
+    aEdit.commit();
+    bEdit.abort();
+    cache.executorService.shutdown();
+    assertThat(cache.executorService.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+    assertThat(cache.size()).isEqualTo(0);
+    assertAbsent("a");
+    assertAbsent("b");
+  }
+
+  @Test(timeout = 5000)
+  public void concurrentEditAndTrimDoesNotDeadlockMonitor() throws Exception {
+    cache.close();
+    cache = DiskLruCache.open(cacheDir, appVersion, 8);
+
+    set("a", "aaaa"); // size 4
+    final CountDownLatch editStarted = new CountDownLatch(1);
+    final CountDownLatch allowFinish = new CountDownLatch(1);
+    ExecutorService worker = Executors.newSingleThreadExecutor();
+    try {
+      final DiskLruCache.Editor aEdit = cache.edit("a");
+      assertThat(aEdit).isNotNull();
+      Future<Void> editFuture = worker.submit(new Callable<Void>() {
+        @Override
+        public Void call() throws Exception {
+          editStarted.countDown();
+          assertThat(allowFinish.await(5, TimeUnit.SECONDS)).isTrue();
+          aEdit.set("aaaaaa");
+          aEdit.commit();
+          return null;
+        }
+      });
+
+      assertThat(editStarted.await(5, TimeUnit.SECONDS)).isTrue();
+      set("b", "bbbb"); // size 8
+      set("c", "cccc"); // size 12 > maxSize 8 -> background cleanup + flush skip "a" and evict "b"
+      cache.flush();
+
+      assertThat(cache.size()).isEqualTo(8);
+      assertAbsent("b");
+      assertValue("c", "cccc");
+
+      allowFinish.countDown();
+      editFuture.get(5, TimeUnit.SECONDS);
+      cache.flush();
+      assertThat(cache.size()).isLessThan(9L);
+    } finally {
+      worker.shutdownNow();
+    }
+  }
+
+  @Test public void setMaxSizeRejectsZeroAndNegative() throws Exception {
+    try {
+      cache.setMaxSize(0);
+      Assert.fail();
+    } catch (IllegalArgumentException expected) {
+    }
+    try {
+      cache.setMaxSize(-1);
+      Assert.fail();
+    } catch (IllegalArgumentException expected) {
+    }
+    assertThat(cache.getMaxSize()).isEqualTo(Integer.MAX_VALUE);
+    cache.flush();
+  }
+
+  @Test public void abortUnlessCommittedDoesNotThrowAfterCommitJournalIoFailure() throws Exception {
+    DiskLruCache.Editor editor = cache.edit("k1");
+    editor.set("ABC");
+
+    final AtomicBoolean failOnFlush = new AtomicBoolean(true);
+    Field writerField = DiskLruCache.class.getDeclaredField("journalWriter");
+    writerField.setAccessible(true);
+    Writer realWriter = (Writer) writerField.get(cache);
+    Writer failingWriter = new FilterWriter(realWriter) {
+      @Override
+      public void flush() throws IOException {
+        if (failOnFlush.compareAndSet(true, false)) {
+          throw new IOException("simulated disk full on flush");
+        }
+        super.flush();
+      }
+    };
+    writerField.set(cache, failingWriter);
+
+    try {
+      try {
+        editor.commit();
+        Assert.fail();
+      } finally {
+        editor.abortUnlessCommitted();
+      }
+    } catch (IOException expected) {
+      assertThat(expected).hasMessageThat().isEqualTo("simulated disk full on flush");
+    }
+
+    // Subsequent cleanup call remains a safe no-op.
+    editor.abortUnlessCommitted();
+  }
+
+  @Test public void abortUnlessCommittedPreservesMissingValueExceptionOnNewEntry()
+      throws Exception {
+    DiskLruCache.Editor editor = cache.edit("k1");
+    try {
+      try {
+        editor.commit();
+        Assert.fail();
+      } finally {
+        editor.abortUnlessCommitted();
+      }
+    } catch (IllegalStateException expected) {
+      assertThat(expected).hasMessageThat().isEqualTo("Newly created entry didn't create value");
+    }
+    assertThat(cache.get("k1")).isNull();
+  }
+
+  @Test public void abortUnlessCommittedIsNoOpAfterAbortAndAfterClose() throws Exception {
+    DiskLruCache.Editor aborted = cache.edit("k1");
+    try {
+      aborted.set("ABC");
+      aborted.abort();
+    } finally {
+      aborted.abortUnlessCommitted();
+    }
+    assertThat(cache.get("k1")).isNull();
+
+    DiskLruCache.Editor openEditor = cache.edit("k2");
+    openEditor.set("DEF");
+    cache.close();
+    openEditor.abortUnlessCommitted();
+  }
+
+  @Test public void commitThrowsIoExceptionWhenRenameFailsForNewEntry() throws Exception {
+    DiskLruCache.Editor editor = cache.edit("k1");
+    editor.set("ABC");
+
+    File cleanTarget = getCleanFile("k1");
+    assertThat(cleanTarget.mkdir()).isTrue();
+    writeFile(new File(cleanTarget, "blocker"), "x");
+
+    try {
+      try {
+        editor.commit();
+        Assert.fail();
+      } finally {
+        editor.abortUnlessCommitted();
+      }
+    } catch (IOException expected) {
+    } finally {
+      deleteDirectory(cleanTarget);
+    }
+
+    assertThat(getDirtyFile("k1").exists()).isFalse();
+    assertThat(cache.size()).isEqualTo(0);
+    assertThat(cache.get("k1")).isNull();
+    cache.close();
+    assertJournalEquals("DIRTY k1", "REMOVE k1");
+  }
+
+  @Test public void commitThrowsIoExceptionWhenRenameFailsForExistingEntry() throws Exception {
+    set("k1", "OLD");
+    assertThat(cache.size()).isEqualTo(3);
+
+    DiskLruCache.Editor editor = cache.edit("k1");
+    editor.set("NEWVALUE");
+
+    File cleanTarget = getCleanFile("k1");
+    assertThat(cleanTarget.delete()).isTrue();
+    assertThat(cleanTarget.mkdir()).isTrue();
+    writeFile(new File(cleanTarget, "blocker"), "x");
+
+    try {
+      try {
+        editor.commit();
+        Assert.fail();
+      } finally {
+        editor.abortUnlessCommitted();
+      }
+    } catch (IOException expected) {
+    } finally {
+      deleteDirectory(cleanTarget);
+    }
+
+    assertThat(getDirtyFile("k1").exists()).isFalse();
+    assertThat(cache.size()).isEqualTo(3);
+    assertThat(cache.get("k1")).isNull();
+  }
+
+  @Test public void rebuildJournalFailureMarksCacheClosedAndClosesWriter() throws Exception {
+    set("k1", "ABC");
+
+    File journalTmp = new File(cacheDir, DiskLruCache.JOURNAL_FILE_TEMP);
+    assertThat(journalTmp.mkdir()).isTrue();
+    writeFile(new File(journalTmp, "blocker"), "x");
+
+    Method rebuildMethod = DiskLruCache.class.getDeclaredMethod("rebuildJournal");
+    rebuildMethod.setAccessible(true);
+    try {
+      try {
+        rebuildMethod.invoke(cache);
+        Assert.fail();
+      } catch (InvocationTargetException e) {
+        assertThat(e.getCause()).isInstanceOf(IOException.class);
+      }
+
+      assertThat(cache.isClosed()).isTrue();
+      try {
+        cache.get("k1");
+        Assert.fail();
+      } catch (IllegalStateException expected) {
+        assertThat(expected).hasMessageThat().isEqualTo("cache is closed");
+      }
+      cache.close();
+    } finally {
+      deleteDirectory(journalTmp);
+    }
+  }
+
+  @Test public void openRecoversWhenProcessJournalFailsAfterOpeningWriter() throws Exception {
+    cache.close();
+    writeFile(getCleanFile("big"), "abc");
+    createJournal("CLEAN big 3", "DIRTY k1");
+
+    File journalTmp = new File(cacheDir, DiskLruCache.JOURNAL_FILE_TEMP);
+    assertThat(journalTmp.mkdir()).isTrue();
+    writeFile(new File(journalTmp, "blocker"), "x");
+
+    cache = DiskLruCache.open(cacheDir, appVersion, 2);
+    assertThat(cache.isClosed()).isFalse();
+    assertThat(cache.size()).isEqualTo(0);
+    assertThat(journalTmp.exists()).isFalse();
+    assertThat(getCleanFile("big").exists()).isFalse();
+
+    set("fresh", "ok");
+    assertValue("fresh", "ok");
+  }
+
+  @Test public void closeShutsDownExecutorService() throws Exception {
+    cache.setMaxSize(100);
+    cache.close();
+    assertThat(cache.executorService.isShutdown()).isTrue();
+    assertThat(cache.executorService.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+  }
+
+  @Test public void deleteShutsDownExecutorService() throws Exception {
+    cache.setMaxSize(100);
+    cache.delete();
+    assertThat(cache.executorService.isShutdown()).isTrue();
+    assertThat(cache.executorService.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
   }
 
   private void assertJournalEquals(String... expectedBodyLines) throws Exception {

@@ -36,7 +36,6 @@ import java.io.Writer;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -227,18 +226,25 @@ public final class DiskLruCache implements Closeable {
                 + " is corrupt: "
                 + journalIsCorrupt.getMessage()
                 + ", removing");
-        cache.delete();
+        cache.closeCorruptCacheQuietly();
+        Util.deleteContents(directory);
+        cache = new DiskLruCache(directory, appVersion, maxSize);
       }
     }
 
     // Create a new empty cache.
     directory.mkdirs();
-    cache = new DiskLruCache(directory, appVersion, maxSize);
-    cache.rebuildJournal();
-    return cache;
+    try {
+      cache.rebuildJournal();
+      return cache;
+    } catch (IOException e) {
+      cache.closeCorruptCacheQuietly();
+      throw e;
+    }
   }
 
   private void readJournal() throws IOException {
+    boolean hasUnterminatedLine;
     StrictLineReader reader = new StrictLineReader(new FileInputStream(journalFile), Util.US_ASCII);
     try {
       String magic = reader.readLine();
@@ -265,16 +271,17 @@ public final class DiskLruCache implements Closeable {
         }
       }
       redundantOpCount = lineCount - lruEntries.size();
-
-      // If we ended on a truncated line, rebuild the journal before appending to it.
-      if (reader.hasUnterminatedLine()) {
-        rebuildJournal();
-      } else {
-        journalWriter = new BufferedWriter(new OutputStreamWriter(
-            new FileOutputStream(journalFile, true), Util.US_ASCII));
-      }
+      hasUnterminatedLine = reader.hasUnterminatedLine();
     } finally {
       Util.closeQuietly(reader);
+    }
+
+    // If we ended on a truncated line, rebuild the journal before appending to it.
+    if (hasUnterminatedLine) {
+      rebuildJournal();
+    } else {
+      journalWriter = new BufferedWriter(new OutputStreamWriter(
+          new FileOutputStream(journalFile, true), Util.US_ASCII));
     }
   }
 
@@ -342,11 +349,14 @@ public final class DiskLruCache implements Closeable {
    */
   private synchronized void rebuildJournal() throws IOException {
     if (journalWriter != null) {
-      closeWriter(journalWriter);
+      Writer oldWriter = journalWriter;
+      journalWriter = null;
+      closeWriter(oldWriter);
     }
 
     Writer writer = new BufferedWriter(
         new OutputStreamWriter(new FileOutputStream(journalFileTmp), Util.US_ASCII));
+    Throwable failure = null;
     try {
       writer.write(MAGIC);
       writer.write("\n");
@@ -365,9 +375,18 @@ public final class DiskLruCache implements Closeable {
           writer.write(CLEAN + ' ' + entry.key + ' ' + entry.length + '\n');
         }
       }
+    } catch (Throwable t) {
+      failure = t;
     } finally {
-      closeWriter(writer);
+      try {
+        closeWriter(writer);
+      } catch (Throwable t) {
+        if (failure == null) {
+          failure = t;
+        }
+      }
     }
+    rethrowIfPresent(failure);
 
     if (journalFile.exists()) {
       renameTo(journalFile, journalFileBackup, true);
@@ -422,7 +441,7 @@ public final class DiskLruCache implements Closeable {
     journalWriter.append(key);
     journalWriter.append('\n');
     if (journalRebuildRequired()) {
-      executorService.submit(cleanupCallable);
+      submitCleanup();
     }
 
     return new Value(key, entry.sequenceNumber, entry.length);
@@ -480,8 +499,11 @@ public final class DiskLruCache implements Closeable {
    * to trim the existing store, if necessary.
    */
   public synchronized void setMaxSize(long maxSize) {
+    if (maxSize <= 0) {
+      throw new IllegalArgumentException("maxSize <= 0");
+    }
     this.maxSize = maxSize;
-    executorService.submit(cleanupCallable);
+    submitCleanup();
   }
 
   /**
@@ -498,28 +520,27 @@ public final class DiskLruCache implements Closeable {
     if (entry.currentEditor != editor) {
       throw new IllegalStateException();
     }
+    checkNotClosed();
     File dirty = entry.getDirtyFile();
 
     // If this edit is creating the entry for the first time, it must have a value.
-    if (success && !entry.readable) {
-      if (!editor.written) {
+    if (success) {
+      if (!entry.readable && !editor.written) {
         editor.abort();
         throw new IllegalStateException("Newly created entry didn't create value");
       }
-      if (!dirty.exists()) {
-        editor.abort();
-        return;
-      }
-    }
-
-    if (success) {
       if (dirty.exists()) {
         File clean = entry.getCleanFile();
-        dirty.renameTo(clean);
+        if (!dirty.renameTo(clean)) {
+          throw new IOException("failed to rename " + dirty + " to " + clean);
+        }
         long oldLength = entry.length;
         long newLength = clean.length();
         entry.length = newLength;
         size = size - oldLength + newLength;
+      } else if (!entry.readable) {
+        editor.abort();
+        return;
       }
     } else {
       deleteIfExists(dirty);
@@ -527,18 +548,18 @@ public final class DiskLruCache implements Closeable {
 
     redundantOpCount++;
     entry.currentEditor = null;
+    editor.finished = true;
     if (entry.readable | success) {
       entry.readable = true;
+      if (success) {
+        entry.sequenceNumber = nextSequenceNumber++;
+      }
       journalWriter.append(CLEAN);
       journalWriter.append(' ');
       journalWriter.append(entry.key);
       journalWriter.append(' ');
       journalWriter.append(Long.toString(entry.length));
       journalWriter.append('\n');
-
-      if (success) {
-        entry.sequenceNumber = nextSequenceNumber++;
-      }
     } else {
       lruEntries.remove(entry.key);
       journalWriter.append(REMOVE);
@@ -549,7 +570,7 @@ public final class DiskLruCache implements Closeable {
     flushWriter(journalWriter);
 
     if (size > maxSize || journalRebuildRequired()) {
-      executorService.submit(cleanupCallable);
+      submitCleanup();
     }
   }
 
@@ -576,6 +597,17 @@ public final class DiskLruCache implements Closeable {
       return false;
     }
 
+    removeEntryFilesAndLog(entry);
+    lruEntries.remove(key);
+
+    if (journalRebuildRequired()) {
+      submitCleanup();
+    }
+
+    return true;
+  }
+
+  private void removeEntryFilesAndLog(Entry entry) throws IOException {
     File file = entry.getCleanFile();
     if (file.exists() && !file.delete()) {
       throw new IOException("failed to delete " + file);
@@ -586,16 +618,14 @@ public final class DiskLruCache implements Closeable {
     redundantOpCount++;
     journalWriter.append(REMOVE);
     journalWriter.append(' ');
-    journalWriter.append(key);
+    journalWriter.append(entry.key);
     journalWriter.append('\n');
+  }
 
-    lruEntries.remove(key);
-
-    if (journalRebuildRequired()) {
+  private void submitCleanup() {
+    if (!executorService.isShutdown()) {
       executorService.submit(cleanupCallable);
     }
-
-    return true;
   }
 
   /** Returns true if this cache has been closed. */
@@ -614,27 +644,86 @@ public final class DiskLruCache implements Closeable {
     checkNotClosed();
     trimToSize();
     flushWriter(journalWriter);
+    if (journalRebuildRequired()) {
+      submitCleanup();
+    }
   }
 
   /** Closes this cache. Stored values will remain on the filesystem. */
   public synchronized void close() throws IOException {
     if (journalWriter == null) {
+      executorService.shutdown();
       return; // Already closed.
     }
-    for (Entry entry : new ArrayList<Entry>(lruEntries.values())) {
-      if (entry.currentEditor != null) {
-        entry.currentEditor.abort();
+    executorService.shutdown();
+    Throwable failure = null;
+    try {
+      for (Entry entry : new ArrayList<Entry>(lruEntries.values())) {
+        if (entry.currentEditor != null) {
+          try {
+            entry.currentEditor.abort();
+          } catch (Throwable t) {
+            if (failure == null) {
+              failure = t;
+            }
+          }
+        }
+      }
+      trimToSize();
+    } catch (Throwable t) {
+      if (failure == null) {
+        failure = t;
+      }
+    } finally {
+      Writer writer = journalWriter;
+      journalWriter = null;
+      if (writer != null) {
+        try {
+          closeWriter(writer);
+        } catch (Throwable t) {
+          if (failure == null) {
+            failure = t;
+          }
+        }
       }
     }
-    trimToSize();
-    closeWriter(journalWriter);
+    rethrowIfPresent(failure);
+  }
+
+  private synchronized void closeCorruptCacheQuietly() {
+    Writer writer = journalWriter;
     journalWriter = null;
+    executorService.shutdown();
+    if (writer != null) {
+      try {
+        closeWriter(writer);
+      } catch (IOException ignored) {
+      }
+    }
+  }
+
+  private static void rethrowIfPresent(Throwable failure) throws IOException {
+    if (failure instanceof IOException) {
+      throw (IOException) failure;
+    } else if (failure instanceof RuntimeException) {
+      throw (RuntimeException) failure;
+    } else if (failure instanceof Error) {
+      throw (Error) failure;
+    }
   }
 
   private void trimToSize() throws IOException {
-    while (size > maxSize) {
-      Map.Entry<String, Entry> toEvict = lruEntries.entrySet().iterator().next();
-      remove(toEvict.getKey());
+    if (size <= maxSize) {
+      return;
+    }
+    Iterator<Entry> it = lruEntries.values().iterator();
+    while (size > maxSize && it.hasNext()) {
+      Entry entry = it.next();
+      if (entry.currentEditor != null) {
+        continue;
+      }
+      removeEntryFilesAndLog(entry);
+      it.remove();
     }
   }
 
@@ -742,6 +831,7 @@ public final class DiskLruCache implements Closeable {
     private final Entry entry;
     private boolean written;
     private boolean committed;
+    private boolean finished;
 
     private Editor(Entry entry) {
       this.entry = entry;
@@ -824,10 +914,15 @@ public final class DiskLruCache implements Closeable {
     }
 
     public void abortUnlessCommitted() {
-      if (!committed) {
-        try {
-          abort();
-        } catch (IOException ignored) {
+      if (committed) {
+        return;
+      }
+      synchronized (DiskLruCache.this) {
+        if (!committed && !finished && entry.currentEditor == this && journalWriter != null) {
+          try {
+            abort();
+          } catch (IOException ignored) {
+          }
         }
       }
     }
