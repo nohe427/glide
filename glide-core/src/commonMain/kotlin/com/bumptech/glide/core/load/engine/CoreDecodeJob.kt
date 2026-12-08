@@ -128,6 +128,7 @@ public class CoreDecodeJob<R : Any>(
             decoded = null
             throw e
         } catch (e: CoreCallbackException) {
+            deferredEncodeManager.unlockAndClear()
             throw e
         } catch (e: Exception) {
             handleUnexpectedFailure(e, decoded)
@@ -229,7 +230,12 @@ public class CoreDecodeJob<R : Any>(
             val data = outcome.data ?: return null
             val scopeToken = decodePolicyHook.enterDecodeScope(decodeHelper.options)
             return try {
-                decodeFromFetcher(data, outcome.dataSource, outcome.sourceKey)
+                decodeFromFetcher(
+                    data = data,
+                    dataSource = outcome.dataSource,
+                    sourceKey = outcome.sourceKey,
+                    declaredDataClass = outcome.fetcher.dataClass,
+                )
             } catch (e: CoreGlideException) {
                 throwables.add(e)
                 null
@@ -246,7 +252,9 @@ public class CoreDecodeJob<R : Any>(
         data: Data,
         dataSource: CoreDataSource,
         sourceKey: CoreKey,
+        declaredDataClass: KClass<*>?,
     ): CoreResource<R>? {
+        decodeHelper.learnDataSubtypes(data, declaredDataClass)
         val dataClass = data::class as KClass<Data>
         val path = decodeHelper.getLoadPath(dataClass) ?: return null
         return runLoadPath(data, dataSource, sourceKey, path)
@@ -377,16 +385,19 @@ public class CoreDecodeJob<R : Any>(
     ) {
         var lockedResource: CoreLockedResource<R>? = null
         val result: CoreResource<R> =
-            if (deferredEncodeManager.hasResourceToEncode()) {
+            if (
+                deferredEncodeManager.hasResourceToEncode() &&
+                    !deferredEncodeManager.isLockedResource(resource)
+            ) {
                 CoreLockedResource(resource).also { lockedResource = it }
             } else {
                 resource
             }
 
-        notifyComplete(result, dataSource, isLoadedFromAlternateCacheKey)
-
-        stage = Stage.ENCODE
         try {
+            notifyComplete(result, dataSource, isLoadedFromAlternateCacheKey)
+
+            stage = Stage.ENCODE
             if (deferredEncodeManager.hasResourceToEncode()) {
                 dispatchers.withDisk(decodeHelper.priority) {
                     deferredEncodeManager.encode(decodeHelper.diskCache, decodeHelper.options)
@@ -486,6 +497,8 @@ public class CoreDecodeJob<R : Any>(
         }
 
         fun hasResourceToEncode(): Boolean = toEncode != null
+
+        fun isLockedResource(resource: CoreResource<*>): Boolean = toEncode === resource
 
         suspend fun encode(diskCache: CoreDiskCache, options: CoreOptions) {
             val encodeKey = key

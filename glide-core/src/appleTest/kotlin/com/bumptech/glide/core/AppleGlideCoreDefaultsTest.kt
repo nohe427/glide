@@ -1,10 +1,23 @@
+@file:OptIn(ExperimentalForeignApi::class)
+
 package com.bumptech.glide.core
 
 import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
 import com.bumptech.glide.core.load.CoreDataSource
+import com.bumptech.glide.core.load.CoreKey
+import com.bumptech.glide.core.load.CoreTransformation
+import com.bumptech.glide.core.load.KeyDigest
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
+import com.bumptech.glide.core.load.engine.CoreResource
+import com.bumptech.glide.core.load.engine.CoreResourceCacheKey
+import com.bumptech.glide.core.load.engine.cache.AppleMemorySizeCalculator
+import com.bumptech.glide.core.load.engine.cache.CoreDiskCache
+import com.bumptech.glide.core.load.engine.cache.LruCoreMemoryCache
+import com.bumptech.glide.core.load.resource.CoreUnitTransformation
 import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
 import com.bumptech.glide.core.request.RequestConfig
+import com.bumptech.glide.core.signature.CoreEmptySignature
+import com.bumptech.glide.core.signature.CoreObjectKey
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -12,7 +25,10 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -193,9 +209,158 @@ class AppleGlideCoreDefaultsTest {
         direct2.release()
     }
 
+    @Test
+    fun withAppleDefaultsCachesTransformedResourcesAndAppliesMemorySizing() = runTest {
+        val tempDir = NSTemporaryDirectory().toPath() / "glide-apple-res-${NSUUID().UUIDString}"
+        val cacheDir = tempDir / "cache"
+        val pngPath = tempDir / "sample.png"
+        FileSystem.SYSTEM.createDirectories(tempDir)
+        FileSystem.SYSTEM.write(pngPath) { write(loadRepoFixture("exifsamples/Landscape_6.jpg")) }
+
+        val core =
+            GlideCore.Builder()
+                .withAppleDefaults(cacheDirectory = cacheDir, diskCacheMaxSize = DISK_CACHE_BYTES)
+                .build()
+        try {
+            assertEquals(AppleMemorySizeCalculator().memoryCacheSize, core.memoryCache.maxSize)
+            verifyAppleResourceDiskCacheHit(core, pngPath)
+            verifyAppleAllDiskCacheHit(core, pngPath)
+            verifyChainedMemoryCacheOverride(cacheDir)
+        } finally {
+            core.shutdown()
+            FileSystem.SYSTEM.deleteRecursively(tempDir, mustExist = false)
+        }
+    }
+
+    private suspend fun verifyAppleResourceDiskCacheHit(core: GlideCore, pngPath: okio.Path) {
+        var transformCalls = 0
+        val identityMarkerTransform =
+            object : CoreTransformation<ApplePlatformImage> {
+                override fun transform(
+                    resource: CoreResource<ApplePlatformImage>,
+                    outWidth: Int,
+                    outHeight: Int,
+                ): CoreResource<ApplePlatformImage> {
+                    transformCalls++
+                    return ApplePlatformImageResource(
+                        ApplePlatformImage.retaining(resource.get().cgImage)
+                    )
+                }
+
+                override fun updateDiskCacheKey(digest: KeyDigest) {
+                    digest.updateUtf8("apple-e2e-identity")
+                }
+
+                override fun equals(other: Any?): Boolean = other === this
+
+                override fun hashCode(): Int = HASH_SEED
+            }
+
+        val resourceConfig =
+            RequestConfig.Builder()
+                .diskCacheStrategy(CoreDiskCacheStrategy.RESOURCE)
+                .override(TARGET_DIM, TARGET_DIM)
+                .transform(ApplePlatformImage::class, identityMarkerTransform)
+                .build()
+        val resourceRequest =
+            ImageRequest.Builder(pngPath, ApplePlatformImage::class).config(resourceConfig).build()
+
+        val first = assertIs<GlideResult.Success<ApplePlatformImage>>(core.execute(resourceRequest))
+        assertEquals(CoreDataSource.LOCAL, first.dataSource)
+        first.release()
+        assertEquals(1, transformCalls)
+
+        val resKey =
+            CoreResourceCacheKey(
+                sourceKey = CoreObjectKey(pngPath),
+                signature = CoreEmptySignature,
+                width = TARGET_DIM,
+                height = TARGET_DIM,
+                transformation = identityMarkerTransform,
+                decodedResourceClass = ApplePlatformImage::class,
+                options = resourceConfig.internalOptions,
+            )
+        awaitDiskCacheSnapshot(core.diskCache, resKey).also {
+            assertNotNull(it, "Expected RESOURCE disk cache entry on Apple")
+            it.close()
+        }
+
+        core.clearMemory()
+        val second =
+            assertIs<GlideResult.Success<ApplePlatformImage>>(core.execute(resourceRequest))
+        assertEquals(CoreDataSource.RESOURCE_DISK_CACHE, second.dataSource)
+        assertEquals(1, transformCalls)
+        second.release()
+    }
+
+    private suspend fun verifyAppleAllDiskCacheHit(core: GlideCore, pngPath: okio.Path) {
+        val allConfig =
+            RequestConfig.Builder()
+                .diskCacheStrategy(CoreDiskCacheStrategy.ALL)
+                .override(TARGET_DIM, TARGET_DIM)
+                .build()
+        val allRequest =
+            ImageRequest.Builder(pngPath, PlatformImage::class).config(allConfig).build()
+        val allFirst = assertIs<GlideResult.Success<PlatformImage>>(core.execute(allRequest))
+        assertEquals(CoreDataSource.LOCAL, allFirst.dataSource)
+        allFirst.release()
+
+        val allResKey =
+            CoreResourceCacheKey(
+                sourceKey = CoreObjectKey(pngPath),
+                signature = CoreEmptySignature,
+                width = TARGET_DIM,
+                height = TARGET_DIM,
+                transformation = CoreUnitTransformation.get<ApplePlatformImage>(),
+                decodedResourceClass = ApplePlatformImage::class,
+                options = allConfig.internalOptions,
+            )
+        awaitDiskCacheSnapshot(core.diskCache, allResKey).also {
+            assertNotNull(it, "Expected ALL resource disk cache entry on Apple")
+            it.close()
+        }
+
+        core.clearMemory()
+        val allSecond = assertIs<GlideResult.Success<PlatformImage>>(core.execute(allRequest))
+        assertEquals(CoreDataSource.RESOURCE_DISK_CACHE, allSecond.dataSource)
+        allSecond.release()
+    }
+
+    private fun verifyChainedMemoryCacheOverride(cacheDir: okio.Path) {
+        val customCache = LruCoreMemoryCache(CUSTOM_CACHE_BYTES)
+        val customCore =
+            GlideCore.Builder()
+                .withAppleDefaults(cacheDirectory = cacheDir)
+                .memoryCache(customCache)
+                .build()
+        try {
+            assertSame(customCache, customCore.memoryCache)
+        } finally {
+            customCore.shutdown()
+        }
+    }
+
+    private suspend fun awaitDiskCacheSnapshot(
+        diskCache: CoreDiskCache,
+        key: CoreKey,
+    ): CoreDiskCache.Snapshot? {
+        repeat(DISK_CACHE_POLL_ATTEMPTS) {
+            val snap = diskCache.get(key)
+            if (snap != null) {
+                return snap
+            }
+            delay(DISK_CACHE_POLL_MILLIS)
+        }
+        return null
+    }
+
     private companion object {
         private const val DISK_CACHE_BYTES = 4L * 1024L * 1024L
+        private const val CUSTOM_CACHE_BYTES = 1024L * 1024L
         private const val TARGET_DIM = 128
+        private const val HASH_SEED = 37
+        private const val DISK_CACHE_POLL_ATTEMPTS = 200
+        private const val DISK_CACHE_POLL_MILLIS = 10L
 
         // Valid 1x1 red RGBA PNG encoded as a base64 data URI.
         private const val ONE_BY_ONE_PNG_DATA_URL =

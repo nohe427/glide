@@ -219,6 +219,114 @@ class HttpUrlConnectionDataFetcherTest {
     }
 
     @Test
+    fun twoAndThreeHopRedirectCyclesFailImmediately() {
+        // 1. 2-hop cycle A -> B -> A must fail immediately on hop 2 (only 2 requests, not 5).
+        val twoHopServer = MockWebServer()
+        twoHopServer.start()
+        try {
+            val urlA = twoHopServer.url("/a").toString()
+            val urlB = twoHopServer.url("/b").toString()
+            twoHopServer.enqueue(
+                MockResponse().setResponseCode(HTTP_FOUND).setHeader("Location", urlB)
+            )
+            twoHopServer.enqueue(
+                MockResponse().setResponseCode(HTTP_FOUND).setHeader("Location", urlA)
+            )
+
+            val twoHopFetcher = HttpUrlConnectionDataFetcher(CoreGlideUrl(urlA))
+            val twoHopCallback = RecordingCallback()
+            twoHopFetcher.loadData(CorePriority.NORMAL, twoHopCallback)
+
+            val twoHopError = assertIs<CoreHttpException>(twoHopCallback.error)
+            assertEquals(CoreHttpException.UNKNOWN, twoHopError.statusCode)
+            assertTrue(twoHopError.message.orEmpty().contains("re-direct loop"))
+            assertEquals(EXPECTED_TWO_REQUESTS, twoHopServer.requestCount)
+            assertEquals("/a", twoHopServer.takeRequest().path)
+            assertEquals("/b", twoHopServer.takeRequest().path)
+            twoHopFetcher.cleanup()
+        } finally {
+            twoHopServer.shutdown()
+        }
+
+        // 2. 3-hop cycle C -> D -> E -> D must fail immediately on revisit (3 requests).
+        val threeHopServer = MockWebServer()
+        threeHopServer.start()
+        try {
+            val urlC = threeHopServer.url("/c").toString()
+            val urlD = threeHopServer.url("/d").toString()
+            val urlE = threeHopServer.url("/e").toString()
+            threeHopServer.enqueue(
+                MockResponse().setResponseCode(HTTP_FOUND).setHeader("Location", urlD)
+            )
+            threeHopServer.enqueue(
+                MockResponse().setResponseCode(HTTP_FOUND).setHeader("Location", urlE)
+            )
+            threeHopServer.enqueue(
+                MockResponse().setResponseCode(HTTP_FOUND).setHeader("Location", urlD)
+            )
+
+            val threeHopFetcher = HttpUrlConnectionDataFetcher(CoreGlideUrl(urlC))
+            val threeHopCallback = RecordingCallback()
+            threeHopFetcher.loadData(CorePriority.NORMAL, threeHopCallback)
+
+            val threeHopError = assertIs<CoreHttpException>(threeHopCallback.error)
+            assertEquals(CoreHttpException.UNKNOWN, threeHopError.statusCode)
+            assertTrue(threeHopError.message.orEmpty().contains("re-direct loop"))
+            assertEquals(EXPECTED_THREE_REQUESTS, threeHopServer.requestCount)
+            assertEquals("/c", threeHopServer.takeRequest().path)
+            assertEquals("/d", threeHopServer.takeRequest().path)
+            assertEquals("/e", threeHopServer.takeRequest().path)
+            threeHopFetcher.cleanup()
+        } finally {
+            threeHopServer.shutdown()
+        }
+    }
+
+    @Test
+    fun validMultiHopRedirectsSucceedAndBlankLocationFails() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            // Valid multi-hop non-cyclic chain (4 redirects -> 200 OK) succeeds.
+            server.enqueue(
+                MockResponse().setResponseCode(HTTP_FOUND).setHeader("Location", "/ok-1")
+            )
+            server.enqueue(
+                MockResponse().setResponseCode(HTTP_FOUND).setHeader("Location", "/ok-2")
+            )
+            server.enqueue(
+                MockResponse().setResponseCode(HTTP_FOUND).setHeader("Location", "/ok-3")
+            )
+            server.enqueue(
+                MockResponse().setResponseCode(HTTP_FOUND).setHeader("Location", "/ok-4")
+            )
+            server.enqueue(MockResponse().setResponseCode(HTTP_OK).setBody("chain-ok"))
+
+            val validFetcher =
+                HttpUrlConnectionDataFetcher(CoreGlideUrl(server.url("/ok-0").toString()))
+            val validCallback = RecordingCallback()
+            validFetcher.loadData(CorePriority.NORMAL, validCallback)
+
+            assertNull(validCallback.error)
+            assertEquals("chain-ok", assertNotNull(validCallback.data).readUtf8())
+            assertEquals(EXPECTED_FIVE_REQUESTS, server.requestCount)
+            validFetcher.cleanup()
+
+            // Blank whitespace Location header fails cleanly.
+            server.enqueue(MockResponse().setResponseCode(HTTP_FOUND).setHeader("Location", "   "))
+            val blankFetcher =
+                HttpUrlConnectionDataFetcher(CoreGlideUrl(server.url("/blank").toString()))
+            val blankCallback = RecordingCallback()
+            blankFetcher.loadData(CorePriority.NORMAL, blankCallback)
+            val blankError = assertIs<CoreHttpException>(blankCallback.error)
+            assertEquals(HTTP_FOUND, blankError.statusCode)
+            blankFetcher.cleanup()
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun cancelDisconnectsConnectionAndClosesResponseStream() {
         val disconnected = AtomicBoolean(false)
         val streamClosed = AtomicBoolean(false)
@@ -280,5 +388,8 @@ class HttpUrlConnectionDataFetcherTest {
     private companion object {
         private const val HTTP_OK = 200
         private const val HTTP_FOUND = 302
+        private const val EXPECTED_TWO_REQUESTS = 2
+        private const val EXPECTED_THREE_REQUESTS = 3
+        private const val EXPECTED_FIVE_REQUESTS = 5
     }
 }

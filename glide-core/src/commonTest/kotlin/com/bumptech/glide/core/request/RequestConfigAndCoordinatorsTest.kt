@@ -190,6 +190,39 @@ public class RequestConfigAndCoordinatorsTest {
     }
 
     @Test
+    public fun scaleOnlyTransformRequiresExplicitBypassOptionForHardwareEligibility() {
+        val bypassOption =
+            CoreOption.memory(
+                "com.bumptech.glide.load.resource.bitmap.Downsampler." +
+                    "BypassTransformationsForHardwareBitmaps",
+                false,
+            )
+        val tx = NoOpTransformation("scale-only")
+
+        // Without bypass option, active transformation cannot receive un-copied HARDWARE bitmaps.
+        val withoutBypass = requestConfig { transform(String::class, tx, isScaleOnly = true) }
+        assertFalse(withoutBypass.isScaleOnlyOrNoTransform)
+
+        // Enabling bypass option preserves scale-only hardware eligibility.
+        val withBypass = requestConfig {
+            option(bypassOption, true)
+            transform(String::class, tx, isScaleOnly = true)
+        }
+        assertTrue(withBypass.isScaleOnlyOrNoTransform)
+
+        // Copying to add bypass preserves the caller's original isScaleOnly = true intent.
+        val copiedWithBypass = withoutBypass.copy { option(bypassOption, true) }
+        assertTrue(copiedWithBypass.isScaleOnlyOrNoTransform)
+
+        // Non-scale-only transforms remain ineligible even when bypass is enabled.
+        val nonScaleWithBypass = requestConfig {
+            option(bypassOption, true)
+            transform(String::class, tx, isScaleOnly = false)
+        }
+        assertFalse(nonScaleWithBypass.isScaleOnlyOrNoTransform)
+    }
+
+    @Test
     public fun sizeMultiplierValidationRejectsOutOfRangeValues() {
         assertFailsWith<IllegalArgumentException> { requestConfig { sizeMultiplier(-0.1f) } }
         assertFailsWith<IllegalArgumentException> { requestConfig { sizeMultiplier(1.01f) } }

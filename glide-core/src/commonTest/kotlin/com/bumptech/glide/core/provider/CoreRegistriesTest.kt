@@ -296,6 +296,120 @@ public class CoreRegistriesTest {
     }
 
     @Test
+    @Suppress("LongMethod")
+    public fun buildPreservesOuterRecursionGuardWhenNestedBuildThrows306() {
+        // 1. 2-arg build(modelClass, dataClass): inner NoModelLoaderAvailableException caught by
+        //    outer FactoryA must NOT wipe FactoryA from alreadyUsedEntries.
+        val factoryA =
+            object : CoreModelLoaderFactory<BaseModel, BaseData> {
+                var buildCount = 0
+                var sawEmptyOnSecondRecursiveCall = false
+
+                override fun build(
+                    multiFactory: CoreMultiModelLoaderFactory
+                ): CoreModelLoader<BaseModel, BaseData> {
+                    buildCount++
+                    try {
+                        multiFactory.build(OtherType::class, OtherType::class)
+                    } catch (_: CoreRegistry.NoModelLoaderAvailableException) {
+                        // Optional delegate missing; now probe self recursively.
+                    }
+                    val recursive = multiFactory.build(BaseModel::class, BaseData::class)
+                    sawEmptyOnSecondRecursiveCall = !recursive.handles(BaseModel("probe"))
+                    return succeedingLoader(SubData())
+                }
+
+                override fun teardown() = Unit
+            }
+
+        val multiFactory2Arg = CoreMultiModelLoaderFactory(testHierarchy())
+        multiFactory2Arg.append(BaseModel::class, BaseData::class, factoryA)
+        val built2Arg = multiFactory2Arg.build(BaseModel::class, BaseData::class)
+        assertEquals(1, factoryA.buildCount)
+        assertTrue(factoryA.sawEmptyOnSecondRecursiveCall)
+        assertTrue(built2Arg.handles(BaseModel("ok")))
+
+        // 2. 1-arg build(modelClass): inner build(OtherType::class, OtherType::class) throw caught
+        //    by outer FactoryB must NOT wipe FactoryB from alreadyUsedEntries during build(model).
+        val factoryB =
+            object : CoreModelLoaderFactory<BaseModel, BaseData> {
+                var buildCount = 0
+                var sawEmptyListOnRecursiveBuild = false
+
+                override fun build(
+                    multiFactory: CoreMultiModelLoaderFactory
+                ): CoreModelLoader<BaseModel, BaseData> {
+                    buildCount++
+                    try {
+                        multiFactory.build(OtherType::class, OtherType::class)
+                    } catch (_: CoreRegistry.NoModelLoaderAvailableException) {
+                        // Ignored optional delegate miss.
+                    }
+                    sawEmptyListOnRecursiveBuild = multiFactory.build(BaseModel::class).isEmpty()
+                    return succeedingLoader(SubData())
+                }
+
+                override fun teardown() = Unit
+            }
+
+        val multiFactory1Arg = CoreMultiModelLoaderFactory(testHierarchy())
+        multiFactory1Arg.append(BaseModel::class, BaseData::class, factoryB)
+        val builtList = multiFactory1Arg.build(BaseModel::class)
+        assertEquals(1, builtList.size)
+        assertEquals(1, factoryB.buildCount)
+        assertTrue(factoryB.sawEmptyListOnRecursiveBuild)
+
+        // 3. Throwing inner factory cleans up ONLY its own entry while keeping outer guard intact.
+        val outerFactory =
+            object : CoreModelLoaderFactory<BaseModel, BaseData> {
+                var outerBuilds = 0
+                var sawEmptyRecursiveAfterInnerThrow = false
+
+                override fun build(
+                    multiFactory: CoreMultiModelLoaderFactory
+                ): CoreModelLoader<BaseModel, BaseData> {
+                    outerBuilds++
+                    try {
+                        multiFactory.build(OtherType::class, OtherType::class)
+                    } catch (_: IllegalStateException) {
+                        // Expected failure from failingInner.
+                    }
+                    val recursive = multiFactory.build(BaseModel::class, BaseData::class)
+                    sawEmptyRecursiveAfterInnerThrow = !recursive.handles(BaseModel("probe"))
+                    return succeedingLoader(SubData())
+                }
+
+                override fun teardown() = Unit
+            }
+        var innerThrows = 0
+        val failingInner =
+            object : CoreModelLoaderFactory<OtherType, OtherType> {
+                override fun build(
+                    multiFactory: CoreMultiModelLoaderFactory
+                ): CoreModelLoader<OtherType, OtherType> {
+                    innerThrows++
+                    throw IllegalStateException("inner boom")
+                }
+
+                override fun teardown() = Unit
+            }
+
+        val multiFactoryInnerThrow = CoreMultiModelLoaderFactory(testHierarchy())
+        multiFactoryInnerThrow.append(BaseModel::class, BaseData::class, outerFactory)
+        multiFactoryInnerThrow.append(OtherType::class, OtherType::class, failingInner)
+        val builtOuter = multiFactoryInnerThrow.build(BaseModel::class, BaseData::class)
+        assertTrue(builtOuter.handles(BaseModel("ok")))
+        assertEquals(1, outerFactory.outerBuilds)
+        assertEquals(1, innerThrows)
+        assertTrue(outerFactory.sawEmptyRecursiveAfterInnerThrow)
+        // failingInner's guard was cleanly removed in finally, so calling it again still runs it.
+        assertFailsWith<IllegalStateException> {
+            multiFactoryInnerThrow.build(OtherType::class, OtherType::class)
+        }
+        assertEquals(2, innerThrows)
+    }
+
+    @Test
     public fun multiModelLoaderAggregatesFailuresWhenAllFetchersFail() {
         val multiFactory = CoreMultiModelLoaderFactory(testHierarchy())
         multiFactory.append(

@@ -24,6 +24,7 @@ import com.bumptech.glide.core.load.resource.transcode.CoreResourceTranscoder
 import com.bumptech.glide.core.load.resource.transcode.CoreUnitTranscoder
 import com.bumptech.glide.core.signature.CoreEmptySignature
 import com.bumptech.glide.core.signature.CoreObjectKey
+import kotlin.concurrent.Volatile
 import kotlin.reflect.KClass
 import okio.Buffer
 import okio.BufferedSink
@@ -46,6 +47,7 @@ public class DagTypeHierarchy(seedBuiltins: Boolean = true) : MutableTypeHierarc
     private val lock = ReentrantLock()
     private val directSupertypes = HashMap<KClass<*>, MutableSet<KClass<*>>>()
     private val reachableSupertypesCache = HashMap<KClass<*>, Set<KClass<*>>>()
+    @Volatile private var publishedReachability: Map<KClass<*>, Set<KClass<*>>> = emptyMap()
 
     init {
         if (seedBuiltins) {
@@ -53,12 +55,22 @@ public class DagTypeHierarchy(seedBuiltins: Boolean = true) : MutableTypeHierarc
         }
     }
 
-    override fun isAssignableFrom(superType: KClass<*>, subType: KClass<*>): Boolean {
-        if (superType == subType || superType == Any::class) {
-            return true
+    override fun isAssignableFrom(superType: KClass<*>, subType: KClass<*>): Boolean =
+        when {
+            superType == subType || superType == Any::class -> true
+            else -> {
+                val cached = publishedReachability[subType]
+                if (cached != null) {
+                    superType in cached
+                } else {
+                    lock.withLock {
+                        val reachable = getReachableSupertypesUnlocked(subType)
+                        publishedReachability = HashMap(reachableSupertypesCache)
+                        superType in reachable
+                    }
+                }
+            }
         }
-        return lock.withLock { superType in getReachableSupertypesUnlocked(subType) }
-    }
 
     override fun registerSubtype(subType: KClass<*>, superType: KClass<*>) {
         lock.withLock {
@@ -75,30 +87,43 @@ public class DagTypeHierarchy(seedBuiltins: Boolean = true) : MutableTypeHierarc
             val parents = directSupertypes.getOrPut(subType) { HashSet() }
             if (parents.add(superType)) {
                 reachableSupertypesCache.clear()
+                publishedReachability = emptyMap()
             }
         }
     }
 
     private fun getReachableSupertypesUnlocked(subType: KClass<*>): Set<KClass<*>> {
-        reachableSupertypesCache[subType]?.let {
-            return it
+        var result = reachableSupertypesCache[subType]
+        if (result == null) {
+            val directParents = directSupertypes[subType]
+            result =
+                if (directParents.isNullOrEmpty()) {
+                    emptySet()
+                } else {
+                    computeReachableSupertypes(directParents)
+                }
+            reachableSupertypesCache[subType] = result
         }
+        return result
+    }
+
+    private fun computeReachableSupertypes(directParents: Set<KClass<*>>): Set<KClass<*>> {
         val visited = HashSet<KClass<*>>()
         val queue = ArrayDeque<KClass<*>>()
-        directSupertypes[subType]?.forEach { parent ->
+        for (parent in directParents) {
             if (visited.add(parent)) {
                 queue.addLast(parent)
             }
         }
         while (queue.isNotEmpty()) {
             val current = queue.removeFirst()
-            directSupertypes[current]?.forEach { grandParent ->
+            val grandParents = directSupertypes[current] ?: continue
+            for (grandParent in grandParents) {
                 if (visited.add(grandParent)) {
                     queue.addLast(grandParent)
                 }
             }
         }
-        reachableSupertypesCache[subType] = visited
         return visited
     }
 

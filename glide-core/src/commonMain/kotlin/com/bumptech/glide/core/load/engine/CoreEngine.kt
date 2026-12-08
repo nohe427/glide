@@ -11,6 +11,7 @@ import com.bumptech.glide.core.load.CoreTransformation
 import com.bumptech.glide.core.load.engine.cache.CoreDiskCache
 import com.bumptech.glide.core.load.engine.cache.CoreMemoryCache
 import com.bumptech.glide.core.load.engine.cache.NoOpDiskCache
+import com.bumptech.glide.core.load.engine.cache.closeIfCloseable
 import com.bumptech.glide.core.load.engine.executor.GlideDispatchers
 import kotlin.reflect.KClass
 import kotlinx.coroutines.CoroutineScope
@@ -318,9 +319,13 @@ public class CoreEngine(
         diskCache.clear()
     }
 
-    /** Shuts down [activeResources] background workers. */
+    /** Shuts down [activeResources] background workers and closes [diskCache] if closeable. */
     public fun shutdown() {
-        activeResources.shutdown()
+        try {
+            activeResources.shutdown()
+        } finally {
+            diskCache.closeIfCloseable()
+        }
     }
 
     private fun loadFromMemoryLocked(

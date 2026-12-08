@@ -14,6 +14,7 @@ import com.bumptech.glide.core.load.registerDefaultByteArrayComponents
 import com.bumptech.glide.core.load.resource.bitmap.CoreDefaultImageHeaderParser
 import com.bumptech.glide.core.load.resource.bitmap.WasmByteArrayImageDecoder
 import com.bumptech.glide.core.load.resource.bitmap.WasmImageDecoder
+import com.bumptech.glide.core.load.resource.bitmap.WasmPlatformImageEncoder
 import com.bumptech.glide.core.registry.MutableTypeHierarchy
 import okio.BufferedSource
 
@@ -26,7 +27,8 @@ import okio.BufferedSource
  * - [WasmFetchModelLoader] (`CoreGlideUrl`), [HttpUrlStringModelLoader] (`http(s)://` `String`),
  *   and [CoreDataUrlModelLoader] (`data:image/...;base64,...`) with browser-forbidden Fetch header
  *   filtering and `AbortController` cancellation.
- * - [BufferedSourceEncoder] and [ByteArrayEncoder] source encoders for disk caching.
+ * - [BufferedSourceEncoder], [ByteArrayEncoder], and [WasmPlatformImageEncoder] encoders for disk
+ *   caching.
  * - [WasmImageDecoder] and [WasmByteArrayImageDecoder] backed by browser `createImageBitmap` with
  *   [com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy] resizing and idempotent
  *   `imageBitmap.close()` recycling.
@@ -59,6 +61,7 @@ private object WasmDefaultsGlideCoreModule : GlideCoreModule {
 
         registry.append(BufferedSource::class, BufferedSourceEncoder())
         registry.append(ByteArray::class, ByteArrayEncoder())
+        registry.append(WasmPlatformImage::class, WasmPlatformImageEncoder())
 
         registry.registerDefaultByteArrayComponents()
         registry.registerDefaultAnimatedGifDecoders(

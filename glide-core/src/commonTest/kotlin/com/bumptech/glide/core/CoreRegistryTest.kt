@@ -549,6 +549,49 @@ public class CoreRegistryTest {
         )
     }
 
+    @Test
+    public fun findFallbackSourceEncoderInvalidatesNegativeLoadPathCacheEntry302() {
+        val registry = CoreRegistry(DagTypeHierarchy(seedBuiltins = true))
+        val payloadEncoder =
+            object : CoreEncoder<CustomStreamPayload> {
+                override fun encode(
+                    data: CustomStreamPayload,
+                    sink: BufferedSink,
+                    options: CoreOptions,
+                ): Boolean = true
+            }
+        val payloadDecoder =
+            object : CoreResourceDecoder<CustomStreamPayload, DecodedImage> {
+                override fun handles(source: CustomStreamPayload, options: CoreOptions): Boolean =
+                    true
+
+                override fun decode(
+                    source: CustomStreamPayload,
+                    width: Int,
+                    height: Int,
+                    options: CoreOptions,
+                ): CoreResource<DecodedImage> =
+                    SimpleResource(DecodedImage::class, DecodedImage(source.toString()))
+            }
+
+        registry
+            .append(CustomStreamPayload::class, payloadEncoder)
+            .append(CustomStreamPayload::class, DecodedImage::class, payloadDecoder)
+            .register(DecodedImage::class, DisplayResult::class, displayTranscoder())
+
+        // Pre-populate negative NO_PATHS_SIGNAL in loadPathCache for RealCustomStreamPayload.
+        assertNull(
+            registry.getLoadPath(RealCustomStreamPayload::class, Any::class, DisplayResult::class)
+        )
+
+        // Fallback source encoder learns RealCustomStreamPayload -> CustomStreamPayload and must
+        // invalidate loadPathCache so getLoadPath resolves on the next lookup.
+        assertSame<Any?>(payloadEncoder, registry.getSourceEncoder(RealCustomStreamPayload("v")))
+        val resolved =
+            registry.getLoadPath(RealCustomStreamPayload::class, Any::class, DisplayResult::class)
+        assertNotNull(resolved)
+    }
+
     private class SimpleResource<Z : Any>(
         override val resourceClass: KClass<Z>,
         private val value: Z,

@@ -25,6 +25,7 @@ import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
 import com.bumptech.glide.core.load.resource.transcode.CoreResourceTranscoder
 import com.bumptech.glide.core.request.target.CoreTarget
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -49,59 +50,12 @@ private const val ROUNDING_OFFSET = 0.5f
 private const val DOUBLE_ROUNDING_OFFSET = 0.5
 private const val JPEG_MAX_NATIVE_SAMPLE_SIZE = 8
 private const val MIN_DECODES_BETWEEN_FD_CHECKS = 50
-private const val MAX_FDS_FOR_HARDWARE_CONFIGS_O = 700
 private const val MAX_FDS_FOR_HARDWARE_CONFIGS_P = 20_000
 private const val REDUCED_MAX_FDS_FOR_HARDWARE_CONFIGS_P = 500
 private const val WBMP_MIME_TYPE = "image/vnd.wap.wbmp"
 private const val ICO_MIME_TYPE = "image/x-ico"
 
 private val FD_LIST_DIR = File("/proc/self/fd")
-
-private val BLOCKED_O_DEVICE_PREFIXES =
-    listOf(
-        "SC-04J",
-        "SM-N935",
-        "SM-J720",
-        "SM-G570F",
-        "SM-G570M",
-        "SM-G960",
-        "SM-G965",
-        "SM-G935",
-        "SM-G930",
-        "SM-A520",
-        "SM-A720F",
-        "moto e5",
-        "moto e5 play",
-        "moto e5 plus",
-        "moto e5 cruise",
-        "moto g(6) forge",
-        "moto g(6) play",
-    )
-
-private val BLOCKED_O_MR1_MODELS =
-    setOf(
-        "LG-M250",
-        "LG-M320",
-        "LG-Q710AL",
-        "LG-Q710PL",
-        "LGM-K121K",
-        "LGM-K121L",
-        "LGM-K121S",
-        "LGM-X320K",
-        "LGM-X320L",
-        "LGM-X320S",
-        "LGM-X401L",
-        "LGM-X401S",
-        "LM-Q610.FG",
-        "LM-Q610.FGN",
-        "LM-Q617.FG",
-        "LM-Q617.FGN",
-        "LM-Q710.FG",
-        "LM-Q710.FGN",
-        "LM-X220PM",
-        "LM-X220QMA",
-        "LM-X410PM",
-    )
 
 private val REDUCED_FD_P_MODEL_PREFIXES =
     listOf(
@@ -123,11 +77,14 @@ private val REDUCED_FD_P_MODEL_PREFIXES =
 
 /**
  * Shared Android bitmap decoding engine supporting [CoreDownsampleStrategy], EXIF orientation
- * normalization via [CoreImageHeaderParser], [CoreDecodeFormat], and Android O+ hardware bitmaps.
+ * normalization via [CoreImageHeaderParser], [CoreDecodeFormat], and Android P+ hardware bitmaps
+ * with pre-Q GL-context gating and software decode fallback.
  */
 @Suppress("TooManyFunctions")
 public object AndroidBitmapDecoder {
     private val hardwareGuard = HardwareBitmapGuard()
+
+    internal fun isPreQHardwareBitmapsUnblocked(): Boolean = hardwareGuard.isGlContextReady()
 
     /**
      * Option controlling preferred [CoreDecodeFormat], matching Glide's `Downsampler.DECODE_FORMAT`
@@ -147,6 +104,30 @@ public object AndroidBitmapDecoder {
         options: CoreOptions,
         headerParsers: List<CoreImageHeaderParser>,
         arrayPool: CoreLruArrayPool,
+    ): CoreResource<AndroidPlatformImage>? =
+        decodeBytesWithFactory(
+            bytes = bytes,
+            width = width,
+            height = height,
+            options = options,
+            headerParsers = headerParsers,
+            arrayPool = arrayPool,
+        )
+
+    @Suppress("LongParameterList")
+    internal fun decodeBytesWithFactory(
+        bytes: ByteArray,
+        width: Int,
+        height: Int,
+        options: CoreOptions,
+        headerParsers: List<CoreImageHeaderParser>,
+        arrayPool: CoreLruArrayPool,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        model: String = Build.MODEL.orEmpty(),
+        hardwarePolicy: HardwareBitmapGuard = hardwareGuard,
+        decodeFactory: (ByteArray, BitmapFactory.Options) -> Bitmap? = { data, opts ->
+            BitmapFactory.decodeByteArray(data, 0, data.size, opts)
+        },
     ): CoreResource<AndroidPlatformImage>? {
         val bounds =
             if (bytes.isEmpty()) {
@@ -154,7 +135,7 @@ public object AndroidBitmapDecoder {
             } else {
                 BitmapFactory.Options()
                     .apply { inJustDecodeBounds = true }
-                    .also { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it) }
+                    .also { decodeFactory(bytes, it) }
                     .takeIf { it.outWidth > 0 && it.outHeight > 0 }
             } ?: return null
 
@@ -171,22 +152,29 @@ public object AndroidBitmapDecoder {
                 imageType = imageType,
                 sourceMimeType = bounds.outMimeType,
                 options = options,
+                sdkInt = sdkInt,
+                model = model,
+                hardwarePolicy = hardwarePolicy,
                 sampleBoundsProvider = { sampleSize ->
-                    probeSampledBounds { opts ->
+                    AndroidBitmapScalingHelper.probeSampledBounds { opts ->
                         opts.inSampleSize = sampleSize
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                        decodeFactory(bytes, opts)
                     }
                 },
             )
-        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-        return decoded?.let {
-            if (decodeOpts.inScaled) {
-                it.density = defaultDisplayDensityDpi()
+        val decoded =
+            decodeWithHardwareFallback(
+                decodeOpts = decodeOpts,
+                preferredFormat = options.get(DECODE_FORMAT) ?: CoreDecodeFormat.DEFAULT,
+                hasAlpha = imageType.hasAlpha,
+            ) { opts ->
+                decodeFactory(bytes, opts)
             }
-            AndroidPlatformImageResource(
-                AndroidPlatformImage.BitmapImage(applyExifOrientation(it, orientation))
-            )
-        }
+        return finishDecodedBitmap(
+            decoded = decoded,
+            decodeOpts = decodeOpts,
+            orientation = orientation,
+        )
     }
 
     /**
@@ -201,6 +189,32 @@ public object AndroidBitmapDecoder {
         options: CoreOptions,
         headerParsers: List<CoreImageHeaderParser>,
         arrayPool: CoreLruArrayPool,
+    ): CoreResource<AndroidPlatformImage>? =
+        decodeFileWithFactory(
+            file = file,
+            path = path,
+            width = width,
+            height = height,
+            options = options,
+            headerParsers = headerParsers,
+            arrayPool = arrayPool,
+        )
+
+    @Suppress("LongParameterList")
+    internal fun decodeFileWithFactory(
+        file: File,
+        path: Path,
+        width: Int,
+        height: Int,
+        options: CoreOptions,
+        headerParsers: List<CoreImageHeaderParser>,
+        arrayPool: CoreLruArrayPool,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        model: String = Build.MODEL.orEmpty(),
+        hardwarePolicy: HardwareBitmapGuard = hardwareGuard,
+        decodeFactory: (String, BitmapFactory.Options) -> Bitmap? = { filePath, opts ->
+            BitmapFactory.decodeFile(filePath, opts)
+        },
     ): CoreResource<AndroidPlatformImage>? {
         val bounds =
             if (!file.isFile || file.length() <= 0L) {
@@ -208,7 +222,7 @@ public object AndroidBitmapDecoder {
             } else {
                 BitmapFactory.Options()
                     .apply { inJustDecodeBounds = true }
-                    .also { BitmapFactory.decodeFile(file.absolutePath, it) }
+                    .also { decodeFactory(file.absolutePath, it) }
                     .takeIf { it.outWidth > 0 && it.outHeight > 0 }
             } ?: return null
 
@@ -230,23 +244,77 @@ public object AndroidBitmapDecoder {
                 imageType = imageType,
                 sourceMimeType = bounds.outMimeType,
                 options = options,
+                sdkInt = sdkInt,
+                model = model,
+                hardwarePolicy = hardwarePolicy,
                 sampleBoundsProvider = { sampleSize ->
-                    probeSampledBounds { opts ->
+                    AndroidBitmapScalingHelper.probeSampledBounds { opts ->
                         opts.inSampleSize = sampleSize
-                        BitmapFactory.decodeFile(file.absolutePath, opts)
+                        decodeFactory(file.absolutePath, opts)
                     }
                 },
             )
-        val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
-        return decoded?.let {
+        val decoded =
+            decodeWithHardwareFallback(
+                decodeOpts = decodeOpts,
+                preferredFormat = options.get(DECODE_FORMAT) ?: CoreDecodeFormat.DEFAULT,
+                hasAlpha = imageType.hasAlpha,
+            ) { opts ->
+                decodeFactory(file.absolutePath, opts)
+            }
+        return finishDecodedBitmap(
+            decoded = decoded,
+            decodeOpts = decodeOpts,
+            orientation = orientation,
+        )
+    }
+
+    @SuppressLint("NewApi")
+    private inline fun decodeWithHardwareFallback(
+        decodeOpts: BitmapFactory.Options,
+        preferredFormat: CoreDecodeFormat,
+        hasAlpha: Boolean,
+        decodeBlock: (BitmapFactory.Options) -> Bitmap?,
+    ): Bitmap? {
+        val isHardware =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                decodeOpts.inPreferredConfig == Bitmap.Config.HARDWARE
+        var decoded =
+            try {
+                decodeBlock(decodeOpts)
+            } catch (e: IllegalArgumentException) {
+                if (!isHardware) {
+                    throw e
+                }
+                null
+            }
+        if (decoded == null && isHardware) {
+            decodeOpts.inPreferredConfig =
+                AndroidBitmapExifHelper.resolvePreferredConfig(
+                    useHardwareConfig = false,
+                    preferredFormat = preferredFormat,
+                    hasAlpha = hasAlpha,
+                )
+            decoded = decodeBlock(decodeOpts)
+        }
+        return decoded
+    }
+
+    private fun finishDecodedBitmap(
+        decoded: Bitmap?,
+        decodeOpts: BitmapFactory.Options,
+        orientation: Int,
+    ): CoreResource<AndroidPlatformImage>? =
+        decoded?.let {
             if (decodeOpts.inScaled) {
-                it.density = defaultDisplayDensityDpi()
+                it.density = AndroidBitmapExifHelper.defaultDisplayDensityDpi()
             }
             AndroidPlatformImageResource(
-                AndroidPlatformImage.BitmapImage(applyExifOrientation(it, orientation))
+                AndroidPlatformImage.BitmapImage(
+                    AndroidBitmapExifHelper.applyExifOrientation(it, orientation)
+                )
             )
         }
-    }
 
     @Suppress("LongParameterList")
     internal fun buildDecodeOptions(
@@ -264,7 +332,7 @@ public object AndroidBitmapDecoder {
         hardwarePolicy: HardwareBitmapGuard = hardwareGuard,
         sampleBoundsProvider: (Int) -> Pair<Int, Int>? = { null },
     ): BitmapFactory.Options {
-        val rotated = isRotated90Or270(orientation)
+        val rotated = AndroidBitmapExifHelper.isRotated90Or270(orientation)
         val orientedWidth = if (rotated) sourceHeight else sourceWidth
         val orientedHeight = if (rotated) sourceWidth else sourceHeight
         val targetWidth = resolveTargetDimension(requestedWidth, orientedWidth)
@@ -297,7 +365,7 @@ public object AndroidBitmapDecoder {
                 hardwarePolicy = hardwarePolicy,
             )
         val preferredConfig =
-            resolvePreferredConfig(
+            AndroidBitmapExifHelper.resolvePreferredConfig(
                 useHardwareConfig = useHardwareConfig,
                 preferredFormat = options.get(DECODE_FORMAT) ?: CoreDecodeFormat.DEFAULT,
                 hasAlpha = hasAlpha,
@@ -338,7 +406,10 @@ public object AndroidBitmapDecoder {
             strategy.getScaleFactor(orientedWidth, orientedHeight, targetWidth, targetHeight)
         val canDownsample = exactScaleFactor > 0f && exactScaleFactor < 1f
         val sampleSize =
-            if (!canDownsample || isPreNNoDownsample(sdkInt, sourceMimeType)) {
+            if (
+                !canDownsample ||
+                    AndroidBitmapScalingHelper.isPreNNoDownsample(sdkInt, sourceMimeType)
+            ) {
                 1
             } else {
                 calculateInSampleSize(
@@ -380,7 +451,7 @@ public object AndroidBitmapDecoder {
         sampleBoundsProvider: (Int) -> Pair<Int, Int>?,
     ): DecodeScaling {
         val (powerOfTwoWidth, powerOfTwoHeight) =
-            resolvePowerOfTwoDimensions(
+            AndroidBitmapScalingHelper.resolvePowerOfTwoDimensions(
                 orientedWidth = orientedWidth,
                 orientedHeight = orientedHeight,
                 sampleSize = sampleSize,
@@ -395,8 +466,8 @@ public object AndroidBitmapDecoder {
             return DecodeScaling(sampleSize = sampleSize)
         }
         val scaleDouble = adjustedScaleFactor.toDouble()
-        val density = getDensityMultiplier(scaleDouble)
-        val targetDensity = adjustTargetDensityForError(scaleDouble)
+        val density = AndroidBitmapScalingHelper.getDensityMultiplier(scaleDouble)
+        val targetDensity = AndroidBitmapScalingHelper.adjustTargetDensityForError(scaleDouble)
         return if (targetDensity > 0 && density > 0 && targetDensity != density) {
             DecodeScaling(
                 sampleSize = sampleSize,
@@ -435,7 +506,8 @@ public object AndroidBitmapDecoder {
         return hardwarePolicy.isAllowed(
             isHardwareConfigRequested =
                 options.get(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG) == true,
-            isExifOrientationRequired = isExifOrientationRequired(orientation),
+            isExifOrientationRequired =
+                AndroidBitmapExifHelper.isExifOrientationRequired(orientation),
             hasValidDimensions = hasValidDimensions,
             sdkInt = sdkInt,
             model = model,
@@ -499,8 +571,80 @@ public object AndroidBitmapDecoder {
         return powerOfTwo
     }
 
+    internal class HardwareBitmapGuard(
+        initialGlContextInitialized: Boolean = false,
+        private val fdCountProvider: () -> Int? = { FD_LIST_DIR.list()?.size },
+    ) {
+        private val isHardwareConfigAllowedByAppState = AtomicBoolean(initialGlContextInitialized)
+        private var decodesSinceLastFdCheck: Int = 0
+        private var isFdBelowLimit: Boolean = true
+
+        fun isGlContextReady(): Boolean = isHardwareConfigAllowedByAppState.get()
+
+        fun blockHardwareBitmaps() {
+            isHardwareConfigAllowedByAppState.set(false)
+        }
+
+        fun unblockHardwareBitmaps() {
+            isHardwareConfigAllowedByAppState.set(true)
+        }
+
+        fun isAllowed(
+            isHardwareConfigRequested: Boolean,
+            isExifOrientationRequired: Boolean,
+            hasValidDimensions: Boolean,
+            sdkInt: Int = Build.VERSION.SDK_INT,
+            model: String = Build.MODEL.orEmpty(),
+        ): Boolean =
+            hasHardwarePrerequisites(
+                isHardwareConfigRequested = isHardwareConfigRequested,
+                isExifOrientationRequired = isExifOrientationRequired,
+                hasValidDimensions = hasValidDimensions,
+                sdkInt = sdkInt,
+            ) && isFdCountBelowLimit(sdkInt = sdkInt, model = model)
+
+        private fun hasHardwarePrerequisites(
+            isHardwareConfigRequested: Boolean,
+            isExifOrientationRequired: Boolean,
+            hasValidDimensions: Boolean,
+            sdkInt: Int,
+        ): Boolean =
+            isHardwareConfigRequested &&
+                sdkInt >= Build.VERSION_CODES.P &&
+                !areHardwareBitmapsBlockedByAppState(sdkInt) &&
+                !isExifOrientationRequired &&
+                hasValidDimensions
+
+        private fun areHardwareBitmapsBlockedByAppState(sdkInt: Int): Boolean =
+            sdkInt < Build.VERSION_CODES.Q && !isHardwareConfigAllowedByAppState.get()
+
+        @Synchronized
+        private fun isFdCountBelowLimit(sdkInt: Int, model: String): Boolean {
+            if (++decodesSinceLastFdCheck >= MIN_DECODES_BETWEEN_FD_CHECKS) {
+                decodesSinceLastFdCheck = 0
+                val currentFds = fdCountProvider()
+                if (currentFds != null) {
+                    isFdBelowLimit = currentFds < maxFdCount(sdkInt = sdkInt, model = model)
+                }
+            }
+            return isFdBelowLimit
+        }
+
+        private fun maxFdCount(sdkInt: Int, model: String): Int =
+            if (
+                sdkInt == Build.VERSION_CODES.P &&
+                    REDUCED_FD_P_MODEL_PREFIXES.any { model.startsWith(it) }
+            ) {
+                REDUCED_MAX_FDS_FOR_HARDWARE_CONFIGS_P
+            } else {
+                MAX_FDS_FOR_HARDWARE_CONFIGS_P
+            }
+    }
+}
+
+private object AndroidBitmapScalingHelper {
     @Suppress("LongParameterList")
-    private fun resolvePowerOfTwoDimensions(
+    fun resolvePowerOfTwoDimensions(
         orientedWidth: Int,
         orientedHeight: Int,
         sampleSize: Int,
@@ -590,9 +734,7 @@ public object AndroidBitmapDecoder {
         }
     }
 
-    private inline fun probeSampledBounds(
-        decodeBounds: (BitmapFactory.Options) -> Unit
-    ): Pair<Int, Int>? {
+    inline fun probeSampledBounds(decodeBounds: (BitmapFactory.Options) -> Unit): Pair<Int, Int>? {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         decodeBounds(opts)
         return if (opts.outWidth > 0 && opts.outHeight > 0) {
@@ -602,13 +744,13 @@ public object AndroidBitmapDecoder {
         }
     }
 
-    private fun getDensityMultiplier(adjustedScaleFactor: Double): Int {
+    fun getDensityMultiplier(adjustedScaleFactor: Double): Int {
         val factor =
             if (adjustedScaleFactor <= 1.0) adjustedScaleFactor else 1.0 / adjustedScaleFactor
         return Math.round(Int.MAX_VALUE * factor).toInt()
     }
 
-    private fun adjustTargetDensityForError(adjustedScaleFactor: Double): Int {
+    fun adjustTargetDensityForError(adjustedScaleFactor: Double): Int {
         val densityMultiplier = getDensityMultiplier(adjustedScaleFactor)
         val targetDensity =
             if (densityMultiplier > 0) {
@@ -626,35 +768,37 @@ public object AndroidBitmapDecoder {
 
     private fun roundHalfUp(value: Double): Int = (value + DOUBLE_ROUNDING_OFFSET).toInt()
 
-    private fun isPreNNoDownsample(sdkInt: Int, mimeType: String?): Boolean =
+    fun isPreNNoDownsample(sdkInt: Int, mimeType: String?): Boolean =
         sdkInt <= Build.VERSION_CODES.M && (mimeType == WBMP_MIME_TYPE || mimeType == ICO_MIME_TYPE)
+}
 
+private object AndroidBitmapExifHelper {
     @SuppressLint("NewApi")
-    private fun resolvePreferredConfig(
+    fun resolvePreferredConfig(
         useHardwareConfig: Boolean,
         preferredFormat: CoreDecodeFormat,
         hasAlpha: Boolean,
     ): Bitmap.Config =
         when {
-            useHardwareConfig && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ->
+            useHardwareConfig && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
                 Bitmap.Config.HARDWARE
             preferredFormat == CoreDecodeFormat.PREFER_RGB_565 && !hasAlpha -> Bitmap.Config.RGB_565
             else -> Bitmap.Config.ARGB_8888
         }
 
-    private fun defaultDisplayDensityDpi(): Int =
+    fun defaultDisplayDensityDpi(): Int =
         Resources.getSystem()?.displayMetrics?.densityDpi ?: DisplayMetrics.DENSITY_DEFAULT
 
-    private fun isExifOrientationRequired(orientation: Int): Boolean =
+    fun isExifOrientationRequired(orientation: Int): Boolean =
         orientation in EXIF_ORIENTATION_FLIP_HORIZONTAL..EXIF_ORIENTATION_ROTATE_270
 
-    private fun isRotated90Or270(orientation: Int): Boolean =
+    fun isRotated90Or270(orientation: Int): Boolean =
         orientation == EXIF_ORIENTATION_TRANSPOSE ||
             orientation == EXIF_ORIENTATION_ROTATE_90 ||
             orientation == EXIF_ORIENTATION_TRANSVERSE ||
             orientation == EXIF_ORIENTATION_ROTATE_270
 
-    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+    fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
         val matrix = Matrix()
         if (!buildExifMatrix(orientation, matrix)) {
             return bitmap
@@ -740,69 +884,6 @@ public object AndroidBitmapDecoder {
             return bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: bitmap
         }
         return bitmap
-    }
-
-    internal class HardwareBitmapGuard(
-        private val fdCountProvider: () -> Int? = { FD_LIST_DIR.list()?.size }
-    ) {
-        private var decodesSinceLastFdCheck: Int = 0
-        private var isFdBelowLimit: Boolean = true
-
-        fun isAllowed(
-            isHardwareConfigRequested: Boolean,
-            isExifOrientationRequired: Boolean,
-            hasValidDimensions: Boolean,
-            sdkInt: Int = Build.VERSION.SDK_INT,
-            model: String = Build.MODEL.orEmpty(),
-        ): Boolean =
-            hasHardwarePrerequisites(
-                isHardwareConfigRequested = isHardwareConfigRequested,
-                isExifOrientationRequired = isExifOrientationRequired,
-                hasValidDimensions = hasValidDimensions,
-                sdkInt = sdkInt,
-                model = model,
-            ) && isFdCountBelowLimit(sdkInt = sdkInt, model = model)
-
-        private fun hasHardwarePrerequisites(
-            isHardwareConfigRequested: Boolean,
-            isExifOrientationRequired: Boolean,
-            hasValidDimensions: Boolean,
-            sdkInt: Int,
-            model: String,
-        ): Boolean =
-            isHardwareConfigRequested &&
-                sdkInt >= Build.VERSION_CODES.O &&
-                !isExifOrientationRequired &&
-                hasValidDimensions &&
-                !isBlockedDeviceModel(sdkInt = sdkInt, model = model)
-
-        @Synchronized
-        private fun isFdCountBelowLimit(sdkInt: Int, model: String): Boolean {
-            if (++decodesSinceLastFdCheck >= MIN_DECODES_BETWEEN_FD_CHECKS) {
-                decodesSinceLastFdCheck = 0
-                val currentFds = fdCountProvider()
-                if (currentFds != null) {
-                    isFdBelowLimit = currentFds < maxFdCount(sdkInt = sdkInt, model = model)
-                }
-            }
-            return isFdBelowLimit
-        }
-
-        private fun isBlockedDeviceModel(sdkInt: Int, model: String): Boolean =
-            when (sdkInt) {
-                Build.VERSION_CODES.O -> BLOCKED_O_DEVICE_PREFIXES.any { model.startsWith(it) }
-                Build.VERSION_CODES.O_MR1 -> model in BLOCKED_O_MR1_MODELS
-                else -> false
-            }
-
-        private fun maxFdCount(sdkInt: Int, model: String): Int =
-            when {
-                sdkInt < Build.VERSION_CODES.P -> MAX_FDS_FOR_HARDWARE_CONFIGS_O
-                sdkInt == Build.VERSION_CODES.P &&
-                    REDUCED_FD_P_MODEL_PREFIXES.any { model.startsWith(it) } ->
-                    REDUCED_MAX_FDS_FOR_HARDWARE_CONFIGS_P
-                else -> MAX_FDS_FOR_HARDWARE_CONFIGS_P
-            }
     }
 }
 

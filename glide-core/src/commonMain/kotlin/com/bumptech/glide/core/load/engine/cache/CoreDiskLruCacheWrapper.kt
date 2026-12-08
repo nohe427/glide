@@ -1,10 +1,11 @@
 package com.bumptech.glide.core.load.engine.cache
 
+import com.bumptech.glide.core.concurrent.AtomicBoolean
+import com.bumptech.glide.core.concurrent.AtomicLong
 import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.load.CoreKey
 import com.bumptech.glide.core.util.CoreLogger
-import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
@@ -49,34 +50,74 @@ public class CoreDiskLruCacheWrapper(
     private val cacheMutex = Mutex()
     private val clearGate = ClearGate()
     private var diskLruCache: OkioDiskLruCache? = null
-    @Volatile private var cacheEpoch: Long = 0L
+    private val cacheEpoch = AtomicLong(0L)
+    private val closedFlag = AtomicBoolean(false)
 
-    private suspend fun getDiskCacheLocked(): OkioDiskLruCache =
-        cacheMutex.withLock {
-            val existing = diskLruCache
-            if (existing != null && !existing.isClosed) {
-                existing
+    private suspend fun getDiskCacheLocked(): OkioDiskLruCache? {
+        val cache =
+            if (closedFlag.value) {
+                null
             } else {
-                val created =
-                    OkioDiskLruCache.open(
-                        fileSystem = fileSystem,
-                        directory = directory,
-                        maxSize = maxSize,
-                        dispatcher = dispatcher,
-                        appVersion = appVersion,
-                    )
-                diskLruCache = created
-                created
+                cacheMutex.withLock {
+                    if (closedFlag.value) {
+                        null
+                    } else {
+                        val existing = diskLruCache
+                        if (existing != null && !existing.isClosed) {
+                            existing
+                        } else {
+                            openFreshCacheLocked()
+                        }
+                    }
+                }
             }
+        return if (cache != null && closedFlag.value) {
+            closeCurrentCacheForShutdown()
+            null
+        } else {
+            cache
         }
+    }
+
+    private suspend fun openFreshCacheLocked(): OkioDiskLruCache? {
+        val created =
+            OkioDiskLruCache.open(
+                fileSystem = fileSystem,
+                directory = directory,
+                maxSize = maxSize,
+                dispatcher = dispatcher,
+                appVersion = appVersion,
+            )
+        return if (closedFlag.value) {
+            closeQuietlyOnTeardown(created, "Unable to close disk cache on shutdown")
+            null
+        } else {
+            diskLruCache = created
+            created
+        }
+    }
 
     override suspend fun get(key: CoreKey): CoreDiskCache.Snapshot? {
+        if (closedFlag.value) {
+            return null
+        }
         val safeKey = safeKeyGenerator.getSafeKey(key)
         if (CoreLogger.isLoggable(TAG, CoreLogger.VERBOSE)) {
             CoreLogger.v(TAG, "Get: Obtained: $safeKey for Key: $key")
         }
         return try {
-            clearGate.withOperationAccess { getDiskCacheLocked().get(safeKey) }
+            clearGate.withOperationAccess {
+                if (closedFlag.value) {
+                    null
+                } else {
+                    getDiskCacheLocked()?.get(safeKey)
+                }
+            }
+        } catch (e: IllegalStateException) {
+            if (!closedFlag.value) {
+                throw e
+            }
+            null
         } catch (e: IOException) {
             if (CoreLogger.isLoggable(TAG, CoreLogger.WARN)) {
                 CoreLogger.w(TAG, "Unable to get from disk cache", e)
@@ -85,9 +126,16 @@ public class CoreDiskLruCacheWrapper(
         }
     }
 
+    @Suppress("ReturnCount")
     override suspend fun put(key: CoreKey, writer: suspend (BufferedSink) -> Boolean) {
+        if (closedFlag.value) {
+            return
+        }
         val safeKey = safeKeyGenerator.getSafeKey(key)
         writeLocker.withWriteLock(safeKey) {
+            if (closedFlag.value) {
+                return@withWriteLock
+            }
             if (CoreLogger.isLoggable(TAG, CoreLogger.VERBOSE)) {
                 CoreLogger.v(TAG, "Put: Obtained: $safeKey for Key: $key")
             }
@@ -95,6 +143,10 @@ public class CoreDiskLruCacheWrapper(
                 val session = beginEdit(safeKey)
                 if (session != null) {
                     finishEdit(safeKey, session, writer)
+                }
+            } catch (e: IllegalStateException) {
+                if (!closedFlag.value) {
+                    throw e
                 }
             } catch (e: IOException) {
                 if (CoreLogger.isLoggable(TAG, CoreLogger.WARN)) {
@@ -107,24 +159,30 @@ public class CoreDiskLruCacheWrapper(
     private suspend fun beginEdit(safeKey: String): EditSession? =
         clearGate.withOperationAccess {
             val diskCache = getDiskCacheLocked()
-            val epoch = cacheEpoch
-            val current = diskCache.get(safeKey)
-            if (current != null) {
-                current.close()
+            if (diskCache == null) {
                 null
             } else {
-                val editor =
-                    diskCache.edit(safeKey)
-                        ?: throw IllegalStateException("Had two simultaneous puts for: $safeKey")
-                var sink: BufferedSink? = null
-                try {
-                    sink = editor.newSink(0)
-                } finally {
-                    if (sink == null) {
-                        withContext(NonCancellable) { editor.abortUnlessCommitted() }
+                val epoch = cacheEpoch.value
+                val current = diskCache.get(safeKey)
+                if (current != null) {
+                    current.close()
+                    null
+                } else {
+                    val editor =
+                        diskCache.edit(safeKey)
+                            ?: throw IllegalStateException(
+                                "Had two simultaneous puts for: $safeKey"
+                            )
+                    var sink: BufferedSink? = null
+                    try {
+                        sink = editor.newSink(0)
+                    } finally {
+                        if (sink == null) {
+                            withContext(NonCancellable) { editor.abortUnlessCommitted() }
+                        }
                     }
+                    EditSession(diskCache, epoch, editor, sink)
                 }
-                EditSession(diskCache, epoch, editor, sink)
             }
         }
 
@@ -145,7 +203,7 @@ public class CoreDiskLruCacheWrapper(
                 }
             if (wrote) {
                 clearGate.withOperationAccess {
-                    if (cacheEpoch == session.epoch && !session.diskCache.isClosed) {
+                    if (session.isActive(closedFlag.value, cacheEpoch.value)) {
                         session.editor.commit()
                         committed = true
                     }
@@ -155,11 +213,11 @@ public class CoreDiskLruCacheWrapper(
             if (!committed) {
                 withContext(NonCancellable) {
                     clearGate.withOperationAccess {
-                        if (cacheEpoch == session.epoch && !session.diskCache.isClosed) {
+                        if (session.isActive(closedFlag.value, cacheEpoch.value)) {
                             session.editor.abortUnlessCommitted()
                         } else {
-                            // Clear ran while sink was open; delete any leftover staging file
-                            // (for example on filesystems that reject deleting open files).
+                            // Clear or close ran while sink was open; delete any leftover staging
+                            // file (e.g. on filesystems that reject deleting open files).
                             deleteOrphanDirtyFileQuietly(safeKey)
                         }
                     }
@@ -184,9 +242,20 @@ public class CoreDiskLruCacheWrapper(
     }
 
     override suspend fun delete(key: CoreKey) {
+        if (closedFlag.value) {
+            return
+        }
         val safeKey = safeKeyGenerator.getSafeKey(key)
         try {
-            clearGate.withOperationAccess { getDiskCacheLocked().remove(safeKey) }
+            clearGate.withOperationAccess {
+                if (!closedFlag.value) {
+                    getDiskCacheLocked()?.remove(safeKey)
+                }
+            }
+        } catch (e: IllegalStateException) {
+            if (!closedFlag.value) {
+                throw e
+            }
         } catch (e: IOException) {
             if (CoreLogger.isLoggable(TAG, CoreLogger.WARN)) {
                 CoreLogger.w(TAG, "Unable to delete from disk cache", e)
@@ -195,8 +264,14 @@ public class CoreDiskLruCacheWrapper(
     }
 
     override suspend fun clear() {
+        if (closedFlag.value) {
+            return
+        }
         clearGate.withClearAccess {
-            cacheEpoch++
+            if (closedFlag.value) {
+                return@withClearAccess
+            }
+            cacheEpoch.incrementAndGet()
             var cacheToClose: OkioDiskLruCache? = null
             try {
                 val cache =
@@ -225,18 +300,37 @@ public class CoreDiskLruCacheWrapper(
                 // See Glide issue #2465.
                 val remainingOpenCache = cacheToClose
                 if (remainingOpenCache != null && !remainingOpenCache.isClosed) {
-                    withContext(NonCancellable) {
-                        try {
-                            remainingOpenCache.close()
-                        } catch (e: IOException) {
-                            if (CoreLogger.isLoggable(TAG, CoreLogger.VERBOSE)) {
-                                CoreLogger.v(TAG, "Unable to close disk cache on cancel", e)
-                            }
-                        }
-                    }
+                    closeQuietlyOnTeardown(
+                        remainingOpenCache,
+                        "Unable to close disk cache on cancel",
+                    )
                 }
                 diskLruCache = null
             }
+        }
+    }
+
+    /**
+     * Closes the underlying [OkioDiskLruCache] idempotently so file handles and journal writers are
+     * released cleanly on engine teardown without altering the public [CoreDiskCache] ABI.
+     */
+    internal fun close() {
+        if (!closedFlag.compareAndSet(expected = false, newValue = true)) {
+            return
+        }
+        cacheEpoch.incrementAndGet()
+        closeCurrentCacheForShutdown()
+    }
+
+    private fun closeCurrentCacheForShutdown() {
+        if (cacheMutex.tryLock()) {
+            val cache =
+                try {
+                    diskLruCache.also { diskLruCache = null }
+                } finally {
+                    cacheMutex.unlock()
+                }
+            cache?.closeNowOrSchedule()
         }
     }
 
@@ -245,7 +339,10 @@ public class CoreDiskLruCacheWrapper(
         val epoch: Long,
         val editor: OkioDiskLruCache.Editor,
         val sink: BufferedSink,
-    )
+    ) {
+        fun isActive(closed: Boolean, currentEpoch: Long): Boolean =
+            !closed && currentEpoch == epoch && !diskCache.isClosed
+    }
 
     private class ClearGate {
         private val lock = ReentrantLock()
@@ -367,5 +464,20 @@ public class CoreDiskLruCacheWrapper(
     private companion object {
         private const val TAG = "CoreDiskLruCacheWrapper"
         private const val DEFAULT_APP_VERSION = 1
+
+        private suspend fun closeQuietlyOnTeardown(
+            cache: OkioDiskLruCache,
+            failureMessage: String,
+        ) {
+            withContext(NonCancellable) {
+                try {
+                    cache.close()
+                } catch (e: IOException) {
+                    if (CoreLogger.isLoggable(TAG, CoreLogger.VERBOSE)) {
+                        CoreLogger.v(TAG, failureMessage, e)
+                    }
+                }
+            }
+        }
     }
 }

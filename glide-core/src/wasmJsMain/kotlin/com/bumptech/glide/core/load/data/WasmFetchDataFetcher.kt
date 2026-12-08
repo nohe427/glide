@@ -164,38 +164,53 @@ public class WasmFetchDataFetcher(private val glideUrl: CoreGlideUrl) :
             return
         }
 
-        val url = glideUrl.toStringUrl()
-        val jsHeaders = buildFilteredJsHeaders()
-        val controller: JsAny? = if (jsHasAbortController()) jsCreateAbortController() else null
-        val signal: JsAny? = controller?.let { jsAbortControllerSignal(it) }
-        activeAbortController = controller
+        val fetchPromise: JsAny
+        val controller: JsAny?
+        try {
+            val url = glideUrl.toStringUrl()
+            val jsHeaders = buildFilteredJsHeaders()
+            controller = if (jsHasAbortController()) jsCreateAbortController() else null
+            val signal: JsAny? = controller?.let { jsAbortControllerSignal(it) }
+            activeAbortController = controller
 
-        if (cancelled.value) {
-            activeAbortController = null
-            if (controller != null) {
-                runCatching { jsAbortControllerAbort(controller) }
-            }
-            onCancelled()
-            return
-        }
-
-        val fetchPromise: JsAny =
-            try {
-                jsFetch(url, jsHeaders, signal)
-            } catch (t: Throwable) {
-                handleSyncFailure(controller, t, "Fetch request failed", onFailure, onCancelled)
+            if (cancelled.value) {
+                activeAbortController = null
+                if (controller != null) {
+                    runCatching { jsAbortControllerAbort(controller) }
+                }
+                onCancelled()
                 return
             }
 
-        jsPromiseThen(
-            promise = fetchPromise,
-            onFulfilled = { response ->
-                handleFetchResponse(controller, response, onSuccess, onFailure, onCancelled)
-            },
-            onRejected = { error ->
-                handlePromiseRejection(controller, error, onFailure, onCancelled)
-            },
-        )
+            fetchPromise = jsFetch(url, jsHeaders, signal)
+            jsPromiseThen(
+                promise = fetchPromise,
+                onFulfilled = { response ->
+                    try {
+                        handleFetchResponse(controller, response, onSuccess, onFailure, onCancelled)
+                    } catch (t: Throwable) {
+                        handleSyncFailure(
+                            controller,
+                            t,
+                            "Failed handling fetch response",
+                            onFailure,
+                            onCancelled,
+                        )
+                    }
+                },
+                onRejected = { error ->
+                    handlePromiseRejection(controller, error, onFailure, onCancelled)
+                },
+            )
+        } catch (t: Throwable) {
+            handleSyncFailure(
+                activeAbortController,
+                t,
+                "Fetch request failed",
+                onFailure,
+                onCancelled,
+            )
+        }
     }
 
     private fun buildFilteredJsHeaders(): JsAny {
@@ -249,34 +264,41 @@ public class WasmFetchDataFetcher(private val glideUrl: CoreGlideUrl) :
         onFailure: (CoreHttpException) -> Unit,
         onCancelled: () -> Unit,
     ) {
-        val bodyPromise: JsAny =
-            try {
-                jsResponseArrayBuffer(response)
-            } catch (t: Throwable) {
-                handleSyncFailure(
-                    controller,
-                    t,
-                    "Failed reading fetch response body",
-                    onFailure,
-                    onCancelled,
-                )
-                return
-            }
-
-        jsPromiseThen(
-            promise = bodyPromise,
-            onFulfilled = { arrayBuffer ->
-                clearActiveController(controller)
-                when {
-                    cancelled.value -> onCancelled()
-                    arrayBuffer == null -> onSuccess(ByteArray(0))
-                    else -> onSuccess(jsArrayBufferToByteArray(arrayBuffer))
-                }
-            },
-            onRejected = { error ->
-                handlePromiseRejection(controller, error, onFailure, onCancelled)
-            },
-        )
+        try {
+            val bodyPromise = jsResponseArrayBuffer(response)
+            jsPromiseThen(
+                promise = bodyPromise,
+                onFulfilled = { arrayBuffer ->
+                    try {
+                        clearActiveController(controller)
+                        when {
+                            cancelled.value -> onCancelled()
+                            arrayBuffer == null -> onSuccess(ByteArray(0))
+                            else -> onSuccess(jsArrayBufferToByteArray(arrayBuffer))
+                        }
+                    } catch (t: Throwable) {
+                        handleSyncFailure(
+                            controller,
+                            t,
+                            "Failed reading fetch response body",
+                            onFailure,
+                            onCancelled,
+                        )
+                    }
+                },
+                onRejected = { error ->
+                    handlePromiseRejection(controller, error, onFailure, onCancelled)
+                },
+            )
+        } catch (t: Throwable) {
+            handleSyncFailure(
+                controller,
+                t,
+                "Failed reading fetch response body",
+                onFailure,
+                onCancelled,
+            )
+        }
     }
 
     private fun handleSyncFailure(
@@ -290,9 +312,10 @@ public class WasmFetchDataFetcher(private val glideUrl: CoreGlideUrl) :
         if (cancelled.value) {
             onCancelled()
         } else {
+            val message = throwable.message?.takeIf { it.isNotEmpty() } ?: fallbackMessage
             onFailure(
                 CoreHttpException(
-                    message = throwable.message ?: fallbackMessage,
+                    message = message,
                     statusCode = CoreHttpException.UNKNOWN,
                     cause = throwable,
                 )
@@ -300,6 +323,7 @@ public class WasmFetchDataFetcher(private val glideUrl: CoreGlideUrl) :
         }
     }
 
+    @Suppress("TooGenericExceptionCaught")
     private fun handlePromiseRejection(
         controller: JsAny?,
         error: JsAny?,
@@ -310,7 +334,13 @@ public class WasmFetchDataFetcher(private val glideUrl: CoreGlideUrl) :
         if (cancelled.value) {
             onCancelled()
         } else {
-            onFailure(CoreHttpException(jsErrorMessage(error), CoreHttpException.UNKNOWN))
+            val message =
+                try {
+                    jsErrorMessage(error)
+                } catch (_: Throwable) {
+                    "Unknown JS error"
+                }
+            onFailure(CoreHttpException(message, CoreHttpException.UNKNOWN))
         }
     }
 

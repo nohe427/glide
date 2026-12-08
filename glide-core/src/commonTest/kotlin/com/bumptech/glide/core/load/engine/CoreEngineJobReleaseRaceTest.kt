@@ -13,6 +13,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -492,5 +493,157 @@ public class CoreEngineJobReleaseRaceTest {
         assertEquals(0, cancelledCb.readyCount)
         assertEquals(1, raw.recycleCount)
         assertTrue(cancelledJob.isCancelled)
+    }
+
+    @Test
+    @Suppress("LongMethod")
+    public fun cancellingSoleCallbackBeforeOnEngineJobCompleteRetainsHoldForLateJoiner289() {
+        val memoryCache = LruCoreMemoryCache(size = 10_000L)
+        val engine = CoreEngine(memoryCache = memoryCache)
+        try {
+            // 1. Non-cacheable onResourceReady race: cb1 cancels during onEngineJobComplete while
+            //    cb2 concurrently attaches via addCallbackDeferred (must NOT throw or recycle).
+            val keyReady = testKey("race-289-ready")
+            val rawReady = TrackedResource("alive-289")
+            val cb1 = TestCallback()
+            val cb2 = TestCallback()
+            lateinit var jobReady: CoreEngineJob<String>
+            var cancelToRelease: CoreEngineResource<*>? = null
+            var lateDispatch: (() -> Unit)? = null
+
+            val interceptingReadyListener =
+                object : CoreEngineJobListener {
+                    override fun onEngineJobComplete(
+                        engineJob: CoreEngineJob<*>,
+                        key: CoreKey,
+                        resource: CoreEngineResource<*>?,
+                    ) {
+                        cancelToRelease = jobReady.removeCallbackDeferringResourceRelease(cb1)
+                        lateDispatch =
+                            jobReady.addCallbackDeferred(cb2, CoreCallbackExecutor.DIRECT)
+                        engine.onEngineJobComplete(engineJob, key, resource)
+                    }
+
+                    override fun onEngineJobCancelled(engineJob: CoreEngineJob<*>, key: CoreKey) {
+                        engine.onEngineJobCancelled(engineJob, key)
+                    }
+                }
+
+            jobReady =
+                CoreEngineJob(
+                    key = keyReady,
+                    isCacheable = false,
+                    onlyRetrieveFromCache = false,
+                    engineJobListener = interceptingReadyListener,
+                    resourceListener = engine,
+                )
+            jobReady.addCallback(cb1, CoreCallbackExecutor.DIRECT)
+            jobReady.onResourceReady(rawReady, CoreDataSource.REMOTE, false)
+
+            assertNull(cancelToRelease, "+1 hold must prevent release on sole callback cancel")
+            assertEquals(0, rawReady.recycleCount)
+            assertEquals(0, cb1.readyCount)
+            assertNotNull(lateDispatch).invoke()
+            assertEquals(1, cb2.readyCount)
+            assertEquals(0, rawReady.recycleCount)
+
+            val delivered = assertIs<CoreEngineResource<*>>(cb2.lastResource)
+            assertEquals(1, delivered.acquiredCount)
+            engine.release(delivered)
+            assertEquals(1, rawReady.recycleCount)
+
+            // 2. Sole callback cancels during onEngineJobComplete with NO late joiner:
+            //    resource is held until onEngineJobComplete finishes, then released cleanly.
+            val keyLonelyCancel = testKey("race-289-lonely-cancel")
+            val rawLonely = TrackedResource("lonely-289")
+            val lonelyCb = TestCallback()
+            lateinit var jobLonely: CoreEngineJob<String>
+            var lonelyToRelease: CoreEngineResource<*>? = null
+            var recycleDuringComplete = -1
+
+            val interceptingLonelyListener =
+                object : CoreEngineJobListener {
+                    override fun onEngineJobComplete(
+                        engineJob: CoreEngineJob<*>,
+                        key: CoreKey,
+                        resource: CoreEngineResource<*>?,
+                    ) {
+                        lonelyToRelease = jobLonely.removeCallbackDeferringResourceRelease(lonelyCb)
+                        recycleDuringComplete = rawLonely.recycleCount
+                        engine.onEngineJobComplete(engineJob, key, resource)
+                    }
+
+                    override fun onEngineJobCancelled(engineJob: CoreEngineJob<*>, key: CoreKey) {
+                        engine.onEngineJobCancelled(engineJob, key)
+                    }
+                }
+
+            jobLonely =
+                CoreEngineJob(
+                    key = keyLonelyCancel,
+                    isCacheable = false,
+                    onlyRetrieveFromCache = false,
+                    engineJobListener = interceptingLonelyListener,
+                    resourceListener = engine,
+                )
+            jobLonely.addCallback(lonelyCb, CoreCallbackExecutor.DIRECT)
+            jobLonely.onResourceReady(rawLonely, CoreDataSource.REMOTE, false)
+
+            assertNull(lonelyToRelease)
+            assertEquals(0, recycleDuringComplete)
+            assertEquals(0, lonelyCb.readyCount)
+            assertEquals(1, rawLonely.recycleCount)
+            assertFailsWith<IllegalStateException> {
+                jobLonely.addCallbackDeferred(TestCallback(), CoreCallbackExecutor.DIRECT)
+            }
+
+            // 3. onLoadFailed race: cbFail1 cancels during onEngineJobComplete while cbFail2 joins.
+            val keyFail = testKey("race-289-fail")
+            val cbFail1 = TestCallback()
+            val cbFail2 = TestCallback()
+            lateinit var jobFail: CoreEngineJob<String>
+            var failCancelToRelease: CoreEngineResource<*>? = null
+            var lateFailDispatch: (() -> Unit)? = null
+
+            val interceptingFailListener =
+                object : CoreEngineJobListener {
+                    override fun onEngineJobComplete(
+                        engineJob: CoreEngineJob<*>,
+                        key: CoreKey,
+                        resource: CoreEngineResource<*>?,
+                    ) {
+                        failCancelToRelease =
+                            jobFail.removeCallbackDeferringResourceRelease(cbFail1)
+                        lateFailDispatch =
+                            jobFail.addCallbackDeferred(cbFail2, CoreCallbackExecutor.DIRECT)
+                        engine.onEngineJobComplete(engineJob, key, resource)
+                    }
+
+                    override fun onEngineJobCancelled(engineJob: CoreEngineJob<*>, key: CoreKey) {
+                        engine.onEngineJobCancelled(engineJob, key)
+                    }
+                }
+
+            jobFail =
+                CoreEngineJob(
+                    key = keyFail,
+                    isCacheable = true,
+                    onlyRetrieveFromCache = false,
+                    engineJobListener = interceptingFailListener,
+                    resourceListener = engine,
+                )
+            jobFail.addCallback(cbFail1, CoreCallbackExecutor.DIRECT)
+            jobFail.onLoadFailed(CoreGlideException("boom-289"))
+
+            assertNull(failCancelToRelease)
+            assertEquals(0, cbFail1.failCount)
+            assertNotNull(lateFailDispatch).invoke()
+            assertEquals(1, cbFail2.failCount)
+            assertFailsWith<IllegalStateException> {
+                jobFail.addCallbackDeferred(TestCallback(), CoreCallbackExecutor.DIRECT)
+            }
+        } finally {
+            engine.shutdown()
+        }
     }
 }

@@ -64,26 +64,38 @@ public class CoreMultiModelLoaderFactory(
      * Builds all [CoreModelLoader]s matching [modelClass], skipping any entries already active on
      * the current recursive build stack to prevent infinite recursion.
      */
-    @Suppress("TooGenericExceptionCaught")
     public fun <Model : Any> build(modelClass: KClass<Model>): List<CoreModelLoader<Model, *>> =
         lock.withLock {
-            try {
-                val loaders = ArrayList<CoreModelLoader<Model, *>>()
-                for (entry in entries) {
-                    if (entry in alreadyUsedEntries) {
-                        continue
-                    }
-                    if (entry.handles(modelClass, typeHierarchy)) {
-                        alreadyUsedEntries.add(entry)
-                        loaders.add(buildEntry<Model, Any>(entry))
-                        alreadyUsedEntries.remove(entry)
+            if (entries.isEmpty()) {
+                return@withLock emptyList()
+            }
+            var singleLoader: CoreModelLoader<Model, *>? = null
+            var loaders: ArrayList<CoreModelLoader<Model, *>>? = null
+            for (i in entries.indices) {
+                val entry = entries[i]
+                if (alreadyUsedEntries.isNotEmpty() && entry in alreadyUsedEntries) {
+                    continue
+                }
+                if (entry.handles(modelClass, typeHierarchy)) {
+                    val built = buildGuarded<Model, Any>(entry)
+                    if (loaders != null) {
+                        loaders.add(built)
+                    } else if (singleLoader == null) {
+                        singleLoader = built
+                    } else {
+                        val first = singleLoader
+                        loaders =
+                            ArrayList<CoreModelLoader<Model, *>>(entries.size).apply {
+                                add(first)
+                                add(built)
+                            }
                     }
                 }
-                loaders
-            } catch (t: Throwable) {
-                // Ensure recursion guard state is never left poisoned after any failure.
-                alreadyUsedEntries.clear()
-                throw t
+            }
+            when {
+                loaders != null -> loaders
+                singleLoader != null -> listOf(singleLoader)
+                else -> emptyList()
             }
         }
 
@@ -91,7 +103,8 @@ public class CoreMultiModelLoaderFactory(
     public fun getDataClasses(modelClass: KClass<*>): List<KClass<*>> =
         lock.withLock {
             val result = ArrayList<KClass<*>>()
-            for (entry in entries) {
+            for (i in entries.indices) {
+                val entry = entries[i]
                 if (entry.dataClass !in result && entry.handles(modelClass, typeHierarchy)) {
                     result.add(entry.dataClass)
                 }
@@ -106,37 +119,41 @@ public class CoreMultiModelLoaderFactory(
      * a no-op empty loader; otherwise throws [CoreRegistry.NoModelLoaderAvailableException] when no
      * loader matches.
      */
-    @Suppress("TooGenericExceptionCaught")
     public fun <Model : Any, Data : Any> build(
         modelClass: KClass<Model>,
         dataClass: KClass<Data>,
     ): CoreModelLoader<Model, Data> =
         lock.withLock {
-            try {
-                val loaders = ArrayList<CoreModelLoader<Model, Data>>()
-                var ignoredAnyEntries = false
-                for (entry in entries) {
-                    if (entry in alreadyUsedEntries) {
-                        ignoredAnyEntries = true
-                        continue
-                    }
-                    if (entry.handles(modelClass, dataClass, typeHierarchy)) {
-                        alreadyUsedEntries.add(entry)
-                        loaders.add(buildEntry(entry))
-                        alreadyUsedEntries.remove(entry)
+            var singleLoader: CoreModelLoader<Model, Data>? = null
+            var loaders: ArrayList<CoreModelLoader<Model, Data>>? = null
+            var ignoredAnyEntries = false
+            for (i in entries.indices) {
+                val entry = entries[i]
+                if (alreadyUsedEntries.isNotEmpty() && entry in alreadyUsedEntries) {
+                    ignoredAnyEntries = true
+                    continue
+                }
+                if (entry.handles(modelClass, dataClass, typeHierarchy)) {
+                    val built = buildGuarded<Model, Data>(entry)
+                    if (loaders != null) {
+                        loaders.add(built)
+                    } else if (singleLoader == null) {
+                        singleLoader = built
+                    } else {
+                        val first = singleLoader
+                        loaders =
+                            ArrayList<CoreModelLoader<Model, Data>>(entries.size).apply {
+                                add(first)
+                                add(built)
+                            }
                     }
                 }
-                when {
-                    loaders.size > 1 -> CoreMultiModelLoader(loaders)
-                    loaders.size == 1 -> loaders[0]
-                    ignoredAnyEntries -> emptyModelLoader()
-                    else ->
-                        throw CoreRegistry.NoModelLoaderAvailableException(modelClass, dataClass)
-                }
-            } catch (t: Throwable) {
-                // Ensure recursion guard state is never left poisoned after any failure.
-                alreadyUsedEntries.clear()
-                throw t
+            }
+            when {
+                loaders != null -> CoreMultiModelLoader(loaders)
+                singleLoader != null -> singleLoader
+                ignoredAnyEntries -> emptyModelLoader()
+                else -> throw CoreRegistry.NoModelLoaderAvailableException(modelClass, dataClass)
             }
         }
 
@@ -168,9 +185,16 @@ public class CoreMultiModelLoaderFactory(
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun <Model : Any, Data : Any> buildEntry(
+    private fun <Model : Any, Data : Any> buildGuarded(
         entry: Entry<*, *>
-    ): CoreModelLoader<Model, Data> = entry.factory.build(this) as CoreModelLoader<Model, Data>
+    ): CoreModelLoader<Model, Data> {
+        alreadyUsedEntries.add(entry)
+        try {
+            return entry.factory.build(this) as CoreModelLoader<Model, Data>
+        } finally {
+            alreadyUsedEntries.remove(entry)
+        }
+    }
 
     private class Entry<Model : Any, Data : Any>(
         private val modelClass: KClass<Model>,

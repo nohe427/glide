@@ -8,11 +8,13 @@ import com.bumptech.glide.core.AndroidPlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.CoreOption
 import com.bumptech.glide.core.load.CoreOptions
+import com.bumptech.glide.core.load.resource.bitmap.AndroidBitmapDecoder
 import com.bumptech.glide.core.util.CoreLogger
 
 /**
  * Android implementation of [DecodePolicyHook] preserving Glide's `DecodeJob` platform policies:
- * - Android O+ (`API 26+`) hardware bitmap option derivation ([ALLOW_HARDWARE_CONFIG]).
+ * - Android P+ (`API 28+`) hardware bitmap option derivation ([ALLOW_HARDWARE_CONFIG]) with pre-Q
+ *   (`API < 29`) GL-context initialization gating (`b/126573603`).
  * - Android O+ software transformation bypassing for decoded `Bitmap.Config.HARDWARE` bitmaps
  *   ([BYPASS_TRANSFORMATIONS_FOR_HARDWARE_BITMAPS]).
  * - Scoped OS thread priority override and restoration ([GLIDE_THREAD_PRIORITY_OVERRIDE]).
@@ -22,6 +24,9 @@ internal constructor(
     private val sdkInt: Int,
     private val getThreadPriority: () -> Int,
     private val setThreadPriority: (Int) -> Unit,
+    private val isPreQHardwareBitmapsUnblocked: () -> Boolean = {
+        AndroidBitmapDecoder.isPreQHardwareBitmapsUnblocked()
+    },
 ) : DecodePolicyHook {
     public constructor() :
         this(
@@ -35,12 +40,14 @@ internal constructor(
         dataSource: CoreDataSource,
         isScaleOnlyOrNoTransform: Boolean,
     ): CoreOptions {
-        if (sdkInt < Build.VERSION_CODES.O) {
+        if (sdkInt < Build.VERSION_CODES.P) {
             return options
         }
 
+        val isGlContextReady = sdkInt >= Build.VERSION_CODES.Q || isPreQHardwareBitmapsUnblocked()
         val isHardwareConfigSafe =
-            dataSource == CoreDataSource.RESOURCE_DISK_CACHE || isScaleOnlyOrNoTransform
+            isGlContextReady &&
+                (dataSource == CoreDataSource.RESOURCE_DISK_CACHE || isScaleOnlyOrNoTransform)
         val isHardwareConfigAllowed = options.get(ALLOW_HARDWARE_CONFIG)
 
         // If ALLOW_HARDWARE_CONFIG is already defined and either explicitly disabled or safe for

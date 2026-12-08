@@ -25,6 +25,7 @@ import com.bumptech.glide.core.provider.CoreResourceEncoderRegistry
 import com.bumptech.glide.core.registry.MutableTypeHierarchy
 import com.bumptech.glide.core.registry.TypeHierarchy
 import com.bumptech.glide.core.registry.createDefaultTypeHierarchy
+import kotlin.concurrent.Volatile
 import kotlin.reflect.KClass
 
 /**
@@ -45,13 +46,11 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
     private val imageHeaderParserRegistry = CoreImageHeaderParserRegistry()
 
     private val modelToResourceClassCache = CoreModelToResourceClassCache()
-    private val loadPathCache = CoreLoadPathCache()
+    @Volatile private var loadPathCache = CoreLoadPathCache()
     private val sourceEncoderFallback = FallbackComponentList<CoreEncoder<*>>()
     private val resourceEncoderFallback = FallbackComponentList<CoreResourceEncoder<*>>()
-    private val modelClassesLock = ReentrantLock()
-    private val registeredModelClasses = LinkedHashSet<KClass<*>>()
-    private val learnedModelClasses = HashSet<KClass<*>>()
-    private var modelRegistrationGeneration: Long = 0L
+    private val modelSubtypeLearner = SubtypeLearner()
+    private val dataSubtypeLearner = SubtypeLearner()
 
     init {
         setResourceDecoderBucketPriorityList(
@@ -96,6 +95,7 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
         decoder: CoreResourceDecoder<Data, TResource>,
     ): CoreRegistry {
         decoderRegistry.append(bucket, decoder, dataClass, resourceClass)
+        dataSubtypeLearner.recordRegistered(dataClass)
         return this
     }
 
@@ -116,6 +116,7 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
         decoder: CoreResourceDecoder<Data, TResource>,
     ): CoreRegistry {
         decoderRegistry.prepend(bucket, decoder, dataClass, resourceClass)
+        dataSubtypeLearner.recordRegistered(dataClass)
         return this
     }
 
@@ -220,8 +221,9 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
         resourceClass: KClass<TResource>,
         transcodeClass: KClass<Transcode>,
     ): CoreLoadPath<Data, TResource, Transcode>? {
-        var result = loadPathCache.get(dataClass, resourceClass, transcodeClass)
-        if (loadPathCache.isEmptyLoadPath(result)) {
+        val cache = loadPathCache
+        var result = cache.get(dataClass, resourceClass, transcodeClass)
+        if (cache.isEmptyLoadPath(result)) {
             return null
         } else if (result == null) {
             val decodePaths = getDecodePaths(dataClass, resourceClass, transcodeClass)
@@ -231,7 +233,7 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
                 } else {
                     CoreLoadPath(dataClass, resourceClass, transcodeClass, decodePaths)
                 }
-            loadPathCache.put(dataClass, resourceClass, transcodeClass, result)
+            cache.put(dataClass, resourceClass, transcodeClass, result)
         }
         return result
     }
@@ -371,48 +373,41 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
      * @throws NoModelLoaderAvailableException if none are registered or none handle [model].
      */
     public fun <Model : Any> getModelLoaders(model: Model): List<CoreModelLoader<Model, *>> {
-        learnModelSubtypesIfMutable(model)
+        modelSubtypeLearner.learnIfNeeded(model)
         return modelLoaderRegistry.getModelLoaders(model)
     }
 
-    private fun recordRegisteredModelClass(modelClass: KClass<*>) {
-        modelClassesLock.withLock {
-            registeredModelClasses.add(modelClass)
-            modelRegistrationGeneration++
-            learnedModelClasses.clear()
+    internal fun learnDataSubtypesIfMutable(data: Any, declaredDataClass: KClass<*>? = null) {
+        val mutableHierarchy = typeHierarchy as? MutableTypeHierarchy ?: return
+        val dataClass = data::class
+        if (dataClass == Any::class) {
+            return
         }
+        if (shouldLearnDeclaredSupertype(mutableHierarchy, data, dataClass, declaredDataClass)) {
+            learnRuntimeSubtype(subClass = dataClass, superClass = checkNotNull(declaredDataClass))
+        }
+        dataSubtypeLearner.learnIfNeeded(data)
     }
 
-    private fun learnModelSubtypesIfMutable(model: Any) {
-        val modelClass = model::class
-        val snapshot =
-            if (typeHierarchy is MutableTypeHierarchy && modelClass != Any::class) {
-                modelClassesLock.withLock {
-                    if (modelClass in learnedModelClasses || registeredModelClasses.isEmpty()) {
-                        null
-                    } else {
-                        modelRegistrationGeneration to registeredModelClasses.toList()
-                    }
-                }
-            } else {
-                null
-            } ?: return
-        val (generation, candidates) = snapshot
-        var learnedAnyEdge = false
-        for (i in candidates.indices) {
-            val candidate = candidates[i]
-            if (candidate.isInstance(model) && learnRuntimeSubtype(modelClass, candidate)) {
-                learnedAnyEdge = true
-            }
+    private fun shouldLearnDeclaredSupertype(
+        hierarchy: MutableTypeHierarchy,
+        data: Any,
+        dataClass: KClass<*>,
+        declaredDataClass: KClass<*>?,
+    ): Boolean {
+        if (
+            declaredDataClass == null ||
+                declaredDataClass == dataClass ||
+                declaredDataClass == Any::class
+        ) {
+            return false
         }
-        if (learnedAnyEdge) {
-            modelToResourceClassCache.clear()
-        }
-        modelClassesLock.withLock {
-            if (modelRegistrationGeneration == generation) {
-                learnedModelClasses.add(modelClass)
-            }
-        }
+        return !hierarchy.isAssignableFrom(declaredDataClass, dataClass) &&
+            declaredDataClass.isInstance(data)
+    }
+
+    private fun recordRegisteredModelClass(modelClass: KClass<*>) {
+        modelSubtypeLearner.recordRegistered(modelClass)
     }
 
     private fun learnRuntimeSubtype(subClass: KClass<*>, superClass: KClass<*>): Boolean {
@@ -425,8 +420,82 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
                 !mutableHierarchy.isAssignableFrom(subClass, superClass)
         if (canRegister) {
             mutableHierarchy.registerSubtype(subClass, superClass)
+            loadPathCache = CoreLoadPathCache()
+            modelToResourceClassCache.clear()
         }
         return canRegister
+    }
+
+    private inner class SubtypeLearner {
+        private val lock = ReentrantLock()
+        private val registeredClasses = ArrayList<KClass<*>>()
+        @Volatile private var candidatesSnapshot: Array<KClass<*>> = emptyArray()
+        private val learnedClasses = HashSet<KClass<*>>()
+        @Volatile private var learnedSnapshot: Set<KClass<*>> = emptySet()
+        @Volatile private var lastLearnedClass: KClass<*>? = null
+        private var generation: Long = 0L
+
+        fun recordRegistered(typeClass: KClass<*>) {
+            if (typeHierarchy !is MutableTypeHierarchy || typeClass == Any::class) {
+                return
+            }
+            lock.withLock {
+                if (typeClass !in registeredClasses) {
+                    registeredClasses.add(typeClass)
+                    candidatesSnapshot = registeredClasses.toTypedArray()
+                }
+                generation++
+                learnedClasses.clear()
+                learnedSnapshot = emptySet()
+                lastLearnedClass = null
+            }
+        }
+
+        fun learnIfNeeded(instance: Any): Boolean {
+            val runtimeClass = instance::class
+            return if (isAlreadyKnownOrEmpty(runtimeClass)) {
+                false
+            } else {
+                learnUncachedSubtypes(instance, runtimeClass)
+            }
+        }
+
+        private fun isAlreadyKnownOrEmpty(runtimeClass: KClass<*>): Boolean {
+            if (typeHierarchy !is MutableTypeHierarchy || runtimeClass == Any::class) {
+                return true
+            }
+            return runtimeClass == lastLearnedClass ||
+                candidatesSnapshot.isEmpty() ||
+                runtimeClass in learnedSnapshot
+        }
+
+        private fun learnUncachedSubtypes(instance: Any, runtimeClass: KClass<*>): Boolean {
+            var gen = 0L
+            var candidates: Array<KClass<*>>? = null
+            lock.withLock {
+                if (runtimeClass !in learnedClasses && registeredClasses.isNotEmpty()) {
+                    gen = generation
+                    candidates = candidatesSnapshot
+                }
+            }
+            val snapshot = candidates ?: return false
+            var learnedAnyEdge = false
+            for (i in snapshot.indices) {
+                val candidate = snapshot[i]
+                if (
+                    candidate.isInstance(instance) && learnRuntimeSubtype(runtimeClass, candidate)
+                ) {
+                    learnedAnyEdge = true
+                }
+            }
+            lock.withLock {
+                if (generation == gen && learnedClasses.add(runtimeClass)) {
+                    learnedSnapshot = HashSet(learnedClasses)
+                    lastLearnedClass = runtimeClass
+                }
+            }
+            return learnedAnyEdge
+        }
     }
 
     /**

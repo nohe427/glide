@@ -2,6 +2,7 @@
 
 package com.bumptech.glide.core.load.engine.cache
 
+import com.bumptech.glide.core.concurrent.AtomicInt
 import com.bumptech.glide.core.load.CoreKey
 import com.bumptech.glide.core.signature.CoreObjectKey
 import kotlin.coroutines.CoroutineContext
@@ -353,6 +354,117 @@ class CoreDiskLruCacheWrapperTest {
         assertEquals("healthy", wrapper.getString(finalKey))
         wrapper.clear()
         fs.checkNoOpenFiles()
+    }
+
+    @Test
+    fun closeReleasesJournalHandlesIdempotentlyAndPreservesCommittedEntries() = runTest {
+        val fs = FakeFileSystem()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wrapper = createWrapper(fs, dispatcher)
+        val key = CoreObjectKey("persisted-across-close")
+
+        wrapper.putString(key, "saved-bytes")
+        assertEquals("saved-bytes", wrapper.getString(key))
+
+        // Close via internal lifecycle extension (used by CoreEngine.shutdown()) and verify
+        // idempotency + zero open file handles immediately on return.
+        (wrapper as CoreDiskCache).closeIfCloseable()
+        wrapper.close()
+        fs.checkNoOpenFiles()
+
+        // Operations on a closed wrapper fail safe without reopening files.
+        assertNull(wrapper.getString(key))
+        wrapper.putString(CoreObjectKey("ignored-after-close"), "should-not-write")
+        wrapper.delete(key)
+        wrapper.clear()
+        fs.checkNoOpenFiles()
+
+        // Opening a fresh wrapper on the same directory sees the preserved entry intact.
+        val reopened = createWrapper(fs, dispatcher)
+        assertEquals("saved-bytes", reopened.getString(key))
+        reopened.close()
+        fs.checkNoOpenFiles()
+    }
+
+    @Test
+    fun closeWhilePutSuspendedInWriterCleansUpWithoutError() = runTest {
+        val fs = FakeFileSystem()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val safeKeyGenerator = CoreSafeKeyGenerator()
+        val wrapper = createWrapper(fs, dispatcher, safeKeyGenerator = safeKeyGenerator)
+        val key = CoreObjectKey("close-during-writer")
+        val safeKey = safeKeyGenerator.getSafeKey(key)
+
+        val writerStarted = CompletableDeferred<Unit>()
+        val allowWriterReturn = CompletableDeferred<Unit>()
+
+        val putJob = launch {
+            wrapper.put(key) { sink ->
+                sink.writeUtf8("partial")
+                writerStarted.complete(Unit)
+                allowWriterReturn.await()
+                sink.writeUtf8("-end")
+                true
+            }
+        }
+
+        writerStarted.await()
+        wrapper.close()
+
+        allowWriterReturn.complete(Unit)
+        putJob.join()
+
+        assertFalse(fs.exists(cacheDir / "$safeKey.0.tmp"))
+        assertFalse(fs.exists(cacheDir / "$safeKey.0"))
+        fs.checkNoOpenFiles()
+    }
+
+    @Test
+    fun closeWhileOkioOperationQueuedCompletesDeferredCloseWhenLockReleased() = runTest {
+        val fs = FakeFileSystem()
+        val baseDispatcher = StandardTestDispatcher(testScheduler)
+        val pausedDispatcher = PausedDispatcher(baseDispatcher)
+        val wrapper = createWrapper(fs, pausedDispatcher)
+        val key = CoreObjectKey("deferred-close")
+        wrapper.putString(key, "value")
+
+        pausedDispatcher.paused = true
+        val inFlightGet = async { wrapper.getString(key) }
+        runCurrent()
+
+        wrapper.close()
+        pausedDispatcher.resumeAll()
+        advanceUntilIdle()
+
+        assertNull(inFlightGet.await())
+        fs.checkNoOpenFiles()
+    }
+
+    @Test
+    fun closeIfCloseableDispatchesToCloseableCoreDiskCacheAndIgnoresNoOp() {
+        val closeCalls = AtomicInt(0)
+        val fakeCloseable =
+            object : CoreDiskCache, CloseableCoreDiskCache {
+                override suspend fun get(key: CoreKey): CoreDiskCache.Snapshot? = null
+
+                override suspend fun put(
+                    key: CoreKey,
+                    writer: suspend (okio.BufferedSink) -> Boolean,
+                ) = Unit
+
+                override suspend fun delete(key: CoreKey) = Unit
+
+                override suspend fun clear() = Unit
+
+                override fun close() {
+                    closeCalls.incrementAndGet()
+                }
+            }
+
+        (fakeCloseable as CoreDiskCache).closeIfCloseable()
+        assertEquals(1, closeCalls.value)
+
+        NoOpDiskCache().closeIfCloseable()
     }
 
     private class PausedDispatcher(private val delegate: CoroutineDispatcher) :

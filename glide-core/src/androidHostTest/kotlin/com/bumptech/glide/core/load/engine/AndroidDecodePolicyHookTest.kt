@@ -25,90 +25,103 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 class AndroidDecodePolicyHookTest {
     @Test
-    fun prepareDecodeOptionsPreApi26ReturnsOptionsUnchanged() {
-        val hook =
-            AndroidDecodePolicyHook(
-                sdkInt = Build.VERSION_CODES.N_MR1,
-                getThreadPriority = { 0 },
-                setThreadPriority = {},
-            )
-        val options = CoreOptions()
-        val prepared =
-            hook.prepareDecodeOptions(
-                options = options,
-                dataSource = CoreDataSource.RESOURCE_DISK_CACHE,
-                isScaleOnlyOrNoTransform = true,
-            )
-        assertSame(options, prepared)
-        assertNull(prepared.get(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG))
+    fun prepareDecodeOptionsPreApi28ReturnsOptionsUnchanged() {
+        for (sdk in
+            listOf(Build.VERSION_CODES.N_MR1, Build.VERSION_CODES.O, Build.VERSION_CODES.O_MR1)) {
+            val hook =
+                AndroidDecodePolicyHook(
+                    sdkInt = sdk,
+                    getThreadPriority = { 0 },
+                    setThreadPriority = {},
+                )
+            val options = CoreOptions()
+            val prepared =
+                hook.prepareDecodeOptions(
+                    options = options,
+                    dataSource = CoreDataSource.RESOURCE_DISK_CACHE,
+                    isScaleOnlyOrNoTransform = true,
+                )
+            assertSame(options, prepared)
+            assertNull(prepared.get(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG))
+        }
     }
 
     @Test
-    fun prepareDecodeOptionsApi26PlusSetsHardwareConfigAccordingToSafetyAndUserOverrides() {
-        val hook =
+    fun prepareDecodeOptionsApi28BlocksPreQUntilGlContextReady() {
+        var preQUnblocked = false
+        val api28Hook =
             AndroidDecodePolicyHook(
-                sdkInt = Build.VERSION_CODES.O,
+                sdkInt = Build.VERSION_CODES.P,
                 getThreadPriority = { 0 },
                 setThreadPriority = {},
+                isPreQHardwareBitmapsUnblocked = { preQUnblocked },
             )
 
-        // Unset + RESOURCE_DISK_CACHE -> true.
-        val resourceCacheOptions =
-            hook.prepareDecodeOptions(
-                options = CoreOptions(),
-                dataSource = CoreDataSource.RESOURCE_DISK_CACHE,
-                isScaleOnlyOrNoTransform = false,
-            )
-        assertEquals(true, resourceCacheOptions.get(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG))
-
-        // Unset + isScaleOnlyOrNoTransform -> true.
-        val scaleOnlyOptions =
-            hook.prepareDecodeOptions(
+        // Pre-Q blocked (default): unset becomes false, explicit true overridden to false.
+        val blockedUnset =
+            api28Hook.prepareDecodeOptions(
                 options = CoreOptions(),
                 dataSource = CoreDataSource.REMOTE,
                 isScaleOnlyOrNoTransform = true,
             )
-        assertEquals(true, scaleOnlyOptions.get(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG))
+        assertEquals(false, blockedUnset.get(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG))
 
-        // Unset + DATA_DISK_CACHE + transformed -> false.
-        val transformedDataCacheOptions =
-            hook.prepareDecodeOptions(
-                options = CoreOptions(),
-                dataSource = CoreDataSource.DATA_DISK_CACHE,
-                isScaleOnlyOrNoTransform = false,
+        val blockedExplicitTrue =
+            api28Hook.prepareDecodeOptions(
+                options = CoreOptions().set(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG, true),
+                dataSource = CoreDataSource.RESOURCE_DISK_CACHE,
+                isScaleOnlyOrNoTransform = true,
             )
-        assertEquals(
-            false,
-            transformedDataCacheOptions.get(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG),
-        )
+        assertEquals(false, blockedExplicitTrue.get(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG))
+
+        // After pre-Q GL context unblock, safe decodes enable HARDWARE.
+        preQUnblocked = true
+        val unblockedSafe =
+            api28Hook.prepareDecodeOptions(
+                options = CoreOptions(),
+                dataSource = CoreDataSource.REMOTE,
+                isScaleOnlyOrNoTransform = true,
+            )
+        assertEquals(true, unblockedSafe.get(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG))
+    }
+
+    @Test
+    fun prepareDecodeOptionsApi29PlusSetsHardwareConfigAccordingToSafetyAndOverrides() {
+        // API 29+ (Q) does not wait for pre-Q GL unblock.
+        val hook =
+            AndroidDecodePolicyHook(
+                sdkInt = Build.VERSION_CODES.Q,
+                getThreadPriority = { 0 },
+                setThreadPriority = {},
+                isPreQHardwareBitmapsUnblocked = { false },
+            )
+
+        val resourceCache =
+            hook.prepareDecodeOptions(CoreOptions(), CoreDataSource.RESOURCE_DISK_CACHE, false)
+        assertEquals(true, resourceCache.get(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG))
+
+        val scaleOnly = hook.prepareDecodeOptions(CoreOptions(), CoreDataSource.REMOTE, true)
+        assertEquals(true, scaleOnly.get(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG))
+
+        val unsafeDataCache =
+            hook.prepareDecodeOptions(CoreOptions(), CoreDataSource.DATA_DISK_CACHE, false)
+        assertEquals(false, unsafeDataCache.get(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG))
 
         // Explicit false is always preserved without copying.
         val explicitFalse = CoreOptions().set(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG, false)
         assertSame(
             explicitFalse,
-            hook.prepareDecodeOptions(
-                options = explicitFalse,
-                dataSource = CoreDataSource.RESOURCE_DISK_CACHE,
-                isScaleOnlyOrNoTransform = true,
-            ),
+            hook.prepareDecodeOptions(explicitFalse, CoreDataSource.RESOURCE_DISK_CACHE, true),
         )
 
         // Explicit true is preserved when safe, overridden to false when unsafe.
         val explicitTrue = CoreOptions().set(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG, true)
         assertSame(
             explicitTrue,
-            hook.prepareDecodeOptions(
-                options = explicitTrue,
-                dataSource = CoreDataSource.REMOTE,
-                isScaleOnlyOrNoTransform = true,
-            ),
+            hook.prepareDecodeOptions(explicitTrue, CoreDataSource.REMOTE, true),
         )
         val overriddenUnsafe =
-            hook.prepareDecodeOptions(
-                options = explicitTrue,
-                dataSource = CoreDataSource.DATA_DISK_CACHE,
-                isScaleOnlyOrNoTransform = false,
-            )
+            hook.prepareDecodeOptions(explicitTrue, CoreDataSource.DATA_DISK_CACHE, false)
         assertEquals(false, overriddenUnsafe.get(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG))
     }
 

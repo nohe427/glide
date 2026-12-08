@@ -67,6 +67,9 @@ public class CoreLruArrayPool(private val maxSize: Int = DEFAULT_SIZE) {
     /** Returns a [ByteArray] whose length is strictly equal to [size]. */
     public fun getExactByteArray(size: Int): ByteArray {
         require(size >= 0) { "size must be >= 0" }
+        if (size == 0) {
+            return ByteArray(0)
+        }
         return lock.withLock {
             val key = keyPool.get(size, ArrayKind.BYTE_ARRAY)
             getByteArrayForKey(key)
@@ -88,6 +91,9 @@ public class CoreLruArrayPool(private val maxSize: Int = DEFAULT_SIZE) {
     /** Returns an [IntArray] whose length is strictly equal to [size]. */
     public fun getExactIntArray(size: Int): IntArray {
         require(size >= 0) { "size must be >= 0" }
+        if (size == 0) {
+            return IntArray(0)
+        }
         return lock.withLock {
             val key = keyPool.get(size, ArrayKind.INT_ARRAY)
             getIntArrayForKey(key)
@@ -110,17 +116,22 @@ public class CoreLruArrayPool(private val maxSize: Int = DEFAULT_SIZE) {
         }
     }
 
+    internal fun hasPooledSizes(): Boolean =
+        lock.withLock { !byteSizes.isEmpty() || !intSizes.isEmpty() }
+
     private fun putArray(array: Any, length: Int, kind: ArrayKind) {
-        lock.withLock {
-            val arrayBytes = length.toLong() * kind.elementSizeInBytes
-            if (!isSmallEnoughForReuse(arrayBytes)) {
-                return
+        if (length <= 0) {
+            return
+        }
+        val arrayBytes = length.toLong() * kind.elementSizeInBytes
+        if (isSmallEnoughForReuse(arrayBytes)) {
+            lock.withLock {
+                val key = keyPool.get(length, kind)
+                groupedMap.put(key, array)
+                sizesFor(kind).increment(length)
+                currentSizeValue += arrayBytes.toInt()
+                evictToSize(maxSize)
             }
-            val key = keyPool.get(length, kind)
-            groupedMap.put(key, array)
-            sizesFor(kind).increment(length)
-            currentSizeValue += arrayBytes.toInt()
-            evictToSize(maxSize)
         }
     }
 
@@ -154,7 +165,7 @@ public class CoreLruArrayPool(private val maxSize: Int = DEFAULT_SIZE) {
     }
 
     private fun isSmallEnoughForReuse(byteSize: Long): Boolean =
-        byteSize <= maxSize / SINGLE_ARRAY_MAX_SIZE_DIVISOR
+        byteSize > 0L && byteSize <= maxSize / SINGLE_ARRAY_MAX_SIZE_DIVISOR
 
     private fun mayFillRequest(requestedSize: Int, actualSize: Int): Boolean =
         actualSize != IntSortedMultiset.NOT_FOUND &&
@@ -165,7 +176,7 @@ public class CoreLruArrayPool(private val maxSize: Int = DEFAULT_SIZE) {
         currentSizeValue == 0 || maxSize / currentSizeValue >= HALF_DIVISOR
 
     private fun evictToSize(targetSize: Int) {
-        while (currentSizeValue > targetSize) {
+        while (targetSize == 0 || currentSizeValue > targetSize) {
             val evicted = groupedMap.removeLast() ?: break
             when (evicted) {
                 is ByteArray -> {

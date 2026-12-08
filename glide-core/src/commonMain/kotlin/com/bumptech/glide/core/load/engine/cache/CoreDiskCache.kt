@@ -54,3 +54,23 @@ public interface CoreDiskCache {
         public val filePath: Path?
     }
 }
+
+/**
+ * Internal lifecycle extension for [CoreDiskCache] implementations (and test doubles) that hold
+ * closeable resources such as journal writers or open file handles.
+ */
+internal interface CloseableCoreDiskCache {
+    /** Closes underlying resources idempotently without throwing on repeated calls. */
+    fun close()
+}
+
+/**
+ * Closes [this] disk cache if it supports lifecycle teardown via [CloseableCoreDiskCache] or
+ * [CoreDiskLruCacheWrapper], without exposing a public ABI change on [CoreDiskCache].
+ */
+internal fun CoreDiskCache.closeIfCloseable() {
+    when (this) {
+        is CloseableCoreDiskCache -> close()
+        is CoreDiskLruCacheWrapper -> close()
+    }
+}

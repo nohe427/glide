@@ -56,6 +56,13 @@ public class CoreDecodeHelper<Transcode : Any>(
     /** Returns `true` if a [CoreLoadPath] exists from [dataClass] to [transcodeClass]. */
     public fun hasLoadPath(dataClass: KClass<*>): Boolean = getLoadPath(dataClass) != null
 
+    /**
+     * Learns runtime subtype edges for fetched [data] when [CoreRegistry.typeHierarchy] is mutable.
+     */
+    internal fun learnDataSubtypes(data: Any, declaredDataClass: KClass<*>? = null) {
+        registry.learnDataSubtypesIfMutable(data, declaredDataClass)
+    }
+
     /** Returns the [CoreLoadPath] from [dataClass] to [transcodeClass], or `null` if none. */
     @Suppress("UNCHECKED_CAST")
     public fun <Data : Any> getLoadPath(

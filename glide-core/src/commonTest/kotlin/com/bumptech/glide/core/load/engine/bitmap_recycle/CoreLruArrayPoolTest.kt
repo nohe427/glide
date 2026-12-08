@@ -7,6 +7,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -174,6 +175,45 @@ public class CoreLruArrayPoolTest {
         assertEquals(0, mixedPool.currentSize)
     }
 
+    @Test
+    public fun zeroLengthArraysAreRejectedAndClearOrBackgroundTrimDrainsPool() {
+        val emptyBytes = ByteArray(0)
+        val emptyInts = IntArray(0)
+
+        repeat(ZERO_PUT_REPEAT) {
+            pool.put(emptyBytes)
+            pool.put(emptyInts)
+        }
+
+        assertEquals(0, pool.currentSize)
+        assertFalse(pool.hasPooledSizes())
+        assertNotSame(emptyBytes, pool.getExactByteArray(0))
+        assertNotSame(emptyBytes, pool.getByteArray(0))
+        assertNotSame(emptyInts, pool.getExactIntArray(0))
+        assertNotSame(emptyInts, pool.getIntArray(0))
+
+        // Mixed valid + zero-length arrays drain completely on clearMemory() and BACKGROUND trim.
+        val validBytes = ByteArray(SIZE_FOUR)
+        val validInts = IntArray(1)
+        pool.put(validBytes)
+        pool.put(validInts)
+        pool.put(emptyBytes)
+        pool.put(emptyInts)
+        assertNotSame(emptyBytes, pool.getByteArray(0))
+
+        pool.clearMemory()
+        assertEquals(0, pool.currentSize)
+        assertFalse(pool.hasPooledSizes())
+
+        val validBytes2 = ByteArray(SIZE_FOUR)
+        pool.put(validBytes2)
+        pool.put(emptyBytes)
+        pool.trimMemory(MemoryPressure.BACKGROUND)
+        assertEquals(0, pool.currentSize)
+        assertFalse(pool.hasPooledSizes())
+        assertNotSame(validBytes2, pool.getExactByteArray(SIZE_FOUR))
+    }
+
     private companion object {
         private const val MAX_SIZE = 10
         private const val MAX_PUT_SIZE = MAX_SIZE / 2
@@ -181,6 +221,7 @@ public class CoreLruArrayPoolTest {
         private const val INT_POOL_SIZE = 64
         private const val THREE_DISTINCT = 3
         private const val THREE_ARRAYS = 3
+        private const val ZERO_PUT_REPEAT = 32
         private const val SIZE_FOUR = 4
         private const val SIZE_FIVE = 5
         private const val SIZE_EIGHT = 8

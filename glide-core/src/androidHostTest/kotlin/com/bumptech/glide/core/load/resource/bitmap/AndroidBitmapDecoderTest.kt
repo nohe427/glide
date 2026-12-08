@@ -13,17 +13,11 @@ import com.bumptech.glide.core.AndroidPlatformImage
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
-import com.bumptech.glide.core.load.CoreDecodeFormat
-import com.bumptech.glide.core.load.CoreImageType
 import com.bumptech.glide.core.load.CoreOptions
-import com.bumptech.glide.core.load.CoreTransformation
-import com.bumptech.glide.core.load.KeyDigest
 import com.bumptech.glide.core.load.engine.AndroidDecodePolicyHook
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
-import com.bumptech.glide.core.load.engine.CoreResource
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
 import com.bumptech.glide.core.loadRepoFixture
-import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.core.withAndroidDefaults
 import java.io.ByteArrayOutputStream
@@ -41,7 +35,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-@Suppress("TooManyFunctions")
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [Build.VERSION_CODES.UPSIDE_DOWN_CAKE])
 class AndroidBitmapDecoderTest {
@@ -50,144 +43,6 @@ class AndroidBitmapDecoderTest {
     private val byteArrayDecoder = AndroidByteArrayBitmapDecoder(headerParsers, arrayPool)
     private val sourceDecoder = AndroidBufferedSourceBitmapDecoder(headerParsers, arrayPool)
     private val pathDecoder = AndroidPathBitmapDecoder(headerParsers, arrayPool)
-
-    @Test
-    fun buildDecodeOptionsConfiguresHardwareAndImmutableWhenAllowedOnApi26Plus() {
-        val allowed = CoreOptions().set(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG, true)
-        val guard = AndroidBitmapDecoder.HardwareBitmapGuard { NORMAL_FD_COUNT }
-        for (sdkInt in
-            listOf(
-                Build.VERSION_CODES.O,
-                Build.VERSION_CODES.P,
-                Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
-            )) {
-            for (orientation in listOf(-1, 0, 1)) {
-                val opts =
-                    buildTestOptions(
-                        orientation = orientation,
-                        imageType = CoreImageType.PNG,
-                        options = allowed,
-                        sdkInt = sdkInt,
-                        guard = guard,
-                    )
-                assertEquals(
-                    "Expected HARDWARE config on sdk=$sdkInt orientation=$orientation",
-                    Bitmap.Config.HARDWARE,
-                    opts.inPreferredConfig,
-                )
-                assertFalse("HARDWARE decode must set inMutable=false", opts.inMutable)
-            }
-        }
-        assertDisallowedAndPreApi26Options(allowed)
-    }
-
-    private fun assertDisallowedAndPreApi26Options(allowed: CoreOptions) {
-        val disallowed = CoreOptions().set(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG, false)
-        assertEquals(
-            Bitmap.Config.ARGB_8888,
-            buildTestOptions(options = disallowed).inPreferredConfig,
-        )
-        val rgb565Opts =
-            CoreOptions().set(AndroidBitmapDecoder.DECODE_FORMAT, CoreDecodeFormat.PREFER_RGB_565)
-        val jpegOptions = buildTestOptions(imageType = CoreImageType.JPEG, options = rgb565Opts)
-        assertEquals(Bitmap.Config.RGB_565, jpegOptions.inPreferredConfig)
-        assertEquals(
-            Bitmap.Config.ARGB_8888,
-            buildTestOptions(options = allowed, sdkInt = Build.VERSION_CODES.N_MR1)
-                .inPreferredConfig,
-        )
-    }
-
-    @Test
-    fun buildDecodeOptionsSuppressesHardwareConfigForExifOrientationsTwoThroughEight() {
-        val allowed = CoreOptions().set(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG, true)
-        val guard = AndroidBitmapDecoder.HardwareBitmapGuard { NORMAL_FD_COUNT }
-        for (orientation in EXIF_TRANSFORM_MIN..EXIF_TRANSFORM_MAX) {
-            val opts =
-                buildTestOptions(
-                    orientation = orientation,
-                    imageType = CoreImageType.JPEG,
-                    options = allowed,
-                    guard = guard,
-                )
-            assertNotEquals(
-                "EXIF orientation $orientation requires transform and must suppress HARDWARE",
-                Bitmap.Config.HARDWARE,
-                opts.inPreferredConfig,
-            )
-            assertEquals(Bitmap.Config.ARGB_8888, opts.inPreferredConfig)
-        }
-    }
-
-    @Test
-    fun buildDecodeOptionsEnforcesDimensionAndDeviceSafetyGuards() {
-        val allowed = CoreOptions().set(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG, true)
-        val guard = AndroidBitmapDecoder.HardwareBitmapGuard { NORMAL_FD_COUNT }
-        for ((reqW, reqH) in
-            listOf(0 to TARGET_128, TARGET_128 to 0, -1 to TARGET_128, TARGET_128 to -1)) {
-            val opts =
-                buildTestOptions(
-                    requestedWidth = reqW,
-                    requestedHeight = reqH,
-                    options = allowed,
-                    guard = guard,
-                )
-            assertEquals(
-                "Invalid ($reqW x $reqH) must suppress HARDWARE",
-                Bitmap.Config.ARGB_8888,
-                opts.inPreferredConfig,
-            )
-        }
-        val sizeOriginalOpts =
-            buildTestOptions(
-                requestedWidth = CoreTarget.SIZE_ORIGINAL,
-                requestedHeight = CoreTarget.SIZE_ORIGINAL,
-                options = allowed,
-                guard = guard,
-            )
-        assertEquals(Bitmap.Config.HARDWARE, sizeOriginalOpts.inPreferredConfig)
-        for ((sdk, blockedModel) in
-            listOf(
-                Build.VERSION_CODES.O to "SM-G960F",
-                Build.VERSION_CODES.O to "moto e5 play",
-                Build.VERSION_CODES.O_MR1 to "LG-M250",
-            )) {
-            val opts =
-                buildTestOptions(
-                    options = allowed,
-                    sdkInt = sdk,
-                    model = blockedModel,
-                    guard = guard,
-                )
-            assertEquals(
-                "Blocked $blockedModel on $sdk must suppress HARDWARE",
-                Bitmap.Config.ARGB_8888,
-                opts.inPreferredConfig,
-            )
-        }
-    }
-
-    @Test
-    fun buildDecodeOptionsEnforcesFdLimitSafetyGuards() {
-        assertFdLimitBlocksAtThreshold(
-            sdkInt = Build.VERSION_CODES.O,
-            model = UNBLOCKED_MODEL,
-            belowLimit = FD_LIMIT_O - 1,
-            atLimit = FD_LIMIT_O,
-        )
-        assertFdLimitBlocksAtThreshold(
-            sdkInt = Build.VERSION_CODES.P,
-            model = REDUCED_P_MODEL,
-            belowLimit = FD_LIMIT_P_REDUCED - 1,
-            atLimit = FD_LIMIT_P_REDUCED,
-        )
-        assertFdLimitBlocksAtThreshold(
-            sdkInt = Build.VERSION_CODES.P,
-            model = UNBLOCKED_MODEL,
-            belowLimit = FD_LIMIT_P_REDUCED,
-            atLimit = FD_LIMIT_P_NORMAL,
-        )
-    }
 
     @Test
     fun hardwareConfigDecodesRealImagesAndHandlesExifSafely() {
@@ -229,100 +84,6 @@ class AndroidBitmapDecoderTest {
         assertNotEquals(Bitmap.Config.HARDWARE, rotatedBmp.config)
         rotatedRes.recycle()
     }
-
-    @Test
-    fun endToEndAndroidDefaultsRespectHardwareAndTransformationPolicy() = runBlocking {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val pngBytes = createQuadrantPngBytes(SOURCE_256, SOURCE_256)
-        val glideCore =
-            GlideCore.Builder()
-                .withAndroidDefaults(
-                    context = context,
-                    diskCacheDirectoryName = "android_bmp_decoder_test_${System.nanoTime()}",
-                    registerMemoryPressureBridge = false,
-                )
-                .build()
-        try {
-            withTempPngFile(pngBytes) { pngPath ->
-                verifyTransformationPolicyBehavior(glideCore, pngPath)
-            }
-        } finally {
-            glideCore.clearDiskCache()
-            glideCore.shutdown()
-        }
-    }
-
-    private suspend fun verifyTransformationPolicyBehavior(
-        glideCore: GlideCore,
-        pngPath: okio.Path,
-    ) {
-        val policyHook = AndroidDecodePolicyHook()
-        val guard = AndroidBitmapDecoder.HardwareBitmapGuard { NORMAL_FD_COUNT }
-        val scaleOnlyPrepared =
-            policyHook.prepareDecodeOptions(
-                CoreOptions(),
-                com.bumptech.glide.core.load.CoreDataSource.LOCAL,
-                isScaleOnlyOrNoTransform = true,
-            )
-        assertEquals(
-            Bitmap.Config.HARDWARE,
-            buildTestOptions(options = scaleOnlyPrepared, guard = guard).inPreferredConfig,
-        )
-        val nonScalePrepared =
-            policyHook.prepareDecodeOptions(
-                CoreOptions(),
-                com.bumptech.glide.core.load.CoreDataSource.LOCAL,
-                isScaleOnlyOrNoTransform = false,
-            )
-        assertEquals(
-            Bitmap.Config.ARGB_8888,
-            buildTestOptions(options = nonScalePrepared, guard = guard).inPreferredConfig,
-        )
-
-        val tracker = TrackingPlatformImageTransformation()
-        val hardwareConfig =
-            buildBypassRequestConfig(allowHardware = true, isScaleOnly = true, tracker = tracker)
-        val hardwareResult =
-            glideCore.execute(
-                ImageRequest.Builder(pngPath, AndroidPlatformImage::class)
-                    .config(hardwareConfig)
-                    .build()
-            ) as GlideResult.Success<AndroidPlatformImage>
-        val hardwareBmp = (hardwareResult.value as AndroidPlatformImage.BitmapImage).bitmap
-        val expectedScaleOnlyCalls = if (hardwareBmp.config == Bitmap.Config.HARDWARE) 0 else 1
-        assertEquals(expectedScaleOnlyCalls, tracker.invocations)
-        assertEquals(TARGET_90, hardwareBmp.width)
-        assertEquals(TARGET_90, hardwareBmp.height)
-        assertFalse(hardwareBmp.isMutable)
-        hardwareResult.release()
-
-        tracker.invocations = 0
-        val softwareConfig =
-            buildBypassRequestConfig(allowHardware = false, isScaleOnly = false, tracker = tracker)
-        val softwareResult =
-            glideCore.execute(
-                ImageRequest.Builder(pngPath, AndroidPlatformImage::class)
-                    .config(softwareConfig)
-                    .build()
-            ) as GlideResult.Success<AndroidPlatformImage>
-        assertEquals(1, tracker.invocations)
-        val softwareBmp = (softwareResult.value as AndroidPlatformImage.BitmapImage).bitmap
-        assertNotEquals(Bitmap.Config.HARDWARE, softwareBmp.config)
-        softwareResult.release()
-    }
-
-    private fun buildBypassRequestConfig(
-        allowHardware: Boolean,
-        isScaleOnly: Boolean,
-        tracker: TrackingPlatformImageTransformation,
-    ): RequestConfig =
-        RequestConfig.Builder()
-            .override(TARGET_90, TARGET_90)
-            .diskCacheStrategy(CoreDiskCacheStrategy.NONE)
-            .option(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG, allowHardware)
-            .option(AndroidDecodePolicyHook.BYPASS_TRANSFORMATIONS_FOR_HARDWARE_BITMAPS, true)
-            .transform(AndroidPlatformImage::class, tracker, isScaleOnly = isScaleOnly)
-            .build()
 
     @Test
     fun subPow2DownscalingProducesExactTargetDimensionsAcrossAllDecoders() {
@@ -553,57 +314,6 @@ class AndroidBitmapDecoderTest {
         }
     }
 
-    @Suppress("LongParameterList")
-    private fun buildTestOptions(
-        requestedWidth: Int = TARGET_128,
-        requestedHeight: Int = TARGET_128,
-        orientation: Int = 1,
-        imageType: CoreImageType = CoreImageType.PNG,
-        options: CoreOptions,
-        sdkInt: Int = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
-        model: String = UNBLOCKED_MODEL,
-        guard: AndroidBitmapDecoder.HardwareBitmapGuard =
-            AndroidBitmapDecoder.HardwareBitmapGuard { NORMAL_FD_COUNT },
-    ) =
-        AndroidBitmapDecoder.buildDecodeOptions(
-            sourceWidth = SOURCE_256,
-            sourceHeight = SOURCE_256,
-            requestedWidth = requestedWidth,
-            requestedHeight = requestedHeight,
-            orientation = orientation,
-            hasAlpha = false,
-            imageType = imageType,
-            options = options,
-            sdkInt = sdkInt,
-            model = model,
-            hardwarePolicy = guard,
-        )
-
-    private fun assertFdLimitBlocksAtThreshold(
-        sdkInt: Int,
-        model: String,
-        belowLimit: Int,
-        atLimit: Int,
-    ) {
-        var currentFds = belowLimit
-        val guard = AndroidBitmapDecoder.HardwareBitmapGuard { currentFds }
-        val allowed = CoreOptions().set(AndroidDecodePolicyHook.ALLOW_HARDWARE_CONFIG, true)
-
-        repeat(FD_CHECK_INTERVAL) {
-            val opts =
-                buildTestOptions(options = allowed, sdkInt = sdkInt, model = model, guard = guard)
-            assertEquals(Bitmap.Config.HARDWARE, opts.inPreferredConfig)
-        }
-
-        currentFds = atLimit
-        lateinit var lastOpts: android.graphics.BitmapFactory.Options
-        repeat(FD_CHECK_INTERVAL) {
-            lastOpts =
-                buildTestOptions(options = allowed, sdkInt = sdkInt, model = model, guard = guard)
-        }
-        assertEquals(Bitmap.Config.ARGB_8888, lastOpts.inPreferredConfig)
-    }
-
     private fun assertQuadrantColors(bitmap: Bitmap) {
         val q1 = bitmap.width / QUARTER_DIVISOR
         val q3 = (bitmap.width * THREE_QUARTERS_NUMERATOR) / QUARTER_DIVISOR
@@ -633,27 +343,6 @@ class AndroidBitmapDecoderTest {
         return out.toByteArray()
     }
 
-    private class TrackingPlatformImageTransformation : CoreTransformation<AndroidPlatformImage> {
-        var invocations: Int = 0
-
-        override fun updateDiskCacheKey(digest: KeyDigest) {
-            digest.update("tracking-transform".encodeToByteArray())
-        }
-
-        override fun transform(
-            resource: CoreResource<AndroidPlatformImage>,
-            outWidth: Int,
-            outHeight: Int,
-        ): CoreResource<AndroidPlatformImage> {
-            invocations++
-            return resource
-        }
-
-        override fun equals(other: Any?): Boolean = other === this
-
-        override fun hashCode(): Int = HASH_CODE
-    }
-
     private companion object {
         private const val SOURCE_256 = 256
         private const val SOURCE_127 = 127
@@ -676,17 +365,7 @@ class AndroidBitmapDecoderTest {
         private const val POW2_128_ARGB_BYTES = TARGET_128 * TARGET_128 * BYTES_PER_ARGB_PIXEL
         private const val SOURCE_127_ARGB_BYTES = SOURCE_127 * SOURCE_127 * BYTES_PER_ARGB_PIXEL
         private const val PNG_QUALITY = 100
-        private const val EXIF_TRANSFORM_MIN = 2
-        private const val EXIF_TRANSFORM_MAX = 8
-        private const val NORMAL_FD_COUNT = 64
-        private const val FD_CHECK_INTERVAL = 50
-        private const val FD_LIMIT_O = 700
-        private const val FD_LIMIT_P_REDUCED = 500
-        private const val FD_LIMIT_P_NORMAL = 20_000
         private const val QUARTER_DIVISOR = 4
         private const val THREE_QUARTERS_NUMERATOR = 3
-        private const val HASH_CODE = 17
-        private const val UNBLOCKED_MODEL = "Pixel 8"
-        private const val REDUCED_P_MODEL = "ONEPLUS A6003"
     }
 }

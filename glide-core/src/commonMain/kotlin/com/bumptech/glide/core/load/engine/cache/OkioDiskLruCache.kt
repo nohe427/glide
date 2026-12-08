@@ -4,6 +4,7 @@ import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.util.CoreLogger
 import kotlin.concurrent.Volatile
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -36,7 +37,7 @@ import okio.use
  * @param appVersion Application cache version written into the journal header.
  * @param valueCount Number of files stored per cache entry (defaults to `1`, matching Glide).
  */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 public class OkioDiskLruCache(
     private val fileSystem: FileSystem,
     public val directory: Path,
@@ -61,6 +62,7 @@ public class OkioDiskLruCache(
 
     @Volatile private var maxSizeValue: Long = maxSize
     @Volatile private var closed: Boolean = false
+    @Volatile private var closeRequested: Boolean = false
     private var initialized: Boolean = false
     private var currentSize: Long = 0L
     private var journalWriter: BufferedSink? = null
@@ -82,7 +84,7 @@ public class OkioDiskLruCache(
 
     /** Initializes or recovers the cache journal on disk if not yet initialized. */
     public suspend fun initialize() {
-        withContext(dispatcher) { mutex.withLock { ensureInitializedLocked() } }
+        withCacheLock { ensureInitializedLocked() }
     }
 
     /**
@@ -91,23 +93,18 @@ public class OkioDiskLruCache(
      */
     public suspend fun setMaxSize(maxSize: Long) {
         require(maxSize > 0L) { "maxSize <= 0" }
-        withContext(dispatcher) {
-            mutex.withLock {
-                ensureInitializedLocked()
-                maxSizeValue = maxSize
-                trimToSizeLocked()
-            }
+        withCacheLock {
+            ensureInitializedLocked()
+            maxSizeValue = maxSize
+            trimToSizeLocked()
         }
     }
 
     /** Returns the total number of bytes currently stored in this cache. */
-    public suspend fun size(): Long =
-        withContext(dispatcher) {
-            mutex.withLock {
-                ensureInitializedLocked()
-                currentSize
-            }
-        }
+    public suspend fun size(): Long = withCacheLock {
+        ensureInitializedLocked()
+        currentSize
+    }
 
     /**
      * Returns a [Snapshot] for [key], or `null` if [key] is not present, is not yet readable, or
@@ -115,26 +112,24 @@ public class OkioDiskLruCache(
      */
     public suspend fun get(key: String): Snapshot? {
         validateKey(key)
-        return withContext(dispatcher) {
-            mutex.withLock {
-                ensureInitializedLocked()
-                val entry = entries[key]
-                if (entry == null || !entry.readable || !allCleanFilesExist(entry)) {
-                    null
-                } else {
-                    moveToMru(entry)
-                    redundantOpCount++
-                    val writer = requireJournalWriter()
-                    writer.writeUtf8(READ)
-                    writer.writeByte(' '.code)
-                    writer.writeUtf8(key)
-                    writer.writeByte('\n'.code)
-                    if (journalRebuildRequired()) {
-                        rebuildJournalLocked()
-                        redundantOpCount = 0
-                    }
-                    Snapshot(key, entry.sequenceNumber, entry.lengths.copyOf())
+        return withCacheLock {
+            ensureInitializedLocked()
+            val entry = entries[key]
+            if (entry == null || !entry.readable || !allCleanFilesExist(entry)) {
+                null
+            } else {
+                moveToMru(entry)
+                redundantOpCount++
+                val writer = requireJournalWriter()
+                writer.writeUtf8(READ)
+                writer.writeByte(' '.code)
+                writer.writeUtf8(key)
+                writer.writeByte('\n'.code)
+                if (journalRebuildRequired()) {
+                    rebuildJournalLocked()
+                    redundantOpCount = 0
                 }
+                Snapshot(key, entry.sequenceNumber, entry.lengths.copyOf())
             }
         }
     }
@@ -147,11 +142,9 @@ public class OkioDiskLruCache(
 
     internal suspend fun edit(key: String, expectedSequenceNumber: Long): Editor? {
         validateKey(key)
-        return withContext(dispatcher) {
-            mutex.withLock {
-                ensureInitializedLocked()
-                editLocked(key, expectedSequenceNumber)
-            }
+        return withCacheLock {
+            ensureInitializedLocked()
+            editLocked(key, expectedSequenceNumber)
         }
     }
 
@@ -194,11 +187,9 @@ public class OkioDiskLruCache(
      */
     public suspend fun remove(key: String): Boolean {
         validateKey(key)
-        return withContext(dispatcher) {
-            mutex.withLock {
-                ensureInitializedLocked()
-                removeLocked(key)
-            }
+        return withCacheLock {
+            ensureInitializedLocked()
+            removeLocked(key)
         }
     }
 
@@ -232,18 +223,34 @@ public class OkioDiskLruCache(
 
     /** Flushes buffered journal entries to disk and evicts excess entries if needed. */
     public suspend fun flush() {
-        withContext(dispatcher) {
-            mutex.withLock {
-                ensureInitializedLocked()
-                trimToSizeLocked()
-                requireJournalWriter().flush()
-            }
+        withCacheLock {
+            ensureInitializedLocked()
+            trimToSizeLocked()
+            requireJournalWriter().flush()
         }
     }
 
     /** Closes this cache, aborting any in-progress edits while leaving committed values on disk. */
     public suspend fun close() {
-        withContext(dispatcher) { mutex.withLock { closeLocked() } }
+        withCacheLock { closeLocked() }
+    }
+
+    /**
+     * Closes this cache synchronously when [mutex] is uncontended, or flags [closeRequested] so the
+     * active holder closes it immediately before releasing [mutex].
+     */
+    internal fun closeNowOrSchedule() {
+        closeRequested = true
+        if (closed) {
+            return
+        }
+        if (mutex.tryLock()) {
+            try {
+                closeIfRequestedLocked()
+            } finally {
+                mutex.unlock()
+            }
+        }
     }
 
     /**
@@ -251,24 +258,22 @@ public class OkioDiskLruCache(
      * this cache.
      */
     public suspend fun delete() {
-        withContext(dispatcher) {
-            mutex.withLock {
-                var firstFailure: IOException? = null
-                try {
-                    closeLocked()
-                } catch (e: IOException) {
+        withCacheLock {
+            var firstFailure: IOException? = null
+            try {
+                closeLocked()
+            } catch (e: IOException) {
+                firstFailure = e
+            }
+            try {
+                deleteDirectoryContents()
+            } catch (e: IOException) {
+                if (firstFailure == null) {
                     firstFailure = e
                 }
-                try {
-                    deleteDirectoryContents()
-                } catch (e: IOException) {
-                    if (firstFailure == null) {
-                        firstFailure = e
-                    }
-                }
-                if (firstFailure != null) {
-                    throw firstFailure
-                }
+            }
+            if (firstFailure != null) {
+                throw firstFailure
             }
         }
     }
@@ -280,7 +285,9 @@ public class OkioDiskLruCache(
         try {
             if (initialized && journalWriter != null) {
                 val firstFailure = abortActiveEditorsLocked()
-                trimToSizeLocked()
+                if (!closed && journalWriter != null) {
+                    trimToSizeLocked()
+                }
                 if (firstFailure != null) {
                     throw firstFailure
                 }
@@ -292,13 +299,61 @@ public class OkioDiskLruCache(
         }
     }
 
+    private fun closeIfRequestedLocked() {
+        if (closeRequested && !closed) {
+            try {
+                closeLocked()
+            } catch (e: IOException) {
+                if (CoreLogger.isLoggable(TAG, CoreLogger.WARN)) {
+                    CoreLogger.w(TAG, "Unable to close disk cache cleanly", e)
+                }
+            }
+        }
+    }
+
+    private suspend inline fun <T> withCacheLock(
+        context: CoroutineContext = dispatcher,
+        crossinline block: () -> T,
+    ): T =
+        withContext(context) {
+            try {
+                mutex.withLock {
+                    try {
+                        block()
+                    } finally {
+                        closeIfRequestedLocked()
+                    }
+                }
+            } finally {
+                drainCloseRequestAfterUnlock()
+            }
+        }
+
+    private fun drainCloseRequestAfterUnlock() {
+        // Re-check after unlocking in case closeRequested was set between
+        // closeIfRequestedLocked() and mutex.unlock().
+        if (closeRequested && !closed && mutex.tryLock()) {
+            try {
+                closeIfRequestedLocked()
+            } finally {
+                mutex.unlock()
+            }
+        }
+    }
+
     private fun abortActiveEditorsLocked(): IOException? {
         var firstFailure: IOException? = null
         val activeEntries = entries.values.toList()
         for (entry in activeEntries) {
             val editor = entry.currentEditor ?: continue
             try {
-                completeEditLocked(editor, success = false)
+                if (closed || journalWriter == null) {
+                    applyEditFilesLocked(entry, success = false)
+                    entry.currentEditor = null
+                    editor.finished = true
+                } else {
+                    completeEditLocked(editor, success = false)
+                }
             } catch (e: IOException) {
                 entry.currentEditor = null
                 editor.finished = true
@@ -367,7 +422,7 @@ public class OkioDiskLruCache(
     }
 
     private fun readJournalLocked() {
-        val readResult = fileSystem.source(journalFile).buffer().use { readStrictLines(it) }
+        val readResult = fileSystem.source(journalFile).buffer().use { readStrictJournalLines(it) }
         val lines = readResult.lines
         validateJournalHeader(lines)
 
@@ -469,40 +524,44 @@ public class OkioDiskLruCache(
         }
     }
 
+    @Suppress("TooGenericExceptionCaught")
     private fun rebuildJournalLocked() {
+        fileSystem.createDirectories(directory)
+        try {
+            writeCompactedJournalFile(
+                fileSystem = fileSystem,
+                journalFileTmp = journalFileTmp,
+                appVersion = appVersion,
+                valueCount = valueCount,
+                head = head,
+                tail = tail,
+            )
+        } catch (t: Throwable) {
+            deleteFileQuietly(fileSystem, journalFileTmp)
+            throw t
+        }
+
+        // Close the active writer only after journal.tmp is completely written and flushed. If the
+        // swap or writer reopen fails on an initialized cache, mark it closed so callers discard
+        // the instance rather than retaining journalWriter == null with isClosed == false.
         closeQuietly(journalWriter)
         journalWriter = null
-
-        fileSystem.createDirectories(directory)
-        fileSystem.sink(journalFileTmp).buffer().use { writer ->
-            writer.writeUtf8(MAGIC).writeByte('\n'.code)
-            writer.writeUtf8(VERSION_1).writeByte('\n'.code)
-            writer.writeUtf8(appVersion.toString()).writeByte('\n'.code)
-            writer.writeUtf8(valueCount.toString()).writeByte('\n'.code)
-            writer.writeByte('\n'.code)
-
-            var node = head.next
-            while (node != null && node !== tail) {
-                if (node.currentEditor != null) {
-                    writer.writeUtf8(DIRTY).writeByte(' '.code).writeUtf8(node.key)
-                    writer.writeByte('\n'.code)
-                } else {
-                    writer.writeUtf8(CLEAN).writeByte(' '.code).writeUtf8(node.key)
-                    writer.writeUtf8(node.lengthsString())
-                    writer.writeByte('\n'.code)
-                }
-                node = node.next
+        try {
+            if (fileSystem.exists(journalFile)) {
+                renameTo(journalFile, journalFileBackup, deleteDestination = true)
             }
-            writer.flush()
-        }
+            renameTo(journalFileTmp, journalFile, deleteDestination = false)
+            deleteIfExists(journalFileBackup)
 
-        if (fileSystem.exists(journalFile)) {
-            renameTo(journalFile, journalFileBackup, deleteDestination = true)
+            journalWriter = fileSystem.appendingSink(journalFile).buffer()
+        } catch (t: Throwable) {
+            closeQuietly(journalWriter)
+            journalWriter = null
+            if (initialized) {
+                closed = true
+            }
+            throw t
         }
-        renameTo(journalFileTmp, journalFile, deleteDestination = false)
-        deleteIfExists(journalFileBackup)
-
-        journalWriter = fileSystem.appendingSink(journalFile).buffer()
     }
 
     private fun completeEditLocked(editor: Editor, success: Boolean) {
@@ -524,7 +583,8 @@ public class OkioDiskLruCache(
         if (entry.readable || success) {
             entry.readable = true
             writer.writeUtf8(CLEAN).writeByte(' '.code).writeUtf8(entry.key)
-            writer.writeUtf8(entry.lengthsString()).writeByte('\n'.code)
+            entry.writeLengthsTo(writer)
+            writer.writeByte('\n'.code)
             if (success) {
                 entry.sequenceNumber = nextSequenceNumber++
                 moveToMru(entry)
@@ -746,20 +806,18 @@ public class OkioDiskLruCache(
          */
         public suspend fun newSource(index: Int = 0): BufferedSource? {
             checkIndex(index)
-            return withContext(dispatcher) {
-                mutex.withLock {
-                    check(entry.currentEditor === this@Editor) {
-                        "Editor is no longer active for key: ${entry.key}"
-                    }
-                    if (!entry.readable) {
-                        null
+            return withCacheLock {
+                check(entry.currentEditor === this@Editor) {
+                    "Editor is no longer active for key: ${entry.key}"
+                }
+                if (!entry.readable) {
+                    null
+                } else {
+                    val clean = cleanFile(entry.key, index)
+                    if (fileSystem.exists(clean)) {
+                        fileSystem.source(clean).buffer()
                     } else {
-                        val clean = cleanFile(entry.key, index)
-                        if (fileSystem.exists(clean)) {
-                            fileSystem.source(clean).buffer()
-                        } else {
-                            null
-                        }
+                        null
                     }
                 }
             }
@@ -771,34 +829,30 @@ public class OkioDiskLruCache(
          */
         public suspend fun newSink(index: Int = 0): BufferedSink {
             checkIndex(index)
-            return withContext(dispatcher) {
-                mutex.withLock {
-                    check(entry.currentEditor === this@Editor) {
-                        "Editor is no longer active for key: ${entry.key}"
-                    }
-                    if (!entry.readable) {
-                        written[index] = true
-                    }
-                    fileSystem.createDirectories(directory)
-                    fileSystem.sink(dirtyFile(entry.key, index)).buffer()
+            return withCacheLock {
+                check(entry.currentEditor === this@Editor) {
+                    "Editor is no longer active for key: ${entry.key}"
                 }
+                if (!entry.readable) {
+                    written[index] = true
+                }
+                fileSystem.createDirectories(directory)
+                fileSystem.sink(dirtyFile(entry.key, index)).buffer()
             }
         }
 
         /** Commits this edit atomically so the new value(s) become visible to readers. */
         public suspend fun commit() {
-            withContext(dispatcher) {
-                mutex.withLock {
-                    completeEditLocked(this@Editor, success = true)
-                    committed = true
-                }
+            withCacheLock {
+                completeEditLocked(this@Editor, success = true)
+                committed = true
             }
         }
 
         /** Aborts this edit and deletes any staged dirty files. */
         public suspend fun abort() {
-            withContext(NonCancellable + dispatcher) {
-                mutex.withLock { completeEditLocked(this@Editor, success = false) }
+            withCacheLock(NonCancellable + dispatcher) {
+                completeEditLocked(this@Editor, success = false)
             }
         }
 
@@ -813,20 +867,14 @@ public class OkioDiskLruCache(
             if (committed || finished) {
                 return
             }
-            withContext(NonCancellable + dispatcher) {
-                mutex.withLock {
-                    val isOpenEditor = !committed && !finished && !closed
-                    if (isOpenEditor && entry.currentEditor === this@Editor) {
-                        try {
-                            completeEditLocked(this@Editor, success = false)
-                        } catch (e: IOException) {
-                            if (CoreLogger.isLoggable(TAG, CoreLogger.WARN)) {
-                                CoreLogger.w(
-                                    TAG,
-                                    "Unable to abort disk cache edit for ${entry.key}",
-                                    e,
-                                )
-                            }
+            withCacheLock(NonCancellable + dispatcher) {
+                val isOpenEditor = !committed && !finished && !closed
+                if (isOpenEditor && entry.currentEditor === this@Editor) {
+                    try {
+                        completeEditLocked(this@Editor, success = false)
+                    } catch (e: IOException) {
+                        if (CoreLogger.isLoggable(TAG, CoreLogger.WARN)) {
+                            CoreLogger.w(TAG, "Unable to abort disk cache edit for ${entry.key}", e)
                         }
                     }
                 }
@@ -842,10 +890,9 @@ public class OkioDiskLruCache(
         var prev: Entry? = null
         var next: Entry? = null
 
-        fun lengthsString(): String = buildString {
-            for (length in lengths) {
-                append(' ')
-                append(length)
+        fun writeLengthsTo(writer: BufferedSink) {
+            for (i in lengths.indices) {
+                writer.writeByte(' '.code).writeDecimalLong(lengths[i])
             }
         }
 
@@ -866,8 +913,6 @@ public class OkioDiskLruCache(
         private fun invalidLength(lengthsPart: String): IOException =
             IOException("unexpected journal line: $lengthsPart")
     }
-
-    private class JournalReadResult(val lines: List<String>, val hasUnterminatedLine: Boolean)
 
     public companion object {
         private const val TAG = "OkioDiskLruCache"
@@ -926,25 +971,6 @@ public class OkioDiskLruCache(
             }
         }
 
-        private fun readStrictLines(source: BufferedSource): JournalReadResult {
-            val lines = ArrayList<String>()
-            var hasUnterminatedLine = false
-            while (!source.exhausted()) {
-                val newlineIndex = source.indexOf('\n'.code.toByte())
-                if (newlineIndex == -1L) {
-                    hasUnterminatedLine = true
-                    break
-                }
-                var line = source.readUtf8(newlineIndex)
-                source.readByte()
-                if (line.endsWith('\r')) {
-                    line = line.substring(0, line.length - 1)
-                }
-                lines.add(line)
-            }
-            return JournalReadResult(lines, hasUnterminatedLine)
-        }
-
         private fun closeQuietly(closeable: Closeable?) {
             if (closeable == null) return
             try {
@@ -955,5 +981,71 @@ public class OkioDiskLruCache(
                 }
             }
         }
+    }
+}
+
+private const val JOURNAL_CLEAN = "CLEAN"
+private const val JOURNAL_DIRTY = "DIRTY"
+
+private class JournalReadResult(val lines: List<String>, val hasUnterminatedLine: Boolean)
+
+private fun readStrictJournalLines(source: BufferedSource): JournalReadResult {
+    val lines = ArrayList<String>()
+    var hasUnterminatedLine = false
+    while (!source.exhausted()) {
+        val newlineIndex = source.indexOf('\n'.code.toByte())
+        if (newlineIndex == -1L) {
+            hasUnterminatedLine = true
+            break
+        }
+        var line = source.readUtf8(newlineIndex)
+        source.readByte()
+        if (line.endsWith('\r')) {
+            line = line.substring(0, line.length - 1)
+        }
+        lines.add(line)
+    }
+    return JournalReadResult(lines, hasUnterminatedLine)
+}
+
+private fun deleteFileQuietly(fileSystem: FileSystem, path: Path) {
+    try {
+        if (fileSystem.exists(path)) {
+            fileSystem.delete(path)
+        }
+    } catch (_: IOException) {
+        // Best-effort cleanup of a failed temporary journal file.
+    }
+}
+
+@Suppress("LongParameterList")
+private fun writeCompactedJournalFile(
+    fileSystem: FileSystem,
+    journalFileTmp: Path,
+    appVersion: Int,
+    valueCount: Int,
+    head: OkioDiskLruCache.Entry,
+    tail: OkioDiskLruCache.Entry,
+) {
+    fileSystem.sink(journalFileTmp).buffer().use { writer ->
+        writer.writeUtf8(OkioDiskLruCache.MAGIC).writeByte('\n'.code)
+        writer.writeUtf8(OkioDiskLruCache.VERSION_1).writeByte('\n'.code)
+        writer.writeDecimalLong(appVersion.toLong()).writeByte('\n'.code)
+        writer.writeDecimalLong(valueCount.toLong()).writeByte('\n'.code)
+        writer.writeByte('\n'.code)
+
+        var node = head.next
+        while (node != null && node !== tail) {
+            if (node.currentEditor != null) {
+                writer.writeUtf8(JOURNAL_DIRTY).writeByte(' '.code).writeUtf8(node.key)
+                writer.writeByte('\n'.code)
+            } else {
+                writer.writeUtf8(JOURNAL_CLEAN).writeByte(' '.code).writeUtf8(node.key)
+                node.writeLengthsTo(writer)
+                writer.writeByte('\n'.code)
+            }
+            node = node.next
+        }
+        writer.flush()
     }
 }

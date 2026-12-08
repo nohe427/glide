@@ -76,6 +76,7 @@ internal constructor(
                     url = initialUrl,
                     redirects = 0,
                     lastUrl = null,
+                    visitedUris = null,
                     headers = glideUrl.getHeaders(),
                 )
             callback.onDataReady(result)
@@ -87,14 +88,15 @@ internal constructor(
         }
     }
 
-    @Suppress("ReturnCount", "ThrowsCount")
+    @Suppress("ReturnCount", "ThrowsCount", "LongParameterList")
     private fun loadDataWithRedirects(
         url: URL,
         redirects: Int,
         lastUrl: URL?,
+        visitedUris: MutableSet<URI>?,
         headers: Map<String, String>,
     ): BufferedSource? {
-        validateRedirectState(url, redirects, lastUrl)
+        validateRedirectState(url, redirects, lastUrl, visitedUris)
         if (isCancelled) {
             return null
         }
@@ -117,26 +119,52 @@ internal constructor(
         return when {
             isHttpOk(statusCode) -> openResponseSource(connection, statusCode)
             isHttpRedirect(statusCode) ->
-                followRedirect(connection, url, statusCode, redirects, headers)
+                followRedirect(
+                    connection,
+                    url,
+                    statusCode,
+                    redirects,
+                    lastUrl,
+                    visitedUris,
+                    headers,
+                )
             statusCode == INVALID_STATUS_CODE -> throw CoreHttpException(statusCode)
             else -> throw buildHttpError(connection, statusCode)
         }
     }
 
-    private fun validateRedirectState(url: URL, redirects: Int, lastUrl: URL?) {
+    private fun validateRedirectState(
+        url: URL,
+        redirects: Int,
+        lastUrl: URL?,
+        visitedUris: Set<URI>?,
+    ) {
         if (redirects >= MAX_REDIRECTS) {
             throw CoreHttpException("Too many (> $MAX_REDIRECTS) redirects!", INVALID_STATUS_CODE)
         }
         if (lastUrl != null) {
-            try {
-                if (url.toURI() == lastUrl.toURI()) {
+            val currentUri = toUriOrNull(url)
+            if (currentUri != null) {
+                val isLoop =
+                    if (visitedUris != null) {
+                        currentUri in visitedUris
+                    } else {
+                        currentUri == toUriOrNull(lastUrl)
+                    }
+                if (isLoop) {
                     throw CoreHttpException("In re-direct loop", INVALID_STATUS_CODE)
                 }
-            } catch (_: URISyntaxException) {
-                // Best-effort redirect loop detection, matching HttpUrlFetcher.
             }
         }
     }
+
+    private fun toUriOrNull(url: URL): URI? =
+        try {
+            url.toURI()
+        } catch (_: URISyntaxException) {
+            // Best-effort redirect loop detection, matching HttpUrlFetcher.
+            null
+        }
 
     private fun connectAndReadStatusCode(connection: HttpURLConnection): Int {
         try {
@@ -165,15 +193,18 @@ internal constructor(
         }
     }
 
+    @Suppress("LongParameterList")
     private fun followRedirect(
         connection: HttpURLConnection,
         currentUrl: URL,
         statusCode: Int,
         redirects: Int,
+        lastUrl: URL?,
+        visitedUris: MutableSet<URI>?,
         headers: Map<String, String>,
     ): BufferedSource? {
         val redirectUrlString = connection.getHeaderField(REDIRECT_HEADER_FIELD)
-        if (redirectUrlString.isNullOrEmpty()) {
+        if (redirectUrlString.isNullOrBlank()) {
             throw CoreHttpException("Received empty or null redirect url", statusCode)
         }
         val redirectUrl = resolveRedirectUrl(currentUrl, redirectUrlString, statusCode)
@@ -186,10 +217,24 @@ internal constructor(
             } else {
                 headers
             }
+        val nextVisitedUris =
+            when {
+                visitedUris != null -> {
+                    toUriOrNull(currentUrl)?.let(visitedUris::add)
+                    visitedUris
+                }
+                lastUrl != null ->
+                    HashSet<URI>(MAX_REDIRECTS).apply {
+                        toUriOrNull(lastUrl)?.let(::add)
+                        toUriOrNull(currentUrl)?.let(::add)
+                    }
+                else -> null
+            }
         return loadDataWithRedirects(
             url = redirectUrl,
             redirects = redirects + 1,
             lastUrl = currentUrl,
+            visitedUris = nextVisitedUris,
             headers = redirectHeaders,
         )
     }

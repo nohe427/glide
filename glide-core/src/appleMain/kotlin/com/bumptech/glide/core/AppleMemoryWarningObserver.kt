@@ -7,26 +7,46 @@ import platform.Foundation.NSNotificationName
 import platform.darwin.NSObjectProtocol
 
 /**
- * Apple [NSNotificationCenter] observer translating OS memory-warning and background lifecycle
- * notifications into [GlideCore.clearMemory] and [GlideCore.trimMemory], preserving Glide's strict
- * `#687` cleanup order (`memoryCache` before pools and array pool).
- *
- * On iOS, defaults subscribe to:
- * - `UIApplicationDidReceiveMemoryWarningNotification` -> [GlideCore.clearMemory]
- * - `UIApplicationDidEnterBackgroundNotification` ->
- *   `GlideCore.trimMemory(MemoryPressure.UI_HIDDEN)`
+ * Apple memory-pressure observer translating OS memory-warning and background lifecycle signals
+ * into [GlideCore.clearMemory] and [GlideCore.trimMemory], preserving Glide's strict `#687` cleanup
+ * order (`memoryCache` before pools and array pool).
+ * - On iOS, defaults subscribe via [NSNotificationCenter] to:
+ *     - `UIApplicationDidReceiveMemoryWarningNotification` -> [GlideCore.clearMemory]
+ *     - `UIApplicationDidEnterBackgroundNotification` ->
+ *       `GlideCore.trimMemory(MemoryPressure.UI_HIDDEN)`
+ * - On macOS, subscribes via GCD `DISPATCH_SOURCE_TYPE_MEMORYPRESSURE`
+ *   (`DISPATCH_MEMORYPRESSURE_WARN` -> `GlideCore.trimMemory(MemoryPressure.RUNNING_CRITICAL)` and
+ *   `DISPATCH_MEMORYPRESSURE_CRITICAL` -> [GlideCore.clearMemory]), while still supporting explicit
+ *   [NSNotificationCenter] notification names when supplied.
  *
  * Both [register] and [unregister] are thread-safe and idempotent.
  */
-public class AppleMemoryWarningObserver(
-    private val notificationCenter: NSNotificationCenter = NSNotificationCenter.defaultCenter,
-    private val memoryWarningNotificationName: NSNotificationName =
-        defaultMemoryWarningNotificationName(),
-    private val enterBackgroundNotificationName: NSNotificationName =
-        defaultEnterBackgroundNotificationName(),
+public class AppleMemoryWarningObserver
+private constructor(
+    private val notificationCenter: NSNotificationCenter,
+    private val memoryWarningNotificationName: NSNotificationName,
+    private val enterBackgroundNotificationName: NSNotificationName,
     private val onMemoryWarning: () -> Unit,
     private val onEnterBackground: () -> Unit,
+    onRunningCritical: () -> Unit,
 ) {
+    /** Creates an [AppleMemoryWarningObserver] forwarding signals to custom callbacks. */
+    public constructor(
+        notificationCenter: NSNotificationCenter = NSNotificationCenter.defaultCenter,
+        memoryWarningNotificationName: NSNotificationName = defaultMemoryWarningNotificationName(),
+        enterBackgroundNotificationName: NSNotificationName =
+            defaultEnterBackgroundNotificationName(),
+        onMemoryWarning: () -> Unit,
+        onEnterBackground: () -> Unit,
+    ) : this(
+        notificationCenter = notificationCenter,
+        memoryWarningNotificationName = memoryWarningNotificationName,
+        enterBackgroundNotificationName = enterBackgroundNotificationName,
+        onMemoryWarning = onMemoryWarning,
+        onEnterBackground = onEnterBackground,
+        onRunningCritical = onMemoryWarning,
+    )
+
     /** Creates an [AppleMemoryWarningObserver] forwarding notifications directly to [glideCore]. */
     public constructor(
         glideCore: GlideCore,
@@ -40,10 +60,16 @@ public class AppleMemoryWarningObserver(
         enterBackgroundNotificationName = enterBackgroundNotificationName,
         onMemoryWarning = { glideCore.clearMemory() },
         onEnterBackground = { glideCore.trimMemory(MemoryPressure.UI_HIDDEN) },
+        onRunningCritical = { glideCore.trimMemory(MemoryPressure.RUNNING_CRITICAL) },
     )
 
     private val registrationLock = ReentrantLock()
     private val observerTokens = ArrayList<NSObjectProtocol>()
+    private val platformObserver: PlatformMemoryPressureObserver? =
+        createPlatformMemoryPressureObserver(
+            onMemoryWarning = onMemoryWarning,
+            onRunningCritical = onRunningCritical,
+        )
     private var registered: Boolean = false
 
     /** Returns `true` if this observer is currently registered with [NSNotificationCenter]. */
@@ -83,6 +109,7 @@ public class AppleMemoryWarningObserver(
                     }
                 observerTokens.add(token)
             }
+            platformObserver?.register()
         }
     }
 
@@ -102,6 +129,7 @@ public class AppleMemoryWarningObserver(
                 observerTokens.clear()
                 snapshot
             }
+        platformObserver?.unregister()
         for (token in tokensToRemove) {
             notificationCenter.removeObserver(token)
         }
@@ -124,6 +152,17 @@ public class AppleMemoryWarningObserver(
     }
 }
 
+internal interface PlatformMemoryPressureObserver {
+    fun register()
+
+    fun unregister()
+}
+
 internal expect fun defaultMemoryWarningNotificationName(): NSNotificationName
 
 internal expect fun defaultEnterBackgroundNotificationName(): NSNotificationName
+
+internal expect fun createPlatformMemoryPressureObserver(
+    onMemoryWarning: () -> Unit,
+    onRunningCritical: () -> Unit,
+): PlatformMemoryPressureObserver?

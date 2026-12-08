@@ -9,8 +9,11 @@ import com.bumptech.glide.core.gifdecoder.registerDefaultAnimatedGifDecoders
 import com.bumptech.glide.core.load.BufferedSourceEncoder
 import com.bumptech.glide.core.load.ByteArrayEncoder
 import com.bumptech.glide.core.load.engine.AndroidDecodePolicyHook
+import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
+import com.bumptech.glide.core.load.engine.cache.AndroidMemorySizeCalculator
 import com.bumptech.glide.core.load.engine.cache.DEFAULT_ANDROID_DISK_CACHE_DIR
 import com.bumptech.glide.core.load.engine.cache.DEFAULT_ANDROID_DISK_CACHE_SIZE
+import com.bumptech.glide.core.load.engine.cache.LruCoreMemoryCache
 import com.bumptech.glide.core.load.engine.cache.createAndroidDiskCache
 import com.bumptech.glide.core.load.model.CoreDataUrlModelLoader
 import com.bumptech.glide.core.load.model.CoreGlideUrl
@@ -31,6 +34,8 @@ import okio.Path
 
 /**
  * Configures this [GlideCore.Builder] with reflection-free Android defaults:
+ * - Bounded [LruCoreMemoryCache] and [CoreLruArrayPool] sized via [AndroidMemorySizeCalculator]
+ *   from `ActivityManager.memoryClass`, `isLowRamDevice`, and display dimensions.
  * - [AndroidDecodePolicyHook] for API 26+ hardware bitmap configuration, transformation bypass, and
  *   scoped OS thread priority overrides.
  * - Filesystem-backed [createAndroidDiskCache] over `okio.FileSystem.SYSTEM` exposing zero-copy
@@ -45,7 +50,8 @@ import okio.Path
  * - Optional [AndroidMemoryPressureBridge] registered on `context.applicationContext` and
  *   automatically unregistered on [GlideCore.shutdown].
  *
- * Chaining subsequent builder calls (such as [GlideCore.Builder.diskCache] or
+ * Chaining subsequent builder calls (such as [GlideCore.Builder.diskCache],
+ * [GlideCore.Builder.memoryCache], [GlideCore.Builder.arrayPool], or
  * [GlideCore.Builder.decodePolicyHook]) after [withAndroidDefaults] overrides the defaults cleanly.
  */
 public fun GlideCore.Builder.withAndroidDefaults(
@@ -55,6 +61,9 @@ public fun GlideCore.Builder.withAndroidDefaults(
     registerMemoryPressureBridge: Boolean = true,
 ): GlideCore.Builder {
     val appContext = context.applicationContext ?: context
+    val memorySizeCalculator = AndroidMemorySizeCalculator.fromContext(appContext)
+    memoryCache(LruCoreMemoryCache(memorySizeCalculator.memoryCacheSize))
+    arrayPool(CoreLruArrayPool(memorySizeCalculator.arrayPoolSize))
     decodePolicyHook(AndroidDecodePolicyHook())
     diskCache(
         createAndroidDiskCache(

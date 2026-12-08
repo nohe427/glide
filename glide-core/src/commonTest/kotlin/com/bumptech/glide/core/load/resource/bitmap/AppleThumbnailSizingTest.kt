@@ -132,9 +132,78 @@ public class AppleThumbnailSizingTest {
         )
     }
 
+    @Test
+    public fun halfUpRoundingPreventsFloat32OvershootAndMatchesAndroidJvmParity() {
+        // 100f / 149f * 149f == 100.0000076f in float32; must round to 100, not 101.
+        for (strategy in
+            listOf(CoreDownsampleStrategy.FIT_CENTER, CoreDownsampleStrategy.CENTER_INSIDE)) {
+            assertEquals(
+                TARGET_100,
+                AppleThumbnailSizing.calculateMaxPixelSize(
+                    sourceWidth = ODD_149,
+                    sourceHeight = ODD_149,
+                    requestedWidth = TARGET_100,
+                    requestedHeight = TARGET_100,
+                    strategy = strategy,
+                ),
+                "Square 149->100 overshoot under $strategy",
+            )
+            assertEquals(
+                TARGET_100,
+                AppleThumbnailSizing.calculateMaxPixelSize(
+                    sourceWidth = ODD_149,
+                    sourceHeight = TARGET_100,
+                    requestedWidth = TARGET_100,
+                    requestedHeight = TARGET_100,
+                    strategy = strategy,
+                ),
+                "Landscape 149x100->100 overshoot under $strategy",
+            )
+            assertEquals(
+                TARGET_100,
+                AppleThumbnailSizing.calculateMaxPixelSize(
+                    sourceWidth = TARGET_100,
+                    sourceHeight = ODD_149,
+                    requestedWidth = TARGET_200,
+                    requestedHeight = TARGET_100,
+                    strategy = strategy,
+                ),
+                "Portrait 100x149->200x100 overshoot under $strategy",
+            )
+            assertEquals(
+                TARGET_200,
+                AppleThumbnailSizing.calculateMaxPixelSize(
+                    sourceWidth = ODD_298,
+                    sourceHeight = ODD_149,
+                    requestedWidth = TARGET_200,
+                    requestedHeight = TARGET_100,
+                    strategy = strategy,
+                ),
+                "Landscape 298x149->200x100 overshoot under $strategy",
+            )
+        }
+
+        // 320x240 into 100x100 CENTER_OUTSIDE: 100f / 240f * 320f = 133.33334f -> 133 (not 134).
+        assertEquals(
+            CENTER_OUTSIDE_LANDSCAPE_W,
+            AppleThumbnailSizing.calculateMaxPixelSize(
+                sourceWidth = LANDSCAPE_320,
+                sourceHeight = LANDSCAPE_240,
+                requestedWidth = TARGET_100,
+                requestedHeight = TARGET_100,
+                strategy = CoreDownsampleStrategy.CENTER_OUTSIDE,
+            ),
+        )
+    }
+
     private companion object {
         private const val SOURCE_WIDE = 1000
         private const val SOURCE_TALL = 500
+        private const val ODD_149 = 149
+        private const val ODD_298 = 298
+        private const val LANDSCAPE_320 = 320
+        private const val LANDSCAPE_240 = 240
+        private const val CENTER_OUTSIDE_LANDSCAPE_W = 133
         private const val TARGET_100 = 100
         private const val TARGET_200 = 200
         private const val TARGET_300 = 300

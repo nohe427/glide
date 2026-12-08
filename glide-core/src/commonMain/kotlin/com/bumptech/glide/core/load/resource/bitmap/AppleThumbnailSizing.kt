@@ -2,8 +2,7 @@ package com.bumptech.glide.core.load.resource.bitmap
 
 import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.request.target.CoreTarget
-import kotlin.math.ceil
-import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /**
  * Pure multiplatform sizing helper calculating `kCGImageSourceThumbnailMaxPixelSize` for Apple
@@ -91,20 +90,46 @@ public object AppleThumbnailSizing {
         }
 
         val maxSourceDimension = maxOf(orientedWidth, orientedHeight)
-        val rounding =
-            strategy.getSampleSizeRounding(orientedWidth, orientedHeight, targetWidth, targetHeight)
-        val bounded =
-            roundScaledDimension(scaleFactor * maxSourceDimension, rounding)
-                .coerceIn(1, maxSourceDimension)
+        val maxBound =
+            resolveMaxBound(
+                orientedWidth = orientedWidth,
+                orientedHeight = orientedHeight,
+                targetWidth = targetWidth,
+                targetHeight = targetHeight,
+                strategy = strategy,
+            )
+        val bounded = roundHalfUpDimension(scaleFactor * maxSourceDimension, maxBound)
         return bounded.takeIf { it < maxSourceDimension }
     }
 
+    private fun resolveMaxBound(
+        orientedWidth: Int,
+        orientedHeight: Int,
+        targetWidth: Int,
+        targetHeight: Int,
+        strategy: CoreDownsampleStrategy,
+    ): Int {
+        val maxSourceDimension = maxOf(orientedWidth, orientedHeight)
+        if (!isTargetBoundedStrategy(strategy)) {
+            return maxSourceDimension
+        }
+        val targetBound =
+            when {
+                orientedWidth > orientedHeight -> targetWidth
+                orientedHeight > orientedWidth -> targetHeight
+                else -> minOf(targetWidth, targetHeight)
+            }
+        return minOf(maxSourceDimension, targetBound)
+    }
+
+    internal fun isTargetBoundedStrategy(strategy: CoreDownsampleStrategy): Boolean =
+        strategy === CoreDownsampleStrategy.FIT_CENTER ||
+            strategy === CoreDownsampleStrategy.CENTER_INSIDE ||
+            strategy === CoreDownsampleStrategy.AT_MOST
+
+    internal fun roundHalfUpDimension(scaled: Float, maxBound: Int): Int =
+        scaled.roundToInt().coerceIn(1, maxBound)
+
     private fun isValidRequestedDimension(dimension: Int): Boolean =
         dimension != CoreTarget.SIZE_ORIGINAL && dimension > 0
-
-    private fun roundScaledDimension(scaledMax: Float, rounding: CoreSampleSizeRounding): Int =
-        when (rounding) {
-            CoreSampleSizeRounding.MEMORY -> floor(scaledMax).toInt()
-            CoreSampleSizeRounding.QUALITY -> ceil(scaledMax).toInt()
-        }
 }

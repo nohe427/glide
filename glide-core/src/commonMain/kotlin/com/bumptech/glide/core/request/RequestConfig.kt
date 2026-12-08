@@ -58,6 +58,7 @@ private constructor(
     internal val hasExplicitOverride: Boolean,
     internal val hasExplicitDiskCacheStrategy: Boolean = false,
     internal val hasExplicitMemoryCacheable: Boolean = false,
+    internal val requestedScaleOnlyOrNoTransform: Boolean = isScaleOnlyOrNoTransform,
 ) {
     /**
      * Returns a defensive copy of the [CoreOptions] snapshot so callers cannot mutate this
@@ -255,7 +256,7 @@ private constructor(
             useAnimationPool = source.useAnimationPool
             isTransformationRequired = source.isTransformationRequired
             isTransformationAllowed = source.isTransformationAllowed
-            isScaleOnlyOrNoTransform = source.isScaleOnlyOrNoTransform
+            isScaleOnlyOrNoTransform = source.requestedScaleOnlyOrNoTransform
             placeholderToken = source.placeholderToken
             errorToken = source.errorToken
             fallbackToken = source.fallbackToken
@@ -412,8 +413,13 @@ private constructor(
                 }
             val effectiveRequired =
                 if (!isTransformationAllowed) false else isTransformationRequired
-            val effectiveScaleOnly =
+            val requestedScaleOnly =
                 if (!isTransformationAllowed) true else isScaleOnlyOrNoTransform
+            val bypassHardwareTransforms =
+                optionsBuilder.get(BYPASS_HARDWARE_TRANSFORMS_OPTION) == true
+            val effectiveScaleOnly =
+                effectiveTransformations.isEmpty() ||
+                    (requestedScaleOnly && bypassHardwareTransforms)
             return RequestConfig(
                 overrideWidth = overrideWidth,
                 overrideHeight = overrideHeight,
@@ -437,6 +443,7 @@ private constructor(
                 hasExplicitOverride = explicitOverride,
                 hasExplicitDiskCacheStrategy = explicitDiskCacheStrategy,
                 hasExplicitMemoryCacheable = explicitMemoryCacheable,
+                requestedScaleOnlyOrNoTransform = requestedScaleOnly,
             )
         }
     }
@@ -471,6 +478,11 @@ private constructor(
 
     public companion object {
         private const val HASH_MULTIPLIER = 31
+        private const val BYPASS_TRANSFORMATIONS_FOR_HARDWARE_BITMAPS_KEY =
+            "com.bumptech.glide.load.resource.bitmap.Downsampler." +
+                "BypassTransformationsForHardwareBitmaps"
+        private val BYPASS_HARDWARE_TRANSFORMS_OPTION: CoreOption<Boolean> =
+            CoreOption.memory(BYPASS_TRANSFORMATIONS_FOR_HARDWARE_BITMAPS_KEY, false)
 
         /** Default immutable [RequestConfig] instance. */
         public val DEFAULT: RequestConfig = Builder().build()

@@ -19,6 +19,9 @@ import com.bumptech.glide.core.util.CoreLogger
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okio.Buffer
@@ -71,7 +74,9 @@ public class CacheStorageDiskCache(
     private val safeKeyGenerator = CoreSafeKeyGenerator()
     private val writeLocker = CoreDiskCacheWriteLocker()
     private val cacheMutex = Mutex()
+    private val clearGate = WasmClearGate()
     private var cachedBucket: JsAny? = null
+    private var cacheEpoch: Long = 0L
 
     init {
         require(cacheName.isNotBlank()) { "cacheName must not be blank" }
@@ -79,24 +84,31 @@ public class CacheStorageDiskCache(
 
     @Suppress("TooGenericExceptionCaught")
     override suspend fun get(key: CoreKey): CoreDiskCache.Snapshot? =
-        try {
-            val cache = if (isCacheStorageAvailable()) getOrOpenCache() else null
-            val url = if (cache != null) cacheUrlFor(safeKeyGenerator.getSafeKey(key)) else null
-            val response =
-                if (cache != null && url != null) {
-                    awaitJsPromise(jsCacheMatch(cache, url))
-                } else {
+        if (!isCacheStorageAvailable()) {
+            null
+        } else {
+            val safeKey = safeKeyGenerator.getSafeKey(key)
+            clearGate.withOperationAccess {
+                try {
+                    val cache = getOrOpenCache()
+                    val response =
+                        if (cache != null) {
+                            awaitJsPromise(jsCacheMatch(cache, cacheUrlFor(safeKey)))
+                        } else {
+                            null
+                        }
+                    val arrayBuffer =
+                        if (response != null) awaitJsPromise(jsResponseArrayBuffer(response))
+                        else null
+                    arrayBuffer?.let { ByteArraySnapshot(jsArrayBufferToByteArray(it)) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    resetCachedBucket()
+                    logStorageFailure("get", e)
                     null
                 }
-            val arrayBuffer =
-                if (response != null) awaitJsPromise(jsResponseArrayBuffer(response)) else null
-            arrayBuffer?.let { ByteArraySnapshot(jsArrayBufferToByteArray(it)) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            resetCachedBucket()
-            logStorageFailure("get", e)
-            null
+            }
         }
 
     @Suppress("TooGenericExceptionCaught")
@@ -106,23 +118,33 @@ public class CacheStorageDiskCache(
         }
         val safeKey = safeKeyGenerator.getSafeKey(key)
         writeLocker.withWriteLock(safeKey) {
+            val putEpoch = clearGate.withOperationAccess { cacheEpoch }
             val stagingBuffer = Buffer()
             val shouldCommit = writer(stagingBuffer)
             if (shouldCommit) {
                 val bytes = stagingBuffer.readByteArray()
-                try {
-                    val cache = getOrOpenCache()
-                    if (cache != null) {
-                        val response = jsCreateBinaryResponse(bytes.toJsUint8Array())
-                        awaitJsPromise(jsCachePut(cache, cacheUrlFor(safeKey), response))
+                clearGate.withOperationAccess {
+                    if (cacheEpoch == putEpoch) {
+                        commitBytes(safeKey, bytes)
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    resetCachedBucket()
-                    logStorageFailure("put", e)
                 }
             }
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun commitBytes(safeKey: String, bytes: ByteArray) {
+        try {
+            val cache = getOrOpenCache()
+            if (cache != null) {
+                val response = jsCreateBinaryResponse(bytes.toJsUint8Array())
+                awaitJsPromise(jsCachePut(cache, cacheUrlFor(safeKey), response))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            resetCachedBucket()
+            logStorageFailure("put", e)
         }
     }
 
@@ -133,16 +155,18 @@ public class CacheStorageDiskCache(
         }
         val safeKey = safeKeyGenerator.getSafeKey(key)
         writeLocker.withWriteLock(safeKey) {
-            try {
-                val cache = getOrOpenCache()
-                if (cache != null) {
-                    awaitJsPromise(jsCacheDelete(cache, cacheUrlFor(safeKey)))
+            clearGate.withOperationAccess {
+                try {
+                    val cache = getOrOpenCache()
+                    if (cache != null) {
+                        awaitJsPromise(jsCacheDelete(cache, cacheUrlFor(safeKey)))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    resetCachedBucket()
+                    logStorageFailure("delete", e)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                resetCachedBucket()
-                logStorageFailure("delete", e)
             }
         }
     }
@@ -153,19 +177,22 @@ public class CacheStorageDiskCache(
             resetCachedBucket()
             return
         }
-        try {
-            cacheMutex.withLock {
-                try {
-                    awaitJsPromise(jsCachesDelete(cacheName))
-                } finally {
-                    cachedBucket = null
+        clearGate.withClearAccess {
+            cacheEpoch++
+            try {
+                cacheMutex.withLock {
+                    try {
+                        awaitJsPromise(jsCachesDelete(cacheName))
+                    } finally {
+                        cachedBucket = null
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                resetCachedBucket()
+                logStorageFailure("clear", e)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            resetCachedBucket()
-            logStorageFailure("clear", e)
         }
     }
 
@@ -198,6 +225,113 @@ public class CacheStorageDiskCache(
         override fun close() {
             // In-memory byte snapshot; no OS file handle to close.
         }
+    }
+
+    /**
+     * Single-threaded coroutine clear gate coordinating [clear] with concurrent [get], [put], and
+     * [delete] calls without blocking external `writer` callbacks.
+     */
+    private class WasmClearGate {
+        private var activeOps: Int = 0
+        private var pendingClears: Int = 0
+        private var activeClear: Boolean = false
+        private var clearFinishedSignal: CompletableDeferred<Unit>? = null
+        private var opsDrainedSignal: CompletableDeferred<Unit>? = null
+
+        suspend inline fun <T> withOperationAccess(block: () -> T): T {
+            acquireOperation()
+            try {
+                return block()
+            } finally {
+                releaseOperation()
+            }
+        }
+
+        suspend inline fun <T> withClearAccess(block: () -> T): T {
+            acquireClear()
+            try {
+                return block()
+            } finally {
+                releaseClear()
+            }
+        }
+
+        suspend fun acquireOperation() {
+            while (pendingClears > 0 || activeClear) {
+                getOrCreateClearFinishedSignal().await()
+            }
+            activeOps++
+        }
+
+        fun releaseOperation() {
+            check(activeOps > 0) { "activeOps underflow: $activeOps" }
+            activeOps--
+            if (activeOps == 0) {
+                opsDrainedSignal?.also {
+                    opsDrainedSignal = null
+                    it.complete(Unit)
+                }
+            }
+        }
+
+        suspend fun acquireClear() {
+            currentCoroutineContext().ensureActive()
+            var acquired = false
+            var registered = false
+            try {
+                while (!acquired) {
+                    if (!registered) {
+                        pendingClears++
+                        registered = true
+                    }
+                    val signal = nextClearWaitSignal()
+                    if (signal == null) {
+                        pendingClears--
+                        activeClear = true
+                        acquired = true
+                    } else {
+                        signal.await()
+                    }
+                }
+            } finally {
+                if (registered && !acquired) {
+                    rollbackPendingClear()
+                }
+            }
+        }
+
+        fun releaseClear() {
+            check(activeClear) { "releaseClear called without active clear" }
+            activeClear = false
+            completeClearFinishedSignal()
+        }
+
+        private fun nextClearWaitSignal(): CompletableDeferred<Unit>? =
+            when {
+                activeClear -> getOrCreateClearFinishedSignal()
+                activeOps > 0 -> getOrCreateOpsDrainedSignal()
+                else -> null
+            }
+
+        private fun rollbackPendingClear() {
+            pendingClears--
+            if (pendingClears == 0 && !activeClear) {
+                completeClearFinishedSignal()
+            }
+        }
+
+        private fun completeClearFinishedSignal() {
+            clearFinishedSignal?.also {
+                clearFinishedSignal = null
+                it.complete(Unit)
+            }
+        }
+
+        private fun getOrCreateClearFinishedSignal(): CompletableDeferred<Unit> =
+            clearFinishedSignal ?: CompletableDeferred<Unit>().also { clearFinishedSignal = it }
+
+        private fun getOrCreateOpsDrainedSignal(): CompletableDeferred<Unit> =
+            opsDrainedSignal ?: CompletableDeferred<Unit>().also { opsDrainedSignal = it }
     }
 
     private companion object {

@@ -99,40 +99,61 @@ internal fun buildSnapshotCandidateFetchers(
     helper: CoreDecodeHelper<*>,
     dataSource: CoreDataSource,
 ): List<CoreDataFetcher<*>> {
-    val fetchers = ArrayList<CoreDataFetcher<*>>()
-
-    val snapshotLoaders = helper.getModelLoadersOrEmpty(snapshot)
-    for (i in snapshotLoaders.indices) {
-        val loadData =
-            snapshotLoaders[i].buildLoadData(snapshot, helper.width, helper.height, helper.options)
-        if (loadData != null && helper.hasLoadPath(loadData.fetcher.dataClass)) {
-            fetchers.add(loadData.fetcher)
-        }
-    }
+    var candidates = appendModelLoaderFetchers(acc = null, model = snapshot, helper = helper)
 
     val filePath: Path? = snapshot.filePath
     if (filePath != null) {
-        val pathLoaders = helper.getModelLoadersOrEmpty(filePath)
-        for (i in pathLoaders.indices) {
-            val loadData =
-                pathLoaders[i].buildLoadData(filePath, helper.width, helper.height, helper.options)
-            if (loadData != null && helper.hasLoadPath(loadData.fetcher.dataClass)) {
-                fetchers.add(loadData.fetcher)
-            }
-        }
+        candidates = appendModelLoaderFetchers(acc = candidates, model = filePath, helper = helper)
     }
 
-    if (fetchers.isEmpty()) {
-        if (helper.hasLoadPath(BufferedSource::class)) {
-            fetchers.add(SnapshotBufferedSourceFetcher(snapshot, dataSource))
-        }
-        if (helper.hasLoadPath(ByteArray::class)) {
-            fetchers.add(SnapshotByteArrayFetcher(snapshot, dataSource))
-        }
+    if (helper.hasLoadPath(BufferedSource::class)) {
+        candidates =
+            appendCandidate(candidates, SnapshotBufferedSourceFetcher(snapshot, dataSource))
+    }
+    if (helper.hasLoadPath(ByteArray::class)) {
+        candidates = appendCandidate(candidates, SnapshotByteArrayFetcher(snapshot, dataSource))
     }
 
-    return fetchers
+    return finishCandidates(candidates)
 }
+
+private const val INITIAL_CANDIDATE_LIST_CAPACITY = 4
+
+private fun <Model : Any> appendModelLoaderFetchers(
+    acc: Any?,
+    model: Model,
+    helper: CoreDecodeHelper<*>,
+): Any? {
+    var result = acc
+    val loaders = helper.getModelLoadersOrEmpty(model)
+    for (i in loaders.indices) {
+        val loadData = loaders[i].buildLoadData(model, helper.width, helper.height, helper.options)
+        if (loadData != null && helper.hasLoadPath(loadData.fetcher.dataClass)) {
+            result = appendCandidate(result, loadData.fetcher)
+        }
+    }
+    return result
+}
+
+@Suppress("UNCHECKED_CAST")
+private fun appendCandidate(acc: Any?, fetcher: CoreDataFetcher<*>): Any =
+    when (acc) {
+        null -> fetcher
+        is ArrayList<*> -> (acc as ArrayList<CoreDataFetcher<*>>).apply { add(fetcher) }
+        else ->
+            ArrayList<CoreDataFetcher<*>>(INITIAL_CANDIDATE_LIST_CAPACITY).apply {
+                add(acc as CoreDataFetcher<*>)
+                add(fetcher)
+            }
+    }
+
+@Suppress("UNCHECKED_CAST")
+private fun finishCandidates(acc: Any?): List<CoreDataFetcher<*>> =
+    when (acc) {
+        null -> emptyList()
+        is ArrayList<*> -> acc as List<CoreDataFetcher<*>>
+        else -> listOf(acc as CoreDataFetcher<*>)
+    }
 
 private class SnapshotBufferedSourceFetcher(
     private val snapshot: CoreDiskCache.Snapshot,

@@ -6,11 +6,15 @@ package com.bumptech.glide.core
 import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
+import com.bumptech.glide.core.load.engine.CoreResourceCacheKey
 import com.bumptech.glide.core.load.engine.cache.CoreDiskCacheWriteLocker
 import com.bumptech.glide.core.load.engine.cache.Sha256Digest
 import com.bumptech.glide.core.load.engine.createDefaultMainFrameScheduler
+import com.bumptech.glide.core.load.model.CoreGlideUrl
+import com.bumptech.glide.core.load.resource.CoreUnitTransformation
 import com.bumptech.glide.core.registry.createDefaultTypeHierarchy
 import com.bumptech.glide.core.request.RequestConfig
+import com.bumptech.glide.core.signature.CoreEmptySignature
 import com.bumptech.glide.core.util.sha256BytesToHex
 import com.bumptech.glide.core.util.stableTypeCacheKey
 import kotlin.js.ExperimentalWasmJsInterop
@@ -38,6 +42,8 @@ private fun saveAllBrowserMocks(): JsAny =
             createImageBitmap: globalThis.createImageBitmap,
             caches: globalThis.caches,
             Response: globalThis.Response,
+            hasDocumentProp: Object.prototype.hasOwnProperty.call(globalThis, 'document'),
+            document: globalThis.document,
         })"""
     )
 
@@ -49,6 +55,11 @@ private fun restoreAllBrowserMocks(saved: JsAny): Unit =
             globalThis.createImageBitmap = saved.createImageBitmap;
             globalThis.caches = saved.caches;
             globalThis.Response = saved.Response;
+            if (saved.hasDocumentProp) {
+                globalThis.document = saved.document;
+            } else {
+                delete globalThis.document;
+            }
         }"""
     )
 
@@ -139,6 +150,29 @@ private fun e2eDecodeCount(state: JsAny): Int = js("state.decodeCount | 0")
 private fun e2eCachePutCount(state: JsAny): Int = js("state.cachePutCount | 0")
 
 private fun e2eCacheHitCount(state: JsAny): Int = js("state.cacheHitCount | 0")
+
+private fun installMockDocumentCanvasIfMissing(encodedDataUrl: String): Unit =
+    js(
+        """{
+            if (typeof document !== 'undefined' && document !== null &&
+                typeof document.createElement === 'function') {
+                return;
+            }
+            globalThis.document = {
+                createElement: (tag) => {
+                    if (tag !== 'canvas') return null;
+                    return {
+                        width: 0,
+                        height: 0,
+                        getContext: (kind) => (kind === '2d'
+                            ? { drawImage: () => {}, putImageData: () => {} }
+                            : null),
+                        toDataURL: () => encodedDataUrl,
+                    };
+                },
+            };
+        }"""
+    )
 
 private fun buildSamplePngBytes(width: Int, height: Int): ByteArray {
     val out = Buffer()
@@ -339,6 +373,65 @@ public class WasmGlideCoreEndToEndTest {
             }
         } finally {
             restoreAllBrowserMocks(saved)
+        }
+    }
+
+    @Test
+    public fun withWasmDefaultsHitsResourceDiskCacheWhenCanvasAvailable() = runTest {
+        val savedMocks = saveAllBrowserMocks()
+        try {
+            val pngBytes = buildSamplePngBytes(width = 32, height = 16)
+            val state = installEndToEndBrowserEnvironment(pngBytes.toJsUint8Array())
+            val oneByOnePng =
+                "data:image/png;base64," +
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+            installMockDocumentCanvasIfMissing(oneByOnePng)
+
+            val core = GlideCore.Builder().withWasmDefaults("glide-e2e-res-hit-v1").build()
+            try {
+                val url = "https://cdn.example.com/resource-hit.png"
+                val config =
+                    RequestConfig.Builder()
+                        .diskCacheStrategy(CoreDiskCacheStrategy.RESOURCE)
+                        .override(32, 16)
+                        .build()
+                val request = ImageRequest(url, PlatformImage::class, config = config)
+
+                val first = assertIs<GlideResult.Success<PlatformImage>>(core.execute(request))
+                assertEquals(CoreDataSource.REMOTE, first.dataSource)
+                assertEquals(1, e2eFetchCount(state))
+                first.release()
+
+                val resKey =
+                    CoreResourceCacheKey(
+                        sourceKey = CoreGlideUrl(url),
+                        signature = CoreEmptySignature,
+                        width = 32,
+                        height = 16,
+                        transformation = CoreUnitTransformation.get<WasmPlatformImage>(),
+                        decodedResourceClass = WasmPlatformImage::class,
+                        options = config.internalOptions,
+                    )
+                var snapshot = core.diskCache.get(resKey)
+                var attempts = 0
+                while (snapshot == null && attempts < 200) {
+                    delay(10)
+                    snapshot = core.diskCache.get(resKey)
+                    attempts++
+                }
+                assertNotNull(snapshot, "Expected RESOURCE disk cache entry on WasmJs")
+                snapshot.close()
+
+                core.clearMemory()
+                val second = assertIs<GlideResult.Success<PlatformImage>>(core.execute(request))
+                assertEquals(CoreDataSource.RESOURCE_DISK_CACHE, second.dataSource)
+                assertEquals(1, e2eFetchCount(state))
+                second.release()
+            } finally {
+                core.shutdown()
+            }
+        } finally {
+            restoreAllBrowserMocks(savedMocks)
         }
     }
 

@@ -1,5 +1,5 @@
 @file:OptIn(ExperimentalWasmJsInterop::class)
-@file:Suppress("MagicNumber")
+@file:Suppress("MagicNumber", "TooManyFunctions")
 
 package com.bumptech.glide.core
 
@@ -129,6 +129,57 @@ private fun installFetchMockExternalAbortError(): Unit =
                 err.name = 'AbortError';
                 return Promise.reject(err);
             };
+        }"""
+    )
+
+private fun installFetchMockResponseGetterThrows(): Unit =
+    js(
+        """{
+            globalThis.fetch = () => Promise.resolve({
+                get ok() {
+                    throw new Error('response.ok getter failed');
+                },
+                status: 200,
+                statusText: 'OK',
+                arrayBuffer: () => Promise.resolve(new ArrayBuffer(4)),
+            });
+        }"""
+    )
+
+private fun installFetchMockThrowingArrayBufferConversion(): Unit =
+    js(
+        """{
+            globalThis.fetch = () => Promise.resolve({
+                ok: true,
+                status: 200,
+                statusText: 'OK',
+                arrayBuffer: () => Promise.resolve(new Proxy({}, {
+                    get() {
+                        throw new TypeError('Cannot perform Construct on a detached ArrayBuffer');
+                    }
+                })),
+            });
+        }"""
+    )
+
+private fun installFetchMockNonThenableResponse(): Unit =
+    js(
+        """{
+            globalThis.fetch = () => ({});
+        }"""
+    )
+
+private fun installFetchMockThrowingErrorRejection(): Unit =
+    js(
+        """{
+            globalThis.fetch = () => Promise.reject({
+                get message() {
+                    throw new Error('Hostile message getter');
+                },
+                toString() {
+                    throw new Error('Hostile toString');
+                },
+            });
         }"""
     )
 
@@ -270,6 +321,70 @@ public class WasmFetchDataFetcherTest {
             val callbackError = assertIs<CoreHttpException>(failure.await())
             assertEquals(CoreHttpException.UNKNOWN, callbackError.statusCode)
             callbackFetcher.cleanup()
+        } finally {
+            restoreFetchGlobals(saved)
+        }
+    }
+
+    @Test
+    public fun onFulfilledAndInteropExceptionsFailCleanlyWithoutHanging() = runTest {
+        val saved = saveFetchGlobals()
+        try {
+            // 1. JS getter throws inside handleFetchResponse (first onFulfilled).
+            installFetchMockResponseGetterThrows()
+            val getterFetcher =
+                WasmFetchDataFetcher(CoreGlideUrl("https://cdn.example.com/getter-err.png"))
+            val getterEx = assertFailsWith<CoreHttpException> { getterFetcher.fetchBytes() }
+            assertEquals(CoreHttpException.UNKNOWN, getterEx.statusCode)
+            assertTrue(getterEx.message.orEmpty().contains("response.ok getter failed"))
+            getterFetcher.cleanup()
+
+            // 2. Detached / throwing ArrayBuffer inside readResponseBody (second onFulfilled).
+            installFetchMockThrowingArrayBufferConversion()
+            val bufferFetcher =
+                WasmFetchDataFetcher(CoreGlideUrl("https://cdn.example.com/detached.png"))
+            val bufferEx = assertFailsWith<CoreHttpException> { bufferFetcher.fetchBytes() }
+            assertEquals(CoreHttpException.UNKNOWN, bufferEx.statusCode)
+            assertTrue(bufferEx.message.orEmpty().contains("detached ArrayBuffer"))
+            bufferFetcher.cleanup()
+
+            // 3. loadData invokes onLoadFailed when onDataReady throws inside onFulfilled.
+            val payload = byteArrayOf(1, 2, 3, 4)
+            installFetchMockOk(payload.toJsUint8Array())
+            val callbackThrowFetcher =
+                WasmFetchDataFetcher(CoreGlideUrl("https://cdn.example.com/cb-throw.png"))
+            val cbFailure = CompletableDeferred<Exception>()
+            callbackThrowFetcher.loadData(
+                CorePriority.NORMAL,
+                object : CoreDataFetcher.DataCallback<BufferedSource> {
+                    override fun onDataReady(data: BufferedSource?) {
+                        throw IllegalStateException("Consumer callback failure")
+                    }
+
+                    override fun onLoadFailed(e: Exception) {
+                        cbFailure.complete(e)
+                    }
+                },
+            )
+            val cbError = assertIs<CoreHttpException>(cbFailure.await())
+            assertTrue(cbError.message.orEmpty().contains("Consumer callback failure"))
+            callbackThrowFetcher.cleanup()
+
+            // 4. Non-thenable fetch return and hostile rejection object do not hang or leak.
+            installFetchMockNonThenableResponse()
+            val nonThenableFetcher =
+                WasmFetchDataFetcher(CoreGlideUrl("https://cdn.example.com/non-thenable.png"))
+            val nonThenableEx =
+                assertFailsWith<CoreHttpException> { nonThenableFetcher.fetchBytes() }
+            assertEquals(CoreHttpException.UNKNOWN, nonThenableEx.statusCode)
+            nonThenableFetcher.cleanup()
+
+            installFetchMockThrowingErrorRejection()
+            val hostileFetcher =
+                WasmFetchDataFetcher(CoreGlideUrl("https://cdn.example.com/hostile-err.png"))
+            val hostileEx = assertFailsWith<CoreHttpException> { hostileFetcher.fetchBytes() }
+            assertEquals(CoreHttpException.UNKNOWN, hostileEx.statusCode)
+            hostileFetcher.cleanup()
         } finally {
             restoreFetchGlobals(saved)
         }

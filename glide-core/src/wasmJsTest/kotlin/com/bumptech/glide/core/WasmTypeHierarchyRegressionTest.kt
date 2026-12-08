@@ -9,16 +9,22 @@ import com.bumptech.glide.core.load.CoreEncoder
 import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.CoreResourceDecoder
 import com.bumptech.glide.core.load.data.CoreDataFetcher
+import com.bumptech.glide.core.load.engine.CoreDecodeHelper
+import com.bumptech.glide.core.load.engine.CoreDecodeJob
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
+import com.bumptech.glide.core.load.engine.CoreGlideException
 import com.bumptech.glide.core.load.engine.CoreResource
 import com.bumptech.glide.core.load.engine.cache.CoreDiskCache
+import com.bumptech.glide.core.load.engine.cache.NoOpDiskCache
 import com.bumptech.glide.core.load.engine.cache.OkioDiskLruCache
+import com.bumptech.glide.core.load.engine.executor.GlideDispatchers
 import com.bumptech.glide.core.load.model.CoreModelLoader
 import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
 import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
 import com.bumptech.glide.core.registry.DagTypeHierarchy
 import com.bumptech.glide.core.registry.createDefaultTypeHierarchy
 import com.bumptech.glide.core.request.RequestConfig
+import com.bumptech.glide.core.signature.CoreEmptySignature
 import com.bumptech.glide.core.signature.CoreObjectKey
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
@@ -28,8 +34,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import okio.Buffer
 import okio.BufferedSink
@@ -148,6 +156,12 @@ public class WasmTypeHierarchyRegressionTest {
     }
 
     private class CustomWasmStreamingKey(override val id: String) : WasmStreamingKey
+
+    private interface WasmBasePayload {
+        val label: String
+    }
+
+    private class WasmUnseededSubPayload(override val label: String) : WasmBasePayload
 
     private class SimpleDecodedText(private val text: String) : CoreResource<String> {
         override val resourceClass: KClass<String> = String::class
@@ -342,4 +356,131 @@ public class WasmTypeHierarchyRegressionTest {
             restoreBrowserState(saved)
         }
     }
+
+    @Test
+    public fun wasmDecodeFromFetcherLearnsUnseededDataSubtypeWithoutSourceEncoder302() = runTest {
+        val registry = createUnseededWasmRegistry()
+        assertNull(
+            registry.getLoadPath(WasmUnseededSubPayload::class, String::class, String::class)
+        )
+
+        var decoded: String? = null
+        var failure: CoreGlideException? = null
+        val dispatchers =
+            GlideDispatchers(
+                Dispatchers.Unconfined,
+                Dispatchers.Unconfined,
+                Dispatchers.Unconfined,
+                Dispatchers.Unconfined,
+            )
+        val helper =
+            CoreDecodeHelper(
+                registry = registry,
+                model = "sub-302",
+                signature = CoreEmptySignature,
+                width = 16,
+                height = 16,
+                resourceClass = String::class,
+                transcodeClass = String::class,
+                transformations = emptyMap(),
+                options = CoreOptions(),
+                diskCacheStrategy = CoreDiskCacheStrategy.NONE,
+                diskCache = NoOpDiskCache(),
+                isTransformationRequired = false,
+                isScaleOnlyOrNoTransform = true,
+                priority = CorePriority.NORMAL,
+            )
+        CoreDecodeJob(
+                decodeHelper = helper,
+                dispatchers = dispatchers,
+                engineKey = CoreObjectKey("wasm-302"),
+                onlyRetrieveFromCache = false,
+                useUnlimitedSourcePool = false,
+                useAnimationPool = false,
+                callback =
+                    object : CoreDecodeJob.Callback<String> {
+                        override fun onResourceReady(
+                            resource: CoreResource<String>,
+                            dataSource: CoreDataSource,
+                            isLoadedFromAlternateCacheKey: Boolean,
+                        ) {
+                            decoded = resource.get()
+                        }
+
+                        override fun onLoadFailed(e: CoreGlideException) {
+                            failure = e
+                        }
+                    },
+            )
+            .run()
+
+        assertNull(failure)
+        assertEquals("wasm:sub-302", decoded)
+        assertTrue(
+            registry.typeHierarchy.isAssignableFrom(
+                WasmBasePayload::class,
+                WasmUnseededSubPayload::class,
+            )
+        )
+    }
+
+    private fun createUnseededWasmRegistry(): CoreRegistry =
+        CoreRegistry().apply {
+            append(
+                String::class,
+                WasmBasePayload::class,
+                object : CoreModelLoaderFactory<String, WasmBasePayload> {
+                    override fun build(
+                        multiFactory: CoreMultiModelLoaderFactory
+                    ): CoreModelLoader<String, WasmBasePayload> =
+                        object : CoreModelLoader<String, WasmBasePayload> {
+                            override fun buildLoadData(
+                                model: String,
+                                width: Int,
+                                height: Int,
+                                options: CoreOptions,
+                            ): CoreModelLoader.LoadData<WasmBasePayload> =
+                                CoreModelLoader.LoadData(
+                                    CoreObjectKey(model),
+                                    object : CoreDataFetcher<WasmBasePayload> {
+                                        override fun loadData(
+                                            priority: CorePriority,
+                                            callback:
+                                                CoreDataFetcher.DataCallback<in WasmBasePayload>,
+                                        ) = callback.onDataReady(WasmUnseededSubPayload(model))
+
+                                        override fun cleanup() = Unit
+
+                                        override fun cancel() = Unit
+
+                                        override val dataClass: KClass<WasmBasePayload> =
+                                            WasmBasePayload::class
+
+                                        override val dataSource: CoreDataSource =
+                                            CoreDataSource.LOCAL
+                                    },
+                                )
+
+                            override fun handles(model: String): Boolean = true
+                        }
+
+                    override fun teardown() = Unit
+                },
+            )
+            append(
+                WasmBasePayload::class,
+                String::class,
+                object : CoreResourceDecoder<WasmBasePayload, String> {
+                    override fun handles(source: WasmBasePayload, options: CoreOptions): Boolean =
+                        true
+
+                    override fun decode(
+                        source: WasmBasePayload,
+                        width: Int,
+                        height: Int,
+                        options: CoreOptions,
+                    ): CoreResource<String> = SimpleDecodedText("wasm:${source.label}")
+                },
+            )
+        }
 }

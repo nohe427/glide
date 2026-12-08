@@ -35,6 +35,7 @@ internal fun jsErrorMessage(error: JsAny?): String =
 internal fun jsIsAbortError(error: JsAny?): Boolean =
     js("error != null && typeof error === 'object' && error.name === 'AbortError'")
 
+@Suppress("TooGenericExceptionCaught")
 internal suspend fun awaitJsPromise(
     promise: JsAny,
     onCancel: (() -> Unit)? = null,
@@ -44,28 +45,60 @@ internal suspend fun awaitJsPromise(
     if (onCancel != null) {
         continuation.invokeOnCancellation { onCancel() }
     }
-    jsPromiseThen(
-        promise = promise,
-        onFulfilled = { value ->
-            if (resumed.compareAndSet(false, true) && continuation.isActive) {
-                continuation.resume(value) { _, discarded, _ ->
-                    if (discarded != null) {
-                        onDiscarded?.invoke(discarded)
-                    }
-                }
-            } else if (value != null) {
-                onDiscarded?.invoke(value)
-            }
-        },
-        onRejected = { error ->
-            if (resumed.compareAndSet(false, true) && continuation.isActive) {
-                continuation.resumeWithException(
-                    JsPromiseException(jsErrorMessage(error), jsIsAbortError(error))
-                )
-            }
-        },
-    )
+    try {
+        jsPromiseThen(
+            promise = promise,
+            onFulfilled = { value ->
+                handleJsPromiseFulfilled(continuation, resumed, value, onDiscarded)
+            },
+            onRejected = { error ->
+                failContinuationOnce(continuation, resumed, buildJsPromiseException(error))
+            },
+        )
+    } catch (t: Throwable) {
+        failContinuationOnce(continuation, resumed, t)
+    }
 }
+
+@Suppress("TooGenericExceptionCaught")
+private fun handleJsPromiseFulfilled(
+    continuation: kotlinx.coroutines.CancellableContinuation<JsAny?>,
+    resumed: AtomicBoolean,
+    value: JsAny?,
+    onDiscarded: ((JsAny) -> Unit)?,
+) {
+    try {
+        if (resumed.compareAndSet(false, true) && continuation.isActive) {
+            continuation.resume(value) { _, discarded, _ ->
+                if (discarded != null && onDiscarded != null) {
+                    runCatching { onDiscarded(discarded) }
+                }
+            }
+        } else if (value != null && onDiscarded != null) {
+            runCatching { onDiscarded(value) }
+        }
+    } catch (t: Throwable) {
+        failContinuationOnce(continuation, resumed, t)
+    }
+}
+
+private fun failContinuationOnce(
+    continuation: kotlinx.coroutines.CancellableContinuation<JsAny?>,
+    resumed: AtomicBoolean,
+    error: Throwable,
+) {
+    if (resumed.compareAndSet(false, true) && continuation.isActive) {
+        continuation.resumeWithException(error)
+    }
+}
+
+@Suppress("TooGenericExceptionCaught")
+private fun buildJsPromiseException(error: JsAny?): JsPromiseException =
+    try {
+        JsPromiseException(jsErrorMessage(error), jsIsAbortError(error))
+    } catch (t: Throwable) {
+        JsPromiseException(t.message ?: "Unknown JS error", isAbortError = false)
+    }
 
 // --- TypedArray / ArrayBuffer / Blob interop ---
 

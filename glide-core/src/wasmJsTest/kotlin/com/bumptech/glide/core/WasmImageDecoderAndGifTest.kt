@@ -98,6 +98,8 @@ private fun imageMockResizeWidth(state: JsAny): Int = js("state.lastResizeWidth 
 
 private fun imageMockResizeHeight(state: JsAny): Int = js("state.lastResizeHeight | 0")
 
+private fun imageMockCallCount(state: JsAny): Int = js("state.calls | 0")
+
 private fun imageMockCloseCount(state: JsAny): Int = js("state.closeCount | 0")
 
 private fun imageMockFirstPixelChannel(state: JsAny, channel: Int): Int =
@@ -160,6 +162,152 @@ private fun buildSyntheticJpegHeader(width: Int, height: Int): ByteArray {
     out.writeByte(0)
     out.writeByte(0xFF)
     out.writeByte(0xD9) // EOI
+    return out.readByteArray()
+}
+
+private fun buildIsoBox(type: String, payload: ByteArray): ByteArray {
+    val out = Buffer()
+    out.writeInt(8 + payload.size)
+    out.writeUtf8(type)
+    out.write(payload)
+    return out.readByteArray()
+}
+
+private fun buildIsoFullBox(type: String, version: Int, flags: Int, payload: ByteArray): ByteArray {
+    val out = Buffer()
+    out.writeInt(12 + payload.size)
+    out.writeUtf8(type)
+    out.writeByte(version)
+    out.writeByte((flags ushr 16) and 0xFF)
+    out.writeByte((flags ushr 8) and 0xFF)
+    out.writeByte(flags and 0xFF)
+    out.write(payload)
+    return out.readByteArray()
+}
+
+private fun buildFtypBox(majorBrand: String, minorBrands: List<String>): ByteArray {
+    val payload = Buffer()
+    payload.writeUtf8(majorBrand)
+    payload.writeInt(0)
+    for (brand in minorBrands) {
+        payload.writeUtf8(brand)
+    }
+    return buildIsoBox("ftyp", payload.readByteArray())
+}
+
+private fun buildIspeBox(width: Int, height: Int): ByteArray {
+    val payload = Buffer()
+    payload.writeInt(width)
+    payload.writeInt(height)
+    return buildIsoFullBox("ispe", version = 0, flags = 0, payload = payload.readByteArray())
+}
+
+private fun buildSimpleAvif(width: Int, height: Int): ByteArray {
+    val ispe = buildIspeBox(width, height)
+    val ipco = buildIsoBox("ipco", ispe)
+    val iprp = buildIsoBox("iprp", ipco)
+    val meta = buildIsoFullBox("meta", version = 0, flags = 0, payload = iprp)
+    val out = Buffer()
+    out.write(buildFtypBox("avif", listOf("mif1", "miaf")))
+    out.write(meta)
+    return out.readByteArray()
+}
+
+private fun buildMultiItemHeifWithRotation(
+    thumbW: Int,
+    thumbH: Int,
+    primaryW: Int,
+    primaryH: Int,
+    irotAngle: Int,
+): ByteArray {
+    val mdat = buildIsoBox("mdat", byteArrayOf(1, 2, 3, 4))
+    val pitm =
+        buildIsoFullBox(
+            "pitm",
+            version = 0,
+            flags = 0,
+            payload = Buffer().apply { writeShort(2) }.readByteArray(),
+        )
+    val iprp = buildMultiItemIprp(thumbW, thumbH, primaryW, primaryH, irotAngle)
+    val meta =
+        buildIsoFullBox(
+            "meta",
+            version = 0,
+            flags = 0,
+            payload =
+                Buffer()
+                    .apply {
+                        write(pitm)
+                        write(iprp)
+                    }
+                    .readByteArray(),
+        )
+    return Buffer()
+        .apply {
+            write(buildFtypBox("mif1", listOf("heic", "miaf")))
+            write(mdat)
+            write(meta)
+        }
+        .readByteArray()
+}
+
+private fun buildMultiItemIprp(
+    thumbW: Int,
+    thumbH: Int,
+    primaryW: Int,
+    primaryH: Int,
+    irotAngle: Int,
+): ByteArray {
+    val ipcoPayload =
+        Buffer()
+            .apply {
+                write(buildIspeBox(thumbW, thumbH))
+                write(buildIspeBox(primaryW, primaryH))
+                write(buildIsoBox("irot", byteArrayOf((irotAngle and 0x03).toByte())))
+            }
+            .readByteArray()
+    val ipmaPayload =
+        Buffer()
+            .apply {
+                writeInt(2) // entry_count
+                writeShort(1) // item 1 (thumbnail)
+                writeByte(1)
+                writeByte(1) // prop 1 (ispeThumb)
+                writeShort(2) // item 2 (primary)
+                writeByte(2)
+                writeByte(2) // prop 2 (ispePrimary)
+                writeByte(3) // prop 3 (irot)
+            }
+            .readByteArray()
+    return buildIsoBox(
+        "iprp",
+        Buffer()
+            .apply {
+                write(buildIsoBox("ipco", ipcoPayload))
+                write(buildIsoFullBox("ipma", version = 0, flags = 0, payload = ipmaPayload))
+            }
+            .readByteArray(),
+    )
+}
+
+private fun buildSyntheticTiffHeader(width: Int, height: Int): ByteArray {
+    val out = Buffer()
+    // Little-endian TIFF "II*\0" + IFD0 at offset 8
+    out.writeUtf8("II")
+    out.writeShortLe(42)
+    out.writeIntLe(8)
+    out.writeShortLe(2) // 2 entries
+    // Entry 1: ImageWidth (0x0100), LONG (4), count 1, width
+    out.writeShortLe(0x0100)
+    out.writeShortLe(4)
+    out.writeIntLe(1)
+    out.writeIntLe(width)
+    // Entry 2: ImageLength (0x0101), LONG (4), count 1, height
+    out.writeShortLe(0x0101)
+    out.writeShortLe(4)
+    out.writeIntLe(1)
+    out.writeIntLe(height)
+    out.writeIntLe(0) // next IFD = 0
     return out.readByteArray()
 }
 
@@ -361,5 +509,141 @@ public class WasmImageDecoderAndGifTest {
                 WasmGifImageAdapter.toImageBitmapPlatformImage(oversizedFrame)
             }
         assertTrue(ex.message.orEmpty().contains("overflow"))
+    }
+
+    @Test
+    public fun halfUpRoundingPreventsFloat32OvershootAndMatchesAndroidJvmParity() = runTest {
+        for (strategy in
+            listOf(CoreDownsampleStrategy.FIT_CENTER, CoreDownsampleStrategy.CENTER_INSIDE)) {
+            val opts = CoreOptions().set(CoreDownsampleStrategy.OPTION, strategy)
+            assertEquals(
+                WasmImageDecoder.Companion.ImageDimensions(100, 100),
+                WasmImageDecoder.calculateResizeTarget(149, 149, 100, 100, options = opts),
+            )
+            assertEquals(
+                WasmImageDecoder.Companion.ImageDimensions(100, 67),
+                WasmImageDecoder.calculateResizeTarget(149, 100, 100, 100, options = opts),
+            )
+            assertEquals(
+                WasmImageDecoder.Companion.ImageDimensions(200, 100),
+                WasmImageDecoder.calculateResizeTarget(298, 149, 200, 100, options = opts),
+            )
+        }
+
+        // 320x240 -> 100x100 CENTER_OUTSIDE: 100f / 240f * 320f = 133.33334f -> 133 (not 134).
+        val centerOutsideOpts =
+            CoreOptions().set(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.CENTER_OUTSIDE)
+        assertEquals(
+            WasmImageDecoder.Companion.ImageDimensions(133, 100),
+            WasmImageDecoder.calculateResizeTarget(320, 240, 100, 100, options = centerOutsideOpts),
+        )
+
+        val saved = saveImageBitmapGlobals()
+        try {
+            val state = installImageBitmapMock(defaultWidth = 149, defaultHeight = 149)
+            val png149 = buildSyntheticPngHeader(width = 149, height = 149)
+            val fitCenterOpts =
+                CoreOptions().set(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.FIT_CENTER)
+            val resource =
+                assertNotNull(
+                    WasmImageDecoder()
+                        .decodeSuspending(Buffer().write(png149), 100, 100, fitCenterOpts)
+                )
+            assertEquals(100, imageMockResizeWidth(state))
+            assertEquals(100, imageMockResizeHeight(state))
+            resource.recycle()
+        } finally {
+            restoreImageBitmapGlobals(saved)
+        }
+    }
+
+    @Test
+    public fun isobmffAvifAndHeifParseIspeAndResizeInSingleStep() = runTest {
+        val avifBytes = buildSimpleAvif(width = 800, height = 600)
+        assertEquals(
+            WasmImageDecoder.Companion.ImageDimensions(800, 600),
+            WasmImageDecoder.parseHeaderDimensions(avifBytes),
+        )
+
+        // Multi-item HEIF: thumbnail 64x48 + primary 1200x800 + irot(90deg) -> oriented 800x1200.
+        val heifBytes =
+            buildMultiItemHeifWithRotation(
+                thumbW = 64,
+                thumbH = 48,
+                primaryW = 1200,
+                primaryH = 800,
+                irotAngle = 1,
+            )
+        assertEquals(
+            WasmImageDecoder.Companion.ImageDimensions(800, 1200),
+            WasmImageDecoder.parseHeaderDimensions(heifBytes),
+        )
+
+        val saved = saveImageBitmapGlobals()
+        try {
+            val state = installImageBitmapMock(defaultWidth = 800, defaultHeight = 600)
+            val decoder = WasmByteArrayImageDecoder()
+            val fitCenterOpts =
+                CoreOptions().set(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.FIT_CENTER)
+
+            val avifRes =
+                assertNotNull(decoder.decodeSuspending(avifBytes, 200, 200, fitCenterOpts))
+            assertEquals(1, imageMockCallCount(state))
+            assertEquals(200, imageMockResizeWidth(state))
+            assertEquals(150, imageMockResizeHeight(state))
+            avifRes.recycle()
+
+            val heifRes =
+                assertNotNull(decoder.decodeSuspending(heifBytes, 400, 400, fitCenterOpts))
+            assertEquals(2, imageMockCallCount(state))
+            assertEquals(267, imageMockResizeWidth(state))
+            assertEquals(400, imageMockResizeHeight(state))
+            heifRes.recycle()
+        } finally {
+            restoreImageBitmapGlobals(saved)
+        }
+    }
+
+    @Test
+    public fun tiffAndUnparsedFallbackResizeCloseFullBitmapAndRespectTargetBounds() = runTest {
+        val tiffBytes = buildSyntheticTiffHeader(width = 640, height = 480)
+        assertEquals(
+            WasmImageDecoder.Companion.ImageDimensions(640, 480),
+            WasmImageDecoder.parseHeaderDimensions(tiffBytes),
+        )
+
+        val saved = saveImageBitmapGlobals()
+        try {
+            val state = installImageBitmapMock(defaultWidth = 800, defaultHeight = 400)
+            val decoder = WasmByteArrayImageDecoder()
+            val fitCenterOpts =
+                CoreOptions().set(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.FIT_CENTER)
+
+            // TIFF parses header -> 1 createImageBitmap call.
+            val tiffRes =
+                assertNotNull(decoder.decodeSuspending(tiffBytes, 160, 160, fitCenterOpts))
+            assertEquals(1, imageMockCallCount(state))
+            assertEquals(160, imageMockResizeWidth(state))
+            assertEquals(120, imageMockResizeHeight(state))
+            tiffRes.recycle()
+            assertEquals(1, imageMockCloseCount(state))
+
+            // Unrecognized RAW/custom bytes -> two-step fallback resizes & closes fullBitmap.
+            val rawOpaqueBytes = byteArrayOf(0x01, 0x02, 0x03, 0x04, 0x05, 0x06)
+            assertNull(WasmImageDecoder.parseHeaderDimensions(rawOpaqueBytes))
+            val fallbackRes =
+                assertNotNull(decoder.decodeSuspending(rawOpaqueBytes, 200, 200, fitCenterOpts))
+            assertEquals(3, imageMockCallCount(state))
+            assertEquals(200, imageMockResizeWidth(state))
+            assertEquals(100, imageMockResizeHeight(state))
+            assertEquals(200, fallbackRes.get().width)
+            assertEquals(100, fallbackRes.get().height)
+            // Intermediate fullBitmap was already closed before returning resized ImageBitmap.
+            assertEquals(2, imageMockCloseCount(state))
+            fallbackRes.recycle()
+            assertEquals(3, imageMockCloseCount(state))
+        } finally {
+            restoreImageBitmapGlobals(saved)
+        }
     }
 }

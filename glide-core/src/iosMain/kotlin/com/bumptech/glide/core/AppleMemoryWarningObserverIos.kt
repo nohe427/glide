@@ -9,3 +9,8 @@ internal actual fun defaultMemoryWarningNotificationName(): NSNotificationName =
 
 internal actual fun defaultEnterBackgroundNotificationName(): NSNotificationName =
     UIApplicationDidEnterBackgroundNotification
+
+internal actual fun createPlatformMemoryPressureObserver(
+    onMemoryWarning: () -> Unit,
+    onRunningCritical: () -> Unit,
+): PlatformMemoryPressureObserver? = null
