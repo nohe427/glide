@@ -8,10 +8,9 @@ import com.bumptech.glide.request.Request;
 import com.bumptech.glide.request.target.SizeReadyCallback;
 import com.bumptech.glide.request.target.Target;
 import com.bumptech.glide.request.transition.Transition;
+import com.bumptech.glide.util.Preconditions;
 import com.bumptech.glide.util.Synthetic;
-import com.bumptech.glide.util.Util;
 import java.util.List;
-import java.util.Queue;
 
 /**
  * Loads a few resources ahead in the direction of scrolling in any {@link AbsListView} so that
@@ -29,13 +28,13 @@ import java.util.Queue;
 public class ListPreloader<T> implements AbsListView.OnScrollListener {
   private final int maxPreload;
   private final PreloadTargetQueue preloadTargetQueue;
-  private final RequestManager requestManager;
   private final PreloadModelProvider<T> preloadModelProvider;
   private final PreloadSizeProvider<T> preloadDimensionProvider;
 
   private int lastEnd;
   private int lastStart;
   private int lastFirstVisible = -1;
+  private int lastVisibleCount = -1;
   private int totalItemCount;
 
   private boolean isIncreasing = true;
@@ -130,11 +129,12 @@ public class ListPreloader<T> implements AbsListView.OnScrollListener {
       @NonNull PreloadModelProvider<T> preloadModelProvider,
       @NonNull PreloadSizeProvider<T> preloadDimensionProvider,
       int maxPreload) {
-    this.requestManager = requestManager;
+    Preconditions.checkArgument(maxPreload >= 0, "maxPreload must be >= 0");
     this.preloadModelProvider = preloadModelProvider;
     this.preloadDimensionProvider = preloadDimensionProvider;
     this.maxPreload = maxPreload;
-    preloadTargetQueue = new PreloadTargetQueue(maxPreload + 1);
+    preloadTargetQueue =
+        new PreloadTargetQueue(requestManager, maxPreload == 0 ? 0 : maxPreload + 1);
   }
 
   @Override
@@ -145,16 +145,63 @@ public class ListPreloader<T> implements AbsListView.OnScrollListener {
   @Override
   public void onScroll(
       AbsListView absListView, int firstVisible, int visibleCount, int totalCount) {
-    if (totalItemCount == 0 && totalCount == 0) {
+    if (maxPreload == 0) {
       return;
     }
-    totalItemCount = totalCount;
+    int clampedTotalCount = totalCount > 0 ? totalCount : 0;
+    if (clampedTotalCount == 0 || firstVisible < 0) {
+      handleEmptyOrNegativeScroll(clampedTotalCount);
+      return;
+    }
+
+    int clampedVisibleCount = visibleCount > 0 ? visibleCount : 0;
+    int prevTotalCount = totalItemCount;
+    totalItemCount = clampedTotalCount;
+
+    if (clampedTotalCount < prevTotalCount) {
+      handleAdapterShrink(clampedTotalCount);
+    }
+
     if (firstVisible > lastFirstVisible) {
-      preload(firstVisible + visibleCount, true);
+      preload(firstVisible + clampedVisibleCount, true);
     } else if (firstVisible < lastFirstVisible) {
       preload(firstVisible, false);
+    } else if (clampedTotalCount != prevTotalCount || clampedVisibleCount != lastVisibleCount) {
+      handleFixedFirstVisibleChange(clampedVisibleCount, clampedTotalCount > prevTotalCount);
     }
     lastFirstVisible = firstVisible;
+    lastVisibleCount = clampedVisibleCount;
+  }
+
+  private void handleEmptyOrNegativeScroll(int clampedTotalCount) {
+    if (lastFirstVisible != -1 || totalItemCount != 0) {
+      resetPreloadState();
+    }
+    totalItemCount = clampedTotalCount;
+  }
+
+  private void handleAdapterShrink(int clampedTotalCount) {
+    preloadTargetQueue.cancelOutOfBounds(clampedTotalCount);
+    lastStart = Math.min(lastStart, clampedTotalCount);
+    lastEnd = Math.min(lastEnd, clampedTotalCount);
+  }
+
+  private void handleFixedFirstVisibleChange(int clampedVisibleCount, boolean grew) {
+    if (isIncreasing) {
+      preload(lastFirstVisible + clampedVisibleCount, true);
+    } else if (lastFirstVisible == 0 && grew) {
+      preload(clampedVisibleCount, true);
+    }
+  }
+
+  private void resetPreloadState() {
+    totalItemCount = 0;
+    cancelAll();
+    lastStart = 0;
+    lastEnd = 0;
+    lastFirstVisible = -1;
+    lastVisibleCount = -1;
+    isIncreasing = true;
   }
 
   private void preload(int start, boolean increasing) {
@@ -168,15 +215,23 @@ public class ListPreloader<T> implements AbsListView.OnScrollListener {
   private void preload(int from, int to) {
     int start;
     int end;
+    int windowStart;
+    int windowEnd;
     if (from < to) {
+      windowStart = Math.min(totalItemCount, Math.max(0, from));
+      end = Math.min(totalItemCount, to);
+      windowEnd = end;
       start = Math.max(lastEnd, from);
-      end = to;
+      start = Math.min(totalItemCount, Math.max(0, start));
     } else {
-      start = to;
-      end = Math.min(lastStart, from);
+      start = Math.max(0, to);
+      windowStart = Math.min(totalItemCount, start);
+      windowEnd = Math.min(totalItemCount, Math.max(0, from));
+      end = Math.min(totalItemCount, Math.min(lastStart, from));
+      start = Math.min(totalItemCount, start);
     }
-    end = Math.min(totalItemCount, end);
-    start = Math.min(totalItemCount, Math.max(0, start));
+    preloadTargetQueue.windowStart = windowStart;
+    preloadTargetQueue.windowEnd = windowEnd;
 
     if (from < to) {
       // Increasing
@@ -184,16 +239,24 @@ public class ListPreloader<T> implements AbsListView.OnScrollListener {
         preloadAdapterPosition(
             preloadModelProvider.getPreloadItems(i), /* position= */ i, /* isIncreasing= */ true);
       }
+      if (start < end || to > lastEnd) {
+        lastStart = start;
+        lastEnd = Math.max(start, end);
+      }
     } else {
       // Decreasing
       for (int i = end - 1; i >= start; i--) {
         preloadAdapterPosition(
             preloadModelProvider.getPreloadItems(i), /* position= */ i, /* isIncreasing= */ false);
       }
+      if (start < end || to < lastStart) {
+        lastStart = Math.min(start, end);
+        lastEnd = end;
+      }
     }
-
-    lastStart = start;
-    lastEnd = end;
+    if (preloadTargetQueue.mayHaveExcess) {
+      preloadTargetQueue.trimExcessOutsideWindow();
+    }
   }
 
   private void preloadAdapterPosition(List<T> items, int position, boolean isIncreasing) {
@@ -224,40 +287,225 @@ public class ListPreloader<T> implements AbsListView.OnScrollListener {
       return;
     }
 
-    preloadRequestBuilder.into(preloadTargetQueue.next(dimensions[0], dimensions[1]));
+    preloadRequestBuilder.into(preloadTargetQueue.next(dimensions[0], dimensions[1], position));
   }
 
   private void cancelAll() {
-    for (int i = 0; i < preloadTargetQueue.queue.size(); i++) {
-      requestManager.clear(preloadTargetQueue.next(0, 0));
-    }
+    preloadTargetQueue.cancelAll();
   }
 
   private static final class PreloadTargetQueue {
-    @Synthetic final Queue<PreloadTarget> queue;
+    private final RequestManager requestManager;
+    private final int baseCapacity;
+    private PreloadTarget[] ring;
+    private int head;
+    private int count;
+    @Synthetic int windowStart;
+    @Synthetic int windowEnd;
+    @Synthetic boolean mayHaveExcess;
 
     // The loop is short and the only point is to create the objects.
     @SuppressWarnings("PMD.AvoidInstantiatingObjectsInLoops")
-    PreloadTargetQueue(int size) {
-      queue = Util.createQueue(size);
-
-      for (int i = 0; i < size; i++) {
-        queue.offer(new PreloadTarget());
+    PreloadTargetQueue(RequestManager requestManager, int baseCapacity) {
+      this.requestManager = requestManager;
+      this.baseCapacity = baseCapacity;
+      ring = new PreloadTarget[baseCapacity];
+      for (int i = 0; i < baseCapacity; i++) {
+        ring[i] = new PreloadTarget();
       }
+      count = baseCapacity;
     }
 
-    public PreloadTarget next(int width, int height) {
-      final PreloadTarget result = queue.poll();
-      queue.offer(result);
+    public PreloadTarget next(int width, int height, int position) {
+      PreloadTarget result;
+      if (count == ring.length) {
+        result = ring[head];
+        if (result.position >= windowStart && result.position < windowEnd) {
+          result = appendNewTarget();
+        } else {
+          int nextHead = head + 1;
+          head = nextHead == ring.length ? 0 : nextHead;
+        }
+      } else {
+        result = nextFromNonFullRing();
+      }
       result.photoWidth = width;
       result.photoHeight = height;
+      result.position = position;
       return result;
+    }
+
+    private PreloadTarget nextFromNonFullRing() {
+      if (count == 0) {
+        return appendNewTarget();
+      }
+      PreloadTarget result = ring[head];
+      if (result.position >= windowStart && result.position < windowEnd) {
+        return appendNewTarget();
+      }
+      ring[head] = null;
+      int nextHead = head + 1;
+      head = nextHead == ring.length ? 0 : nextHead;
+      int tail = head + count - 1;
+      if (tail >= ring.length) {
+        tail -= ring.length;
+      }
+      ring[tail] = result;
+      return result;
+    }
+
+    private PreloadTarget appendNewTarget() {
+      if (count == ring.length) {
+        int newLen = ring.length + Math.max(4, ring.length >> 1);
+        PreloadTarget[] grown = new PreloadTarget[newLen];
+        int firstPart = count - head;
+        System.arraycopy(ring, head, grown, 0, firstPart);
+        if (head > 0) {
+          System.arraycopy(ring, 0, grown, firstPart, head);
+        }
+        ring = grown;
+        head = 0;
+      }
+      int tail = head + count;
+      if (tail >= ring.length) {
+        tail -= ring.length;
+      }
+      PreloadTarget added = new PreloadTarget();
+      ring[tail] = added;
+      count++;
+      mayHaveExcess = count > baseCapacity;
+      return added;
+    }
+
+    @Synthetic
+    void cancelAll() {
+      int len = ring.length;
+      if (len == baseCapacity && count == baseCapacity) {
+        for (int i = 0; i < count; i++) {
+          PreloadTarget target = ring[i];
+          if (target.position != PreloadTarget.INVALID_POSITION) {
+            clearTarget(target);
+          }
+        }
+        head = 0;
+        mayHaveExcess = false;
+        return;
+      }
+      PreloadTarget[] compacted = new PreloadTarget[baseCapacity];
+      int reused = 0;
+      for (int i = 0; i < count; i++) {
+        int idx = head + i;
+        if (idx >= len) {
+          idx -= len;
+        }
+        PreloadTarget target = ring[idx];
+        if (target.position != PreloadTarget.INVALID_POSITION) {
+          clearTarget(target);
+        }
+        if (reused < baseCapacity) {
+          compacted[reused++] = target;
+        }
+      }
+      ring = compacted;
+      head = 0;
+      count = reused;
+      mayHaveExcess = false;
+    }
+
+    @Synthetic
+    void cancelOutOfBounds(int newTotalCount) {
+      int len = ring.length;
+      int kept = 0;
+      int cleared = 0;
+      for (int i = 0; i < count; i++) {
+        int idx = head + i;
+        if (idx >= len) {
+          idx -= len;
+        }
+        PreloadTarget target = ring[idx];
+        if (target.position >= newTotalCount) {
+          clearTarget(target);
+          cleared++;
+        } else if (target.position != PreloadTarget.INVALID_POSITION) {
+          kept++;
+        }
+      }
+      if (cleared == 0) {
+        return;
+      }
+      int desiredFree = Math.max(0, baseCapacity - kept);
+      int newCount = kept + desiredFree;
+      int newLen = Math.max(baseCapacity, newCount);
+      PreloadTarget[] compacted = new PreloadTarget[newLen];
+      int freePos = 0;
+      int keptPos = desiredFree;
+      for (int i = 0; i < count; i++) {
+        int idx = head + i;
+        if (idx >= len) {
+          idx -= len;
+        }
+        PreloadTarget target = ring[idx];
+        if (target.position == PreloadTarget.INVALID_POSITION) {
+          if (freePos < desiredFree) {
+            compacted[freePos++] = target;
+          }
+        } else {
+          compacted[keptPos++] = target;
+        }
+      }
+      ring = compacted;
+      head = 0;
+      count = newCount;
+      mayHaveExcess = count > baseCapacity;
+    }
+
+    @Synthetic
+    void trimExcessOutsideWindow() {
+      int len = ring.length;
+      while (count > baseCapacity) {
+        PreloadTarget target = ring[head];
+        if (target.position >= windowStart && target.position < windowEnd) {
+          if (len > count) {
+            compactRing(count);
+          }
+          return;
+        }
+        clearTarget(target);
+        ring[head] = null;
+        int nextHead = head + 1;
+        head = nextHead == len ? 0 : nextHead;
+        count--;
+      }
+      if (len > baseCapacity) {
+        compactRing(baseCapacity);
+      }
+      mayHaveExcess = false;
+    }
+
+    private void compactRing(int targetLen) {
+      PreloadTarget[] compacted = new PreloadTarget[targetLen];
+      int firstPart = Math.min(count, ring.length - head);
+      System.arraycopy(ring, head, compacted, 0, firstPart);
+      if (count > firstPart) {
+        System.arraycopy(ring, 0, compacted, firstPart, count - firstPart);
+      }
+      ring = compacted;
+      head = 0;
+    }
+
+    private void clearTarget(PreloadTarget target) {
+      requestManager.clear(target);
+      target.photoWidth = 0;
+      target.photoHeight = 0;
+      target.position = PreloadTarget.INVALID_POSITION;
     }
   }
 
   private static final class PreloadTarget implements Target<Object> {
+    @Synthetic static final int INVALID_POSITION = -1;
     @Synthetic int photoHeight;
     @Synthetic int photoWidth;
+    @Synthetic int position = INVALID_POSITION;
     @Nullable private Request request;
 
     @Synthetic

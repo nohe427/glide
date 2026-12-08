@@ -23,8 +23,7 @@ public final class ViewPreloadSizeProvider<T>
   // We need to keep a strong reference to the Target so that it isn't garbage collected due to a
   // weak reference
   // while we're waiting to get its size.
-  @SuppressWarnings("unused")
-  private SizeViewTarget viewTarget;
+  @Nullable private SizeViewTarget viewTarget;
 
   /**
    * Constructor that does nothing by default and requires users to call {@link
@@ -44,8 +43,7 @@ public final class ViewPreloadSizeProvider<T>
   // Public API.
   @SuppressWarnings("WeakerAccess")
   public ViewPreloadSizeProvider(@NonNull View view) {
-    viewTarget = new SizeViewTarget(view);
-    viewTarget.getSize(this);
+    setView(view);
   }
 
   @Nullable
@@ -61,7 +59,7 @@ public final class ViewPreloadSizeProvider<T>
   @Override
   public void onSizeReady(int width, int height) {
     size = new int[] {width, height};
-    viewTarget = null;
+    clearViewTarget();
   }
 
   /**
@@ -74,16 +72,127 @@ public final class ViewPreloadSizeProvider<T>
    *     android.view.ViewTreeObserver .OnPreDrawListener}
    */
   public void setView(@NonNull View view) {
-    if (size != null || viewTarget != null) {
+    if (size != null) {
       return;
     }
-    viewTarget = new SizeViewTarget(view);
-    viewTarget.getSize(this);
+    if (viewTarget != null) {
+      if (viewTarget.getView() == view) {
+        viewTarget.getSize(this);
+        return;
+      }
+      if (!isPendingTargetStalled(viewTarget, view)) {
+        return;
+      }
+      clearViewTarget();
+    }
+    SizeViewTarget target = new SizeViewTarget(view, this);
+    viewTarget = target;
+    target.getSize(this);
+    if (size == null && target.equals(viewTarget)) {
+      target.startTrackingPendingView();
+    }
   }
 
-  static final class SizeViewTarget extends CustomViewTarget<View, Object> {
+  private static boolean isPendingTargetStalled(
+      @NonNull SizeViewTarget target, @NonNull View newView) {
+    View currentView = target.getView();
+    if (target.laidOutWithEmptySize || currentView.getVisibility() == View.GONE) {
+      return true;
+    }
+    if (currentView.isLaidOut()
+        && !currentView.isLayoutRequested()
+        && isEmptyAdjustedSize(currentView, currentView.getWidth(), currentView.getHeight())) {
+      return true;
+    }
+    return !currentView.isAttachedToWindow() && newView.isAttachedToWindow();
+  }
+
+  @Synthetic
+  static boolean isEmptyAdjustedSize(@NonNull View view, int width, int height) {
+    int adjustedWidth = width - view.getPaddingLeft() - view.getPaddingRight();
+    int adjustedHeight = height - view.getPaddingTop() - view.getPaddingBottom();
+    return adjustedWidth <= 0 || adjustedHeight <= 0;
+  }
+
+  @Synthetic
+  void onPendingViewDetached(@NonNull SizeViewTarget detachedTarget) {
+    if (detachedTarget.equals(viewTarget)) {
+      clearViewTarget();
+    }
+  }
+
+  private void clearViewTarget() {
+    SizeViewTarget target = viewTarget;
+    if (target == null) {
+      return;
+    }
+    viewTarget = null;
+    target.clear();
+  }
+
+  static final class SizeViewTarget extends CustomViewTarget<View, Object>
+      implements View.OnAttachStateChangeListener, View.OnLayoutChangeListener {
+    @Nullable private ViewPreloadSizeProvider<?> provider;
+    private boolean listenersAttached;
+    @Synthetic boolean laidOutWithEmptySize;
+
     SizeViewTarget(@NonNull View view) {
+      this(view, /* provider= */ null);
+    }
+
+    SizeViewTarget(@NonNull View view, @Nullable ViewPreloadSizeProvider<?> provider) {
       super(view);
+      this.provider = provider;
+    }
+
+    @Synthetic
+    void startTrackingPendingView() {
+      if (listenersAttached) {
+        return;
+      }
+      listenersAttached = true;
+      view.addOnAttachStateChangeListener(this);
+      view.addOnLayoutChangeListener(this);
+    }
+
+    @Synthetic
+    void clear() {
+      provider = null;
+      if (listenersAttached) {
+        listenersAttached = false;
+        view.removeOnAttachStateChangeListener(this);
+        view.removeOnLayoutChangeListener(this);
+        onLoadCleared(/* placeholder= */ null);
+      }
+    }
+
+    @Override
+    public void onViewAttachedToWindow(@NonNull View v) {
+      // Do nothing.
+    }
+
+    @Override
+    public void onViewDetachedFromWindow(@NonNull View v) {
+      ViewPreloadSizeProvider<?> owner = provider;
+      if (owner != null) {
+        owner.onPendingViewDetached(this);
+      } else {
+        clear();
+      }
+    }
+
+    @Override
+    public void onLayoutChange(
+        View v,
+        int left,
+        int top,
+        int right,
+        int bottom,
+        int oldLeft,
+        int oldTop,
+        int oldRight,
+        int oldBottom) {
+      laidOutWithEmptySize = isEmptyAdjustedSize(v, right - left, bottom - top);
     }
 
     @Override

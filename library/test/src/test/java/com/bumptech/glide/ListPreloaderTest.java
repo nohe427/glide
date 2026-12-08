@@ -3,8 +3,12 @@ package com.bumptech.glide;
 import static com.bumptech.glide.tests.Util.cast;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -16,7 +20,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Before;
@@ -24,6 +30,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.mockito.verification.VerificationMode;
@@ -380,6 +387,378 @@ public class ListPreloaderTest {
 
     preloader.onScroll(null, 1, 10, 13);
     assertThat(loadedObjects).containsAtLeastElementsIn(objects);
+  }
+
+  @Test
+  public void constructor_negativeMaxPreload_throwsIllegalArgumentException() {
+    ListPreloaderAdapter adapter = new ListPreloaderAdapter();
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new ListPreloader<>(requestManager, adapter, adapter, -1));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new ListPreloader<>(requestManager, adapter, adapter, -5));
+  }
+
+  @Test
+  public void constructor_zeroMaxPreload_doesNotCrashOrPreload() {
+    final List<Integer> requestedPositions = new ArrayList<>();
+    ListPreloaderAdapter adapter =
+        new ListPreloaderAdapter() {
+          @NonNull
+          @Override
+          public List<Object> getPreloadItems(int position) {
+            requestedPositions.add(position);
+            return Collections.singletonList(new Object());
+          }
+        };
+    ListPreloader<Object> preloader = new ListPreloader<>(requestManager, adapter, adapter, 0);
+
+    preloader.onScroll(null, 0, 5, 20);
+    preloader.onScroll(null, 3, 5, 20);
+    preloader.onScroll(null, 1, 5, 20);
+
+    assertThat(requestedPositions).isEmpty();
+    verify(requestManager, never()).clear(any(Target.class));
+  }
+
+  @Test
+  public void onScroll_negativeTotalCount_clampsToZeroAndRecoversOnPositiveCount() {
+    final List<Integer> requestedPositions = new ArrayList<>();
+    ListPreloaderAdapter adapter =
+        new ListPreloaderAdapter() {
+          @NonNull
+          @Override
+          public List<Object> getPreloadItems(int position) {
+            requestedPositions.add(position);
+            return Collections.singletonList(new Object());
+          }
+
+          @Nullable
+          @Override
+          public RequestBuilder<Object> getPreloadRequestBuilder(@NonNull Object item) {
+            return request;
+          }
+        };
+    ListPreloader<Object> preloader = new ListPreloader<>(requestManager, adapter, adapter, 4);
+
+    preloader.onScroll(null, 0, 3, -5);
+    assertThat(requestedPositions).isEmpty();
+
+    preloader.onScroll(null, 0, 3, 10);
+    assertThat(requestedPositions).containsExactly(3, 4, 5, 6).inOrder();
+    requestedPositions.clear();
+
+    preloader.onScroll(null, 0, 3, -1);
+    verify(requestManager, times(4)).clear(any(Target.class));
+
+    preloader.onScroll(null, 0, 3, 10);
+    assertThat(requestedPositions).containsExactly(3, 4, 5, 6).inOrder();
+  }
+
+  @Test
+  public void onScroll_paginationGrowthAtFixedFirstVisible_preloadsNewItems() {
+    final List<Integer> requestedPositions = new ArrayList<>();
+    ListPreloaderAdapter adapter =
+        new ListPreloaderAdapter() {
+          @NonNull
+          @Override
+          public List<Object> getPreloadItems(int position) {
+            requestedPositions.add(position);
+            return Collections.singletonList(new Object());
+          }
+        };
+    ListPreloader<Object> preloader = new ListPreloader<>(requestManager, adapter, adapter, 5);
+
+    preloader.onScroll(null, 0, 3, 5);
+    assertThat(requestedPositions).containsExactly(3, 4).inOrder();
+    requestedPositions.clear();
+
+    preloader.onScroll(null, 0, 3, 15);
+    assertThat(requestedPositions).containsExactly(5, 6, 7).inOrder();
+    requestedPositions.clear();
+
+    preloader.onScroll(null, 0, 3, 25);
+    assertThat(requestedPositions).isEmpty();
+  }
+
+  @Test
+  public void onScroll_visibleCountGrowthAtFixedFirstVisible_preloadsExtendedWindow() {
+    final List<Integer> requestedPositions = new ArrayList<>();
+    ListPreloaderAdapter adapter =
+        new ListPreloaderAdapter() {
+          @NonNull
+          @Override
+          public List<Object> getPreloadItems(int position) {
+            requestedPositions.add(position);
+            return Collections.singletonList(new Object());
+          }
+        };
+    ListPreloader<Object> preloader = new ListPreloader<>(requestManager, adapter, adapter, 4);
+
+    preloader.onScroll(null, 0, 2, 20);
+    assertThat(requestedPositions).containsExactly(2, 3, 4, 5).inOrder();
+    requestedPositions.clear();
+
+    preloader.onScroll(null, 0, 5, 20);
+    assertThat(requestedPositions).containsExactly(6, 7, 8).inOrder();
+  }
+
+  @Test
+  public void onScroll_visibleCountShrinkThenScrollForward_doesNotCorruptRange() {
+    final List<Integer> requestedPositions = new ArrayList<>();
+    ListPreloaderAdapter adapter =
+        new ListPreloaderAdapter() {
+          @NonNull
+          @Override
+          public List<Object> getPreloadItems(int position) {
+            requestedPositions.add(position);
+            return Collections.singletonList(new Object());
+          }
+        };
+    ListPreloader<Object> preloader = new ListPreloader<>(requestManager, adapter, adapter, 4);
+
+    preloader.onScroll(null, 0, 5, 20);
+    assertThat(requestedPositions).containsExactly(5, 6, 7, 8).inOrder();
+    requestedPositions.clear();
+
+    preloader.onScroll(null, 0, 2, 20);
+    assertThat(requestedPositions).isEmpty();
+
+    preloader.onScroll(null, 1, 5, 20);
+    assertThat(requestedPositions).containsExactly(9).inOrder();
+  }
+
+  @Test
+  public void onScroll_adapterShrinksMidScroll_cancelsOutOfBoundsAndResyncsWhenRegrown() {
+    final List<Integer> requestedPositions = new ArrayList<>();
+    ListPreloaderAdapter adapter =
+        new ListPreloaderAdapter() {
+          @NonNull
+          @Override
+          public List<Object> getPreloadItems(int position) {
+            requestedPositions.add(position);
+            return Collections.singletonList(new Object());
+          }
+
+          @Nullable
+          @Override
+          public RequestBuilder<Object> getPreloadRequestBuilder(@NonNull Object item) {
+            return request;
+          }
+        };
+    ListPreloader<Object> preloader = new ListPreloader<>(requestManager, adapter, adapter, 4);
+
+    preloader.onScroll(null, 0, 3, 20);
+    assertThat(requestedPositions).containsExactly(3, 4, 5, 6).inOrder();
+    requestedPositions.clear();
+
+    // Shrink from 20 to 5: positions 5 and 6 are out of bounds and must be cancelled.
+    preloader.onScroll(null, 0, 3, 5);
+    verify(requestManager, times(2)).clear(any(Target.class));
+    assertThat(requestedPositions).isEmpty();
+
+    // Regrow from 5 to 12 at fixed firstVisible=0: positions 5 and 6 must preload again.
+    preloader.onScroll(null, 0, 3, 12);
+    assertThat(requestedPositions).containsExactly(5, 6).inOrder();
+  }
+
+  @Test
+  public void onScroll_adapterShrinksToZeroThenReloads_restartsPreloading() {
+    final List<Integer> requestedPositions = new ArrayList<>();
+    ListPreloaderAdapter adapter =
+        new ListPreloaderAdapter() {
+          @NonNull
+          @Override
+          public List<Object> getPreloadItems(int position) {
+            requestedPositions.add(position);
+            return Collections.singletonList(new Object());
+          }
+
+          @Nullable
+          @Override
+          public RequestBuilder<Object> getPreloadRequestBuilder(@NonNull Object item) {
+            return request;
+          }
+        };
+    ListPreloader<Object> preloader = new ListPreloader<>(requestManager, adapter, adapter, 4);
+
+    preloader.onScroll(null, 0, 3, 20);
+    assertThat(requestedPositions).containsExactly(3, 4, 5, 6).inOrder();
+    requestedPositions.clear();
+
+    preloader.onScroll(null, 0, 0, 0);
+    verify(requestManager, times(4)).clear(any(Target.class));
+
+    preloader.onScroll(null, 0, 3, 20);
+    assertThat(requestedPositions).containsExactly(3, 4, 5, 6).inOrder();
+  }
+
+  @Test
+  public void onScroll_adapterShrinksMidScrollThenScrollsBack_preloadsValidBackwardRange() {
+    final List<Integer> requestedPositions = new ArrayList<>();
+    ListPreloaderAdapter adapter =
+        new ListPreloaderAdapter() {
+          @NonNull
+          @Override
+          public List<Object> getPreloadItems(int position) {
+            requestedPositions.add(position);
+            return Collections.singletonList(new Object());
+          }
+        };
+    ListPreloader<Object> preloader = new ListPreloader<>(requestManager, adapter, adapter, 4);
+
+    preloader.onScroll(null, 10, 3, 20);
+    assertThat(requestedPositions).containsExactly(13, 14, 15, 16).inOrder();
+    requestedPositions.clear();
+
+    preloader.onScroll(null, 10, 3, 12);
+    assertThat(requestedPositions).isEmpty();
+
+    preloader.onScroll(null, 7, 3, 12);
+    assertThat(requestedPositions).containsExactly(6, 5, 4, 3).inOrder();
+  }
+
+  @Test
+  public void onScroll_multipleItemsPerPositionExceedingMaxPreload_usesDistinctTargetsInWindow() {
+    final List<Object> threeItems = Arrays.asList(new Object(), new Object(), new Object());
+    ListPreloaderAdapter adapter =
+        new ListPreloaderAdapter() {
+          @NonNull
+          @Override
+          public List<Object> getPreloadItems(int position) {
+            return threeItems;
+          }
+
+          @Nullable
+          @Override
+          public RequestBuilder<Object> getPreloadRequestBuilder(@NonNull Object item) {
+            return request;
+          }
+        };
+    // maxPreload=2 with 3 items per position => 6 requests in a single [2, 4) window.
+    ListPreloader<Object> preloader = new ListPreloader<>(requestManager, adapter, adapter, 2);
+
+    preloader.onScroll(null, 0, 2, 10);
+
+    ArgumentCaptor<Target<Object>> targetCaptor = cast(ArgumentCaptor.forClass(Target.class));
+    verify(request, times(6)).into(targetCaptor.capture());
+    verify(requestManager, never()).clear(any(Target.class));
+    Set<Target<Object>> uniqueBatchTargets =
+        Collections.newSetFromMap(new IdentityHashMap<Target<Object>, Boolean>());
+    uniqueBatchTargets.addAll(targetCaptor.getAllValues());
+    assertEquals(6, uniqueBatchTargets.size());
+
+    // Scroll forward by 1: position 2 leaves the [3, 5) window; position 4 (3 items) reuses
+    // position 2's 3 targets rather than cancelling position 3's targets.
+    List<Target<Object>> pos2Targets = new ArrayList<>(targetCaptor.getAllValues().subList(0, 3));
+    List<Target<Object>> pos3Targets = new ArrayList<>(targetCaptor.getAllValues().subList(3, 6));
+    preloader.onScroll(null, 1, 2, 10);
+
+    verify(request, times(9)).into(targetCaptor.capture());
+    List<Target<Object>> pos4Targets =
+        targetCaptor.getAllValues().subList(targetCaptor.getAllValues().size() - 3, 15);
+    for (Target<Object> target : pos4Targets) {
+      assertThat(pos2Targets).contains(target);
+      assertThat(pos3Targets).doesNotContain(target);
+    }
+  }
+
+  @Test
+  public void onScroll_multipleItemsPerPositionDecreasing_usesDistinctTargetsInWindow() {
+    final List<Object> threeItems = Arrays.asList(new Object(), new Object(), new Object());
+    ListPreloaderAdapter adapter =
+        new ListPreloaderAdapter() {
+          @NonNull
+          @Override
+          public List<Object> getPreloadItems(int position) {
+            return threeItems;
+          }
+
+          @Nullable
+          @Override
+          public RequestBuilder<Object> getPreloadRequestBuilder(@NonNull Object item) {
+            return request;
+          }
+        };
+    ListPreloader<Object> preloader = new ListPreloader<>(requestManager, adapter, adapter, 2);
+
+    preloader.onScroll(null, 8, 2, 10);
+    preloader.onScroll(null, 6, 2, 10);
+
+    ArgumentCaptor<Target<Object>> targetCaptor = cast(ArgumentCaptor.forClass(Target.class));
+    verify(request, times(6)).into(targetCaptor.capture());
+    Set<Target<Object>> uniqueTargets =
+        Collections.newSetFromMap(new IdentityHashMap<Target<Object>, Boolean>());
+    uniqueTargets.addAll(targetCaptor.getAllValues());
+    assertEquals(6, uniqueTargets.size());
+  }
+
+  @Test
+  public void onScroll_negativeFirstVisible_cancelsActiveAndDoesNotPreloadNegativePositions() {
+    final List<Integer> requestedPositions = new ArrayList<>();
+    ListPreloaderAdapter adapter =
+        new ListPreloaderAdapter() {
+          @NonNull
+          @Override
+          public List<Object> getPreloadItems(int position) {
+            requestedPositions.add(position);
+            return Collections.singletonList(new Object());
+          }
+
+          @Nullable
+          @Override
+          public RequestBuilder<Object> getPreloadRequestBuilder(@NonNull Object item) {
+            return request;
+          }
+        };
+    ListPreloader<Object> preloader = new ListPreloader<>(requestManager, adapter, adapter, 4);
+
+    preloader.onScroll(null, -1, 0, 20);
+    assertThat(requestedPositions).isEmpty();
+
+    preloader.onScroll(null, 5, 3, 20);
+    assertThat(requestedPositions).containsExactly(8, 9, 10, 11).inOrder();
+    requestedPositions.clear();
+
+    preloader.onScroll(null, -1, 0, 20);
+    verify(requestManager, times(4)).clear(any(Target.class));
+
+    preloader.onScroll(null, 0, 3, 20);
+    assertThat(requestedPositions).containsExactly(3, 4, 5, 6).inOrder();
+  }
+
+  @Test
+  public void onScroll_burstMultiItemRowFollowedBySingleItemRows_trimsExcessTargets() {
+    final List<Object> sixItems =
+        Arrays.asList(
+            new Object(), new Object(), new Object(), new Object(), new Object(), new Object());
+    final List<Object> oneItem = Collections.singletonList(new Object());
+    ListPreloaderAdapter adapter =
+        new ListPreloaderAdapter() {
+          @NonNull
+          @Override
+          public List<Object> getPreloadItems(int position) {
+            return position == 2 ? sixItems : oneItem;
+          }
+
+          @Nullable
+          @Override
+          public RequestBuilder<Object> getPreloadRequestBuilder(@NonNull Object item) {
+            return request;
+          }
+        };
+    // maxPreload=2 => baseCapacity=3; pos 2 bursts to 6+1 targets, then pos 3..7 have 1 item each.
+    ListPreloader<Object> preloader = new ListPreloader<>(requestManager, adapter, adapter, 2);
+
+    preloader.onScroll(null, 0, 2, 20);
+    verify(request, times(7)).into(ArgumentMatchers.<Target<Object>>any());
+    verify(requestManager, never()).clear(any(Target.class));
+
+    // Scroll forward so pos 2 leaves the [3, 5) window; excess targets from pos 2 must be cleared.
+    preloader.onScroll(null, 1, 2, 20);
+    preloader.onScroll(null, 2, 2, 20);
+    verify(requestManager, atLeast(4)).clear(any(Target.class));
   }
 
   private static class ListPreloaderAdapter
