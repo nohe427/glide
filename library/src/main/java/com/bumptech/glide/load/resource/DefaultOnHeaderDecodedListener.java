@@ -42,26 +42,25 @@ public final class DefaultOnHeaderDecodedListener implements OnHeaderDecodedList
   private final boolean isHardwareConfigAllowed;
   private final PreferredColorSpace preferredColorSpace;
   private final boolean isExifOrientationRequired;
-  private final boolean floorTargetSizeToOnePixel;
 
   public DefaultOnHeaderDecodedListener(
       int requestedWidth, int requestedHeight, @NonNull Options options) {
-    this(requestedWidth, requestedHeight, options, /* floorTargetSizeToOnePixel= */ false);
+    this(requestedWidth, requestedHeight, options, /* floorTargetSizeToOnePixel= */ true);
   }
 
   /**
-   * @param floorTargetSizeToOnePixel If {@code true}, the target size passed to {@link
-   *     ImageDecoder#setTargetSize(int, int)} is raised to at least one pixel per dimension so that
-   *     very small requested sizes on highly elongated images cannot round down to zero.
+   * @param floorTargetSizeToOnePixel Retained for binary compatibility; target sizes passed to
+   *     {@link ImageDecoder#setTargetSize(int, int)} are always clamped to at least one pixel per
+   *     dimension so that very small requested sizes on highly elongated images cannot round down
+   *     to zero.
    */
   public DefaultOnHeaderDecodedListener(
       int requestedWidth,
       int requestedHeight,
       @NonNull Options options,
-      boolean floorTargetSizeToOnePixel) {
+      @SuppressWarnings({"unused", "PMD.UnusedFormalParameter"}) boolean floorTargetSizeToOnePixel) {
     this.requestedWidth = requestedWidth;
     this.requestedHeight = requestedHeight;
-    this.floorTargetSizeToOnePixel = floorTargetSizeToOnePixel;
     decodeFormat = options.get(Downsampler.DECODE_FORMAT);
     strategy = options.get(DownsampleStrategy.OPTION);
     isHardwareConfigAllowed =
@@ -108,12 +107,8 @@ public final class DefaultOnHeaderDecodedListener implements OnHeaderDecodedList
     float scaleFactor =
         strategy.getScaleFactor(size.getWidth(), size.getHeight(), targetWidth, targetHeight);
 
-    int resizeWidth = Math.round(scaleFactor * size.getWidth());
-    int resizeHeight = Math.round(scaleFactor * size.getHeight());
-    if (floorTargetSizeToOnePixel) {
-      resizeWidth = Math.max(1, resizeWidth);
-      resizeHeight = Math.max(1, resizeHeight);
-    }
+    int resizeWidth = Math.max(1, Math.round(scaleFactor * size.getWidth()));
+    int resizeHeight = Math.max(1, Math.round(scaleFactor * size.getHeight()));
     if (Log.isLoggable(TAG, Log.VERBOSE)) {
       Log.v(
           TAG,

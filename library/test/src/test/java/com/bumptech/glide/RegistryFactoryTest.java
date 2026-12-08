@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
@@ -24,14 +25,18 @@ import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPoolAdapter;
 import com.bumptech.glide.load.model.ModelLoader;
 import com.bumptech.glide.load.model.ModelLoader.LoadData;
 import com.bumptech.glide.load.model.UnitModelLoader;
+import com.bumptech.glide.load.resource.SimpleResource;
 import com.bumptech.glide.load.resource.bitmap.BitmapResource;
+import com.bumptech.glide.load.resource.bitmap.UriBitmapImageDecoderResourceDecoder;
 import com.bumptech.glide.load.resource.gif.GifDrawable;
 import com.bumptech.glide.module.AppGlideModule;
 import com.bumptech.glide.request.RequestOptions;
 import com.bumptech.glide.request.target.Target;
 import com.bumptech.glide.tests.TearDownGlide;
+import com.bumptech.glide.testutil.TestResourceUtil;
 import com.bumptech.glide.util.GlideSuppliers.GlideSupplier;
 import com.google.common.collect.ImmutableList;
+import com.google.common.io.ByteStreams;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -447,6 +452,214 @@ public class RegistryFactoryTest {
 
     assertThat(decoded.getWidth()).isEqualTo(1);
     assertThat(decoded.getHeight()).isEqualTo(1);
+  }
+
+  @Test
+  @Config(sdk = Build.VERSION_CODES.VANILLA_ICE_CREAM)
+  public void uriImageDecoder_whenEnabled_isRegisteredBehindBucketAnimationAndBucketPrepend()
+      throws Exception {
+    GlideBuilder builder =
+        new GlideBuilder()
+            .setImageDecoderEnabledForBitmaps(true)
+            .setUriImageDecoderEnabled(true);
+    Glide.init(context, builder);
+
+    ColorDrawable expectedAnimationDrawable = new ColorDrawable(Color.MAGENTA);
+    Bitmap expectedPrependBitmap = Bitmap.createBitmap(7, 9, Bitmap.Config.ARGB_8888);
+    Glide.get(context)
+        .getRegistry()
+        .append(
+            Registry.BUCKET_ANIMATION,
+            Uri.class,
+            Drawable.class,
+            new ResourceDecoder<Uri, Drawable>() {
+              @Override
+              public boolean handles(@NonNull Uri source, @NonNull Options options) {
+                return true;
+              }
+
+              @Override
+              public Resource<Drawable> decode(
+                  @NonNull Uri source, int width, int height, @NonNull Options options) {
+                return new SimpleResource<Drawable>(expectedAnimationDrawable);
+              }
+            })
+        .prepend(
+            Registry.BUCKET_BITMAP,
+            Uri.class,
+            Bitmap.class,
+            new ResourceDecoder<Uri, Bitmap>() {
+              @Override
+              public boolean handles(@NonNull Uri source, @NonNull Options options) {
+                return true;
+              }
+
+              @Override
+              public Resource<Bitmap> decode(
+                  @NonNull Uri source, int width, int height, @NonNull Options options) {
+                return BitmapResource.obtain(expectedPrependBitmap, new BitmapPoolAdapter());
+              }
+            });
+
+    File pngFile = createTenByTenPngFile();
+    Drawable decodedDrawable =
+        Executors.newSingleThreadExecutor()
+            .submit(
+                () ->
+                    Glide.with(context)
+                        .asDrawable()
+                        .load(Uri.fromFile(pngFile))
+                        .diskCacheStrategy(DiskCacheStrategy.NONE)
+                        .skipMemoryCache(true)
+                        .submit()
+                        .get())
+            .get(5, TimeUnit.SECONDS);
+    Bitmap decodedBitmap =
+        Executors.newSingleThreadExecutor()
+            .submit(
+                () ->
+                    Glide.with(context)
+                        .asBitmap()
+                        .load(Uri.fromFile(pngFile))
+                        .diskCacheStrategy(DiskCacheStrategy.NONE)
+                        .skipMemoryCache(true)
+                        .submit()
+                        .get())
+            .get(5, TimeUnit.SECONDS);
+
+    assertThat(decodedDrawable).isSameInstanceAs(expectedAnimationDrawable);
+    assertThat(decodedBitmap).isSameInstanceAs(expectedPrependBitmap);
+  }
+
+  @Test
+  @Config(sdk = Build.VERSION_CODES.VANILLA_ICE_CREAM)
+  public void uriImageDecoder_whenEnabled_animatedWebpAndAvifReachBucketAnimationStreamDecoder()
+      throws Exception {
+    GlideBuilder builder =
+        new GlideBuilder()
+            .setImageDecoderEnabledForBitmaps(true)
+            .setUriImageDecoderEnabled(true);
+    Glide.init(context, builder);
+
+    ColorDrawable animatedSentinel = new ColorDrawable(Color.CYAN);
+    Glide.get(context)
+        .getRegistry()
+        .prepend(
+            Registry.BUCKET_ANIMATION,
+            InputStream.class,
+            Drawable.class,
+            new ResourceDecoder<InputStream, Drawable>() {
+              @Override
+              public boolean handles(@NonNull InputStream source, @NonNull Options options) {
+                return true;
+              }
+
+              @Override
+              public Resource<Drawable> decode(
+                  @NonNull InputStream source, int width, int height, @NonNull Options options) {
+                return new SimpleResource<Drawable>(animatedSentinel);
+              }
+            });
+
+    File animWebpFile = writeResourceToTempFile("animated_webp.webp");
+    File animAvifFile = writeResourceToTempFile("animated_avif.avif");
+    Uri contentAnimWebp = insertMediaStoreImage("image/webp", "animated_webp.webp");
+    Uri contentAnimAvif = insertMediaStoreImage("image/avif", "animated_avif.avif");
+
+    for (Uri uri :
+        ImmutableList.of(
+            Uri.fromFile(animWebpFile),
+            Uri.fromFile(animAvifFile),
+            contentAnimWebp,
+            contentAnimAvif)) {
+      Drawable drawable =
+          Executors.newSingleThreadExecutor()
+              .submit(
+                  () ->
+                      Glide.with(context)
+                          .asDrawable()
+                          .load(uri)
+                          .diskCacheStrategy(DiskCacheStrategy.NONE)
+                          .skipMemoryCache(true)
+                          .submit()
+                          .get())
+              .get(5, TimeUnit.SECONDS);
+      assertThat(drawable).isSameInstanceAs(animatedSentinel);
+    }
+  }
+
+  @Test
+  @Config(sdk = Build.VERSION_CODES.VANILLA_ICE_CREAM)
+  public void uriBitmapDecoder_handles_rejectsAnimatedWebpAvifAndAssetUris_acceptsStaticWebpAvif()
+      throws Exception {
+    UriBitmapImageDecoderResourceDecoder decoder =
+        new UriBitmapImageDecoderResourceDecoder(context);
+    Options options = new Options();
+
+    File animWebpFile = writeResourceToTempFile("animated_webp.webp");
+    File animAvifFile = writeResourceToTempFile("animated_avif.avif");
+    File staticWebpFile = createStaticWebpFile();
+    File staticAvifFile = createStaticAvifHeaderFile();
+    Uri contentAnimWebp = insertMediaStoreImage("image/webp", "animated_webp.webp");
+    Uri contentAnimAvif = insertMediaStoreImage("image/avif", "animated_avif.avif");
+
+    assertThat(decoder.handles(Uri.fromFile(animWebpFile), options)).isFalse();
+    assertThat(decoder.handles(Uri.fromFile(animAvifFile), options)).isFalse();
+    assertThat(decoder.handles(contentAnimWebp, options)).isFalse();
+    assertThat(decoder.handles(contentAnimAvif, options)).isFalse();
+    assertThat(decoder.handles(Uri.fromFile(staticWebpFile), options)).isTrue();
+    assertThat(decoder.handles(Uri.fromFile(staticAvifFile), options)).isTrue();
+    assertThat(decoder.handles(Uri.parse("file:///android_asset/sample.png"), options)).isFalse();
+    assertThat(decoder.handles(Uri.parse("file:///android_asset/subdir/sample.jpg"), options))
+        .isFalse();
+  }
+
+  private Uri insertMediaStoreImage(String mimeType, String resourceName) throws IOException {
+    ContentValues values = new ContentValues();
+    values.put(MediaStore.Images.Media.MIME_TYPE, mimeType);
+    Uri uri =
+        context.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+    try (InputStream is = TestResourceUtil.openResource(getClass(), resourceName);
+        OutputStream os = context.getContentResolver().openOutputStream(uri)) {
+      ByteStreams.copy(is, os);
+    }
+    return uri;
+  }
+
+  private File writeResourceToTempFile(String resourceName) throws IOException {
+    File outFile = temporaryFolder.newFile(resourceName);
+    try (InputStream is = TestResourceUtil.openResource(getClass(), resourceName);
+        FileOutputStream fos = new FileOutputStream(outFile)) {
+      ByteStreams.copy(is, fos);
+    }
+    return outFile;
+  }
+
+  private File createStaticWebpFile() throws IOException {
+    File file = temporaryFolder.newFile("static.webp");
+    Bitmap bitmap = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
+    bitmap.eraseColor(Color.GREEN);
+    try (FileOutputStream out = new FileOutputStream(file)) {
+      assertThat(bitmap.compress(Bitmap.CompressFormat.WEBP, 100, out)).isTrue();
+    }
+    return file;
+  }
+
+  private File createStaticAvifHeaderFile() throws IOException {
+    File file = temporaryFolder.newFile("static.avif");
+    // ISO BMFF ftyp box with major brand 'avif', minor version 0, compatible brand 'mif1'.
+    byte[] ftypAvif =
+        new byte[] {
+          0x00, 0x00, 0x00, 0x14,
+          'f', 't', 'y', 'p',
+          'a', 'v', 'i', 'f',
+          0x00, 0x00, 0x00, 0x00,
+          'm', 'i', 'f', '1'
+        };
+    try (FileOutputStream out = new FileOutputStream(file)) {
+      out.write(ftypAvif);
+    }
+    return file;
   }
 
   private void initGlide(

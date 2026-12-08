@@ -4,11 +4,22 @@ import static com.google.common.truth.Truth.assertThat;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.ImageDecoder;
+import android.graphics.drawable.Drawable;
 import android.os.Build.VERSION_CODES;
+import android.util.DisplayMetrics;
 import com.bumptech.glide.load.ImageHeaderParser;
+import com.bumptech.glide.load.Options;
+import com.bumptech.glide.load.ResourceDecoder;
+import com.bumptech.glide.load.engine.Resource;
+import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPoolAdapter;
 import com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool;
+import com.bumptech.glide.load.resource.DefaultOnHeaderDecodedListener;
+import com.bumptech.glide.load.resource.drawable.AnimatedImageDecoder;
+import com.bumptech.glide.load.resource.drawable.AnimatedWebpDecoder;
 import com.bumptech.glide.testutil.TestResourceUtil;
 import com.google.common.io.ByteStreams;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -180,6 +191,224 @@ public class ImageReaderTest {
 
     assertThat(options.outWidth).isEqualTo(1);
     assertThat(options.outHeight).isEqualTo(1);
+  }
+
+  @Test
+  public void downsampler_ultraWidePngWithFitCenter_doesNotDivideByZero() throws IOException {
+    byte[] pngBytes = createSolidPngBytes(2000, 2);
+    Downsampler downsampler = createDownsampler();
+    Options options = new Options();
+    options.set(DownsampleStrategy.OPTION, DownsampleStrategy.FIT_CENTER);
+
+    Resource<Bitmap> result =
+        downsampler.decode(new ByteArrayInputStream(pngBytes), 10, 10, options);
+
+    assertThat(result).isNotNull();
+    assertThat(result.get().getWidth()).isAtLeast(1);
+    assertThat(result.get().getHeight()).isAtLeast(1);
+  }
+
+  @Test
+  public void downsampler_ultraTallPngWithAtMost_clampsSampledDimension() throws IOException {
+    byte[] pngBytes = createSolidPngBytes(2, 2000);
+    Downsampler downsampler = createDownsampler();
+    Options options = new Options();
+    options.set(DownsampleStrategy.OPTION, DownsampleStrategy.AT_MOST);
+
+    Resource<Bitmap> result =
+        downsampler.decode(ByteBuffer.wrap(pngBytes), 10, 10, options);
+
+    assertThat(result).isNotNull();
+    assertThat(result.get().getWidth()).isAtLeast(1);
+    assertThat(result.get().getHeight()).isAtLeast(1);
+  }
+
+  @Test
+  @Config(sdk = VERSION_CODES.UPSIDE_DOWN_CAKE)
+  public void defaultOnHeaderDecodedListener_threeArgCtor_ultraWideImage_floorsToOnePixel()
+      throws IOException {
+    byte[] pngBytes = createSolidPngBytes(2000, 2);
+    Options options = new Options();
+    options.set(DownsampleStrategy.OPTION, DownsampleStrategy.FIT_CENTER);
+
+    Bitmap decoded =
+        ImageDecoder.decodeBitmap(
+            ImageDecoder.createSource(ByteBuffer.wrap(pngBytes)),
+            new DefaultOnHeaderDecodedListener(10, 10, options));
+
+    assertThat(decoded.getWidth()).isEqualTo(10);
+    assertThat(decoded.getHeight()).isEqualTo(1);
+  }
+
+  @Test
+  @Config(sdk = VERSION_CODES.UPSIDE_DOWN_CAKE)
+  public void defaultOnHeaderDecodedListener_fourArgFalse_ultraTallImage_floorsToOnePixel()
+      throws IOException {
+    byte[] pngBytes = createSolidPngBytes(2, 2000);
+    Options options = new Options();
+    options.set(DownsampleStrategy.OPTION, DownsampleStrategy.FIT_CENTER);
+
+    Bitmap decoded =
+        ImageDecoder.decodeBitmap(
+            ImageDecoder.createSource(ByteBuffer.wrap(pngBytes)),
+            new DefaultOnHeaderDecodedListener(
+                10, 10, options, /* floorTargetSizeToOnePixel= */ false));
+
+    assertThat(decoded.getWidth()).isEqualTo(1);
+    assertThat(decoded.getHeight()).isEqualTo(10);
+  }
+
+  @Test
+  @Config(sdk = VERSION_CODES.UPSIDE_DOWN_CAKE)
+  public void imageDecoderResourceDecoders_defaultConfig_ultraWideImage_floorsToOnePixel()
+      throws IOException {
+    byte[] pngBytes = createSolidPngBytes(2000, 2);
+    Options options = new Options();
+    options.set(DownsampleStrategy.OPTION, DownsampleStrategy.FIT_CENTER);
+
+    Resource<Bitmap> fromSource =
+        new BitmapImageDecoderResourceDecoder()
+            .decode(ImageDecoder.createSource(ByteBuffer.wrap(pngBytes)), 10, 10, options);
+    Resource<Bitmap> fromBuffer =
+        new ByteBufferBitmapImageDecoderResourceDecoder(
+                parsers, byteArrayPool, /* respectExifOrientation= */ false)
+            .decode(ByteBuffer.wrap(pngBytes), 10, 10, options);
+    Resource<Bitmap> fromStream =
+        new InputStreamBitmapImageDecoderResourceDecoder(
+                parsers,
+                /* useHeapBuffer= */ true,
+                byteArrayPool,
+                /* useArrayPool= */ true,
+                /* respectExifOrientation= */ false)
+            .decode(new ByteArrayInputStream(pngBytes), 10, 10, options);
+
+    assertThat(fromSource.get().getWidth()).isEqualTo(10);
+    assertThat(fromSource.get().getHeight()).isEqualTo(1);
+    assertThat(fromBuffer.get().getWidth()).isEqualTo(10);
+    assertThat(fromBuffer.get().getHeight()).isEqualTo(1);
+    assertThat(fromStream.get().getWidth()).isEqualTo(10);
+    assertThat(fromStream.get().getHeight()).isEqualTo(1);
+  }
+
+  @Test
+  @Config(sdk = VERSION_CODES.UPSIDE_DOWN_CAKE)
+  @SuppressWarnings("deprecation")
+  public void animatedDecoders_tinyTargetOnElongatedAnimatedWebp_floorsTargetSizeToOnePixel()
+      throws IOException {
+    byte[] animWebp = createElongatedAnimatedWebpBytes(1000, 2);
+    Options options = new Options();
+    options.set(DownsampleStrategy.OPTION, DownsampleStrategy.FIT_CENTER);
+
+    ResourceDecoder<ByteBuffer, Drawable> animImageDecoder =
+        AnimatedImageDecoder.byteBufferDecoder(parsers, byteArrayPool);
+    ResourceDecoder<ByteBuffer, Drawable> animWebpDecoder =
+        AnimatedWebpDecoder.byteBufferDecoder(parsers, byteArrayPool);
+
+    Resource<Drawable> res1 = animImageDecoder.decode(ByteBuffer.wrap(animWebp), 10, 10, options);
+    Resource<Drawable> res2 = animWebpDecoder.decode(ByteBuffer.wrap(animWebp), 10, 10, options);
+
+    assertThat(res1).isNotNull();
+    assertThat(res1.get().getIntrinsicWidth()).isEqualTo(10);
+    assertThat(res1.get().getIntrinsicHeight()).isEqualTo(1);
+    assertThat(res2).isNotNull();
+    assertThat(res2.get().getIntrinsicWidth()).isEqualTo(10);
+    assertThat(res2.get().getIntrinsicHeight()).isEqualTo(1);
+  }
+
+  private Downsampler createDownsampler() {
+    DisplayMetrics metrics = new DisplayMetrics();
+    metrics.densityDpi = DisplayMetrics.DENSITY_DEFAULT;
+    return new Downsampler(parsers, metrics, new BitmapPoolAdapter(), byteArrayPool);
+  }
+
+  private static byte[] createSolidPngBytes(int width, int height) {
+    Bitmap bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    assertThat(bmp.compress(Bitmap.CompressFormat.PNG, 0, out)).isTrue();
+    return out.toByteArray();
+  }
+
+  private static byte[] createElongatedAnimatedWebpBytes(int width, int height)
+      throws IOException {
+    Bitmap frame = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565);
+    frame.setHasAlpha(false);
+    ByteArrayOutputStream webpOut = new ByteArrayOutputStream();
+    assertThat(frame.compress(Bitmap.CompressFormat.WEBP, 80, webpOut)).isTrue();
+    byte[] singleWebp = webpOut.toByteArray();
+    // Locate the VP8 / VP8L bitstream chunk (skipping any VP8X / ICCP metadata chunks).
+    byte[] frameChunk = extractWebpBitstreamChunk(singleWebp);
+
+    ByteArrayOutputStream body = new ByteArrayOutputStream();
+    // VP8X chunk (10 bytes): animation flag (0x02) + canvas dimensions (W-1, H-1).
+    body.write(new byte[] {'V', 'P', '8', 'X', 10, 0, 0, 0, 0x02, 0, 0, 0});
+    writeLe24(body, width - 1);
+    writeLe24(body, height - 1);
+    // ANIM chunk (6 bytes): background color = 0, loop count = 0.
+    body.write(new byte[] {'A', 'N', 'I', 'M', 6, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+
+    // Two ANMF frames so ImageDecoder decodes an AnimatedImageDrawable.
+    for (int f = 0; f < 2; f++) {
+      int anmfPayloadSize = 16 + frameChunk.length;
+      body.write(new byte[] {'A', 'N', 'M', 'F'});
+      writeLe32(body, anmfPayloadSize);
+      // Frame X/2 = 0, Y/2 = 0.
+      writeLe24(body, 0);
+      writeLe24(body, 0);
+      writeLe24(body, width - 1);
+      writeLe24(body, height - 1);
+      // Duration = 100ms, flags = 0.
+      writeLe24(body, 100);
+      body.write(0);
+      body.write(frameChunk);
+      if ((anmfPayloadSize & 1) != 0) {
+        body.write(0);
+      }
+    }
+
+    byte[] bodyBytes = body.toByteArray();
+    ByteArrayOutputStream riff = new ByteArrayOutputStream(12 + bodyBytes.length);
+    riff.write(new byte[] {'R', 'I', 'F', 'F'});
+    writeLe32(riff, 4 + bodyBytes.length);
+    riff.write(new byte[] {'W', 'E', 'B', 'P'});
+    riff.write(bodyBytes);
+    return riff.toByteArray();
+  }
+
+  private static byte[] extractWebpBitstreamChunk(byte[] webp) {
+    int pos = 12;
+    while (pos + 8 <= webp.length) {
+      int size =
+          (webp[pos + 4] & 0xFF)
+              | ((webp[pos + 5] & 0xFF) << 8)
+              | ((webp[pos + 6] & 0xFF) << 16)
+              | ((webp[pos + 7] & 0xFF) << 24);
+      int totalChunkBytes = 8 + size + (size & 1);
+      boolean isVp8 =
+          webp[pos] == 'V'
+              && webp[pos + 1] == 'P'
+              && webp[pos + 2] == '8'
+              && (webp[pos + 3] == ' ' || webp[pos + 3] == 'L');
+      if (isVp8 && pos + totalChunkBytes <= webp.length) {
+        byte[] chunk = new byte[totalChunkBytes];
+        System.arraycopy(webp, pos, chunk, 0, totalChunkBytes);
+        return chunk;
+      }
+      pos += totalChunkBytes;
+    }
+    throw new IllegalStateException("No VP8/VP8L chunk found in encoded WebP");
+  }
+
+  private static void writeLe24(ByteArrayOutputStream out, int value) {
+    out.write(value & 0xFF);
+    out.write((value >> 8) & 0xFF);
+    out.write((value >> 16) & 0xFF);
+  }
+
+  private static void writeLe32(ByteArrayOutputStream out, int value) {
+    out.write(value & 0xFF);
+    out.write((value >> 8) & 0xFF);
+    out.write((value >> 16) & 0xFF);
+    out.write((value >> 24) & 0xFF);
   }
 
   private static ByteBuffer toDirectBuffer(byte[] bytes) {

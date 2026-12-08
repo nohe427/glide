@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.graphics.Bitmap;
+import android.media.MediaDataSource;
 import android.media.MediaMetadataRetriever;
 import android.os.Build;
 import android.os.Build.VERSION_CODES;
@@ -22,6 +23,17 @@ import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
 import com.bumptech.glide.request.target.Target;
 import com.bumptech.glide.util.Preconditions;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -257,6 +269,157 @@ public class VideoDecoderTest {
   @Config(sdk = VERSION_CODES.S)
   public void isHdr180RotationFixRequired_androidS_returnsTrue() {
     assertThat(VideoDecoder.isHdr180RotationFixRequired()).isTrue();
+  }
+
+  @Test
+  public void byteBufferInitializer_concurrentReads_heapBuffer_preservesDataAndPosition()
+      throws Exception {
+    byte[] payload = createPatternBytes(16 * 1024);
+    ByteBuffer buffer = ByteBuffer.wrap(payload);
+    buffer.position(123);
+    MediaDataSource dataSource = new VideoDecoder.ByteBufferInitializer().getMediaDataSource(buffer);
+    try {
+      assertConcurrentReadsMatchPayload(dataSource, payload, /* threads= */ 8, /* reads= */ 2000);
+      assertThat(buffer.position()).isEqualTo(123);
+    } finally {
+      dataSource.close();
+    }
+  }
+
+  @Test
+  public void byteBufferInitializer_concurrentReads_directBuffer_preservesDataAndPosition()
+      throws Exception {
+    byte[] payload = createPatternBytes(16 * 1024);
+    ByteBuffer direct = ByteBuffer.allocateDirect(payload.length);
+    direct.put(payload);
+    direct.position(77);
+    MediaDataSource dataSource = new VideoDecoder.ByteBufferInitializer().getMediaDataSource(direct);
+    try {
+      assertConcurrentReadsMatchPayload(dataSource, payload, /* threads= */ 8, /* reads= */ 2000);
+      assertThat(direct.position()).isEqualTo(77);
+    } finally {
+      dataSource.close();
+    }
+    // Verify close() is idempotent and stray post-close reads remain safe without corrupting data.
+    dataSource.close();
+    byte[] out = new byte[16];
+    assertThat(dataSource.readAt(10, out, 0, 16)).isEqualTo(16);
+    assertThat(out).isEqualTo(Arrays.copyOfRange(payload, 10, 26));
+  }
+
+  @Test
+  public void byteBufferInitializer_concurrentReads_slicedAndReadOnlyBuffers_readsExactSlice()
+      throws Exception {
+    byte[] backing = createPatternBytes(2048);
+    ByteBuffer wrapped = ByteBuffer.wrap(backing);
+    wrapped.position(256);
+    wrapped.limit(1280);
+    ByteBuffer slice = wrapped.slice();
+    byte[] expectedSlice = Arrays.copyOfRange(backing, 256, 1280);
+
+    MediaDataSource sliceSource =
+        new VideoDecoder.ByteBufferInitializer().getMediaDataSource(slice);
+    try {
+      assertThat(sliceSource.getSize()).isEqualTo(expectedSlice.length);
+      assertConcurrentReadsMatchPayload(sliceSource, expectedSlice, 4, 1000);
+    } finally {
+      sliceSource.close();
+    }
+
+    MediaDataSource readOnlySource =
+        new VideoDecoder.ByteBufferInitializer().getMediaDataSource(slice.asReadOnlyBuffer());
+    try {
+      assertThat(readOnlySource.getSize()).isEqualTo(expectedSlice.length);
+      assertConcurrentReadsMatchPayload(readOnlySource, expectedSlice, 4, 1000);
+    } finally {
+      readOnlySource.close();
+    }
+  }
+
+  @Test
+  public void byteBufferInitializer_boundaryPositionsAndZeroSize_handledCleanly()
+      throws IOException {
+    byte[] payload = createPatternBytes(64);
+    for (ByteBuffer buf :
+        Arrays.asList(
+            ByteBuffer.wrap(payload),
+            ByteBuffer.allocateDirect(payload.length).put(payload).asReadOnlyBuffer())) {
+      buf.position(0);
+      MediaDataSource dataSource = new VideoDecoder.ByteBufferInitializer().getMediaDataSource(buf);
+      try {
+        byte[] out = new byte[10];
+        assertThat(dataSource.getSize()).isEqualTo(64L);
+        assertThat(dataSource.readAt(-1L, out, 0, out.length)).isEqualTo(-1);
+        assertThat(dataSource.readAt(64L, out, 0, out.length)).isEqualTo(-1);
+        assertThat(dataSource.readAt(1000L, out, 0, out.length)).isEqualTo(-1);
+        assertThat(dataSource.readAt((1L << 32) + 4L, out, 0, out.length)).isEqualTo(-1);
+        assertThat(dataSource.readAt(0L, out, 0, 0)).isEqualTo(0);
+
+        Arrays.fill(out, (byte) 0x7F);
+        int read = dataSource.readAt(61L, out, 2, 8);
+        assertThat(read).isEqualTo(3);
+        assertThat(out[0]).isEqualTo((byte) 0x7F);
+        assertThat(out[1]).isEqualTo((byte) 0x7F);
+        assertThat(out[2]).isEqualTo(payload[61]);
+        assertThat(out[3]).isEqualTo(payload[62]);
+        assertThat(out[4]).isEqualTo(payload[63]);
+        assertThat(out[5]).isEqualTo((byte) 0x7F);
+      } finally {
+        dataSource.close();
+      }
+    }
+  }
+
+  private static void assertConcurrentReadsMatchPayload(
+      final MediaDataSource dataSource,
+      final byte[] expected,
+      int threadCount,
+      final int readsPerThread)
+      throws Exception {
+    ExecutorService pool = Executors.newFixedThreadPool(threadCount);
+    final CyclicBarrier barrier = new CyclicBarrier(threadCount);
+    List<Future<Void>> futures = new ArrayList<>();
+    try {
+      for (int t = 0; t < threadCount; t++) {
+        final int seed = t + 1;
+        futures.add(
+            pool.submit(
+                new Callable<Void>() {
+                  @Override
+                  public Void call() throws Exception {
+                    Random random = new Random(seed * 997L);
+                    byte[] actual = new byte[512];
+                    barrier.await(5, TimeUnit.SECONDS);
+                    for (int i = 0; i < readsPerThread; i++) {
+                      int pos = random.nextInt(expected.length);
+                      int offset = random.nextInt(16);
+                      int reqSize = 1 + random.nextInt(256);
+                      int expectedRead = Math.min(reqSize, expected.length - pos);
+                      int read = dataSource.readAt(pos, actual, offset, reqSize);
+                      assertThat(read).isEqualTo(expectedRead);
+                      for (int k = 0; k < expectedRead; k++) {
+                        assertThat(actual[offset + k]).isEqualTo(expected[pos + k]);
+                      }
+                    }
+                    return null;
+                  }
+                }));
+      }
+      for (Future<Void> f : futures) {
+        f.get(15, TimeUnit.SECONDS);
+      }
+    } finally {
+      pool.shutdownNow();
+      pool.awaitTermination(5, TimeUnit.SECONDS);
+    }
+  }
+
+  private static byte[] createPatternBytes(int length) {
+    byte[] bytes = new byte[length];
+    for (int i = 0; i < length; i++) {
+      bytes[i] = (byte) ((i * 31 + 7) & 0xFF);
+    }
+    return bytes;
   }
 
   private void resetBuildInfo(String make, String model, String buildId, String device) {

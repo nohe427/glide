@@ -169,22 +169,24 @@ public final class TransformationUtils {
    */
   public static Bitmap fitCenter(
       @NonNull BitmapPool pool, @NonNull Bitmap inBitmap, int width, int height) {
-    if (inBitmap.getWidth() == width && inBitmap.getHeight() == height) {
+    final int inWidth = inBitmap.getWidth();
+    final int inHeight = inBitmap.getHeight();
+    if (inWidth == width && inHeight == height) {
       if (Log.isLoggable(TAG, Log.VERBOSE)) {
         Log.v(TAG, "requested target size matches input, returning input");
       }
       return inBitmap;
     }
-    final float widthPercentage = width / (float) inBitmap.getWidth();
-    final float heightPercentage = height / (float) inBitmap.getHeight();
+    final float widthPercentage = width / (float) inWidth;
+    final float heightPercentage = height / (float) inHeight;
     final float minPercentage = Math.min(widthPercentage, heightPercentage);
 
     // Round here in case we've decoded exactly the image we want, but take the floor below to
     // avoid a line of garbage or blank pixels in images.
-    int targetWidth = Math.round(minPercentage * inBitmap.getWidth());
-    int targetHeight = Math.round(minPercentage * inBitmap.getHeight());
+    int targetWidth = Math.round(minPercentage * inWidth);
+    int targetHeight = Math.round(minPercentage * inHeight);
 
-    if (inBitmap.getWidth() == targetWidth && inBitmap.getHeight() == targetHeight) {
+    if (inWidth == targetWidth && inHeight == targetHeight) {
       if (Log.isLoggable(TAG, Log.VERBOSE)) {
         Log.v(TAG, "adjusted target size matches input, returning input");
       }
@@ -194,8 +196,8 @@ public final class TransformationUtils {
     // Take the floor of the target width/height, not round. If the matrix
     // passed into drawBitmap rounds differently, we want to slightly
     // overdraw, not underdraw, to avoid artifacts from bitmap reuse.
-    targetWidth = (int) (minPercentage * inBitmap.getWidth());
-    targetHeight = (int) (minPercentage * inBitmap.getHeight());
+    targetWidth = Math.max(1, (int) (minPercentage * inWidth));
+    targetHeight = Math.max(1, (int) (minPercentage * inHeight));
 
     Bitmap.Config config = getNonNullConfig(inBitmap);
     Bitmap toReuse = pool.get(targetWidth, targetHeight, config);
@@ -205,7 +207,7 @@ public final class TransformationUtils {
 
     if (Log.isLoggable(TAG, Log.VERBOSE)) {
       Log.v(TAG, "request: " + width + "x" + height);
-      Log.v(TAG, "toFit:   " + inBitmap.getWidth() + "x" + inBitmap.getHeight());
+      Log.v(TAG, "toFit:   " + inWidth + "x" + inHeight);
       Log.v(TAG, "toReuse: " + toReuse.getWidth() + "x" + toReuse.getHeight());
       Log.v(TAG, "minPct:   " + minPercentage);
     }
@@ -216,8 +218,7 @@ public final class TransformationUtils {
 
     if (toReuse != null
         && !toReuse.equals(inBitmap)
-        && (toReuse.getWidth() != inBitmap.getWidth()
-            || toReuse.getHeight() != inBitmap.getHeight())
+        && (toReuse.getWidth() != inWidth || toReuse.getHeight() != inHeight)
         && Log.isLoggable(Engine.GLIDE_MEMORY_TRACKING_TAG, Log.DEBUG)) {
       // Log if fitCenter scaled the bitmap (either up or down).
       Util.logMemoryTracking(
@@ -225,8 +226,8 @@ public final class TransformationUtils {
           "TransformationUtils [fitCenter]",
           null,
           toReuse,
-          inBitmap.getWidth(),
-          inBitmap.getHeight());
+          inWidth,
+          inHeight);
     }
 
     return toReuse;

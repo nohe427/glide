@@ -12,11 +12,15 @@ import android.webkit.MimeTypeMap;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import com.bumptech.glide.core.load.CoreImageType;
+import com.bumptech.glide.core.load.resource.bitmap.CoreDefaultImageHeaderParser;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.ResourceDecoder;
 import com.bumptech.glide.load.data.mediastore.MediaStoreUtil;
 import com.bumptech.glide.load.engine.Resource;
 import java.io.IOException;
+import java.io.InputStream;
+import java.util.Arrays;
 import java.util.Locale;
 
 /**
@@ -30,6 +34,12 @@ import java.util.Locale;
 @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
 public final class UriBitmapImageDecoderResourceDecoder implements ResourceDecoder<Uri, Bitmap> {
   private static final String TAG = "UriBitmapDecoder";
+  private static final String ASSET_PATH_SEGMENT = "android_asset";
+  // 16-byte ISO BMFF ftyp header + up to 5 compatible brands (4 bytes each) covers AVIF and WebP.
+  private static final int HEADER_SNIFF_BYTE_COUNT = 36;
+  private static final CoreDefaultImageHeaderParser HEADER_PARSER =
+      new CoreDefaultImageHeaderParser();
+
   private final Context context;
   private final BitmapImageDecoderResourceDecoder wrapped =
       new BitmapImageDecoderResourceDecoder(/* floorTargetSizeToOnePixel= */ true);
@@ -78,7 +88,7 @@ public final class UriBitmapImageDecoderResourceDecoder implements ResourceDecod
         ContentResolver.SCHEME_CONTENT.equals(scheme)
             || ContentResolver.SCHEME_FILE.equals(scheme)
             || ContentResolver.SCHEME_ANDROID_RESOURCE.equals(scheme);
-    if (!isSupportedScheme || MediaStoreUtil.isMediaStoreVideoUri(uri)) {
+    if (!isSupportedScheme || MediaStoreUtil.isMediaStoreVideoUri(uri) || isAssetUri(uri)) {
       return false;
     }
     String mimeType = getMimeType(uri);
@@ -86,9 +96,54 @@ public final class UriBitmapImageDecoderResourceDecoder implements ResourceDecod
       // ContentResolver.getType() can return null for resources in tests (Robolectric) or for some
       // raw resources. We want to be lenient and handle them as they are internal to the app,
       // but we reject null MIME types for content/file URIs to be safe.
-      return ContentResolver.SCHEME_ANDROID_RESOURCE.equals(scheme);
+      return ContentResolver.SCHEME_ANDROID_RESOURCE.equals(scheme) && !isAnimatedImage(uri);
     }
-    return mimeType.startsWith("image/") && !"image/gif".equals(mimeType);
+    String normalizedMimeType = mimeType.toLowerCase(Locale.ROOT);
+    if (!normalizedMimeType.startsWith("image/") || "image/gif".equals(normalizedMimeType)) {
+      return false;
+    }
+    if ("image/webp".equals(normalizedMimeType)
+        || "image/x-webp".equals(normalizedMimeType)
+        || "image/avif".equals(normalizedMimeType)) {
+      return !isAnimatedImage(uri);
+    }
+    return true;
+  }
+
+  private static boolean isAssetUri(@NonNull Uri uri) {
+    return ContentResolver.SCHEME_FILE.equals(uri.getScheme())
+        && !uri.getPathSegments().isEmpty()
+        && ASSET_PATH_SEGMENT.equals(uri.getPathSegments().get(0));
+  }
+
+  private boolean isAnimatedImage(@NonNull Uri uri) {
+    try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+      if (is == null) {
+        return false;
+      }
+      byte[] header = new byte[HEADER_SNIFF_BYTE_COUNT];
+      int totalRead = 0;
+      while (totalRead < header.length) {
+        int bytesRead = is.read(header, totalRead, header.length - totalRead);
+        if (bytesRead == -1) {
+          break;
+        }
+        totalRead += bytesRead;
+      }
+      if (totalRead == 0) {
+        return false;
+      }
+      byte[] bytesToParse = totalRead == header.length ? header : Arrays.copyOf(header, totalRead);
+      CoreImageType imageType = HEADER_PARSER.getType(bytesToParse);
+      return imageType == CoreImageType.ANIMATED_WEBP
+          || imageType == CoreImageType.ANIMATED_AVIF
+          || imageType == CoreImageType.GIF;
+    } catch (IOException e) {
+      if (Log.isLoggable(TAG, Log.DEBUG)) {
+        Log.d(TAG, "Failed to inspect image header for URI: " + uri, e);
+      }
+      return false;
+    }
   }
 
   @Nullable

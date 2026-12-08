@@ -23,6 +23,7 @@ import com.bumptech.glide.load.ResourceDecoder;
 import com.bumptech.glide.load.engine.Resource;
 import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
 import com.bumptech.glide.request.target.Target;
+import com.bumptech.glide.util.Synthetic;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
@@ -518,27 +519,128 @@ public class VideoDecoder<T> implements ResourceDecoder<T, Bitmap> {
       extractor.setDataSource(getMediaDataSource(data));
     }
 
-    private MediaDataSource getMediaDataSource(final ByteBuffer data) {
-      return new MediaDataSource() {
-        @Override
-        public int readAt(long position, byte[] buffer, int offset, int size) {
-          if (position >= data.limit()) {
-            return -1;
+    @VisibleForTesting
+    MediaDataSource getMediaDataSource(final ByteBuffer data) {
+      if (data.hasArray()) {
+        return new HeapByteBufferMediaDataSource(data);
+      }
+      return new DirectByteBufferMediaDataSource(data);
+    }
+
+    private static final class HeapByteBufferMediaDataSource extends MediaDataSource {
+      private final byte[] data;
+      private final int offset;
+      private final int limit;
+
+      @SuppressWarnings("ByteBufferBackingArray")
+      @Synthetic
+      HeapByteBufferMediaDataSource(@NonNull ByteBuffer buffer) {
+        this.data = buffer.array();
+        this.offset = buffer.arrayOffset();
+        this.limit = buffer.limit();
+      }
+
+      @Override
+      public int readAt(long position, byte[] buffer, int bufferOffset, int size) {
+        if (position < 0 || position >= limit) {
+          return -1;
+        }
+        if (size == 0) {
+          return 0;
+        }
+        int pos = (int) position;
+        int numBytesRead = Math.min(size, limit - pos);
+        System.arraycopy(data, offset + pos, buffer, bufferOffset, numBytesRead);
+        return numBytesRead;
+      }
+
+      @Override
+      public long getSize() {
+        return limit;
+      }
+
+      @Override
+      public void close() {}
+    }
+
+    private static final class DirectByteBufferMediaDataSource extends MediaDataSource {
+      private final ByteBuffer base;
+      private final int limit;
+      private final ThreadLocal<ViewHolder> threadLocalView;
+      @Nullable private ViewHolder head;
+      private boolean closed;
+
+      @Synthetic
+      DirectByteBufferMediaDataSource(@NonNull ByteBuffer data) {
+        this.base = data.duplicate();
+        this.limit = base.limit();
+        this.threadLocalView =
+            new ThreadLocal<ViewHolder>() {
+              @Override
+              protected ViewHolder initialValue() {
+                return registerThreadViewHolder();
+              }
+            };
+      }
+
+      @Synthetic
+      synchronized ViewHolder registerThreadViewHolder() {
+        ViewHolder holder = new ViewHolder();
+        if (!closed) {
+          holder.view = base.duplicate();
+          holder.next = head;
+          head = holder;
+        }
+        return holder;
+      }
+
+      @Override
+      public int readAt(long position, byte[] buffer, int offset, int size) {
+        if (position < 0 || position >= limit) {
+          return -1;
+        }
+        if (size == 0) {
+          return 0;
+        }
+        int pos = (int) position;
+        int numBytesRead = Math.min(size, limit - pos);
+        ByteBuffer view = threadLocalView.get().view;
+        if (view == null) {
+          view = base.duplicate();
+        }
+        view.position(pos);
+        view.get(buffer, offset, numBytesRead);
+        return numBytesRead;
+      }
+
+      @Override
+      public long getSize() {
+        return limit;
+      }
+
+      @Override
+      public void close() {
+        synchronized (this) {
+          closed = true;
+          ViewHolder curr = head;
+          head = null;
+          while (curr != null) {
+            curr.view = null;
+            ViewHolder next = curr.next;
+            curr.next = null;
+            curr = next;
           }
-          data.position((int) position);
-          int numBytesRead = Math.min(size, data.remaining());
-          data.get(buffer, offset, numBytesRead);
-          return numBytesRead;
         }
+        threadLocalView.remove();
+      }
+    }
 
-        @Override
-        public long getSize() {
-          return data.limit();
-        }
+    private static final class ViewHolder {
+      @Synthetic volatile ByteBuffer view;
+      @Synthetic ViewHolder next;
 
-        @Override
-        public void close() {}
-      };
+      @Synthetic
+      ViewHolder() {}
     }
   }
 

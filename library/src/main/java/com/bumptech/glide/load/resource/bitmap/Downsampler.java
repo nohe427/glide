@@ -575,8 +575,8 @@ public final class Downsampler {
       throw new IllegalArgumentException("Cannot round with null rounding");
     }
 
-    int outWidth = round(exactScaleFactor * orientedSourceWidth);
-    int outHeight = round(exactScaleFactor * orientedSourceHeight);
+    int outWidth = Math.max(1, round(exactScaleFactor * orientedSourceWidth));
+    int outHeight = Math.max(1, round(exactScaleFactor * orientedSourceHeight));
 
     int widthScaleFactor = orientedSourceWidth / outWidth;
     int heightScaleFactor = orientedSourceHeight / outHeight;
@@ -649,9 +649,22 @@ public final class Downsampler {
       powerOfTwoHeight = orientedSourceHeight / powerOfTwoSampleSize;
     }
 
+    // BitmapFactory never outputs a 0-dimension bitmap when downsampling; clamp estimated
+    // dimensions so extreme aspect ratios never pass 0 into getScaleFactor().
+    powerOfTwoWidth = Math.max(1, powerOfTwoWidth);
+    powerOfTwoHeight = Math.max(1, powerOfTwoHeight);
+
     double adjustedScaleFactor =
         downsampleStrategy.getScaleFactor(
             powerOfTwoWidth, powerOfTwoHeight, targetWidth, targetHeight);
+    // Uniform density scaling in BitmapFactory cannot shrink dimensions independently; ensure the
+    // scaled bitmap keeps at least 1px along its minor dimension instead of rounding down to 0px.
+    if (adjustedScaleFactor < 0.5d) {
+      int minPowerOfTwoDimension = Math.min(powerOfTwoWidth, powerOfTwoHeight);
+      if (adjustedScaleFactor * minPowerOfTwoDimension < 0.5d) {
+        adjustedScaleFactor = 0.51d / minPowerOfTwoDimension;
+      }
+    }
 
     options.inTargetDensity = adjustTargetDensityForError(adjustedScaleFactor);
     options.inDensity = getDensityMultiplier(adjustedScaleFactor);

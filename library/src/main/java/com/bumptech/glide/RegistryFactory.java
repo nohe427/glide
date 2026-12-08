@@ -263,7 +263,7 @@ final class RegistryFactory {
     }
 
     if (uriBitmapDecoder != null) {
-      registry.prepend(Uri.class, Bitmap.class, uriBitmapDecoder);
+      registry.append(Registry.BUCKET_BITMAP, Uri.class, Bitmap.class, uriBitmapDecoder);
       registry.prepend(Uri.class, Uri.class, UnitModelLoader.Factory.<Uri>getInstance());
     }
 
@@ -336,7 +336,8 @@ final class RegistryFactory {
             new BitmapDrawableDecoder<>(resources, parcelFileDescriptorVideoDecoder));
 
     if (uriBitmapDecoder != null) {
-      registry.prepend(
+      registry.append(
+          Registry.BUCKET_BITMAP_DRAWABLE,
           Uri.class,
           BitmapDrawable.class,
           new BitmapDrawableDecoder<>(resources, uriBitmapDecoder));

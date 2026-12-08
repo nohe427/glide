@@ -85,6 +85,28 @@ public class FitCenterTest {
   }
 
   @Test
+  public void transform_withUltraWideBitmap_clampsMinorDimensionToOnePixel() {
+    Bitmap wide = Bitmap.createBitmap(10000, 10, Bitmap.Config.ARGB_8888);
+    when(resource.get()).thenReturn(wide);
+
+    Resource<Bitmap> result = fitCenter.transform(context, resource, 100, 100);
+
+    assertEquals(100, result.get().getWidth());
+    assertEquals(1, result.get().getHeight());
+  }
+
+  @Test
+  public void transform_withUltraTallBitmap_clampsMinorDimensionToOnePixel() {
+    Bitmap tall = Bitmap.createBitmap(10, 10000, Bitmap.Config.ARGB_8888);
+    when(resource.get()).thenReturn(tall);
+
+    Resource<Bitmap> result = fitCenter.transform(context, resource, 100, 100);
+
+    assertEquals(1, result.get().getWidth());
+    assertEquals(100, result.get().getHeight());
+  }
+
+  @Test
   public void equals() throws NoSuchAlgorithmException {
     doAnswer(new Util.WriteDigest("other"))
         .when(transformation)

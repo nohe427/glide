@@ -462,6 +462,46 @@ public class TransformationUtilsTest {
   }
 
   @Test
+  public void fitCenter_withUltraWideBitmap_clampsMinorDimensionToOnePixel() {
+    Bitmap wide = Bitmap.createBitmap(10000, 10, Bitmap.Config.ARGB_8888);
+
+    Bitmap transformed = TransformationUtils.fitCenter(bitmapPool, wide, 100, 100);
+
+    assertEquals(100, transformed.getWidth());
+    assertEquals(1, transformed.getHeight());
+  }
+
+  @Test
+  public void fitCenter_withUltraTallBitmap_clampsMinorDimensionToOnePixel() {
+    Bitmap tall = Bitmap.createBitmap(10, 10000, Bitmap.Config.ARGB_8888);
+
+    Bitmap transformed = TransformationUtils.fitCenter(bitmapPool, tall, 100, 100);
+
+    assertEquals(1, transformed.getWidth());
+    assertEquals(100, transformed.getHeight());
+  }
+
+  @Test
+  public void fitCenter_withOnePixelHighBitmapDownscaledByTwo_clampsHeightToOnePixel() {
+    Bitmap wideOnePx = Bitmap.createBitmap(1000, 1, Bitmap.Config.ARGB_8888);
+
+    Bitmap transformed = TransformationUtils.fitCenter(bitmapPool, wideOnePx, 500, 100);
+
+    assertEquals(500, transformed.getWidth());
+    assertEquals(1, transformed.getHeight());
+  }
+
+  @Test
+  public void centerInside_withUltraWideBitmap_clampsMinorDimensionToOnePixel() {
+    Bitmap wide = Bitmap.createBitmap(10000, 10, Bitmap.Config.ARGB_8888);
+
+    Bitmap transformed = TransformationUtils.centerInside(bitmapPool, wide, 100, 100);
+
+    assertEquals(100, transformed.getWidth());
+    assertEquals(1, transformed.getHeight());
+  }
+
+  @Test
   public void initializeMatrixSetsRotateOnRotation() {
     Matrix matrix = mock(Matrix.class);
     TransformationUtils.initializeMatrixForRotation(ExifInterface.ORIENTATION_ROTATE_90, matrix);
