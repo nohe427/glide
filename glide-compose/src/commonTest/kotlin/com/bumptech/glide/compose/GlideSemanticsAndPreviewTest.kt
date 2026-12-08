@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -18,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.node.ModifierNodeElement
@@ -289,6 +291,173 @@ abstract class GlideSemanticsAndPreviewTest {
         onNodeWithTag(PREVIEW_SUB_SUCCESS_TAG).assertIsDisplayed()
     }
 
+    @Test
+    fun rememberGlidePainterLocalInspectionMode_rendersPlaceholdersWithoutRequestsOrCallbacks() =
+        runGlideComposeTest {
+            var recomposeTick by mutableIntStateOf(0)
+            var currentModel by mutableStateOf(MODEL_PREVIEW_PAINTER)
+            val loadingPainter =
+                PreviewObserverPainter(Size(PREVIEW_PAINTER_DIM, PREVIEW_PAINTER_DIM))
+            val failurePainter = ColorPainter(Color.Red)
+            val observedLoadingPainters = mutableListOf<GlidePainter>()
+            val extraPainters = mutableListOf<GlidePainter>()
+
+            setContentWithLocals(inspectionMode = true) {
+                PreviewGlidePainterScene(
+                    tick = recomposeTick,
+                    model = currentModel,
+                    loadingPainter = loadingPainter,
+                    failurePainter = failurePainter,
+                    onObserved = { loading, failureOnly, empty ->
+                        observedLoadingPainters.add(loading)
+                        extraPainters.clear()
+                        extraPainters.add(failureOnly)
+                        extraPainters.add(empty)
+                    },
+                )
+            }
+
+            awaitIdle()
+            assertTrue(fakeRequestManager.recordedRequests.isEmpty())
+            val firstPainter = observedLoadingPainters.single()
+            assertEquals(GlidePainterStatus.CLEARED, firstPainter.status)
+            assertEquals(RequestState.Loading, firstPainter.requestState)
+            assertNull(firstPainter.currentImage)
+            assertEquals(Size(PREVIEW_PAINTER_DIM, PREVIEW_PAINTER_DIM), firstPainter.intrinsicSize)
+            assertSame(loadingPainter, firstPainter.activeDelegatePainter)
+            assertEquals(0, loadingPainter.rememberedCount)
+            assertSame(failurePainter, extraPainters[0].activeDelegatePainter)
+            assertEquals(Size.Unspecified, extraPainters[1].intrinsicSize)
+            assertNull(extraPainters[1].activeDelegatePainter)
+            onNodeWithTag(PREVIEW_PAINTER_IMG_TAG).assertIsDisplayed()
+
+            recomposeTick++
+            currentModel = "$MODEL_PREVIEW_PAINTER-updated"
+            awaitIdle()
+            onNodeWithTag(PREVIEW_PAINTER_TICK_TAG).assertTextEquals("tick=1")
+            assertSame(firstPainter, observedLoadingPainters.last())
+            assertTrue(fakeRequestManager.recordedRequests.isEmpty())
+        }
+
+    @androidx.compose.runtime.Composable
+    private fun PreviewGlidePainterScene(
+        tick: Int,
+        model: String,
+        loadingPainter: Painter,
+        failurePainter: Painter,
+        onObserved: (GlidePainter, GlidePainter, GlidePainter) -> Unit,
+    ) {
+        Column {
+            BasicText(text = "tick=$tick", modifier = Modifier.testTag(PREVIEW_PAINTER_TICK_TAG))
+            val painterWithLoading =
+                rememberGlidePainter(
+                    model = model,
+                    loading = loadingPainter,
+                    failure = failurePainter,
+                    requestManager = null,
+                    requestBuilderTransform = { error("transform forbidden in preview") },
+                    onState = { error("onState must not run in LocalInspectionMode") },
+                    onSuccess = { error("onSuccess must not run in LocalInspectionMode") },
+                    onError = { error("onError must not run in LocalInspectionMode") },
+                )
+            val imgMod = Modifier.size(PREVIEW_BOX_DP.dp).testTag(PREVIEW_PAINTER_IMG_TAG)
+            Image(painter = painterWithLoading, contentDescription = null, modifier = imgMod)
+            val failureOnly =
+                rememberGlidePainter(
+                    model = MODEL_PREVIEW_PAINTER,
+                    loading = null,
+                    failure = failurePainter,
+                    requestManager = null,
+                )
+            val empty =
+                rememberGlidePainter(
+                    model = MODEL_PREVIEW_PAINTER,
+                    loading = null,
+                    failure = null,
+                    requestManager = null,
+                )
+            onObserved(painterWithLoading, failureOnly, empty)
+        }
+    }
+
+    @Test
+    fun rememberGlidePainter_transitionsCleanlyFromInspectionModeToLiveLoad() =
+        runGlideComposeTest {
+            val gate = fakeRequestManager.gate(MODEL_PREVIEW_PAINTER_LIVE, CoreDataSource.REMOTE)
+            val loaded = TestPlatformImageFactory.createSolid(IMAGE_DIM, IMAGE_DIM, COLOR_GREEN)
+            val loadingPainter =
+                PreviewObserverPainter(Size(PREVIEW_PAINTER_DIM, PREVIEW_PAINTER_DIM))
+            var inspectionMode by mutableStateOf(true)
+            lateinit var activePainter: GlidePainter
+
+            setContentWithLocals(inspectionMode = false) {
+                CompositionLocalProvider(LocalInspectionMode provides inspectionMode) {
+                    activePainter =
+                        rememberGlidePainter(
+                            model = MODEL_PREVIEW_PAINTER_LIVE,
+                            loading = loadingPainter,
+                            requestBuilderTransform = { builder ->
+                                if (inspectionMode) {
+                                    error("transform forbidden in preview")
+                                }
+                                builder
+                            },
+                        )
+                    Image(
+                        painter = activePainter,
+                        contentDescription = PREVIEW_TO_LIVE_DESC,
+                        modifier =
+                            Modifier.size(PREVIEW_BOX_DP.dp).testTag(PREVIEW_PAINTER_LIVE_TAG),
+                    )
+                }
+            }
+
+            advanceUntilRequestIdle()
+            assertTrue(fakeRequestManager.recordedRequests.isEmpty())
+            assertEquals(GlidePainterStatus.CLEARED, activePainter.status)
+            assertEquals(0, loadingPainter.rememberedCount)
+            assertEquals(0, loadingPainter.forgottenCount)
+            assertFalse(loadingPainter.isDisposed)
+
+            inspectionMode = false
+            advanceUntilRequestIdle()
+            gate.awaitStarted()
+            assertEquals(1, fakeRequestManager.requestsFor(MODEL_PREVIEW_PAINTER_LIVE).size)
+            assertEquals(1, loadingPainter.rememberedCount)
+            assertFalse(loadingPainter.isDisposed)
+
+            gate.complete(loaded, CoreDataSource.REMOTE)
+            advanceUntilRequestIdle()
+            val success = assertIs<RequestState.Success>(activePainter.requestState)
+            assertEquals(CoreDataSource.REMOTE, success.dataSource)
+            assertTrue(loadingPainter.isDisposed)
+            assertEquals(1, loadingPainter.forgottenCount)
+            onNodeWithTag(PREVIEW_PAINTER_LIVE_TAG).assertIsDisplayed()
+        }
+
+    private class PreviewObserverPainter(override val intrinsicSize: Size) :
+        Painter(), RememberObserver {
+        var rememberedCount: Int = 0
+        var forgottenCount: Int = 0
+        var isDisposed: Boolean = false
+
+        override fun DrawScope.onDraw() = Unit
+
+        override fun onRemembered() {
+            assertFalse(isDisposed)
+            rememberedCount++
+        }
+
+        override fun onForgotten() {
+            isDisposed = true
+            forgottenCount++
+        }
+
+        override fun onAbandoned() {
+            isDisposed = true
+        }
+    }
+
     private fun collectSemantics(modifier: Modifier): SemanticsConfiguration {
         val config = SemanticsConfiguration()
         modifier.foldIn(Unit) { _, element ->
@@ -318,16 +487,22 @@ abstract class GlideSemanticsAndPreviewTest {
         private const val EXPECTED_CENTER_Y = 40
         private const val EXPECTED_RIGHT_X = 80
         private const val PREVIEW_BOX_DP = 48
+        private const val PREVIEW_PAINTER_DIM = 24f
         private const val IMAGE_DIM = 32
         private const val COLOR_GREEN = 0xFF00FF00.toInt()
         private const val MODEL_PREVIEW_SUB = "preview://subcomposition-never-loaded"
         private const val MODEL_PREVIEW_TO_LIVE = "preview://subcomposition-to-live"
+        private const val MODEL_PREVIEW_PAINTER = "preview://painter-never-loaded"
+        private const val MODEL_PREVIEW_PAINTER_LIVE = "preview://painter-to-live"
         private const val PREVIEW_SUB_TICK_TAG = "preview_sub_tick"
         private const val PREVIEW_SUB_BOX_TAG = "preview_sub_box"
         private const val PREVIEW_SUB_IMAGE_TAG = "preview_sub_image"
         private const val PREVIEW_SUB_LOADING_TAG = "preview_sub_loading"
         private const val PREVIEW_SUB_SUCCESS_TAG = "preview_sub_success"
         private const val PREVIEW_SUB_FAILURE_TAG = "preview_sub_failure"
+        private const val PREVIEW_PAINTER_TICK_TAG = "preview_painter_tick"
+        private const val PREVIEW_PAINTER_IMG_TAG = "preview_painter_img"
+        private const val PREVIEW_PAINTER_LIVE_TAG = "preview_painter_live"
         private const val PREVIEW_TO_LIVE_DESC = "preview_to_live_image"
     }
 }

@@ -33,6 +33,8 @@ import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
 import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
 import com.bumptech.glide.core.registry.MutableTypeHierarchy
 import com.bumptech.glide.core.request.RequestConfig
+import com.bumptech.glide.core.request.target.CoreTarget
+import com.bumptech.glide.core.signature.CoreEmptySignature
 import com.bumptech.glide.core.signature.CoreObjectKey
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
@@ -709,6 +711,192 @@ class GlideRequestOptionsTest {
         assertEquals(CorePriority.LOW, specThumb.config.priority)
         assertEquals(parent.config, assertNotNull(fromSpec.errorBuilder).config)
         assertEquals(parent.config, assertNotNull(fromSpec.fallbackBuilder).config)
+    }
+}
+
+@Suppress("MagicNumber")
+class GlideRequestOptionsDefaultsOverrideTest {
+    @Test
+    fun explicitDefaults_resetCustomManagerDefaultConfigWhileUnsetFieldsStayUntouched() {
+        val core = GlideCore.builder().build()
+        try {
+            val defaultSig = CoreObjectKey("custom-default-sig")
+            val defaultTransform = TestTransformation("default-tx")
+            val customDefaults =
+                RequestConfig.builder()
+                    .override(120, 90)
+                    .diskCacheStrategy(CoreDiskCacheStrategy.ALL)
+                    .priority(CorePriority.HIGH)
+                    .signature(defaultSig)
+                    .transform(String::class, defaultTransform)
+                    .onlyRetrieveFromCache(true)
+                    .skipMemoryCache(true)
+                    .sizeMultiplier(0.5f)
+                    .option(GLIDE_TIMEOUT_OPTION, 5000)
+                    .option(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.CENTER_OUTSIDE)
+                    .build()
+            val manager = GlideRequestManager(core, customDefaults)
+
+            val unsetBuilder =
+                manager.load("https://example.com/item.png").apply(glideRequestOptions {})
+            assertEquals(customDefaults, unsetBuilder.config)
+            assertEquals(GlideSize(120, 90), unsetBuilder.overrideSize())
+
+            val partialOptions = glideRequestOptions {
+                priority(CorePriority.NORMAL)
+                onlyRetrieveFromCache(false)
+            }
+            val partialApplied = manager.load("https://example.com/item.png").apply(partialOptions)
+            assertEquals(CorePriority.NORMAL, partialApplied.config.priority)
+            assertFalse(partialApplied.config.onlyRetrieveFromCache)
+            assertEquals(CoreDiskCacheStrategy.ALL, partialApplied.config.diskCacheStrategy)
+            assertFalse(partialApplied.config.isMemoryCacheable)
+            assertEquals(0.5f, partialApplied.config.sizeMultiplier)
+            assertEquals(defaultSig, partialApplied.config.signature)
+            assertEquals(defaultTransform, partialApplied.config.transformations[String::class])
+            assertEquals(GlideSize(120, 90), partialApplied.overrideSize())
+
+            val resetAll = glideRequestOptions {
+                override(null)
+                diskCacheStrategy(CoreDiskCacheStrategy.AUTOMATIC)
+                memoryCacheable(true)
+                priority(CorePriority.NORMAL)
+                onlyRetrieveFromCache(false)
+                sizeMultiplier(1f)
+                signature(CoreEmptySignature)
+                transformations(GlideTransformations.EMPTY)
+                timeout(2500)
+                downsample(CoreDownsampleStrategy.DEFAULT)
+            }
+            assertResetToStandardDefaults(
+                manager.load("https://example.com/item.png").apply(resetAll)
+            )
+            assertResetToStandardDefaults(
+                resetAll.applyTo(manager.load("https://example.com/item.png"))
+            )
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    private fun assertResetToStandardDefaults(result: GlideRequestBuilder) {
+        assertNull(result.overrideSize())
+        assertEquals(CoreTarget.SIZE_ORIGINAL, result.config.overrideWidth)
+        assertEquals(CoreTarget.SIZE_ORIGINAL, result.config.overrideHeight)
+        assertEquals(CoreDiskCacheStrategy.AUTOMATIC, result.config.diskCacheStrategy)
+        assertTrue(result.config.isMemoryCacheable)
+        assertEquals(CorePriority.NORMAL, result.config.priority)
+        assertFalse(result.config.onlyRetrieveFromCache)
+        assertEquals(1f, result.config.sizeMultiplier)
+        assertEquals(CoreEmptySignature, result.config.signature)
+        assertTrue(result.config.transformations.isEmpty())
+        assertTrue(result.config.isTransformationAllowed)
+        assertFalse(result.config.isTransformationRequired)
+        assertTrue(result.config.isScaleOnlyOrNoTransform)
+        assertEquals(2500, result.config.options.get(GLIDE_TIMEOUT_OPTION))
+        assertEquals(
+            CoreDownsampleStrategy.DEFAULT,
+            result.config.options.get(CoreDownsampleStrategy.OPTION),
+        )
+    }
+
+    @Test
+    fun customDefaultDontTransform_reenabledByExplicitEmptyTransformationsOnly() {
+        val core = GlideCore.builder().build()
+        try {
+            val customDefaults = RequestConfig.builder().dontTransform().build()
+            val manager = GlideRequestManager(core, customDefaults)
+
+            val preserved =
+                manager
+                    .load("https://example.com/a.png")
+                    .apply(glideRequestOptions { priority(CorePriority.LOW) })
+            assertFalse(preserved.config.isTransformationAllowed)
+
+            val reenabled =
+                manager
+                    .load("https://example.com/a.png")
+                    .apply(glideRequestOptions { transformations(GlideTransformations.EMPTY) })
+            assertTrue(reenabled.config.isTransformationAllowed)
+            assertTrue(reenabled.config.transformations.isEmpty())
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun builderLevelFields_explicitClearResetsAndUnsetPreserves() {
+        val core = GlideCore.builder().build()
+        try {
+            val manager = GlideRequestManager(core)
+            val base =
+                manager
+                    .load("https://example.com/main.png")
+                    .clearOnStop(true)
+                    .thumbnail("https://example.com/thumb.png")
+                    .error("https://example.com/err.png")
+                    .fallback("https://example.com/fb.png")
+
+            val kept = base.apply(glideRequestOptions { priority(CorePriority.HIGH) })
+            assertTrue(kept.clearOnStop)
+            assertNotNull(kept.thumbnailBuilder)
+            assertNotNull(kept.errorBuilder)
+            assertNotNull(kept.fallbackBuilder)
+
+            val cleared =
+                base.apply(
+                    glideRequestOptions {
+                        clearOnStop(false)
+                        thumbnail(null)
+                        error(null)
+                        fallback(null)
+                    }
+                )
+            assertFalse(cleared.clearOnStop)
+            assertNull(cleared.thumbnailBuilder)
+            assertNull(cleared.errorBuilder)
+            assertNull(cleared.fallbackBuilder)
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun equalityHashCodeAndEquivalence_distinguishUnsetDefaultFromExplicitDefaultAssignment() {
+        val emptyBuilt = glideRequestOptions {}
+        assertEquals(GlideRequestOptions.DEFAULT, emptyBuilt)
+        assertEquals(GlideRequestOptions.DEFAULT.hashCode(), emptyBuilt.hashCode())
+        assertTrue(GlideRequestOptions.DEFAULT.isEquivalentTo(emptyBuilt))
+
+        val explicitAutoA = glideRequestOptions {
+            diskCacheStrategy(CoreDiskCacheStrategy.AUTOMATIC)
+            memoryCacheable(true)
+        }
+        val explicitAutoB = glideRequestOptions {
+            memoryCacheable(true)
+            diskCacheStrategy(CoreDiskCacheStrategy.AUTOMATIC)
+        }
+        assertEquals(explicitAutoA, explicitAutoB)
+        assertEquals(explicitAutoA.hashCode(), explicitAutoB.hashCode())
+        assertTrue(explicitAutoA.isEquivalentTo(explicitAutoB))
+        assertNotEquals(GlideRequestOptions.DEFAULT, explicitAutoA)
+        assertFalse(GlideRequestOptions.DEFAULT.isEquivalentTo(explicitAutoA))
+        assertFalse(explicitAutoA.isEquivalentTo(GlideRequestOptions.DEFAULT))
+
+        val directConstructed = GlideRequestOptions(priority = CorePriority.HIGH)
+        val builderConstructed = glideRequestOptions { priority(CorePriority.HIGH) }
+        assertEquals(builderConstructed, directConstructed)
+        assertEquals(builderConstructed.hashCode(), directConstructed.hashCode())
+
+        val copyDerived = explicitAutoA.copy { priority(CorePriority.LOW) }
+        val explicitCombined = glideRequestOptions {
+            diskCacheStrategy(CoreDiskCacheStrategy.AUTOMATIC)
+            memoryCacheable(true)
+            priority(CorePriority.LOW)
+        }
+        assertEquals(explicitCombined, copyDerived)
+        assertEquals(explicitCombined.hashCode(), copyDerived.hashCode())
+        assertEquals(RequestConfig.DEFAULT, GlideRequestOptions.DEFAULT.toRequestConfig())
     }
 }
 

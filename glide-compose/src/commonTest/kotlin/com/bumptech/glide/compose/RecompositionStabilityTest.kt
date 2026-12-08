@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.DefaultAlpha
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assert
@@ -332,6 +333,31 @@ abstract class RecompositionStabilityTest {
             }
         }
 
+    @Test
+    fun rememberGlidePainter_inspectionMode_siblingTicksCauseZeroExtraRecompositions() =
+        runGlideComposeTest {
+            val state = PreviewStabilityTestState()
+
+            setContentWithLocals(inspectionMode = true) { PreviewStabilityScene(state) }
+
+            awaitIdle()
+            assertEquals(1, state.parentCompositions)
+            assertEquals(1, state.previewHostCompositions)
+            val initialPainter = assertNotNull(state.observedPainter)
+            assertTrue(fakeRequestManager.recordedRequests.isEmpty())
+
+            repeat(SIBLING_TICK_COUNT) { step ->
+                state.tick++
+                awaitIdle()
+                onNodeWithTag(PREVIEW_TICK_TAG).assertTextEquals("tick=${step + 1}")
+            }
+
+            assertEquals(1 + SIBLING_TICK_COUNT, state.parentCompositions)
+            assertEquals(1, state.previewHostCompositions)
+            assertSame(initialPainter, state.observedPainter)
+            assertTrue(fakeRequestManager.recordedRequests.isEmpty())
+        }
+
     private fun GlideComposeTestScope.assertModifierMutationSuccessRendered(
         state: ModifierMutationTestState,
         initialSubPainter: GlidePainter,
@@ -394,6 +420,9 @@ abstract class RecompositionStabilityTest {
         const val MODIFIER_SUB_LOADING_TAG = "modifier_sub_loading"
         const val MODIFIER_SUB_SUCCESS_TAG = "modifier_sub_success"
         const val MODIFIER_SUB_ERROR_TAG = "modifier_sub_error"
+        const val PREVIEW_TICK_TAG = "preview_stability_tick"
+        const val MODEL_PREVIEW_STABILITY = "stability://preview-painter"
+        const val PREVIEW_IMAGE_DESC = "preview_stability_image"
 
         const val DIRECT_IMAGE_DESC = "direct_glide_image"
         const val STRONG_SKIP_IMAGE_DESC = "strong_skip_glide_image"
@@ -868,6 +897,57 @@ private fun ObservedRememberedPainterImage(
         )
     SideEffect { onComposed(painter) }
     Image(painter = painter, contentDescription = contentDescription, modifier = modifier)
+}
+
+@Stable
+private class PreviewStabilityTestState {
+    var tick by mutableIntStateOf(0)
+    var parentCompositions = 0
+    var previewHostCompositions = 0
+    var observedPainter: GlidePainter? = null
+    val loadingPainter = CountingDrawPainter(Color.Cyan)
+}
+
+@Composable
+private fun PreviewStabilityScene(state: PreviewStabilityTestState) {
+    Column {
+        SideEffect { state.parentCompositions++ }
+        BasicText(
+            text = "tick=${state.tick}",
+            modifier = Modifier.testTag(RecompositionStabilityTest.PREVIEW_TICK_TAG),
+        )
+        InspectionPainterHost(
+            model = RecompositionStabilityTest.MODEL_PREVIEW_STABILITY,
+            loading = state.loadingPainter,
+            onComposed = { painter ->
+                state.previewHostCompositions++
+                state.observedPainter = painter
+            },
+        )
+    }
+}
+
+@Composable
+private fun InspectionPainterHost(
+    model: String,
+    loading: CountingDrawPainter,
+    onComposed: (GlidePainter) -> Unit,
+) {
+    check(LocalInspectionMode.current)
+    val painter =
+        rememberGlidePainter(
+            model = model,
+            loading = loading,
+            requestBuilderTransform = {
+                error("requestBuilderTransform must not run in LocalInspectionMode")
+            },
+        )
+    SideEffect { onComposed(painter) }
+    Image(
+        painter = painter,
+        contentDescription = RecompositionStabilityTest.PREVIEW_IMAGE_DESC,
+        modifier = Modifier.size(RecompositionStabilityTest.VIEW_SIZE_DP.dp),
+    )
 }
 
 @Stable

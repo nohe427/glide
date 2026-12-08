@@ -9,11 +9,41 @@ import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.model.CoreModel
 import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
 import com.bumptech.glide.core.request.RequestConfig
+import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.core.signature.CoreEmptySignature
 import kotlin.reflect.KClass
 
 private const val HASH_MULTIPLIER = 31
 private const val DEFAULT_HTTP_TIMEOUT_MS = 2500
+
+internal const val BIT_OVERRIDE_SIZE: Int = 1 shl 0
+internal const val BIT_DISK_CACHE_STRATEGY: Int = 1 shl 1
+internal const val BIT_PRIORITY: Int = 1 shl 2
+private const val BIT_SIGNATURE: Int = 1 shl 3
+private const val BIT_TRANSFORMATIONS: Int = 1 shl 4
+private const val BIT_ONLY_RETRIEVE_FROM_CACHE: Int = 1 shl 5
+internal const val BIT_SKIP_MEMORY_CACHE: Int = 1 shl 6
+private const val BIT_SIZE_MULTIPLIER: Int = 1 shl 7
+private const val BIT_TIMEOUT_MILLIS: Int = 1 shl 8
+internal const val BIT_THUMBNAIL: Int = 1 shl 9
+internal const val BIT_ERROR_REQUEST: Int = 1 shl 10
+internal const val BIT_FALLBACK_MODEL: Int = 1 shl 11
+private const val BIT_DOWNSAMPLE_STRATEGY: Int = 1 shl 12
+internal const val BIT_CLEAR_ON_STOP: Int = 1 shl 13
+private const val BIT_EXTRA_OPTIONS: Int = 1 shl 14
+
+private const val CONFIG_EXPLICIT_MASK: Int =
+    BIT_OVERRIDE_SIZE or
+        BIT_DISK_CACHE_STRATEGY or
+        BIT_PRIORITY or
+        BIT_SIGNATURE or
+        BIT_TRANSFORMATIONS or
+        BIT_ONLY_RETRIEVE_FROM_CACHE or
+        BIT_SKIP_MEMORY_CACHE or
+        BIT_SIZE_MULTIPLIER or
+        BIT_TIMEOUT_MILLIS or
+        BIT_DOWNSAMPLE_STRATEGY or
+        BIT_EXTRA_OPTIONS
 
 /**
  * Shared [CoreOption] key matching `:glide-core`'s `HttpUrlConnectionModelLoader.TIMEOUT` /
@@ -339,7 +369,7 @@ public data class GlideErrorRequest(
  * @sample com.bumptech.glide.compose.samples.glideRequestOptionsSample
  */
 @Immutable
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 public data class GlideRequestOptions(
     /** Explicit target pixel dimensions, or `null` to observe Compose layout constraints. */
     public val overrideSize: GlideSize? = null,
@@ -381,14 +411,109 @@ public data class GlideRequestOptions(
         }
     }
 
+    internal val hasChildRequestBuilders: Boolean
+        get() =
+            (thumbnail != null && thumbnail !is GlideThumbnail.SizeMultiplier) ||
+                errorRequest != null ||
+                fallbackModel != null
+
+    internal var explicitMask: Int = computeNonDefaultMask()
+
+    private fun computeNonDefaultMask(): Int {
+        var mask = computeCoreNonDefaultMask()
+        if (timeoutMillis != null) mask = mask or BIT_TIMEOUT_MILLIS
+        if (thumbnail != null) mask = mask or BIT_THUMBNAIL
+        if (errorRequest != null) mask = mask or BIT_ERROR_REQUEST
+        if (fallbackModel != null) mask = mask or BIT_FALLBACK_MODEL
+        if (downsampleStrategy != null) mask = mask or BIT_DOWNSAMPLE_STRATEGY
+        if (clearOnStop) mask = mask or BIT_CLEAR_ON_STOP
+        if (!extraOptions.isEmpty) mask = mask or BIT_EXTRA_OPTIONS
+        return mask
+    }
+
+    private fun computeCoreNonDefaultMask(): Int {
+        var mask = 0
+        if (overrideSize != null) mask = mask or BIT_OVERRIDE_SIZE
+        if (diskCacheStrategy != CoreDiskCacheStrategy.AUTOMATIC) {
+            mask = mask or BIT_DISK_CACHE_STRATEGY
+        }
+        if (priority != CorePriority.NORMAL) mask = mask or BIT_PRIORITY
+        if (signature != CoreEmptySignature) mask = mask or BIT_SIGNATURE
+        if (transformations != GlideTransformations.EMPTY) mask = mask or BIT_TRANSFORMATIONS
+        if (onlyRetrieveFromCache) mask = mask or BIT_ONLY_RETRIEVE_FROM_CACHE
+        if (skipMemoryCache) mask = mask or BIT_SKIP_MEMORY_CACHE
+        if (sizeMultiplier != 1f) mask = mask or BIT_SIZE_MULTIPLIER
+        return mask
+    }
+
     /**
      * Converts this snapshot into an immutable `:glide-core` [RequestConfig].
      *
      * Note that [thumbnail], [errorRequest], [fallbackModel], and [clearOnStop] are coordinator/
      * lifecycle properties applied on [GlideRequestBuilder] by [applyTo].
      */
-    public fun toRequestConfig(): RequestConfig =
-        RequestConfig.builder().apply { applyFieldsToConfigBuilder(this) }.build()
+    public fun toRequestConfig(): RequestConfig = applyConfigTo(RequestConfig.DEFAULT)
+
+    internal fun applyConfigTo(baseConfig: RequestConfig): RequestConfig =
+        if ((explicitMask and CONFIG_EXPLICIT_MASK) == 0) {
+            baseConfig
+        } else {
+            baseConfig.copy { applyFieldsToConfigBuilder(this, baseConfig) }
+        }
+
+    private fun applyFieldsToConfigBuilder(
+        builder: RequestConfig.Builder,
+        baseConfig: RequestConfig,
+    ) {
+        val mask = explicitMask
+        if ((mask and BIT_OVERRIDE_SIZE) != 0) {
+            val size = overrideSize
+            if (size != null) {
+                builder.override(size.width, size.height)
+            } else if (
+                baseConfig.overrideWidth != CoreTarget.SIZE_ORIGINAL ||
+                    baseConfig.overrideHeight != CoreTarget.SIZE_ORIGINAL
+            ) {
+                builder.override(CoreTarget.SIZE_ORIGINAL, CoreTarget.SIZE_ORIGINAL)
+            }
+        }
+        if ((mask and BIT_DISK_CACHE_STRATEGY) != 0) builder.diskCacheStrategy(diskCacheStrategy)
+        if ((mask and BIT_PRIORITY) != 0) builder.priority(priority)
+        if ((mask and BIT_SIGNATURE) != 0) builder.signature(signature)
+        if ((mask and BIT_ONLY_RETRIEVE_FROM_CACHE) != 0) {
+            builder.onlyRetrieveFromCache(onlyRetrieveFromCache)
+        }
+        if ((mask and BIT_SKIP_MEMORY_CACHE) != 0) builder.skipMemoryCache(skipMemoryCache)
+        if ((mask and BIT_SIZE_MULTIPLIER) != 0) builder.sizeMultiplier(sizeMultiplier)
+        applyTransformAndOptionFields(builder, mask)
+    }
+
+    private fun applyTransformAndOptionFields(builder: RequestConfig.Builder, mask: Int) {
+        if ((mask and BIT_TRANSFORMATIONS) != 0) {
+            if (!transformations.isAllowed) {
+                builder.dontTransform()
+            } else {
+                builder.transformations(
+                    transformations = transformations.asMap(),
+                    isRequired = transformations.isRequired,
+                    isScaleOnly = transformations.isScaleOnlyOrNoTransform,
+                )
+            }
+        }
+        if ((mask and BIT_EXTRA_OPTIONS) != 0 && !extraOptions.isEmpty) {
+            extraOptions.applyTo(builder)
+        }
+        val strategy = downsampleStrategy
+        if (strategy != null) {
+            builder.option(CoreDownsampleStrategy.OPTION, strategy)
+        } else if (!transformations.isAllowed) {
+            builder.option(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.NONE)
+        }
+        val timeout = timeoutMillis
+        if (timeout != null) {
+            builder.option(GLIDE_TIMEOUT_OPTION, timeout)
+        }
+    }
 
     /**
      * Applies these options on top of [builder], returning a new immutable [GlideRequestBuilder].
@@ -396,52 +521,10 @@ public data class GlideRequestOptions(
      * Preserves [builder]'s existing [com.bumptech.glide.core.load.CoreOptions] (for example
      * `ContentScale`-derived downsampling or `:glide-compose-resources` qualifiers) unless
      * explicitly overridden here, and preserves [builder]'s override dimensions when [overrideSize]
-     * is `null`.
+     * is `null` and unset.
      */
-    public fun applyTo(builder: GlideRequestBuilder): GlideRequestBuilder {
-        if (this == DEFAULT) {
-            return builder
-        }
-        val updatedConfig =
-            builder.config.copy {
-                applyFieldsToConfigBuilder(this, overrideDefaultIfMatchingDefault = false)
-            }
-        val explicitDiskCache =
-            builder.hasExplicitDiskCacheStrategy || diskCacheStrategy != DEFAULT.diskCacheStrategy
-        val explicitMemoryCache =
-            builder.hasExplicitMemoryCacheable || skipMemoryCache != DEFAULT.skipMemoryCache
-        var updated =
-            builder.copyInternal(
-                config = updatedConfig,
-                clearOnStop = builder.clearOnStop || clearOnStop,
-                hasExplicitOverride = builder.hasExplicitOverride || overrideSize != null,
-                hasExplicitPriority = builder.hasExplicitPriority || priority != DEFAULT.priority,
-                hasExplicitDiskCacheStrategy = explicitDiskCache,
-                hasExplicitMemoryCacheable = explicitMemoryCache,
-            )
-        if (thumbnail != null) {
-            updated = updated.applyThumbnailSpec(thumbnail)
-        }
-        if (errorRequest != null) {
-            updated =
-                updated.error(
-                    updated.createChildRequestBuilder(
-                        childModel = errorRequest.model,
-                        childOptions = errorRequest.options,
-                    )
-                )
-        }
-        if (fallbackModel != null) {
-            updated =
-                updated.fallback(
-                    updated.createChildRequestBuilder(
-                        childModel = fallbackModel,
-                        childOptions = null,
-                    )
-                )
-        }
-        return updated
-    }
+    public fun applyTo(builder: GlideRequestBuilder): GlideRequestBuilder =
+        builder.applyOptions(this)
 
     /**
      * Returns `true` if this options snapshot is structurally equivalent to [other], including
@@ -452,8 +535,7 @@ public data class GlideRequestOptions(
             this === other -> true
             other == null -> false
             else ->
-                hasSamePrimaryFields(other) &&
-                    hasSameAuxiliaryFields(other) &&
+                hasSameConfigProperties(other) &&
                     thumbnailsAreEquivalent(thumbnail, other.thumbnail) &&
                     errorsAreEquivalent(errorRequest, other.errorRequest) &&
                     modelsAreEquivalent(fallbackModel, other.fallbackModel)
@@ -463,80 +545,47 @@ public data class GlideRequestOptions(
     public fun copy(block: GlideRequestOptionsBuilder.() -> Unit): GlideRequestOptions =
         GlideRequestOptionsBuilder(this).apply(block).build()
 
-    private fun hasSamePrimaryFields(other: GlideRequestOptions): Boolean =
-        overrideSize == other.overrideSize &&
+    override fun equals(other: Any?): Boolean =
+        this === other ||
+            (other is GlideRequestOptions &&
+                hasSameConfigProperties(other) &&
+                thumbnail == other.thumbnail &&
+                errorRequest == other.errorRequest &&
+                fallbackModel == other.fallbackModel)
+
+    private fun hasSameConfigProperties(other: GlideRequestOptions): Boolean =
+        explicitMask == other.explicitMask &&
+            overrideSize == other.overrideSize &&
             diskCacheStrategy == other.diskCacheStrategy &&
             priority == other.priority &&
             signature == other.signature &&
             transformations == other.transformations &&
             onlyRetrieveFromCache == other.onlyRetrieveFromCache &&
             skipMemoryCache == other.skipMemoryCache &&
-            sizeMultiplier.compareTo(other.sizeMultiplier) == 0
-
-    private fun hasSameAuxiliaryFields(other: GlideRequestOptions): Boolean =
-        timeoutMillis == other.timeoutMillis &&
+            sizeMultiplier.compareTo(other.sizeMultiplier) == 0 &&
+            timeoutMillis == other.timeoutMillis &&
             downsampleStrategy == other.downsampleStrategy &&
             clearOnStop == other.clearOnStop &&
             extraOptions == other.extraOptions
 
-    private fun applyFieldsToConfigBuilder(
-        builder: RequestConfig.Builder,
-        overrideDefaultIfMatchingDefault: Boolean = true,
-    ) {
-        applySizeAndCacheFields(builder, overrideDefaultIfMatchingDefault)
-        applyTransformationsToConfigBuilder(builder, overrideDefaultIfMatchingDefault)
-        applyOptionsAndStrategies(builder)
-    }
-
-    private fun applySizeAndCacheFields(builder: RequestConfig.Builder, forceDefaults: Boolean) {
-        if (overrideSize != null) {
-            builder.override(overrideSize.width, overrideSize.height)
-        }
-        if (forceDefaults || diskCacheStrategy != DEFAULT.diskCacheStrategy) {
-            builder.diskCacheStrategy(diskCacheStrategy)
-        }
-        if (forceDefaults || priority != DEFAULT.priority) {
-            builder.priority(priority)
-        }
-        if (forceDefaults || signature != DEFAULT.signature) {
-            builder.signature(signature)
-        }
-        if (forceDefaults || onlyRetrieveFromCache != DEFAULT.onlyRetrieveFromCache) {
-            builder.onlyRetrieveFromCache(onlyRetrieveFromCache)
-        }
-        if (forceDefaults || skipMemoryCache != DEFAULT.skipMemoryCache) {
-            builder.skipMemoryCache(skipMemoryCache)
-        }
-        if (forceDefaults || sizeMultiplier.compareTo(DEFAULT.sizeMultiplier) != 0) {
-            builder.sizeMultiplier(sizeMultiplier)
-        }
-    }
-
-    private fun applyOptionsAndStrategies(builder: RequestConfig.Builder) {
-        extraOptions.applyTo(builder)
-        if (downsampleStrategy != null) {
-            builder.option(CoreDownsampleStrategy.OPTION, downsampleStrategy)
-        } else if (!transformations.isAllowed) {
-            builder.option(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.NONE)
-        }
-        if (timeoutMillis != null) {
-            builder.option(GLIDE_TIMEOUT_OPTION, timeoutMillis)
-        }
-    }
-
-    private fun applyTransformationsToConfigBuilder(
-        builder: RequestConfig.Builder,
-        overrideDefaultIfMatchingDefault: Boolean,
-    ) {
-        if (!transformations.isAllowed) {
-            builder.dontTransform()
-        } else if (!transformations.isEmpty || overrideDefaultIfMatchingDefault) {
-            builder.transformations(
-                transformations = transformations.asMap(),
-                isRequired = transformations.isRequired,
-                isScaleOnly = transformations.isScaleOnlyOrNoTransform,
-            )
-        }
+    override fun hashCode(): Int {
+        var result = explicitMask
+        result = HASH_MULTIPLIER * result + (overrideSize?.hashCode() ?: 0)
+        result = HASH_MULTIPLIER * result + diskCacheStrategy.hashCode()
+        result = HASH_MULTIPLIER * result + priority.hashCode()
+        result = HASH_MULTIPLIER * result + signature.hashCode()
+        result = HASH_MULTIPLIER * result + transformations.hashCode()
+        result = HASH_MULTIPLIER * result + onlyRetrieveFromCache.hashCode()
+        result = HASH_MULTIPLIER * result + skipMemoryCache.hashCode()
+        result = HASH_MULTIPLIER * result + sizeMultiplier.toBits()
+        result = HASH_MULTIPLIER * result + (timeoutMillis ?: 0)
+        result = HASH_MULTIPLIER * result + (thumbnail?.hashCode() ?: 0)
+        result = HASH_MULTIPLIER * result + (errorRequest?.hashCode() ?: 0)
+        result = HASH_MULTIPLIER * result + (fallbackModel?.hashCode() ?: 0)
+        result = HASH_MULTIPLIER * result + (downsampleStrategy?.hashCode() ?: 0)
+        result = HASH_MULTIPLIER * result + clearOnStop.hashCode()
+        result = HASH_MULTIPLIER * result + extraOptions.hashCode()
+        return result
     }
 
     public companion object {
@@ -555,32 +604,63 @@ public data class GlideRequestOptions(
  */
 @Suppress("TooManyFunctions")
 public class GlideRequestOptionsBuilder {
+    private var explicitMask: Int = 0
+
     /** Explicit target pixel dimensions, or `null` to resolve from layout constraints. */
     public var overrideSize: GlideSize? = null
+        set(value) {
+            field = value
+            explicitMask = explicitMask or BIT_OVERRIDE_SIZE
+        }
 
     /** Strategy controlling source and decoded-resource disk caching. */
     public var diskCacheStrategy: CoreDiskCacheStrategy = CoreDiskCacheStrategy.AUTOMATIC
+        set(value) {
+            field = value
+            explicitMask = explicitMask or BIT_DISK_CACHE_STRATEGY
+        }
 
     /** Scheduling priority for this request. */
     public var priority: CorePriority = CorePriority.NORMAL
+        set(value) {
+            field = value
+            explicitMask = explicitMask or BIT_PRIORITY
+        }
 
     /** Cache invalidation key mixed into memory and disk cache keys. */
     public var signature: CoreKey = CoreEmptySignature
+        set(value) {
+            field = value
+            explicitMask = explicitMask or BIT_SIGNATURE
+        }
 
     /** Resource transformations and transformation policy flags. */
     public var transformations: GlideTransformations = GlideTransformations.EMPTY
+        set(value) {
+            field = value
+            explicitMask = explicitMask or BIT_TRANSFORMATIONS
+        }
 
     /** When `true`, skips source fetches and only retrieves from caches. */
     public var onlyRetrieveFromCache: Boolean = false
+        set(value) {
+            field = value
+            explicitMask = explicitMask or BIT_ONLY_RETRIEVE_FROM_CACHE
+        }
 
     /** When `true`, bypasses reading from and writing to the memory cache. */
     public var skipMemoryCache: Boolean = false
+        set(value) {
+            field = value
+            explicitMask = explicitMask or BIT_SKIP_MEMORY_CACHE
+        }
 
     /** Multiplier in `[0f, 1f]` applied to target dimensions. */
     public var sizeMultiplier: Float = 1f
         set(value) {
             require(value in 0f..1f) { "sizeMultiplier must be between 0 and 1, got $value" }
             field = value
+            explicitMask = explicitMask or BIT_SIZE_MULTIPLIER
         }
 
     /** Optional HTTP/load timeout in milliseconds (`>= 0`), or `null`. */
@@ -590,25 +670,50 @@ public class GlideRequestOptionsBuilder {
                 "timeoutMillis must be >= 0 when specified, got $value"
             }
             field = value
+            explicitMask = explicitMask or BIT_TIMEOUT_MILLIS
         }
 
     /** Optional progressive thumbnail specification. */
     public var thumbnail: GlideThumbnail? = null
+        set(value) {
+            field = value
+            explicitMask = explicitMask or BIT_THUMBNAIL
+        }
 
     /** Optional error fallback request run when the primary load fails. */
     public var errorRequest: GlideErrorRequest? = null
+        set(value) {
+            field = value
+            explicitMask = explicitMask or BIT_ERROR_REQUEST
+        }
 
     /** Optional fallback model loaded when `model == null`. */
     public var fallbackModel: Any? = null
+        set(value) {
+            field = value
+            explicitMask = explicitMask or BIT_FALLBACK_MODEL
+        }
 
     /** Optional downsampling strategy override. */
     public var downsampleStrategy: CoreDownsampleStrategy? = null
+        set(value) {
+            field = value
+            explicitMask = explicitMask or BIT_DOWNSAMPLE_STRATEGY
+        }
 
     /** When `true`, clears the loaded image whenever lifecycle stops. */
     public var clearOnStop: Boolean = false
+        set(value) {
+            field = value
+            explicitMask = explicitMask or BIT_CLEAR_ON_STOP
+        }
 
     /** Additional custom [CoreOption] entries. */
     public var extraOptions: GlideExtraOptions = GlideExtraOptions.EMPTY
+        set(value) {
+            field = value
+            explicitMask = explicitMask or BIT_EXTRA_OPTIONS
+        }
 
     /** Creates a new [GlideRequestOptionsBuilder] populated with defaults. */
     public constructor()
@@ -630,6 +735,7 @@ public class GlideRequestOptionsBuilder {
         downsampleStrategy = source.downsampleStrategy
         clearOnStop = source.clearOnStop
         extraOptions = source.extraOptions
+        explicitMask = source.explicitMask
     }
 
     /** Overrides target dimensions to [width] x [height] pixels. */
@@ -833,23 +939,28 @@ public class GlideRequestOptionsBuilder {
 
     /** Builds an immutable [GlideRequestOptions] snapshot from this builder's current state. */
     public fun build(): GlideRequestOptions =
-        GlideRequestOptions(
-            overrideSize = overrideSize,
-            diskCacheStrategy = diskCacheStrategy,
-            priority = priority,
-            signature = signature,
-            transformations = transformations,
-            onlyRetrieveFromCache = onlyRetrieveFromCache,
-            skipMemoryCache = skipMemoryCache,
-            sizeMultiplier = sizeMultiplier,
-            timeoutMillis = timeoutMillis,
-            thumbnail = thumbnail,
-            errorRequest = errorRequest,
-            fallbackModel = fallbackModel,
-            downsampleStrategy = downsampleStrategy,
-            clearOnStop = clearOnStop,
-            extraOptions = extraOptions,
-        )
+        if (explicitMask == 0) {
+            GlideRequestOptions.DEFAULT
+        } else {
+            GlideRequestOptions(
+                    overrideSize = overrideSize,
+                    diskCacheStrategy = diskCacheStrategy,
+                    priority = priority,
+                    signature = signature,
+                    transformations = transformations,
+                    onlyRetrieveFromCache = onlyRetrieveFromCache,
+                    skipMemoryCache = skipMemoryCache,
+                    sizeMultiplier = sizeMultiplier,
+                    timeoutMillis = timeoutMillis,
+                    thumbnail = thumbnail,
+                    errorRequest = errorRequest,
+                    fallbackModel = fallbackModel,
+                    downsampleStrategy = downsampleStrategy,
+                    clearOnStop = clearOnStop,
+                    extraOptions = extraOptions,
+                )
+                .apply { explicitMask = this@GlideRequestOptionsBuilder.explicitMask }
+        }
 }
 
 /**
@@ -873,7 +984,8 @@ internal fun thumbnailsAreEquivalent(a: GlideThumbnail?, b: GlideThumbnail?): Bo
         a is GlideThumbnail.SizeMultiplier && b is GlideThumbnail.SizeMultiplier ->
             a.sizeMultiplier.compareTo(b.sizeMultiplier) == 0
         a is GlideThumbnail.Request && b is GlideThumbnail.Request ->
-            modelsAreEquivalent(a.model, b.model) && optionsAreEquivalent(a.options, b.options)
+            modelsAreEquivalent(a.model, b.model) &&
+                (a.options?.isEquivalentTo(b.options) ?: (b.options == null))
         a is GlideThumbnail.Chain && b is GlideThumbnail.Chain ->
             a.thumbnails.size == b.thumbnails.size &&
                 a.thumbnails.indices.all { i ->
@@ -886,12 +998,10 @@ internal fun errorsAreEquivalent(a: GlideErrorRequest?, b: GlideErrorRequest?): 
     when {
         a === b -> true
         a != null && b != null ->
-            modelsAreEquivalent(a.model, b.model) && optionsAreEquivalent(a.options, b.options)
+            modelsAreEquivalent(a.model, b.model) &&
+                (a.options?.isEquivalentTo(b.options) ?: (b.options == null))
         else -> false
     }
-
-private fun optionsAreEquivalent(a: GlideRequestOptions?, b: GlideRequestOptions?): Boolean =
-    if (a == null) b == null else a.isEquivalentTo(b)
 
 private class ImmutableMap<K, V>(private val delegate: Map<K, V>) : Map<K, V> by delegate {
     override fun equals(other: Any?): Boolean = delegate == other

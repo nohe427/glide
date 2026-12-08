@@ -3,6 +3,8 @@
 
 package com.bumptech.glide.compose
 
+import androidx.compose.ui.layout.ContentScale
+import com.bumptech.glide.core.CorePriority
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.PlatformImage
@@ -20,6 +22,7 @@ import com.bumptech.glide.core.load.engine.executor.GlideDispatchers
 import com.bumptech.glide.core.load.model.CoreModelLoader
 import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
 import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
+import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
 import com.bumptech.glide.core.registry.MutableTypeHierarchy
 import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.core.signature.CoreObjectKey
@@ -30,6 +33,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -339,6 +343,144 @@ class GlideRequestManagerModelOptionsTest {
             hitFromPlain.release()
             testScheduler.advanceUntilIdle()
             assertEquals(2, decodeCount)
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun applyTo_doesNotLeakModelOptionsIntoBaseConfigChildBuildersOrSubsequentLoads() {
+        val core = GlideCore.Builder().build()
+        try {
+            val plain = GlideRequestManager(core)
+            val scoped =
+                plain.withModelOptions(key = "env-dynamic") { model ->
+                    if (model is TaggedModel) {
+                        GlideExtraOptions.EMPTY.withOption(markerOption, "tag:${model.id}")
+                    } else {
+                        GlideExtraOptions.EMPTY
+                    }
+                }
+            val urlThumb = "https://example.com/thumb.jpg"
+            val urlErr = "https://example.com/err.jpg"
+            val urlFallback = "https://example.com/fallback.jpg"
+            val urlOther = "https://example.com/other.jpg"
+            val options = glideRequestOptions {
+                override(64, 64)
+                diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                priority(CorePriority.HIGH)
+                thumbnail(urlThumb)
+                error(urlErr)
+                fallback(urlFallback)
+            }
+
+            val scopedInitial = scoped.load(TaggedModel("one")).applyContentScale(ContentScale.Crop)
+            val viaApplyTo = options.applyTo(scopedInitial)
+            val viaBuilderApply = scopedInitial.apply(options)
+
+            assertEquals(viaBuilderApply, viaApplyTo)
+            assertTrue(viaApplyTo.isEquivalentTo(viaBuilderApply))
+            assertEquals("tag:one", viaApplyTo.config.options.get(markerOption))
+            assertNull(viaApplyTo.baseConfig.options.get(markerOption))
+            assertEquals(
+                CoreDownsampleStrategy.CENTER_OUTSIDE,
+                viaApplyTo.config.options.get(CoreDownsampleStrategy.OPTION),
+            )
+            assertCleanUrlChildrenAndRetargeting(plain, viaApplyTo, options)
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    private fun assertCleanUrlChildrenAndRetargeting(
+        plain: GlideRequestManager,
+        viaApplyTo: GlideRequestBuilder,
+        options: GlideRequestOptions,
+    ) {
+        val urlOther = "https://example.com/other.jpg"
+        for (child in
+            listOf(
+                assertNotNull(viaApplyTo.thumbnailBuilder),
+                assertNotNull(viaApplyTo.errorBuilder),
+                assertNotNull(viaApplyTo.fallbackBuilder),
+            )) {
+            assertNull(child.config.options.get(markerOption))
+            assertNull(child.baseConfig.options.get(markerOption))
+            assertEquals(64, child.config.overrideWidth)
+            assertEquals(CoreDiskCacheStrategy.DATA, child.config.diskCacheStrategy)
+            assertEquals(CorePriority.HIGH, child.config.priority)
+            assertEquals(
+                CoreDownsampleStrategy.CENTER_OUTSIDE,
+                child.config.options.get(CoreDownsampleStrategy.OPTION),
+            )
+        }
+
+        val retargetedUrl = viaApplyTo.load(urlOther)
+        assertNull(retargetedUrl.config.options.get(markerOption))
+        assertEquals(
+            engineKeyFor(
+                urlOther,
+                64,
+                64,
+                plain.load(urlOther).applyContentScale(ContentScale.Crop).apply(options).config,
+            ),
+            engineKeyFor(urlOther, 64, 64, retargetedUrl.config),
+        )
+
+        val retargetedTagged = viaApplyTo.load(TaggedModel("two"))
+        assertEquals("tag:two", retargetedTagged.config.options.get(markerOption))
+        assertNull(retargetedTagged.baseConfig.options.get(markerOption))
+    }
+
+    @Test
+    fun applyTo_handlesThumbnailChainExplicitExtraOptionsAndBuilderOnlyOptionsCleanly() {
+        val core = GlideCore.Builder().build()
+        try {
+            val scoped =
+                GlideRequestManager(core).withModelOptions(key = "env-chain") { model ->
+                    if (model is TaggedModel) {
+                        GlideExtraOptions.EMPTY.withOption(markerOption, "tag:${model.id}")
+                    } else {
+                        GlideExtraOptions.EMPTY
+                    }
+                }
+            val chainOptions = glideRequestOptions {
+                override(48, 48)
+                thumbnail(
+                    GlideThumbnail.request("https://example.com/chain-high.jpg"),
+                    GlideThumbnail.request(TaggedModel("chain-low")),
+                )
+            }
+            val chained = chainOptions.applyTo(scoped.load(TaggedModel("primary")))
+            assertEquals("tag:primary", chained.config.options.get(markerOption))
+            assertNull(chained.baseConfig.options.get(markerOption))
+            val highChild = assertNotNull(chained.thumbnailBuilder)
+            assertNull(highChild.config.options.get(markerOption))
+            val lowChild = assertNotNull(highChild.thumbnailBuilder)
+            assertEquals("tag:chain-low", lowChild.config.options.get(markerOption))
+            assertNull(lowChild.baseConfig.options.get(markerOption))
+
+            val clearOnly =
+                glideRequestOptions { clearOnStop(true) }.applyTo(scoped.load(TaggedModel("stop")))
+            assertTrue(clearOnly.clearOnStop)
+            assertEquals("tag:stop", clearOnly.config.options.get(markerOption))
+            assertNull(clearOnly.baseConfig.options.get(markerOption))
+
+            val explicitOverrideOptions = glideRequestOptions {
+                extraOptions = GlideExtraOptions.EMPTY.withOption(markerOption, "explicit-opt")
+                error("https://example.com/err.jpg")
+            }
+            val overridden = explicitOverrideOptions.applyTo(scoped.load(TaggedModel("parent")))
+            assertEquals("explicit-opt", overridden.baseConfig.options.get(markerOption))
+            assertEquals("explicit-opt", overridden.config.options.get(markerOption))
+            assertEquals(
+                "explicit-opt",
+                assertNotNull(overridden.errorBuilder).config.options.get(markerOption),
+            )
+            assertEquals(
+                "explicit-opt",
+                overridden.load("https://example.com/next.jpg").config.options.get(markerOption),
+            )
         } finally {
             core.shutdown()
         }

@@ -44,6 +44,7 @@ import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.bumptech.glide.core.AndroidPlatformImage
 import com.bumptech.glide.core.GlideCore
 import java.io.File
 import kotlin.test.Test
@@ -231,6 +232,66 @@ class AndroidPlaceholderAndPreviewTest {
                 it.config.getOrNull(SemanticsProperties.TestTag) == SUB_PREVIEW_LOADING_TAG
             }
         )
+    }
+
+    @Test
+    fun rememberGlidePainterLocalInspectionModeRendersWithoutInitializingGlideCore() {
+        val strictContext = StrictNoGlideCoreContext(ApplicationProvider.getApplicationContext())
+        val loadingDrawable = RecordingDrawable(BMP_W, BMP_H)
+        val failureDrawable = RecordingDrawable(BMP_W, BMP_H)
+        lateinit var loadingGlidePainter: GlidePainter
+        lateinit var failureGlidePainter: GlidePainter
+
+        renderInComposeView {
+            CompositionLocalProvider(
+                LocalContext provides strictContext,
+                LocalInspectionMode provides true,
+                LocalLayoutDirection provides LayoutDirection.Rtl,
+                LocalGlideRequestManager provides null,
+            ) {
+                Column {
+                    loadingGlidePainter =
+                        rememberGlidePainter(
+                            model = "https://example.invalid/never-fetched-painter.png",
+                            loading =
+                                AndroidPlatformImage.DrawableImage(loadingDrawable).toPainter(),
+                            failure =
+                                AndroidPlatformImage.DrawableImage(failureDrawable).toPainter(),
+                            requestBuilderTransform = {
+                                error("requestBuilderTransform must not run in LocalInspectionMode")
+                            },
+                            onState = { error("onState must not run in LocalInspectionMode") },
+                            onSuccess = { error("onSuccess must not run in LocalInspectionMode") },
+                            onError = { error("onError must not run in LocalInspectionMode") },
+                        )
+                    Image(
+                        painter = loadingGlidePainter,
+                        contentDescription = "Preview painter loading",
+                        modifier = Modifier.size(VIEW_SIZE_DP.dp),
+                    )
+                    failureGlidePainter =
+                        rememberGlidePainter(
+                            model = "https://example.invalid/never-fetched-painter-failure.png",
+                            loading = null,
+                            failure =
+                                AndroidPlatformImage.DrawableImage(failureDrawable).toPainter(),
+                        )
+                    Image(
+                        painter = failureGlidePainter,
+                        contentDescription = "Preview painter failure",
+                        modifier = Modifier.size(VIEW_SIZE_DP.dp),
+                    )
+                }
+            }
+        }
+
+        assertEquals(GlidePainterStatus.CLEARED, loadingGlidePainter.status)
+        assertEquals(RequestState.Loading, loadingGlidePainter.requestState)
+        assertNull(loadingGlidePainter.currentImage)
+        assertTrue(loadingDrawable.drawCount > 0, "Expected preview loading drawable to draw")
+        assertEquals(View.LAYOUT_DIRECTION_RTL, loadingDrawable.layoutDirection)
+        assertTrue(failureDrawable.drawCount > 0, "Expected preview failure drawable to draw")
+        assertEquals(View.LAYOUT_DIRECTION_RTL, failureDrawable.layoutDirection)
     }
 
     private fun assertPreviewSemanticsNodes(semanticsNodes: List<SemanticsNode>) {

@@ -40,7 +40,12 @@ import kotlinx.coroutines.CoroutineScope
 
 private const val MAX_ALPHA = 255
 
-internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality): Painter =
+@Suppress("UNUSED_PARAMETER")
+internal actual fun PlatformImage.platformToPainter(
+    filterQuality: FilterQuality,
+    scope: CoroutineScope?,
+    lifecycleState: GlideLifecycleState?,
+): Painter =
     when (this) {
         is AndroidPlatformImage.BitmapImage ->
             if (bitmap.isRenderableBitmap()) {
@@ -61,6 +66,10 @@ internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality
         }
         else -> EmptyPlatformImagePainter(width, height)
     }
+
+internal actual fun CoreGifDecoder.toPlatformAnimatedGifFrameSource(
+    ownsDecoder: Boolean
+): AnimatedImageFrameSource = CoreGifFrameSource(decoder = this, ownsDecoder = ownsDecoder)
 
 internal actual fun gifFrameBufferToImageBitmap(frame: GifFrameBuffer): ImageBitmap? {
     val pixelCount = frame.width.toLong() * frame.height.toLong()
@@ -147,9 +156,12 @@ internal class AndroidDrawablePainter(
 ) : Painter(), RememberObserver, GlideAnimatablePainter {
     private var drawInvalidateTick by mutableIntStateOf(0)
     private var drawableIntrinsicSize by mutableStateOf(drawable.composeIntrinsicSize)
-    private val mainHandlerLazy: Lazy<Handler> = lazy { Handler(Looper.getMainLooper()) }
+    private var mainHandler: Handler? = null
 
-    private val callback: Drawable.Callback by lazy {
+    private fun ensureMainHandler(): Handler =
+        mainHandler ?: Handler(Looper.getMainLooper()).also { mainHandler = it }
+
+    private val callback: Drawable.Callback =
         object : Drawable.Callback {
             override fun invalidateDrawable(d: Drawable) {
                 drawInvalidateTick++
@@ -157,16 +169,13 @@ internal class AndroidDrawablePainter(
             }
 
             override fun scheduleDrawable(d: Drawable, what: Runnable, time: Long) {
-                mainHandlerLazy.value.postAtTime(what, drawable, time)
+                ensureMainHandler().postAtTime(what, drawable, time)
             }
 
             override fun unscheduleDrawable(d: Drawable, what: Runnable) {
-                if (mainHandlerLazy.isInitialized()) {
-                    mainHandlerLazy.value.removeCallbacks(what, drawable)
-                }
+                mainHandler?.removeCallbacks(what, drawable)
             }
         }
-    }
 
     init {
         drawable.setFilterBitmap(filterQuality != FilterQuality.None)
@@ -207,9 +216,7 @@ internal class AndroidDrawablePainter(
         stopAnimation()
         drawable.setVisible(false, false)
         drawable.callback = null
-        if (mainHandlerLazy.isInitialized()) {
-            mainHandlerLazy.value.removeCallbacksAndMessages(drawable)
-        }
+        mainHandler?.removeCallbacksAndMessages(drawable)
     }
 
     override fun applyAlpha(alpha: Float): Boolean {
@@ -227,14 +234,14 @@ internal class AndroidDrawablePainter(
         return true
     }
 
-    override fun applyLayoutDirection(layoutDirection: LayoutDirection): Boolean {
-        val androidLayoutDirection =
-            when (layoutDirection) {
-                LayoutDirection.Ltr -> View.LAYOUT_DIRECTION_LTR
-                LayoutDirection.Rtl -> View.LAYOUT_DIRECTION_RTL
+    override fun applyLayoutDirection(layoutDirection: LayoutDirection): Boolean =
+        drawable.setLayoutDirection(
+            if (layoutDirection == LayoutDirection.Rtl) {
+                View.LAYOUT_DIRECTION_RTL
+            } else {
+                View.LAYOUT_DIRECTION_LTR
             }
-        return drawable.setLayoutDirection(androidLayoutDirection)
-    }
+        )
 
     internal fun drawForTest(scope: DrawScope) {
         with(scope) { onDraw() }
@@ -245,10 +252,12 @@ internal class AndroidDrawablePainter(
             // Read tick state so Compose redraws whenever invalidateDrawable() fires.
             drawInvalidateTick
 
-            val width = if (size.width.isFinite()) size.width.roundToInt().coerceAtLeast(0) else 0
-            val height =
-                if (size.height.isFinite()) size.height.roundToInt().coerceAtLeast(0) else 0
-            drawable.setBounds(0, 0, width, height)
+            drawable.setBounds(
+                0,
+                0,
+                size.width.toFinitePixelSize(),
+                size.height.toFinitePixelSize(),
+            )
 
             canvas.save()
             try {

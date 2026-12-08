@@ -2,12 +2,15 @@
 
 package com.bumptech.glide.compose
 
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.MutableSnapshot
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ColorFilter
@@ -16,13 +19,15 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.platform.InfiniteAnimationPolicy
 import androidx.compose.ui.unit.IntSize
+import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
 import com.bumptech.glide.core.gifdecoder.CoreGifHeaderParser
 import com.bumptech.glide.core.gifdecoder.GifFrameBuffer
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
+import kotlin.concurrent.Volatile
 import kotlin.coroutines.coroutineContext
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -81,7 +86,7 @@ public class CoreGifFrameSource
 internal constructor(
     private val decoder: CoreGifDecoder,
     private val ownsDecoder: Boolean,
-    private val frameToImageBitmap: (GifFrameBuffer) -> ImageBitmap?,
+    private val frameToImageBitmap: ((GifFrameBuffer) -> ImageBitmap?)?,
     resolvedWidth: Int = decoder.width,
     resolvedHeight: Int = decoder.height,
 ) : AnimatedImageFrameSource {
@@ -89,11 +94,7 @@ internal constructor(
     public constructor(
         decoder: CoreGifDecoder,
         ownsDecoder: Boolean = true,
-    ) : this(
-        decoder = decoder,
-        ownsDecoder = ownsDecoder,
-        frameToImageBitmap = ::gifFrameBufferToImageBitmap,
-    )
+    ) : this(decoder = decoder, ownsDecoder = ownsDecoder, frameToImageBitmap = null)
 
     private val cachedWidth: Int = resolvedWidth.coerceAtLeast(0)
     private val cachedHeight: Int = resolvedHeight.coerceAtLeast(0)
@@ -128,7 +129,7 @@ internal constructor(
 
     override fun decodeCurrentFrameBitmap(): ImageBitmap? {
         val buffer = decodeCurrentFrameBuffer() ?: return null
-        return frameToImageBitmap(buffer)
+        return frameToImageBitmap?.invoke(buffer) ?: gifFrameBufferToImageBitmap(buffer)
     }
 
     internal fun decodeCurrentFrameBuffer(): GifFrameBuffer? {
@@ -174,14 +175,14 @@ internal constructor(
                 gifBytes = gifBytes,
                 sampleSize = sampleSize,
                 arrayPool = arrayPool,
-                frameToImageBitmap = ::gifFrameBufferToImageBitmap,
+                frameToImageBitmap = null,
             )
 
         internal fun fromBytesInternal(
             gifBytes: ByteArray,
             sampleSize: Int = 1,
             arrayPool: CoreLruArrayPool = CoreLruArrayPool(),
-            frameToImageBitmap: (GifFrameBuffer) -> ImageBitmap? = ::gifFrameBufferToImageBitmap,
+            frameToImageBitmap: ((GifFrameBuffer) -> ImageBitmap?)? = null,
         ): CoreGifFrameSource? {
             val header =
                 if (gifBytes.isNotEmpty() && sampleSize > 0) {
@@ -280,23 +281,30 @@ internal constructor(
         frameDrawer = DefaultAnimatedFrameDrawer,
     )
 
-    private var currentFrameState by mutableStateOf<ImageBitmap?>(null)
-    private var drawInvalidateTick by mutableIntStateOf(0)
+    private val stateLock = ReentrantLock()
+    private val commitWithMutableSnapshot: Boolean =
+        scope.coroutineContext[MonotonicFrameClock] is PacingMonotonicFrameClock
+    private val onAnimationFrameCallback: (Long) -> Unit = { frameTimeNanos ->
+        onAnimationFrame(frameTimeNanos)
+    }
+    private var currentFrameState by mutableStateOf<ImageBitmap?>(null, neverEqualPolicy())
+    private var lastDecodedBitmap: ImageBitmap? = null
     private var currentAlpha: Float = DefaultAlpha
     private var currentColorFilter: ColorFilter? = null
 
     private var animationJob: Job? = null
     private var lifecycleJob: Job? = null
-    private var running: Boolean = false
-    private var disposed: Boolean = false
-    private var animationCompleted: Boolean = false
+    @Volatile private var running: Boolean = false
+    @Volatile private var disposed: Boolean = false
+    @Volatile private var completedIterations: Int = 0
+    @Volatile private var animationCompleted: Boolean = false
     private var initialFrameLoaded: Boolean = false
-    private var completedIterations: Int = 0
+    private var observedLifecycleStarted: Boolean = true
     private var lastFrameTimeNanos: Long = UNSET_TIME_NANOS
     private var accumulatedNanos: Long = 0L
 
     init {
-        ensureInitialFrame()
+        ensureInitialFrameLocked()
     }
 
     override val intrinsicSize: Size
@@ -315,7 +323,7 @@ internal constructor(
 
     /** Zero-based index of the currently active frame, or `-1` if unavailable. */
     public val currentFrameIndex: Int
-        get() = frameSource.currentFrameIndex
+        get() = if (disposed) -1 else frameSource.currentFrameIndex
 
     /** Number of full animation passes completed so far. */
     public val completedLoops: Int
@@ -326,22 +334,22 @@ internal constructor(
         get() = disposed
 
     override fun DrawScope.onDraw() {
-        // Read draw-phase state only inside onDraw() so frame advances trigger zero recompositions.
-        drawInvalidateTick
-        val bitmap = currentFrameState ?: return
-        val dstWidth = if (size.width.isFinite()) size.width.roundToInt().coerceAtLeast(0) else 0
-        val dstHeight = if (size.height.isFinite()) size.height.roundToInt().coerceAtLeast(0) else 0
-        if (dstWidth <= 0 || dstHeight <= 0) {
-            return
-        }
-        with(frameDrawer) {
-            drawFrame(
-                image = bitmap,
-                dstSize = IntSize(dstWidth, dstHeight),
-                alpha = currentAlpha,
-                colorFilter = currentColorFilter,
-                filterQuality = filterQuality,
-            )
+        val dstWidth = size.width.toFinitePixelSize()
+        val dstHeight = size.height.toFinitePixelSize()
+        if (!disposed && dstWidth > 0 && dstHeight > 0) {
+            // Read draw-phase state only inside onDraw() so frame advances trigger zero
+            // recompositions.
+            currentFrameState?.let { bitmap ->
+                with(frameDrawer) {
+                    drawFrame(
+                        image = bitmap,
+                        dstSize = IntSize(dstWidth, dstHeight),
+                        alpha = currentAlpha,
+                        colorFilter = currentColorFilter,
+                        filterQuality = filterQuality,
+                    )
+                }
+            }
         }
     }
 
@@ -355,32 +363,51 @@ internal constructor(
         return true
     }
 
-    override fun onRemembered() {
-        if (disposed) {
-            return
-        }
-        ensureInitialFrame()
+    override fun onRemembered(): Unit = onRemembered(startIfAllowed = true)
 
+    internal fun onRemembered(startIfAllowed: Boolean) {
         val state = lifecycleState
-        if (state != null && lifecycleJob?.isActive != true) {
-            lifecycleJob =
-                scope.launch {
-                    state.isAnimationStartedFlow.collect { isStarted ->
-                        if (isStarted) {
-                            startAnimation()
-                        } else {
-                            stopAnimation()
+        var jobToStart: Job? = null
+        stateLock.lock()
+        try {
+            if (!disposed) {
+                ensureInitialFrameLocked()
+                val initialStarted = state?.isAnimationStarted ?: true
+                observedLifecycleStarted = initialStarted
+                if (state != null && lifecycleJob?.isActive != true) {
+                    lifecycleJob =
+                        scope.launch {
+                            state.isAnimationStartedFlow.collect { handleLifecycleChange(it) }
                         }
-                    }
                 }
+                if (startIfAllowed && initialStarted) {
+                    jobToStart = startAnimationLocked()
+                } else {
+                    stopAnimationLocked()
+                }
+            }
+        } finally {
+            stateLock.unlock()
         }
+        jobToStart?.start()
+    }
 
-        val canStart = state?.isAnimationStarted ?: true
-        if (canStart) {
-            startAnimation()
-        } else {
-            stopAnimation()
+    private fun handleLifecycleChange(isStarted: Boolean) {
+        var jobToStart: Job? = null
+        stateLock.lock()
+        try {
+            if (!disposed && isStarted != observedLifecycleStarted) {
+                observedLifecycleStarted = isStarted
+                if (isStarted) {
+                    jobToStart = startAnimationLocked()
+                } else {
+                    stopAnimationLocked()
+                }
+            }
+        } finally {
+            stateLock.unlock()
         }
+        jobToStart?.start()
     }
 
     override fun onForgotten() {
@@ -392,42 +419,82 @@ internal constructor(
     }
 
     override fun startAnimation() {
-        val lifecycleAllowed = lifecycleState?.isAnimationStarted ?: true
-        val canStart = !disposed && !animationCompleted && lifecycleAllowed
-        if (!canStart || frameSource.frameCount <= 1 || running) {
-            return
+        var jobToStart: Job? = null
+        stateLock.lock()
+        try {
+            jobToStart = startAnimationLocked()
+        } finally {
+            stateLock.unlock()
         }
-        ensureInitialFrame()
-        running = true
-        lastFrameTimeNanos = UNSET_TIME_NANOS
-        val job =
-            scope.launch(start = CoroutineStart.LAZY) {
-                try {
-                    runAnimationLoop()
-                } finally {
-                    if (animationJob === coroutineContext[Job]) {
-                        running = false
-                        animationJob = null
-                    }
-                }
-            }
-        animationJob = job
-        job.start()
+        jobToStart?.start()
     }
 
-    private fun isActivePlayback(): Boolean = !disposed && !animationCompleted && running
+    private fun startAnimationLocked(): Job? {
+        var jobToStart: Job? = null
+        val lifecycleAllowed = lifecycleState?.isAnimationStarted ?: true
+        val canStart = !disposed && !animationCompleted && lifecycleAllowed
+        if (canStart && frameSource.frameCount > 1 && !running) {
+            ensureInitialFrameLocked()
+            running = true
+            lastFrameTimeNanos = UNSET_TIME_NANOS
+            val job =
+                scope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        runAnimationLoop()
+                    } finally {
+                        clearFinishedAnimationJob(coroutineContext[Job])
+                    }
+                }
+            animationJob = job
+            jobToStart = job
+        }
+        return jobToStart
+    }
+
+    private fun clearFinishedAnimationJob(job: Job?) {
+        stateLock.lock()
+        try {
+            if (animationJob === job) {
+                running = false
+                animationJob = null
+            }
+        } finally {
+            stateLock.unlock()
+        }
+    }
+
+    private fun isActivePlaybackLocked(): Boolean = !disposed && !animationCompleted && running
+
+    private suspend fun awaitNextFrame() {
+        withFrameNanos(onAnimationFrameCallback)
+    }
 
     private suspend fun runAnimationLoop() {
-        while (coroutineContext.isActive && isActivePlayback()) {
-            withFrameNanos { frameTimeNanos ->
-                if (isActivePlayback()) {
-                    onAnimationFrame(frameTimeNanos)
-                }
+        val infinitePolicy =
+            if (frameSource.totalIterationCount <= TOTAL_ITERATION_COUNT_FOREVER) {
+                coroutineContext[InfiniteAnimationPolicy]
+            } else {
+                null
+            }
+        while (coroutineContext.isActive && isActivePlaybackLocked()) {
+            if (infinitePolicy != null) {
+                infinitePolicy.onInfiniteOperation(::awaitNextFrame)
+            } else {
+                awaitNextFrame()
             }
         }
     }
 
     override fun stopAnimation() {
+        stateLock.lock()
+        try {
+            stopAnimationLocked()
+        } finally {
+            stateLock.unlock()
+        }
+    }
+
+    private fun stopAnimationLocked() {
         running = false
         lastFrameTimeNanos = UNSET_TIME_NANOS
         animationJob?.cancel()
@@ -438,79 +505,99 @@ internal constructor(
      * Resets playback to frame `0` and restarts if lifecycle permits (no-op if already disposed).
      */
     public fun restart() {
-        if (disposed) {
-            return
+        var jobToStart: Job? = null
+        stateLock.lock()
+        try {
+            if (!disposed) {
+                stopAnimationLocked()
+                animationCompleted = false
+                initialFrameLoaded = false
+                completedIterations = 0
+                accumulatedNanos = 0L
+                lastDecodedBitmap = null
+                frameSource.reset()
+                if (!ensureInitialFrameLocked()) {
+                    currentFrameState = null
+                }
+                if (lifecycleState?.isAnimationStarted != false) {
+                    jobToStart = startAnimationLocked()
+                }
+            }
+        } finally {
+            stateLock.unlock()
         }
-        stopAnimation()
-        animationCompleted = false
-        initialFrameLoaded = false
-        completedIterations = 0
-        accumulatedNanos = 0L
-        currentFrameState = null
-        frameSource.reset()
-        ensureInitialFrame()
-        drawInvalidateTick++
-        if (lifecycleState?.isAnimationStarted != false) {
-            startAnimation()
-        }
+        jobToStart?.start()
     }
 
-    private fun ensureInitialFrame() {
-        if (disposed || frameSource.frameCount <= 0) {
-            return
+    private fun ensureInitialFrameLocked(): Boolean {
+        if (!disposed && frameSource.frameCount > 0) {
+            if (frameSource.currentFrameIndex < 0) {
+                frameSource.advance()
+            }
+            if (!initialFrameLoaded) {
+                initialFrameLoaded = true
+                val bitmap = frameSource.decodeCurrentFrameBitmap()
+                lastDecodedBitmap = bitmap
+                currentFrameState = bitmap
+                return true
+            }
         }
-        if (frameSource.currentFrameIndex < 0) {
-            frameSource.advance()
-        }
-        if (!initialFrameLoaded) {
-            initialFrameLoaded = true
-            currentFrameState = frameSource.decodeCurrentFrameBitmap()
-        }
+        return false
     }
 
     private fun onAnimationFrame(frameTimeNanos: Long) {
-        val previousTimeNanos = lastFrameTimeNanos
-        lastFrameTimeNanos = frameTimeNanos
-        if (previousTimeNanos == UNSET_TIME_NANOS) {
-            return
+        var endedCallback: (() -> Unit)? = null
+        stateLock.lock()
+        try {
+            if (isActivePlaybackLocked()) {
+                val previousTimeNanos = lastFrameTimeNanos
+                lastFrameTimeNanos = frameTimeNanos
+                if (previousTimeNanos != UNSET_TIME_NANOS) {
+                    accumulatedNanos += (frameTimeNanos - previousTimeNanos).coerceAtLeast(0L)
+                    endedCallback = advanceDueFramesLocked()
+                }
+            }
+        } finally {
+            stateLock.unlock()
         }
+        endedCallback?.invoke()
+    }
 
-        val deltaNanos = (frameTimeNanos - previousTimeNanos).coerceAtLeast(0L)
-        accumulatedNanos += deltaNanos
-
+    private fun advanceDueFramesLocked(): (() -> Unit)? {
         var advanced = false
+        var latestBitmap: ImageBitmap? = null
+        var endedCallback: (() -> Unit)? = null
         val totalCount = frameSource.frameCount
         val maxIterations = frameSource.totalIterationCount
-        while (totalCount > 1 && isActivePlayback() && stepFrameIfDue(totalCount, maxIterations)) {
-            advanced = true
-        }
-
-        if (advanced) {
-            drawInvalidateTick++
-        }
-    }
-
-    private fun stepFrameIfDue(totalCount: Int, maxIterations: Int): Boolean {
-        val frameDelayMillis = frameSource.nextDelayMillis().coerceAtLeast(MIN_FRAME_DELAY_MS)
-        val frameDelayNanos = frameDelayMillis * NANOS_PER_MILLI
-        if (accumulatedNanos < frameDelayNanos) {
-            return false
-        }
-        accumulatedNanos -= frameDelayNanos
-
-        val isLastFrame = frameSource.currentFrameIndex >= totalCount - 1
-        val shouldStop = isLastFrame && handleCompletedPass(maxIterations)
-        if (!shouldStop) {
-            frameSource.advance()
-            val nextBitmap = frameSource.decodeCurrentFrameBitmap()
-            if (nextBitmap != null) {
-                currentFrameState = nextBitmap
+        var keepStepping = totalCount > 1
+        while (keepStepping && isActivePlaybackLocked()) {
+            val frameDelayNanos =
+                frameSource.nextDelayMillis().coerceAtLeast(MIN_FRAME_DELAY_MS) * NANOS_PER_MILLI
+            if (accumulatedNanos < frameDelayNanos) {
+                keepStepping = false
+            } else {
+                accumulatedNanos -= frameDelayNanos
+                val isLastFrame = frameSource.currentFrameIndex >= totalCount - 1
+                if (isLastFrame && handleCompletedPassLocked(maxIterations)) {
+                    endedCallback = onAnimationEnd
+                    keepStepping = false
+                } else {
+                    frameSource.advance()
+                    val nextBitmap = frameSource.decodeCurrentFrameBitmap()
+                    if (nextBitmap != null) {
+                        latestBitmap = nextBitmap
+                    }
+                    advanced = true
+                }
             }
         }
-        return !shouldStop
+        if (advanced && !disposed) {
+            commitAnimationFrameLocked(latestBitmap)
+        }
+        return endedCallback
     }
 
-    private fun handleCompletedPass(maxIterations: Int): Boolean {
+    private fun handleCompletedPassLocked(maxIterations: Int): Boolean {
         completedIterations++
         val reachedLimit =
             maxIterations > TOTAL_ITERATION_COUNT_FOREVER && completedIterations >= maxIterations
@@ -518,24 +605,44 @@ internal constructor(
             animationCompleted = true
             running = false
             accumulatedNanos = 0L
-            onAnimationEnd?.invoke()
         }
         return reachedLimit
     }
 
-    private fun disposeInternal() {
-        if (disposed) {
-            return
+    private fun commitAnimationFrameLocked(nextBitmap: ImageBitmap?) {
+        if (commitWithMutableSnapshot && Snapshot.current is MutableSnapshot) {
+            Snapshot.withMutableSnapshot { applyFrameStateLocked(nextBitmap) }
+        } else {
+            applyFrameStateLocked(nextBitmap)
         }
-        disposed = true
-        running = false
-        lastFrameTimeNanos = UNSET_TIME_NANOS
-        lifecycleJob?.cancel()
-        lifecycleJob = null
-        animationJob?.cancel()
-        animationJob = null
-        currentFrameState = null
-        frameSource.dispose()
+    }
+
+    private fun applyFrameStateLocked(nextBitmap: ImageBitmap?) {
+        if (!disposed) {
+            val resolved = nextBitmap ?: lastDecodedBitmap
+            lastDecodedBitmap = resolved
+            currentFrameState = resolved
+        }
+    }
+
+    private fun disposeInternal() {
+        stateLock.lock()
+        try {
+            if (!disposed) {
+                disposed = true
+                running = false
+                lastFrameTimeNanos = UNSET_TIME_NANOS
+                lifecycleJob?.cancel()
+                lifecycleJob = null
+                animationJob?.cancel()
+                animationJob = null
+                lastDecodedBitmap = null
+                currentFrameState = null
+                frameSource.dispose()
+            }
+        } finally {
+            stateLock.unlock()
+        }
     }
 
     public companion object {

@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Vertices
 import androidx.compose.ui.graphics.colorspace.ColorSpace
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.platform.InfiniteAnimationPolicy
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -36,10 +37,12 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -732,6 +735,167 @@ class AnimatedImagePainterLifecycleTest {
             assertTrue(painter.isAnimationRunning)
 
             painter.onForgotten()
+        } finally {
+            scope.coroutineContext[Job]?.cancel()
+        }
+    }
+
+    @Test
+    fun stopImmediatelyAfterRemember_staysStoppedWhenStartedLifecycleEmitsInitialValue() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val frameClock = ManualMonotonicFrameClock()
+        val scope = CoroutineScope(dispatcher + SupervisorJob() + frameClock)
+        try {
+            val frames = createThreeUniformFrames(delayMillis = 100L)
+            val lifecycle = GlideLifecycleState(GlideLifecycleStatus.STARTED)
+            val painter =
+                AnimatedImagePainter(
+                    frameSource = FakeAnimatedImageFrameSource(frames, totalIterationCount = 0),
+                    scope = scope,
+                    lifecycleState = lifecycle,
+                )
+
+            painter.onRemembered()
+            painter.stopAnimation()
+            testScheduler.runCurrent()
+            assertFalse(painter.isAnimationRunning)
+            assertEquals(0, frameClock.waiterCount)
+
+            painter.onForgotten()
+        } finally {
+            scope.coroutineContext[Job]?.cancel()
+        }
+    }
+
+    @Test
+    fun frameAdvanceCommitsSnapshotAtomicallyOnPacingClockAndSkipsOnExternalClock() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val pacingDelegate = ManualMonotonicFrameClock()
+        val pacingClock =
+            object : PacingMonotonicFrameClock(tickDelayMillis = 0L) {
+                override suspend fun <R> withFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R =
+                    pacingDelegate.withFrameNanos(onFrame)
+            }
+        val pacingScope = CoroutineScope(dispatcher + SupervisorJob() + pacingClock)
+        val externalClock = ManualMonotonicFrameClock()
+        val externalScope = CoroutineScope(dispatcher + SupervisorJob() + externalClock)
+        var applyNotifications = 0
+        val handle = Snapshot.registerApplyObserver { _, _ -> applyNotifications++ }
+        try {
+            val frames = createThreeUniformFrames(delayMillis = 100L)
+            val pacingPainter =
+                AnimatedImagePainter(
+                    frameSource = FakeAnimatedImageFrameSource(frames, totalIterationCount = 0),
+                    scope = pacingScope,
+                )
+            pacingPainter.onRemembered()
+            testScheduler.runCurrent()
+            applyNotifications = 0
+
+            // Baseline and non-advancing ticks must not trigger Snapshot apply notifications.
+            pacingDelegate.sendFrame()
+            testScheduler.runCurrent()
+            advanceAndRun(pacingDelegate, 30L)
+            advanceAndRun(pacingDelegate, 30L)
+            assertEquals(0, pacingPainter.currentFrameIndex)
+            assertEquals(0, applyNotifications)
+
+            // Advancing across 100ms on PacingMonotonicFrameClock commits in one snapshot apply.
+            advanceAndRun(pacingDelegate, 40L)
+            assertEquals(1, pacingPainter.currentFrameIndex)
+            assertEquals(1, applyNotifications)
+            pacingPainter.onForgotten()
+
+            // External Compose MonotonicFrameClock avoids per-frame MutableSnapshot allocation.
+            applyNotifications = 0
+            val drawer = RecordingFrameDrawer()
+            val externalPainter =
+                AnimatedImagePainter(
+                    frameSource = FakeAnimatedImageFrameSource(frames, totalIterationCount = 0),
+                    scope = externalScope,
+                    lifecycleState = null,
+                    filterQuality = FilterQuality.Low,
+                    onAnimationEnd = null,
+                    frameDrawer = drawer,
+                )
+            externalPainter.onRemembered()
+            testScheduler.runCurrent()
+            externalClock.sendFrame()
+            testScheduler.runCurrent()
+            advanceAndRun(externalClock, 100L)
+            assertEquals(1, externalPainter.currentFrameIndex)
+            assertEquals(0, applyNotifications)
+            drawPainter(externalPainter, Size(16f, 16f))
+            assertSame(frames[1].bitmap, drawer.lastImage)
+            externalPainter.onForgotten()
+        } finally {
+            handle.dispose()
+            pacingScope.coroutineContext[Job]?.cancel()
+            externalScope.coroutineContext[Job]?.cancel()
+        }
+    }
+
+    @Test
+    fun infiniteLoopObeysInfiniteAnimationPolicyWithoutBlockingTestIdle() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var autoAdvance = true
+        val policy =
+            object : InfiniteAnimationPolicy {
+                override suspend fun <R> onInfiniteOperation(block: suspend () -> R): R {
+                    if (autoAdvance) {
+                        throw CancellationException("Infinite animations are disabled on tests")
+                    }
+                    return block()
+                }
+            }
+        val frameClock = ManualMonotonicFrameClock()
+        val scope = CoroutineScope(dispatcher + SupervisorJob() + frameClock + policy)
+        try {
+            val frames = createThreeUniformFrames(delayMillis = 100L)
+            val infiniteLoops = AnimatedImagePainter.TOTAL_ITERATION_COUNT_FOREVER
+            val drawer = RecordingFrameDrawer()
+            val infinitePainter =
+                AnimatedImagePainter(
+                    frameSource =
+                        FakeAnimatedImageFrameSource(frames, totalIterationCount = infiniteLoops),
+                    scope = scope,
+                    lifecycleState = null,
+                    filterQuality = FilterQuality.Low,
+                    onAnimationEnd = null,
+                    frameDrawer = drawer,
+                )
+
+            infinitePainter.onRemembered()
+            testScheduler.runCurrent()
+            assertFalse(infinitePainter.isAnimationRunning)
+            assertEquals(0, frameClock.waiterCount)
+            assertTrue(scope.isActive)
+            drawPainter(infinitePainter, Size(16f, 16f))
+            assertSame(frames[0].bitmap, drawer.lastImage)
+
+            // Finite loop GIFs still run through completion under the same test policy.
+            val finitePainter =
+                AnimatedImagePainter(
+                    frameSource = FakeAnimatedImageFrameSource(frames, totalIterationCount = 1),
+                    scope = scope,
+                )
+            finitePainter.onRemembered()
+            testScheduler.runCurrent()
+            assertTrue(finitePainter.isAnimationRunning)
+            assertEquals(1, frameClock.waiterCount)
+            finitePainter.onForgotten()
+
+            // When autoAdvance is disabled, the infinite animation advances normally.
+            autoAdvance = false
+            infinitePainter.startAnimation()
+            testScheduler.runCurrent()
+            assertTrue(infinitePainter.isAnimationRunning)
+            assertEquals(1, frameClock.waiterCount)
+            frameClock.sendFrame()
+            testScheduler.runCurrent()
+            advanceAndRun(frameClock, 100L)
+            assertEquals(1, infinitePainter.currentFrameIndex)
+            infinitePainter.onForgotten()
         } finally {
             scope.coroutineContext[Job]?.cancel()
         }

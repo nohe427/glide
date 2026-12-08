@@ -73,10 +73,14 @@ private const val NO_PRIOR_FRAME = -1
 private const val UNINITIALIZED_FRAME_INDEX = -1
 private const val SKIA_BACKED_CANVAS_CLASS = "androidx.compose.ui.graphics.SkiaBackedCanvas"
 
-internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality): Painter =
+internal actual fun PlatformImage.platformToPainter(
+    filterQuality: FilterQuality,
+    scope: CoroutineScope?,
+    lifecycleState: GlideLifecycleState?,
+): Painter =
     when (this) {
         is JvmPlatformImage ->
-            toAnimatedGifPainterOrNull(filterQuality)
+            toAnimatedGifPainterOrNull(filterQuality, scope, lifecycleState)
                 ?: if (width > 0 && height > 0) {
                     BitmapPainter(
                         JvmBufferedImageConverter.toImageBitmap(toBufferedImage()),
@@ -87,6 +91,10 @@ internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality
                 }
         else -> EmptyPlatformImagePainter(width, height)
     }
+
+internal actual fun CoreGifDecoder.toPlatformAnimatedGifFrameSource(
+    ownsDecoder: Boolean
+): AnimatedImageFrameSource = toAnimatedImageFrameSource(ownsDecoder = ownsDecoder)
 
 internal actual fun gifFrameBufferToImageBitmap(frame: GifFrameBuffer): ImageBitmap? =
     JvmSkiaBitmapFactory.gifFrameBufferToImageBitmap(frame)

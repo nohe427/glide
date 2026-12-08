@@ -3,6 +3,7 @@
 
 package com.bumptech.glide.compose
 
+import androidx.compose.ui.layout.ContentScale
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.PlatformImage
@@ -29,6 +30,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -235,6 +237,133 @@ class ByteArrayRequestDefaultsTest {
             core.shutdown()
         }
     }
+
+    @Test
+    fun glideRequestOptions_explicitStandardDefaultsOverrideByteArrayCacheDefaults() {
+        val core = GlideCore.Builder().build()
+        try {
+            val manager = GlideRequestManager(core)
+            val bytes = byteArrayOf(12, 13, 14, 15)
+
+            val enableAllCaches = glideRequestOptions {
+                diskCacheStrategy(CoreDiskCacheStrategy.AUTOMATIC)
+                memoryCacheable(true)
+            }
+            assertNotEquals(GlideRequestOptions.DEFAULT, enableAllCaches)
+            assertFalse(enableAllCaches.isEquivalentTo(GlideRequestOptions.DEFAULT))
+
+            val appliedDirect = manager.load(bytes).apply(enableAllCaches)
+            assertEquals(CoreDiskCacheStrategy.AUTOMATIC, appliedDirect.config.diskCacheStrategy)
+            assertTrue(appliedDirect.config.isMemoryCacheable)
+
+            val appliedViaApplyTo = enableAllCaches.applyTo(manager.load(bytes))
+            assertEquals(
+                CoreDiskCacheStrategy.AUTOMATIC,
+                appliedViaApplyTo.config.diskCacheStrategy,
+            )
+            assertTrue(appliedViaApplyTo.config.isMemoryCacheable)
+
+            val appliedLikeCompose =
+                manager.load(bytes).applyContentScale(ContentScale.Fit).apply(enableAllCaches)
+            assertEquals(
+                CoreDiskCacheStrategy.AUTOMATIC,
+                appliedLikeCompose.config.diskCacheStrategy,
+            )
+            assertTrue(appliedLikeCompose.config.isMemoryCacheable)
+            assertEquals(
+                CoreDiskCacheStrategy.AUTOMATIC,
+                appliedLikeCompose.load(byteArrayOf(16)).config.diskCacheStrategy,
+            )
+            assertTrue(appliedLikeCompose.load(byteArrayOf(16)).config.isMemoryCacheable)
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun glideRequestOptions_partialAndDerivedDefaultsRespectByteArrayDefaults() {
+        val core = GlideCore.Builder().build()
+        try {
+            val manager = GlideRequestManager(core)
+            val bytes = byteArrayOf(12, 13, 14, 15)
+
+            val diskOnly = glideRequestOptions {
+                diskCacheStrategy(CoreDiskCacheStrategy.AUTOMATIC)
+            }
+            val appliedDiskOnly = manager.load(bytes).apply(diskOnly)
+            assertEquals(CoreDiskCacheStrategy.AUTOMATIC, appliedDiskOnly.config.diskCacheStrategy)
+            assertFalse(appliedDiskOnly.config.isMemoryCacheable)
+
+            val memoryOnly = glideRequestOptions { skipMemoryCache(false) }
+            val appliedMemoryOnly = manager.load(bytes).apply(memoryOnly)
+            assertEquals(CoreDiskCacheStrategy.NONE, appliedMemoryOnly.config.diskCacheStrategy)
+            assertTrue(appliedMemoryOnly.config.isMemoryCacheable)
+
+            val derivedOverride = diskOnly.copy { override(48) }
+            val appliedDerived = manager.load(bytes).apply(derivedOverride)
+            assertEquals(CoreDiskCacheStrategy.AUTOMATIC, appliedDerived.config.diskCacheStrategy)
+            assertFalse(appliedDerived.config.isMemoryCacheable)
+            assertEquals(48, appliedDerived.config.overrideWidth)
+
+            val thumbOverride =
+                manager
+                    .load("https://example.com/full.png")
+                    .apply(
+                        glideRequestOptions {
+                            thumbnail(bytes) {
+                                diskCacheStrategy(CoreDiskCacheStrategy.AUTOMATIC)
+                                memoryCacheable(true)
+                            }
+                        }
+                    )
+            val thumbBuilder = assertNotNull(thumbOverride.thumbnailBuilder)
+            assertEquals(CoreDiskCacheStrategy.AUTOMATIC, thumbBuilder.config.diskCacheStrategy)
+            assertTrue(thumbBuilder.config.isMemoryCacheable)
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun executeByteArrayRequest_cachesWhenGlideRequestOptionsOverridesToStandardDefaults() =
+        runTest {
+            val memoryCache = LruCoreMemoryCache(64 * 1024L)
+            val diskCache = RecordingInMemoryDiskCache()
+            var decodeCount = 0
+            val core = createBytesTestCore(memoryCache, diskCache, testScheduler) { decodeCount++ }
+            try {
+                val manager = GlideRequestManager(core)
+                val payload = byteArrayOf(21, 22, 23, 24)
+                val cacheOptions = glideRequestOptions {
+                    diskCacheStrategy(CoreDiskCacheStrategy.AUTOMATIC)
+                    memoryCacheable(true)
+                }
+                val cachedRequest =
+                    manager
+                        .load(payload)
+                        .applyContentScale(ContentScale.Fit)
+                        .apply(cacheOptions)
+                        .buildImageRequest()
+
+                val first =
+                    assertIs<GlideResult.Success<PlatformImage>>(core.execute(cachedRequest))
+                assertEquals(CoreDataSource.LOCAL, first.dataSource)
+                first.release()
+                testScheduler.advanceUntilIdle()
+                assertTrue(memoryCache.currentSize > 0L)
+                assertTrue(diskCache.putCount > 0)
+                assertEquals(1, decodeCount)
+
+                val second =
+                    assertIs<GlideResult.Success<PlatformImage>>(core.execute(cachedRequest))
+                assertEquals(CoreDataSource.MEMORY_CACHE, second.dataSource)
+                second.release()
+                testScheduler.advanceUntilIdle()
+                assertEquals(1, decodeCount)
+            } finally {
+                core.shutdown()
+            }
+        }
 
     private fun createBytesTestCore(
         memoryCache: LruCoreMemoryCache,

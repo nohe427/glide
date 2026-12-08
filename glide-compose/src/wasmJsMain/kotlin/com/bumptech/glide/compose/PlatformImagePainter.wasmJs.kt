@@ -32,13 +32,54 @@ import org.jetbrains.skia.ImageInfo
 
 private val GIF87A_HEADER = "GIF87a".encodeToByteArray()
 private val GIF89A_HEADER = "GIF89a".encodeToByteArray()
+private const val RGBA_BYTES_PER_PIXEL = 4
+private const val SHIFT_ALPHA = 24
+private const val SHIFT_RED = 16
+private const val SHIFT_GREEN = 8
+private const val BYTE_MASK = 0xFF
+private const val OFFSET_GREEN = 1
+private const val OFFSET_BLUE = 2
+private const val OFFSET_ALPHA = 3
 
-internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality): Painter =
+internal fun argbPixelsToRgbaBytes(pixels: IntArray, width: Int, height: Int): ByteArray? {
+    val pixelCountLong = width.toLong() * height.toLong()
+    val byteCountLong = pixelCountLong * RGBA_BYTES_PER_PIXEL.toLong()
+    val isInvalid =
+        pixelCountLong <= 0L ||
+            byteCountLong > Int.MAX_VALUE.toLong() ||
+            pixels.size.toLong() < pixelCountLong
+    return if (isInvalid) {
+        null
+    } else {
+        val pixelCount = pixelCountLong.toInt()
+        val rgba = ByteArray(byteCountLong.toInt())
+        for (i in 0 until pixelCount) {
+            val argb = pixels[i]
+            val offset = i * RGBA_BYTES_PER_PIXEL
+            rgba[offset] = ((argb ushr SHIFT_RED) and BYTE_MASK).toByte()
+            rgba[offset + OFFSET_GREEN] = ((argb ushr SHIFT_GREEN) and BYTE_MASK).toByte()
+            rgba[offset + OFFSET_BLUE] = (argb and BYTE_MASK).toByte()
+            rgba[offset + OFFSET_ALPHA] = ((argb ushr SHIFT_ALPHA) and BYTE_MASK).toByte()
+        }
+        rgba
+    }
+}
+
+internal actual fun PlatformImage.platformToPainter(
+    filterQuality: FilterQuality,
+    scope: CoroutineScope?,
+    lifecycleState: GlideLifecycleState?,
+): Painter =
     when (this) {
         is WasmPlatformImage ->
-            toAnimatedGifPainterOrNull(filterQuality) ?: wasmImageToPainter(this, filterQuality)
+            toAnimatedGifPainterOrNull(filterQuality, scope, lifecycleState)
+                ?: wasmImageToPainter(this, filterQuality)
         else -> EmptyPlatformImagePainter(width, height)
     }
+
+internal actual fun CoreGifDecoder.toPlatformAnimatedGifFrameSource(
+    ownsDecoder: Boolean
+): AnimatedImageFrameSource = createWasmGifFrameSource(decoder = this, ownsDecoder = ownsDecoder)
 
 internal actual fun gifFrameBufferToImageBitmap(frame: GifFrameBuffer): ImageBitmap? {
     val rgbaBytes = argbPixelsToRgbaBytes(frame.pixels, frame.width, frame.height) ?: return null

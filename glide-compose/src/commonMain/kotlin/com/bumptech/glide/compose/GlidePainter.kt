@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.DefaultAlpha
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.LayoutDirection
 import com.bumptech.glide.core.CorePriority
 import com.bumptech.glide.core.PlatformImage
@@ -37,6 +38,7 @@ import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.core.request.target.CoreSizeReadyCallback
 import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.core.request.transition.CoreTransition
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableJob
@@ -80,7 +82,7 @@ public enum class GlidePainterStatus {
 @Suppress("LongParameterList", "TooManyFunctions")
 public class GlidePainter
 internal constructor(
-    private val requestBuilder: GlideRequestBuilder,
+    private val requestBuilder: GlideRequestBuilder?,
     private val size: ResolvableGlideSize,
     scope: CoroutineScope,
     private val lifecycleState: GlideLifecycleState,
@@ -91,9 +93,9 @@ internal constructor(
     private val onStateProvider: State<((RequestState) -> Unit)?>? = null,
     private val onSuccessProvider: State<((RequestState.Success) -> Unit)?>? = null,
     private val onErrorProvider: State<((RequestState.Failure) -> Unit)?>? = null,
-    private val imageToPainter: (PlatformImage) -> Painter = { it.toPainter() },
+    private val imageToPainter: (PlatformImage) -> Painter = DEFAULT_IMAGE_TO_PAINTER,
 ) : Painter(), RememberObserver {
-    private val clearOnStop: Boolean = requestBuilder.clearOnStop
+    private val clearOnStop: Boolean = requestBuilder?.clearOnStop == true
     private val parentScope: CoroutineScope = scope
 
     private var statusState by mutableStateOf(GlidePainterStatus.CLEARED)
@@ -103,7 +105,8 @@ internal constructor(
     private var alpha by mutableFloatStateOf(DefaultAlpha)
     private var colorFilter by mutableStateOf<ColorFilter?>(null)
     private var layoutDirection by mutableStateOf(LayoutDirection.Ltr)
-    private var delegate by mutableStateOf<Painter?>(null)
+    private var delegate by
+        mutableStateOf<Painter?>(if (requestBuilder == null) loadingPainter else null)
 
     private var painterJob: CompletableJob? = null
     private var painterScope: CoroutineScope? = null
@@ -115,7 +118,8 @@ internal constructor(
     private var isRemembered: Boolean = false
     private var hasRenderedThumbnail: Boolean = false
     private var lastThumbnailPainter: Painter? = null
-    private var activeLoadingPainter: Painter? = null
+    private var loadingObserver: RefCountedObserverPainter? = null
+    private var failureObserver: RefCountedObserverPainter? = null
     private var lastDispatchedState: RequestState? = null
 
     /** Current [GlidePainterStatus] of this painter's load. */
@@ -145,18 +149,12 @@ internal constructor(
 
     override fun DrawScope.onDraw() {
         val activeDelegate = delegate ?: return
-        val targetLayoutDirection = this@GlidePainter.layoutDirection
-        val previousLayoutDirection = drawContext.layoutDirection
-        if (previousLayoutDirection != targetLayoutDirection) {
-            drawContext.layoutDirection = targetLayoutDirection
-            try {
-                with(activeDelegate) { draw(size, alpha, colorFilter) }
-            } finally {
-                drawContext.layoutDirection = previousLayoutDirection
-            }
-        } else {
-            with(activeDelegate) { draw(size, alpha, colorFilter) }
-        }
+        drawWithLayoutDirection(
+            activeDelegate,
+            this@GlidePainter.layoutDirection,
+            alpha,
+            colorFilter,
+        )
     }
 
     override fun applyAlpha(alpha: Float): Boolean {
@@ -175,6 +173,9 @@ internal constructor(
     }
 
     override fun onRemembered() {
+        if (requestBuilder == null) {
+            return
+        }
         if (isRemembered) {
             if (!lifecycleState.isAnimationStarted) {
                 setAnimatableRunning(false)
@@ -197,11 +198,15 @@ internal constructor(
     }
 
     override fun onForgotten() {
-        cancelAndClear(abandoned = false)
+        if (requestBuilder != null) {
+            cancelAndClear(abandoned = false)
+        }
     }
 
     override fun onAbandoned() {
-        cancelAndClear(abandoned = true)
+        if (requestBuilder != null) {
+            cancelAndClear(abandoned = true)
+        }
     }
 
     private fun getOrCreatePainterScope(): CoroutineScope {
@@ -292,7 +297,13 @@ internal constructor(
             clearImageAndDelegate(abandoned = abandoned)
         } finally {
             if (syncToRelease != null) {
-                requestBuilder.glideCore.engine.release(syncToRelease)
+                requestBuilder?.glideCore?.engine?.release(syncToRelease)
+            }
+            if (!isRemembered) {
+                loadingObserver?.unpin(abandoned)
+                failureObserver?.unpin(abandoned)
+                loadingObserver = null
+                failureObserver = null
             }
         }
     }
@@ -301,42 +312,58 @@ internal constructor(
         setAnimatableRunning(false)
         hasRenderedThumbnail = false
         lastThumbnailPainter = null
-        activeLoadingPainter = null
         lastDispatchedState = null
-        updateDelegate(newDelegate = null, image = null, abandoned = abandoned)
+        updateDelegate(
+            newDelegate = null,
+            image = null,
+            abandoned = abandoned,
+            rememberNewBeforeForgetOld = false,
+        )
         statusState = GlidePainterStatus.CLEARED
         requestStateHolder.value = RequestState.Loading
     }
 
     private fun trySyncMemoryCacheHit(resolvedSizeOverride: GlideSize? = null): Boolean {
-        val model = requestBuilder.model
+        val builder = requestBuilder
+        val model = builder?.model
         val resolvedSize = resolvedSizeOverride ?: (size as? ImmediateGlideSize)?.size
-        val effectiveConfig = resolveEffectiveConfig(requestBuilder)
-        if (model == null || resolvedSize == null || !isSyncMemoryHitEligible(effectiveConfig)) {
-            return false
-        }
-        val engine = requestBuilder.glideCore.engine
-        val engineKey = getOrCreateSyncEngineKey(model, resolvedSize, effectiveConfig)
-        val memoryHit = engine.tryLoadFromMemory(engineKey, isMemoryCacheable = true)
-        val received = memoryHit?.get()
-        return if (received is PlatformImage) {
-            deliverSyncMemoryCacheHit(memoryHit, received)
-            true
-        } else {
-            if (memoryHit != null) {
-                engine.release(memoryHit)
+        val hit =
+            if (builder != null && model != null && resolvedSize != null) {
+                val effectiveConfig = resolveEffectiveConfig(builder)
+                if (isSyncMemoryHitEligible(builder, effectiveConfig)) {
+                    val engine = builder.glideCore.engine
+                    val engineKey = getOrCreateSyncEngineKey(model, resolvedSize, effectiveConfig)
+                    val memoryHit = engine.tryLoadFromMemory(engineKey, isMemoryCacheable = true)
+                    val received = memoryHit?.get()
+                    if (received is PlatformImage) {
+                        deliverSyncMemoryCacheHit(builder, memoryHit, received)
+                        true
+                    } else {
+                        if (memoryHit != null) {
+                            engine.release(memoryHit)
+                        }
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
             }
-            false
-        }
+        return hit
     }
 
-    private fun isSyncMemoryHitEligible(effectiveConfig: RequestConfig): Boolean =
-        requestBuilder.thumbnailBuilder == null &&
-            requestBuilder.thumbnailSizeMultiplier == null &&
+    private fun isSyncMemoryHitEligible(
+        builder: GlideRequestBuilder,
+        effectiveConfig: RequestConfig,
+    ): Boolean =
+        builder.thumbnailBuilder == null &&
+            builder.thumbnailSizeMultiplier == null &&
             effectiveConfig.isMemoryCacheable &&
             effectiveConfig.requestListeners.isEmpty()
 
     private fun deliverSyncMemoryCacheHit(
+        builder: GlideRequestBuilder,
         memoryHit: CoreEngineResource<*>,
         received: PlatformImage,
     ) {
@@ -353,7 +380,7 @@ internal constructor(
         } finally {
             if (!handedOff && activeSyncResource === memoryHit) {
                 activeSyncResource = null
-                requestBuilder.glideCore.engine.release(memoryHit)
+                builder.glideCore.engine.release(memoryHit)
             }
         }
     }
@@ -396,12 +423,20 @@ internal constructor(
         }
 
     private suspend fun collectRequest() {
+        val builder = requestBuilder ?: return
         statusState = GlidePainterStatus.RUNNING
         hasRenderedThumbnail = false
         lastThumbnailPainter = null
-        val resolvedLoadingPainter = loadingPainter?.let(::wrapObserverPainter)
-        activeLoadingPainter = resolvedLoadingPainter
-        updateDelegate(newDelegate = resolvedLoadingPainter, image = null, abandoned = false)
+        val resolvedLoadingPainter = resolvePlaceholder(isFailure = false)
+        updateDelegate(
+            newDelegate = resolvedLoadingPainter,
+            image = null,
+            abandoned = false,
+            rememberNewBeforeForgetOld = false,
+        )
+        if (clearOnStop || (hasExplicitFailurePlaceholder && failurePainter === loadingPainter)) {
+            loadingObserver?.pin()
+        }
         dispatchRequestState(RequestState.Loading)
 
         val resolvedSize =
@@ -415,12 +450,12 @@ internal constructor(
         }
 
         val activeScope = getOrCreatePainterScope()
-        val requestScope = activeScope + requestBuilder.glideCore.dispatchers.sourceDispatcher
+        val requestScope = activeScope + builder.glideCore.dispatchers.sourceDispatcher
         val events = Channel<PainterLoadEvent>(Channel.UNLIMITED)
         val target = ComposeRequestTarget(resolvedSize)
         val rootRequest =
             CoordinatedRequestFactory.build(
-                builder = requestBuilder,
+                builder = builder,
                 resolvedSize = resolvedSize,
                 target = target,
                 loadScope = requestScope,
@@ -445,51 +480,28 @@ internal constructor(
 
     private fun handleLoadEvent(event: PainterLoadEvent, activeScope: CoroutineScope) {
         when (event) {
-            is PainterLoadEvent.Ready -> handleReadyEvent(event = event, activeScope = activeScope)
+            is PainterLoadEvent.Ready ->
+                if (!event.isThumbnail) {
+                    applyPrimaryReady(event.image, event.dataSource, activeScope)
+                } else if (statusState == GlidePainterStatus.RUNNING) {
+                    val rawTarget = convertImageToPainter(event.image)
+                    val targetPainter =
+                        if (rawTarget is RememberObserver) {
+                            wrapRememberObserver(rawTarget)
+                        } else {
+                            rawTarget
+                        }
+                    transitionToTarget(
+                        targetPainter = targetPainter,
+                        image = event.image,
+                        dataSource = event.dataSource,
+                        activeScope = activeScope,
+                    )
+                    hasRenderedThumbnail = true
+                    lastThumbnailPainter = targetPainter
+                }
             is PainterLoadEvent.Failed -> handleFailedEvent(event = event)
         }
-    }
-
-    private fun handleReadyEvent(event: PainterLoadEvent.Ready, activeScope: CoroutineScope) {
-        if (event.isThumbnail) {
-            handleThumbnailReady(event = event, activeScope = activeScope)
-        } else {
-            handlePrimaryReady(event = event, activeScope = activeScope)
-        }
-    }
-
-    private fun handleThumbnailReady(event: PainterLoadEvent.Ready, activeScope: CoroutineScope) {
-        // Late thumbnails must never regress a completed or already-failed primary load.
-        if (statusState != GlidePainterStatus.RUNNING) {
-            return
-        }
-        val thumbPainter = wrapObserverPainter(imageToPainter(event.image))
-        val previousThumbnail = lastThumbnailPainter
-        val transitionPlaceholder = previousThumbnail ?: activeLoadingPainter ?: loadingPainter
-        val transitionedPainter =
-            createTransitionPainter(
-                placeholder = transitionPlaceholder,
-                target = thumbPainter,
-                dataSource = event.dataSource,
-                activeScope = activeScope,
-            )
-        hasRenderedThumbnail = true
-        lastThumbnailPainter = thumbPainter
-        updateDelegate(
-            newDelegate = transitionedPainter,
-            image = event.image,
-            abandoned = false,
-            rememberNewBeforeForgetOld =
-                reusesTransitionPlaceholder(transitionedPainter, transitionPlaceholder),
-        )
-    }
-
-    private fun handlePrimaryReady(event: PainterLoadEvent.Ready, activeScope: CoroutineScope) {
-        applyPrimaryReady(
-            image = event.image,
-            dataSource = event.dataSource,
-            activeScope = activeScope,
-        )
     }
 
     private fun applyPrimaryReady(
@@ -497,56 +509,63 @@ internal constructor(
         dataSource: CoreDataSource,
         activeScope: CoroutineScope,
     ) {
-        val loadedPainter = imageToPainter(image)
-        val previousThumbnail = lastThumbnailPainter
-        val transitionPlaceholder = previousThumbnail ?: activeLoadingPainter ?: loadingPainter
-        val transitionedPainter =
-            createTransitionPainter(
-                placeholder = transitionPlaceholder,
-                target = loadedPainter,
-                dataSource = dataSource,
-                activeScope = activeScope,
-            )
+        val targetPainter = convertImageToPainter(image)
+        transitionToTarget(
+            targetPainter = targetPainter,
+            image = image,
+            dataSource = dataSource,
+            activeScope = activeScope,
+        )
         hasRenderedThumbnail = false
         lastThumbnailPainter = null
-        activeLoadingPainter = null
         statusState = GlidePainterStatus.SUCCEEDED
+        if (clearOnStop) {
+            loadingObserver?.pin()
+        } else {
+            loadingObserver?.unpin(abandoned = false)
+        }
+        dispatchRequestState(RequestState.Success(painter = targetPainter, dataSource = dataSource))
+    }
+
+    private fun transitionToTarget(
+        targetPainter: Painter,
+        image: PlatformImage,
+        dataSource: CoreDataSource,
+        activeScope: CoroutineScope,
+    ) {
+        val transitionedPainter: Painter
+        val rememberBeforeForget: Boolean
+        if (transitionFactory === DoNotTransition) {
+            transitionedPainter = targetPainter
+            rememberBeforeForget = false
+        } else {
+            val lo = loadingObserver
+            val transitionPlaceholder =
+                lastThumbnailPainter
+                    ?: when {
+                        lo != null && !lo.isDisposed -> lo
+                        transitionFactory is CrossFade &&
+                            dataSource == CoreDataSource.MEMORY_CACHE -> loadingPainter
+                        else -> resolvePlaceholder(isFailure = false)
+                    }
+            transitionedPainter =
+                transitionFactory
+                    .build()
+                    .createPainter(
+                        placeholder = transitionPlaceholder,
+                        target = targetPainter,
+                        dataSource = dataSource,
+                        scope = activeScope,
+                    )
+            rememberBeforeForget = transitionPlaceholder != null
+        }
         updateDelegate(
             newDelegate = transitionedPainter,
             image = image,
             abandoned = false,
-            rememberNewBeforeForgetOld =
-                reusesTransitionPlaceholder(transitionedPainter, transitionPlaceholder),
+            rememberNewBeforeForgetOld = rememberBeforeForget,
         )
-        dispatchRequestState(RequestState.Success(painter = loadedPainter, dataSource = dataSource))
     }
-
-    private fun createTransitionPainter(
-        placeholder: Painter?,
-        target: Painter,
-        dataSource: CoreDataSource,
-        activeScope: CoroutineScope,
-    ): Painter =
-        if (transitionFactory === DoNotTransition) {
-            target
-        } else {
-            transitionFactory
-                .build()
-                .createPainter(
-                    placeholder = placeholder,
-                    target = target,
-                    dataSource = dataSource,
-                    scope = activeScope,
-                )
-        }
-
-    private fun reusesTransitionPlaceholder(
-        transitionedPainter: Painter,
-        transitionPlaceholder: Painter?,
-    ): Boolean =
-        transitionPlaceholder != null &&
-            transitionedPainter is CrossFadePainter &&
-            transitionedPainter.placeholder === transitionPlaceholder
 
     private fun handleFailedEvent(event: PainterLoadEvent.Failed) {
         if (statusState == GlidePainterStatus.SUCCEEDED) {
@@ -556,29 +575,54 @@ internal constructor(
         if (!hasRenderedThumbnail || hasExplicitFailurePlaceholder) {
             hasRenderedThumbnail = false
             lastThumbnailPainter = null
-            val currentLoading = activeLoadingPainter
-            val reuseActiveLoading =
-                failurePainter != null &&
-                    failurePainter === loadingPainter &&
-                    currentLoading != null &&
-                    !currentLoading.isObserverDisposed()
-            val targetFailurePainter =
-                if (reuseActiveLoading) {
-                    currentLoading
-                } else {
-                    activeLoadingPainter = null
-                    failurePainter
-                }
-            val rememberBeforeForget = reuseActiveLoading && targetFailurePainter !== delegate
+            val targetFailurePainter = resolvePlaceholder(isFailure = true)
             updateDelegate(
                 newDelegate = targetFailurePainter,
                 image = null,
                 abandoned = false,
-                rememberNewBeforeForgetOld = rememberBeforeForget,
+                rememberNewBeforeForgetOld =
+                    targetFailurePainter != null && targetFailurePainter === loadingObserver,
             )
+            if (clearOnStop) {
+                failureObserver?.pin()
+            } else {
+                loadingObserver?.unpin(abandoned = false)
+            }
         }
         dispatchRequestState(RequestState.Failure(event.exception))
     }
+
+    private fun resolvePlaceholder(isFailure: Boolean): Painter? {
+        val raw: Painter?
+        val existing: RefCountedObserverPainter?
+        if (!isFailure || failurePainter === loadingPainter) {
+            raw = loadingPainter
+            existing = loadingObserver
+        } else {
+            raw = failurePainter
+            existing = failureObserver
+        }
+        return when {
+            raw !is RememberObserver -> raw
+            existing != null && !existing.isDisposed -> existing
+            else ->
+                wrapRememberObserver(raw).also { wrapped ->
+                    if (raw === loadingPainter) {
+                        loadingObserver = wrapped
+                    }
+                    if (raw === failurePainter) {
+                        failureObserver = wrapped
+                    }
+                }
+        }
+    }
+
+    private fun wrapRememberObserver(painter: Painter): RefCountedObserverPainter =
+        if (painter is GlideAnimatablePainter) {
+            RefCountedAnimatableObserverPainter(painter)
+        } else {
+            RefCountedObserverPainter(painter)
+        }
 
     private fun dispatchRequestState(newState: RequestState) {
         requestStateHolder.value = newState
@@ -597,43 +641,33 @@ internal constructor(
         newDelegate: Painter?,
         image: PlatformImage?,
         abandoned: Boolean,
-        rememberNewBeforeForgetOld: Boolean = false,
+        rememberNewBeforeForgetOld: Boolean,
     ) {
         val oldDelegate = delegate
         if (newDelegate !== oldDelegate) {
-            val effectiveRememberNewBeforeForgetOld =
-                rememberNewBeforeForgetOld ||
-                    (newDelegate is CrossFadePainter &&
-                        oldDelegate != null &&
-                        newDelegate.placeholder === oldDelegate)
             (oldDelegate as? GlideAnimatablePainter)?.stopAnimation()
             currentImageHolder.value = image
             delegate = newDelegate
-            if (effectiveRememberNewBeforeForgetOld) {
-                (newDelegate as? RememberObserver)?.onRemembered()
-                forgetOrAbandonDelegate(oldDelegate, abandoned)
-            } else {
-                forgetOrAbandonDelegate(oldDelegate, abandoned)
-                (newDelegate as? RememberObserver)?.onRemembered()
+            val newObserver = newDelegate as? RememberObserver
+            if (rememberNewBeforeForgetOld) {
+                newObserver?.onRemembered()
             }
-            if (lifecycleState.isAnimationStarted) {
-                (newDelegate as? GlideAnimatablePainter)?.startAnimation()
-            } else {
-                (newDelegate as? GlideAnimatablePainter)?.stopAnimation()
+            if (oldDelegate is RememberObserver) {
+                if (abandoned) {
+                    oldDelegate.onAbandoned()
+                } else {
+                    oldDelegate.onForgotten()
+                }
             }
+            if (!rememberNewBeforeForgetOld) {
+                newObserver?.onRemembered()
+            }
+            setAnimatableRunning(lifecycleState.isAnimationStarted)
             if (isRemembered && newDelegate.needsAnimationLifecycle()) {
                 ensureAnimationLifecycleJobIfNeeded()
             }
         } else {
             currentImageHolder.value = image
-        }
-    }
-
-    private fun forgetOrAbandonDelegate(oldDelegate: Painter?, abandoned: Boolean) {
-        if (abandoned) {
-            (oldDelegate as? RememberObserver)?.onAbandoned()
-        } else {
-            (oldDelegate as? RememberObserver)?.onForgotten()
         }
     }
 
@@ -645,17 +679,34 @@ internal constructor(
             animatable.stopAnimation()
         }
     }
+
+    private fun Painter?.needsAnimationLifecycle(): Boolean =
+        when (this) {
+            null -> false
+            is CrossFadePainter ->
+                target is GlideAnimatablePainter ||
+                    (dataSource != CoreDataSource.MEMORY_CACHE &&
+                        placeholder is GlideAnimatablePainter)
+            is GlideAnimatablePainter -> true
+            else -> false
+        }
+
+    private fun convertImageToPainter(image: PlatformImage): Painter =
+        if (imageToPainter === DEFAULT_IMAGE_TO_PAINTER) {
+            image.toPainter(scope = parentScope, lifecycleState = lifecycleState)
+        } else {
+            imageToPainter(image)
+        }
+
+    private fun maybeApplySizeMultiplier(dimension: Int, sizeMultiplier: Float): Int =
+        if (dimension == CoreTarget.SIZE_ORIGINAL) {
+            dimension
+        } else {
+            (sizeMultiplier * dimension).roundToInt()
+        }
 }
 
-private fun Painter?.needsAnimationLifecycle(): Boolean =
-    when (this) {
-        null -> false
-        is CrossFadePainter ->
-            target is GlideAnimatablePainter ||
-                (dataSource != CoreDataSource.MEMORY_CACHE && placeholder is GlideAnimatablePainter)
-        is GlideAnimatablePainter -> true
-        else -> false
-    }
+private val DEFAULT_IMAGE_TO_PAINTER: (PlatformImage) -> Painter = { it.toPainter() }
 
 private fun resolveEffectiveConfig(builder: GlideRequestBuilder): RequestConfig =
     if (builder.config === RequestConfig.DEFAULT) {
@@ -664,22 +715,24 @@ private fun resolveEffectiveConfig(builder: GlideRequestBuilder): RequestConfig 
         builder.config
     }
 
-private fun maybeApplySizeMultiplier(dimension: Int, sizeMultiplier: Float): Int =
-    if (dimension == CoreTarget.SIZE_ORIGINAL) {
-        dimension
+private fun DrawScope.drawWithLayoutDirection(
+    target: Painter,
+    targetLayoutDirection: LayoutDirection,
+    alpha: Float,
+    colorFilter: ColorFilter?,
+) {
+    val previousDirection = drawContext.layoutDirection
+    if (previousDirection != targetLayoutDirection) {
+        drawContext.layoutDirection = targetLayoutDirection
+        try {
+            with(target) { draw(size, alpha, colorFilter) }
+        } finally {
+            drawContext.layoutDirection = previousDirection
+        }
     } else {
-        (sizeMultiplier * dimension).roundToInt()
+        with(target) { draw(size, alpha, colorFilter) }
     }
-
-private fun wrapObserverPainter(painter: Painter): Painter =
-    when {
-        painter !is RememberObserver -> painter
-        painter is RefCountedObserverPainter -> painter
-        painter is GlideAnimatablePainter -> RefCountedAnimatableObserverPainter(painter, painter)
-        else -> RefCountedObserverPainter(painter)
-    }
-
-private fun Painter.isObserverDisposed(): Boolean = this is RefCountedObserverPainter && isDisposed
+}
 
 private open class RefCountedObserverPainter(private val target: Painter) :
     Painter(), RememberObserver {
@@ -688,7 +741,9 @@ private open class RefCountedObserverPainter(private val target: Painter) :
     private var currentColorFilter: ColorFilter? = null
     private var currentLayoutDirection: LayoutDirection = LayoutDirection.Ltr
     private var activeCount: Int = 0
-    private var rememberedOnce: Boolean = false
+    private var isPinned: Boolean = false
+    private var hasBeenRemembered: Boolean = false
+
     var isDisposed: Boolean = false
         private set
 
@@ -711,19 +766,27 @@ private open class RefCountedObserverPainter(private val target: Painter) :
     }
 
     override fun DrawScope.onDraw() {
-        if (isDisposed) {
-            return
+        if (!isDisposed) {
+            drawWithLayoutDirection(
+                target,
+                currentLayoutDirection,
+                currentAlpha,
+                currentColorFilter,
+            )
         }
-        val previousDirection = drawContext.layoutDirection
-        if (previousDirection != currentLayoutDirection) {
-            drawContext.layoutDirection = currentLayoutDirection
-            try {
-                with(target) { draw(size, currentAlpha, currentColorFilter) }
-            } finally {
-                drawContext.layoutDirection = previousDirection
-            }
-        } else {
-            with(target) { draw(size, currentAlpha, currentColorFilter) }
+    }
+
+    fun pin() {
+        if (hasBeenRemembered && !isDisposed && !isPinned) {
+            isPinned = true
+            activeCount++
+        }
+    }
+
+    fun unpin(abandoned: Boolean) {
+        if (isPinned) {
+            isPinned = false
+            release(abandoned)
         }
     }
 
@@ -732,8 +795,8 @@ private open class RefCountedObserverPainter(private val target: Painter) :
             return
         }
         activeCount++
-        if (!rememberedOnce) {
-            rememberedOnce = true
+        if (!hasBeenRemembered) {
+            hasBeenRemembered = true
             observer.onRemembered()
         }
     }
@@ -764,10 +827,10 @@ private open class RefCountedObserverPainter(private val target: Painter) :
     }
 }
 
-private class RefCountedAnimatableObserverPainter(
-    target: Painter,
-    private val animatable: GlideAnimatablePainter,
-) : RefCountedObserverPainter(target), GlideAnimatablePainter {
+private class RefCountedAnimatableObserverPainter(target: Painter) :
+    RefCountedObserverPainter(target), GlideAnimatablePainter {
+    private val animatable: GlideAnimatablePainter = target as GlideAnimatablePainter
+
     override fun startAnimation() {
         if (!isDisposed) {
             animatable.startAnimation()
@@ -1049,11 +1112,11 @@ internal object CoordinatedRequestFactory {
             val multiplier = checkNotNull(builder.thumbnailSizeMultiplier)
             val thumbPriority = getThumbnailPriority(effectivePriority)
             val thumbConfig =
-                resolveEffectiveConfig(builder).copy {
-                    override(effectiveSize.width, effectiveSize.height)
-                    sizeMultiplier(multiplier)
-                    priority(thumbPriority)
-                }
+                RequestConfig.Builder(resolveEffectiveConfig(builder))
+                    .override(effectiveSize.width, effectiveSize.height)
+                    .sizeMultiplier(multiplier)
+                    .priority(thumbPriority)
+                    .build()
             createSingleRequest(
                 builder = builder,
                 requestLock = requestLock,
@@ -1085,10 +1148,10 @@ internal object CoordinatedRequestFactory {
     ): CoreSingleRequest<PlatformImage, T> {
         val baseConfig = configOverride ?: resolveEffectiveConfig(builder)
         val finalConfig =
-            baseConfig.copy {
-                override(effectiveSize.width, effectiveSize.height)
-                priority(effectivePriority)
-            }
+            RequestConfig.Builder(baseConfig)
+                .override(effectiveSize.width, effectiveSize.height)
+                .priority(effectivePriority)
+                .build()
         return CoreSingleRequest(
             registry = builder.glideCore.registry,
             engine = builder.glideCore.engine,
@@ -1162,6 +1225,10 @@ public fun rememberGlidePainter(
     onError: ((RequestState.Failure) -> Unit)? = null,
     requestBuilderTransform: GlideRequestBuilderTransform = { it },
 ): GlidePainter {
+    if (LocalInspectionMode.current) {
+        val previewPainter = loading ?: failure
+        return remember(previewPainter) { createPreviewGlidePainter(previewPainter) }
+    }
     val effectiveRequestManager = requestManager ?: rememberDefaultGlideRequestManager()
     val requestBuilder =
         remember(model, effectiveRequestManager, options, requestBuilderTransform, contentScale) {
@@ -1199,6 +1266,15 @@ public fun rememberGlidePainter(
         onErrorState = onErrorState,
     )
 }
+
+private fun createPreviewGlidePainter(previewPainter: Painter?): GlidePainter =
+    GlidePainter(
+        requestBuilder = null,
+        size = ImmediateGlideSize(GlideSize(CoreTarget.SIZE_ORIGINAL, CoreTarget.SIZE_ORIGINAL)),
+        scope = CoroutineScope(EmptyCoroutineContext),
+        lifecycleState = GlideLifecycleState(GlideLifecycleStatus.STOPPED),
+        loadingPainter = previewPainter,
+    )
 
 internal fun resolveBuilderFailurePainter(
     explicitFailureProvided: Boolean,

@@ -1,4 +1,5 @@
 @file:OptIn(ExperimentalForeignApi::class)
+@file:Suppress("TooManyFunctions")
 
 package com.bumptech.glide.compose
 
@@ -151,11 +152,15 @@ internal expect fun ensurePlatformPainterMemoryWarningRegistered()
 
 internal expect fun imageIoGifLoopCountIncludesInitialPlay(): Boolean
 
-internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality): Painter {
+internal actual fun PlatformImage.platformToPainter(
+    filterQuality: FilterQuality,
+    scope: CoroutineScope?,
+    lifecycleState: GlideLifecycleState?,
+): Painter {
     ensurePlatformPainterMemoryWarningRegistered()
     return when (this) {
         is ApplePlatformImage -> {
-            val animated = toAnimatedGifPainterOrNull(filterQuality)
+            val animated = toAnimatedGifPainterOrNull(filterQuality, scope, lifecycleState)
             if (animated != null) {
                 animated
             } else {
@@ -175,6 +180,13 @@ internal actual fun PlatformImage.platformToPainter(filterQuality: FilterQuality
         else -> EmptyPlatformImagePainter(width, height)
     }
 }
+
+internal actual fun CoreGifDecoder.toPlatformAnimatedGifFrameSource(
+    ownsDecoder: Boolean
+): AnimatedImageFrameSource =
+    DisposableAnimatedFrameSourceWrapper(
+        CoreGifFrameSource(decoder = this, ownsDecoder = ownsDecoder)
+    )
 
 internal actual fun gifFrameBufferToImageBitmap(frame: GifFrameBuffer): ImageBitmap? {
     ensurePlatformPainterMemoryWarningRegistered()
@@ -813,6 +825,9 @@ private class FrameBitmapLifecycleTracker {
     private var previousBitmap: ImageBitmap? = null
 
     fun track(newBitmap: ImageBitmap) {
+        if (newBitmap === activeBitmap) {
+            return
+        }
         val retired = previousBitmap
         previousBitmap = activeBitmap
         activeBitmap = newBitmap
@@ -1307,6 +1322,11 @@ private class DisposableAnimatedFrameSourceWrapper(private val delegate: Animate
         val bitmap = delegate.decodeCurrentFrameBitmap() ?: return null
         tracker.track(bitmap)
         return bitmap
+    }
+
+    override fun reset() {
+        tracker.disposeAll()
+        delegate.reset()
     }
 
     override fun dispose() {

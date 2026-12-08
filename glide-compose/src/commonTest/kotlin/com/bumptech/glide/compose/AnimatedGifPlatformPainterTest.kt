@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Vertices
 import androidx.compose.ui.graphics.colorspace.ColorSpace
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -35,6 +36,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.plus
@@ -81,7 +83,7 @@ class AnimatedGifPlatformPainterTest {
                     intrinsicWidth = 2,
                     intrinsicHeight = 2,
                     filterQuality = FilterQuality.Medium,
-                    scopeFactory = { painterScope },
+                    scope = painterScope,
                     frameDrawer = drawer,
                     frameSourceFactory = {
                         PainterTestFrameSource(frames = listOf(frame0 to 50L, frame1 to 50L))
@@ -153,7 +155,7 @@ class AnimatedGifPlatformPainterTest {
             ManagedAnimatedImagePainter(
                 intrinsicWidth = 0,
                 intrinsicHeight = 0,
-                scopeFactory = { painterScope },
+                scope = painterScope,
                 frameSourceFactory = {
                     PainterTestFrameSource(frames = listOf(frame0 to 50L, frame1 to 50L))
                         .also(sources::add)
@@ -171,6 +173,178 @@ class AnimatedGifPlatformPainterTest {
         assertTrue(painter.isDisposed)
         assertEquals(1, sources[0].disposeCount)
         childJob.cancel()
+    }
+
+    @Test
+    fun managedAnimatedImagePainterShortCircuitsPostDisposalAndGuardsNonFiniteSizes() = runTest {
+        val frame0 = PainterTestBitmap(width = 2, height = 2, tag = 0)
+        val frame1 = PainterTestBitmap(width = 2, height = 2, tag = 1)
+        val frameClock = BroadcastFrameClock()
+        val childJob = Job()
+        val painterScope =
+            CoroutineScope(StandardTestDispatcher(testScheduler) + childJob + frameClock)
+        val sources = mutableListOf<PainterTestFrameSource>()
+        val drawer = CapturingTestFrameDrawer()
+        val painter =
+            ManagedAnimatedImagePainter(
+                intrinsicWidth = 2,
+                intrinsicHeight = 2,
+                filterQuality = FilterQuality.Medium,
+                scope = painterScope,
+                frameDrawer = drawer,
+                frameSourceFactory = {
+                    PainterTestFrameSource(frames = listOf(frame0 to 50L, frame1 to 50L))
+                        .also(sources::add)
+                },
+            )
+        assertFalse(painter.isDisposed)
+
+        val canvas = RecordingPainterCanvas()
+        drawManagedPainterAt(painter, canvas, Size.Unspecified)
+        drawManagedPainterAt(painter, canvas, Size(Float.NaN, 10f))
+        drawManagedPainterAt(painter, canvas, Size(Float.POSITIVE_INFINITY, 10f))
+        drawManagedPainterAt(painter, canvas, Size(10f, Float.NEGATIVE_INFINITY))
+        assertEquals(0, sources.size)
+
+        painter.onRemembered()
+        testScheduler.runCurrent()
+        assertEquals(1, sources.size)
+        drawManagedPainterAt(painter, canvas, Size.Unspecified)
+        drawManagedPainterAt(
+            painter,
+            canvas,
+            Size(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY),
+        )
+        assertNull(drawer.lastImage)
+
+        painter.onForgotten()
+        assertTrue(painter.isDisposed)
+        assertEquals(1, sources[0].disposeCount)
+
+        drawManagedPainterAt(painter, canvas, Size(2f, 2f))
+        drawManagedPainterAt(painter, canvas, Size.Unspecified)
+        painter.onRemembered()
+        painter.startAnimation()
+        testScheduler.runCurrent()
+        assertEquals(1, sources.size)
+        assertNull(drawer.lastImage)
+        assertFalse(painter.isAnimationRunning)
+        childJob.cancel()
+    }
+
+    @Test
+    fun managedAnimatedImagePainterUsesExternalScopeClockAndStoppedLifecycleWithoutDefaultLoop() =
+        runTest {
+            val frame0 = PainterTestBitmap(width = 2, height = 2, tag = 0)
+            val frame1 = PainterTestBitmap(width = 2, height = 2, tag = 1)
+            val frameClock = BroadcastFrameClock()
+            val childJob = Job()
+            val externalScope =
+                CoroutineScope(StandardTestDispatcher(testScheduler) + childJob + frameClock)
+            val stoppedLifecycle = GlideLifecycleState(GlideLifecycleStatus.STOPPED)
+            val sources = mutableListOf<PainterTestFrameSource>()
+            val drawer = CapturingTestFrameDrawer()
+            val painter =
+                ManagedAnimatedImagePainter(
+                    intrinsicWidth = 2,
+                    intrinsicHeight = 2,
+                    scope = externalScope,
+                    lifecycleState = stoppedLifecycle,
+                    frameDrawer = drawer,
+                    frameSourceFactory = {
+                        PainterTestFrameSource(frames = listOf(frame0 to 50L, frame1 to 50L))
+                            .also(sources::add)
+                    },
+                )
+
+            painter.onRemembered()
+            testScheduler.runCurrent()
+            assertEquals(1, sources.size)
+            assertFalse(painter.isAnimationRunning)
+            // Only the lifecycle observer job should exist; no frame-clock animation job yet.
+            assertEquals(1, childJob.children.toList().size)
+
+            stoppedLifecycle.start()
+            testScheduler.runCurrent()
+            assertTrue(painter.isAnimationRunning)
+            assertEquals(2, childJob.children.toList().size)
+
+            frameClock.sendFrame(0L)
+            testScheduler.runCurrent()
+            frameClock.sendFrame(60_000_000L)
+            testScheduler.runCurrent()
+
+            CanvasDrawScope().draw(
+                density = Density(1f),
+                layoutDirection = LayoutDirection.Ltr,
+                canvas = RecordingPainterCanvas(),
+                size = Size(2f, 2f),
+            ) {
+                with(painter) { draw(size = size) }
+            }
+            assertSame(frame1, drawer.lastImage)
+
+            painter.onForgotten()
+            testScheduler.runCurrent()
+            assertTrue(painter.isDisposed)
+            assertTrue(childJob.isActive)
+            assertTrue(childJob.children.toList().isEmpty())
+            childJob.cancel()
+        }
+
+    @Test
+    fun managedAnimatedImagePainterStopBeforeRememberStaysStoppedWithStartedLifecycle() = runTest {
+        val frame0 = PainterTestBitmap(width = 2, height = 2, tag = 0)
+        val frame1 = PainterTestBitmap(width = 2, height = 2, tag = 1)
+        val frameClock = BroadcastFrameClock()
+        val childJob = Job()
+        val painterScope =
+            CoroutineScope(StandardTestDispatcher(testScheduler) + childJob + frameClock)
+        val startedLifecycle = GlideLifecycleState(GlideLifecycleStatus.STARTED)
+        val painter =
+            ManagedAnimatedImagePainter(
+                intrinsicWidth = 2,
+                intrinsicHeight = 2,
+                scope = painterScope,
+                lifecycleState = startedLifecycle,
+                frameSourceFactory = {
+                    PainterTestFrameSource(frames = listOf(frame0 to 50L, frame1 to 50L))
+                },
+            )
+
+        painter.stopAnimation()
+        painter.onRemembered()
+        testScheduler.runCurrent()
+        assertFalse(painter.isAnimationRunning)
+        assertEquals(1, childJob.children.toList().size)
+
+        painter.startAnimation()
+        testScheduler.runCurrent()
+        assertTrue(painter.isAnimationRunning)
+
+        painter.onForgotten()
+        testScheduler.runCurrent()
+        assertTrue(childJob.children.toList().isEmpty())
+        childJob.cancel()
+    }
+}
+
+private fun drawManagedPainterAt(
+    painter: ManagedAnimatedImagePainter,
+    canvas: Canvas,
+    targetSize: Size,
+) {
+    CanvasDrawScope().draw(
+        density = Density(1f),
+        layoutDirection = LayoutDirection.Ltr,
+        canvas = canvas,
+        size = Size(2f, 2f),
+    ) {
+        val overrideScope =
+            object : DrawScope by this {
+                override val size: Size = targetSize
+            }
+        painter.drawForTest(overrideScope)
     }
 }
 
@@ -339,16 +513,38 @@ internal fun createRedBlueTwoFrameGifBytes(
     frame0Rgb: Int = 0xFF0000,
     frame1Rgb: Int = 0x0000FF,
     delayCentiseconds: Int = 5,
+): ByteArray =
+    createSolidMultiFrameGifBytes(
+        frameRgbs = intArrayOf(frame0Rgb, frame1Rgb),
+        delayCentiseconds = delayCentiseconds,
+    )
+
+internal fun createSolidMultiFrameGifBytes(
+    frameRgbs: IntArray,
+    delayCentiseconds: Int = 5,
 ): ByteArray {
+    require(frameRgbs.isNotEmpty()) { "frameRgbs must not be empty" }
+    val colorCount = frameRgbs.size + 1
+    var sizeExp = 0
+    while ((2 shl sizeExp) < colorCount) {
+        sizeExp++
+    }
+    val tableEntries = 2 shl sizeExp
+    val minCodeSize = (sizeExp + 1).coerceAtLeast(2)
+
     val out = Buffer()
     out.writeUtf8("GIF89a")
     out.writeShortLe(2)
     out.writeShortLe(2)
-    out.writeByte(0xA1)
+    out.writeByte(0x80 or (1 shl 5) or (sizeExp and 0x07))
     out.writeByte(0)
     out.writeByte(0)
 
-    for (rgb in intArrayOf(0x000000, frame0Rgb, frame1Rgb, 0x000000)) {
+    out.writeByte(0)
+    out.writeByte(0)
+    out.writeByte(0)
+    for (i in 0 until tableEntries - 1) {
+        val rgb = if (i < frameRgbs.size) frameRgbs[i] else 0x000000
         out.writeByte((rgb shr 16) and 0xFF)
         out.writeByte((rgb shr 8) and 0xFF)
         out.writeByte(rgb and 0xFF)
@@ -363,14 +559,25 @@ internal fun createRedBlueTwoFrameGifBytes(
     out.writeShortLe(0)
     out.writeByte(0)
 
-    writeSolidFrame(out, colorIndex = 1, delayCentiseconds = delayCentiseconds)
-    writeSolidFrame(out, colorIndex = 2, delayCentiseconds = delayCentiseconds)
+    for (idx in frameRgbs.indices) {
+        writeSolidFrame(
+            out = out,
+            colorIndex = idx + 1,
+            delayCentiseconds = delayCentiseconds,
+            minCodeSize = minCodeSize,
+        )
+    }
 
     out.writeByte(0x3B)
     return out.readByteArray()
 }
 
-private fun writeSolidFrame(out: Buffer, colorIndex: Int, delayCentiseconds: Int) {
+private fun writeSolidFrame(
+    out: Buffer,
+    colorIndex: Int,
+    delayCentiseconds: Int,
+    minCodeSize: Int,
+) {
     out.writeByte(0x21)
     out.writeByte(0xF9)
     out.writeByte(0x04)
@@ -386,14 +593,19 @@ private fun writeSolidFrame(out: Buffer, colorIndex: Int, delayCentiseconds: Int
     out.writeShortLe(2)
     out.writeByte(0)
 
-    out.writeByte(2)
-    val codes = intArrayOf(4, colorIndex, colorIndex, 4, colorIndex, colorIndex, 5)
+    val clearCode = 1 shl minCodeSize
+    val eoiCode = clearCode + 1
+    val codeBits = minCodeSize + 1
+    out.writeByte(minCodeSize)
+    // Reset dictionary after two pixels so code bit width never grows before EOI.
+    val codes =
+        intArrayOf(clearCode, colorIndex, colorIndex, clearCode, colorIndex, colorIndex, eoiCode)
     var bitAcc = 0
     var bitCount = 0
     val encoded = Buffer()
     for (code in codes) {
         bitAcc = bitAcc or (code shl bitCount)
-        bitCount += 3
+        bitCount += codeBits
         while (bitCount >= 8) {
             encoded.writeByte(bitAcc and 0xFF)
             bitAcc = bitAcc ushr 8

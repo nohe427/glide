@@ -56,6 +56,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.yield
 
 abstract class GlideSubcompositionAndTransitionTest {
@@ -544,6 +545,53 @@ abstract class GlideSubcompositionAndTransitionTest {
             assertTrue(placeholderPainter.drawnAlphas.isEmpty())
         }
 
+    @Test
+    fun customTransition_glideImage_retainsRememberObserverPlaceholderThroughTransition() =
+        runGlideComposeTest {
+            val gate = fakeRequestManager.gate(MODEL_CUSTOM_TRANSITION, CoreDataSource.REMOTE)
+            val targetImage =
+                TestPlatformImageFactory.createSolid(OFFSCREEN_PX, OFFSCREEN_PX, COLOR_BLUE)
+            val loadingObserver = CustomTransitionObserverPainter(ColorPainter(Color.Red))
+            val customFactory = CustomRetainingTransitionFactory()
+            var showImage by mutableStateOf(true)
+            lateinit var glidePainter: GlidePainter
+
+            setContent {
+                if (showImage) {
+                    glidePainter =
+                        rememberGlidePainter(
+                            model = MODEL_CUSTOM_TRANSITION,
+                            loading = loadingObserver,
+                            transition = customFactory,
+                        )
+                    Image(
+                        painter = glidePainter,
+                        contentDescription = DESC_XFADE,
+                        modifier = Modifier.size(VIEW_SIZE_DP.dp),
+                    )
+                }
+            }
+
+            advanceUntilRequestIdle()
+            gate.awaitStarted()
+            assertEquals(1, loadingObserver.rememberedCount)
+            assertFalse(loadingObserver.isDisposed)
+
+            gate.complete(targetImage, CoreDataSource.REMOTE)
+            advanceUntilRequestIdle()
+            val customPainter = assertIs<CustomRetainingPainter>(glidePainter.activeDelegatePainter)
+            assertFalse(loadingObserver.isDisposed)
+            assertEquals(0, loadingObserver.forgottenCount)
+            assertEquals(1, customPainter.rememberedCount)
+            drawPainterToCanvas(glidePainter)
+            assertTrue(loadingObserver.drawCount > 0)
+
+            showImage = false
+            awaitIdle()
+            assertTrue(loadingObserver.isDisposed)
+            assertEquals(1, loadingObserver.forgottenCount)
+        }
+
     @Composable
     private fun SubcompositionStateContent(state: RequestState, painter: Painter) {
         when (state) {
@@ -723,6 +771,80 @@ private class TrackingAlphaPainter(private val delegate: Painter) : Painter(), R
     }
 }
 
+private class CustomTransitionObserverPainter(private val delegate: Painter) :
+    Painter(), RememberObserver {
+    var rememberedCount: Int = 0
+    var forgottenCount: Int = 0
+    var drawCount: Int = 0
+    var isDisposed: Boolean = false
+
+    override val intrinsicSize: Size
+        get() = delegate.intrinsicSize
+
+    override fun DrawScope.onDraw() {
+        assertFalse(isDisposed)
+        drawCount++
+        with(delegate) { draw(size) }
+    }
+
+    override fun onRemembered() {
+        assertFalse(isDisposed)
+        rememberedCount++
+    }
+
+    override fun onForgotten() {
+        isDisposed = true
+        forgottenCount++
+    }
+
+    override fun onAbandoned() {
+        isDisposed = true
+    }
+}
+
+private class CustomRetainingTransitionFactory : Transition.Factory {
+    override fun build(): Transition =
+        object : Transition {
+            override fun createPainter(
+                placeholder: Painter?,
+                target: Painter,
+                dataSource: CoreDataSource,
+                scope: CoroutineScope,
+            ): Painter = CustomRetainingPainter(placeholder, target)
+        }
+}
+
+private class CustomRetainingPainter(
+    private val placeholder: Painter?,
+    private val target: Painter,
+) : Painter(), RememberObserver {
+    var rememberedCount: Int = 0
+
+    override val intrinsicSize: Size
+        get() = target.intrinsicSize
+
+    override fun DrawScope.onDraw() {
+        placeholder?.let { with(it) { draw(size) } }
+        with(target) { draw(size) }
+    }
+
+    override fun onRemembered() {
+        rememberedCount++
+        (placeholder as? RememberObserver)?.onRemembered()
+        (target as? RememberObserver)?.onRemembered()
+    }
+
+    override fun onForgotten() {
+        (placeholder as? RememberObserver)?.onForgotten()
+        (target as? RememberObserver)?.onForgotten()
+    }
+
+    override fun onAbandoned() {
+        (placeholder as? RememberObserver)?.onAbandoned()
+        (target as? RememberObserver)?.onAbandoned()
+    }
+}
+
 private const val VIEW_SIZE_DP = 40
 private const val IMG_W = 64
 private const val IMG_H = 48
@@ -759,3 +881,4 @@ private const val MODEL_KEY_B = "painter://key-b"
 private const val MODEL_XFADE_MEM = "xfade://memory"
 private const val MODEL_XFADE_DISK = "xfade://disk"
 private const val MODEL_XFADE_REMOTE = "xfade://remote"
+private const val MODEL_CUSTOM_TRANSITION = "custom://transition"
