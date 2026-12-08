@@ -299,6 +299,12 @@ class AuditMavenPublicationTests(unittest.TestCase):
             self.assertFalse(mod.startswith(":samples:"), f"Forbidden sample module discovered: {mod}")
 
         by_id = {s.artifact_id: s for s in specs}
+        self.assertEqual(by_id["glide"].module_path, ":library")
+        self.assertEqual(by_id["glide"].kind, "aar")
+        self.assertTrue(by_id["glide"].has_consumer_keep_rules)
+        self.assertTrue(by_id["glide-core-android"].has_consumer_keep_rules)
+        self.assertFalse(by_id["gifdecoder"].has_consumer_keep_rules)
+        self.assertFalse(by_id["compose"].has_consumer_keep_rules)
         for prefix, expect_resources, expect_keep_rules in (
             ("glide-compose", False, True),
             ("glide-compose-resources", True, False),
@@ -621,6 +627,185 @@ class AuditMavenPublicationTests(unittest.TestCase):
             )
             self.assertIn("missing required KMP target variant 'jvmRuntimeElements-published'", res.stderr)
             self.assertIn("does not match metadata size 999999999", res.stderr)
+
+    def test_library_aar_missing_empty_and_whitespace_proguard_txt_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp) / "m2"
+            group, ver, _ = build_valid_repo_fixture(repo_dir, include_apple=False)
+            gdir = repo_dir.joinpath(*group.split("."))
+            glide_aar = gdir / "glide" / ver / f"glide-{ver}.aar"
+
+            # 1. Missing proguard.txt in :library (glide) AAR must fail
+            write_zip(
+                glide_aar,
+                {
+                    "AndroidManifest.xml": b'<manifest package="com.bumptech.glide"/>',
+                    "classes.jar": b"PK\x03\x04dummy",
+                },
+            )
+            res_missing = run_audit(["--repo-dir", str(repo_dir), "--no-expect-apple"])
+            self.assertNotEqual(res_missing.returncode, 0)
+            self.assertIn(f"glide:{ver} primary artifact (glide-{ver}.aar)", res_missing.stderr)
+            self.assertIn("missing required archive entry 'proguard.txt'", res_missing.stderr)
+
+            # 2. 0-byte proguard.txt in :library AAR must fail
+            write_zip(
+                glide_aar,
+                {
+                    "AndroidManifest.xml": b'<manifest package="com.bumptech.glide"/>',
+                    "classes.jar": b"PK\x03\x04dummy",
+                    "proguard.txt": b"",
+                },
+            )
+            res_empty = run_audit(["--repo-dir", str(repo_dir), "--no-expect-apple"])
+            self.assertNotEqual(res_empty.returncode, 0)
+            self.assertIn("entry 'proguard.txt' is empty (0 bytes)", res_empty.stderr)
+
+            # 3. Whitespace-only proguard.txt in :library AAR must fail
+            write_zip(
+                glide_aar,
+                {
+                    "AndroidManifest.xml": b'<manifest package="com.bumptech.glide"/>',
+                    "classes.jar": b"PK\x03\x04dummy",
+                    "proguard.txt": b"   \n\t\n",
+                },
+            )
+            res_blank = run_audit(["--repo-dir", str(repo_dir), "--no-expect-apple"])
+            self.assertNotEqual(res_blank.returncode, 0)
+            self.assertIn("entry 'proguard.txt' contains only whitespace", res_blank.stderr)
+
+    def test_agp_consumer_proguard_discovery_variants(self) -> None:
+        positive_cases = [
+            (
+                "single-arg",
+                'android {\n  defaultConfig {\n    consumerProguardFiles("proguard-rules.txt")\n  }\n}\n',
+            ),
+            (
+                "multi-arg",
+                'android {\n  defaultConfig {\n    consumerProguardFiles("rules-a.pro", "rules-b.pro")\n  }\n}\n',
+            ),
+            (
+                "multiline-nested",
+                "android {\n  defaultConfig {\n    consumerProguardFiles(\n"
+                '      file("rules (1).pro"),\n      // commented out\n      "rules-2.pro",\n    )\n  }\n}\n',
+            ),
+            (
+                "singular-call",
+                'android {\n  defaultConfig {\n    consumerProguardFile(file("consumer.pro"))\n  }\n}\n',
+            ),
+            (
+                "release-build-type",
+                'android {\n  buildTypes {\n    release {\n      consumerProguardFiles("release-rules.pro")\n    }\n  }\n}\n',
+            ),
+            (
+                "setter-call",
+                'android {\n  defaultConfig {\n    setConsumerProguardFiles(listOf("proguard-rules.txt"))\n  }\n}\n',
+            ),
+            (
+                "list-add",
+                'android {\n  defaultConfig {\n    consumerProguardFiles.add(file("proguard-rules.txt"))\n  }\n}\n',
+            ),
+            (
+                "plus-assign",
+                'android {\n  defaultConfig {\n    consumerProguardFiles += file("proguard-rules.txt")\n  }\n}\n',
+            ),
+        ]
+        negative_cases = [
+            ("none", 'android {\n  namespace = "com.example.none"\n}\n'),
+            (
+                "line-commented",
+                'android {\n  defaultConfig {\n    // consumerProguardFiles("proguard-rules.txt")\n  }\n}\n',
+            ),
+            (
+                "block-commented",
+                'android {\n  defaultConfig {\n    /* consumerProguardFile("proguard-rules.txt") */\n  }\n}\n',
+            ),
+            (
+                "empty-args",
+                "android {\n  defaultConfig {\n    consumerProguardFiles(   )\n  }\n}\n",
+            ),
+            (
+                "empty-list",
+                "android {\n  defaultConfig {\n    setConsumerProguardFiles(emptyList())\n  }\n}\n",
+            ),
+            (
+                "quoted-string-only",
+                'val note = "consumerProguardFiles(\\"fake.pro\\")"\nandroid { namespace = "com.example" }\n',
+            ),
+            (
+                "commented-arg-inside-call",
+                'android {\n  defaultConfig {\n    consumerProguardFiles(\n      // "rules.pro"\n    )\n  }\n}\n',
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_repo = Path(tmp)
+            for idx, (label, snippet) in enumerate(positive_cases):
+                mod_dir = fake_repo / f"pos-{idx}"
+                mod_dir.mkdir(parents=True)
+                (mod_dir / "build.gradle.kts").write_text(
+                    'plugins {\n  id("glide.android.library")\n  id("glide.maven.publish")\n}\n'
+                    + snippet,
+                    encoding="utf-8",
+                )
+                (mod_dir / "gradle.properties").write_text(
+                    f"POM_ARTIFACT_ID=pos-{idx}\n", encoding="utf-8"
+                )
+            for idx, (label, snippet) in enumerate(negative_cases):
+                mod_dir = fake_repo / f"neg-{idx}"
+                mod_dir.mkdir(parents=True)
+                (mod_dir / "build.gradle.kts").write_text(
+                    'plugins {\n  id("com.android.library")\n  id("glide.maven.publish")\n}\n'
+                    + snippet,
+                    encoding="utf-8",
+                )
+                (mod_dir / "gradle.properties").write_text(
+                    f"POM_ARTIFACT_ID=neg-{idx}\n", encoding="utf-8"
+                )
+
+            kmp_true_dir = fake_repo / "kmp-true"
+            kmp_true_dir.mkdir(parents=True)
+            (kmp_true_dir / "build.gradle.kts").write_text(
+                'plugins {\n  id("glide.kmp.library")\n  id("glide.maven.publish")\n}\n'
+                "kotlin {\n  android {\n    optimization {\n"
+                "      consumerKeepRules {\n        files.add(file(\"r.pro\"))\n        publish = true\n      }\n"
+                "    }\n  }\n}\n",
+                encoding="utf-8",
+            )
+            (kmp_true_dir / "gradle.properties").write_text(
+                "POM_ARTIFACT_ID=kmp-true\n", encoding="utf-8"
+            )
+
+            kmp_false_dir = fake_repo / "kmp-false"
+            kmp_false_dir.mkdir(parents=True)
+            (kmp_false_dir / "build.gradle.kts").write_text(
+                'plugins {\n  id("glide.kmp.library")\n  id("glide.maven.publish")\n}\n'
+                "kotlin {\n  android {\n    optimization {\n"
+                "      consumerKeepRules.publish = false\n"
+                '      consumerKeepRules.files.add(file("r.pro"))\n'
+                "    }\n  }\n}\n",
+                encoding="utf-8",
+            )
+            (kmp_false_dir / "gradle.properties").write_text(
+                "POM_ARTIFACT_ID=kmp-false\n", encoding="utf-8"
+            )
+
+            specs = amp.discover_expected_coordinates(fake_repo, "5.0.10")
+            by_id = {s.artifact_id: s for s in specs}
+
+            for idx, (label, _) in enumerate(positive_cases):
+                self.assertTrue(
+                    by_id[f"pos-{idx}"].has_consumer_keep_rules,
+                    f"Expected has_consumer_keep_rules=True for {label}",
+                )
+            for idx, (label, _) in enumerate(negative_cases):
+                self.assertFalse(
+                    by_id[f"neg-{idx}"].has_consumer_keep_rules,
+                    f"Expected has_consumer_keep_rules=False for {label}",
+                )
+            self.assertTrue(by_id["kmp-true-android"].has_consumer_keep_rules)
+            self.assertFalse(by_id["kmp-true-jvm"].has_consumer_keep_rules)
+            self.assertFalse(by_id["kmp-false-android"].has_consumer_keep_rules)
 
     def test_forbidden_kmp_dependencies_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

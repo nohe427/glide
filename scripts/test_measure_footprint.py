@@ -2,16 +2,20 @@
 """Automated unit and integration tests for scripts/measure_footprint.sh and scripts/verify_config_cache.sh."""
 
 import copy
+import gzip
 import json
 import os
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import types
 import unittest
+import zipfile
 from unittest import mock
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -89,6 +93,311 @@ def make_synthetic_baseline() -> Dict:
     }
 
 
+def make_synthetic_kmp_baseline() -> Dict[str, Any]:
+    base = make_synthetic_baseline()
+    base["samples"]["gallery"]["glideComposeDexSizeBytes"] = 0
+    base["samples"]["flickr"]["glideComposeDexSizeBytes"] = 0
+    base["samples"]["flickr"]["androidxComposeDexSizeBytes"] = 0
+    base["samples"]["kmpGallery"] = {
+        "module": ":samples:kmp-gallery:androidApp",
+        "apkFile": "samples/kmp-gallery/androidApp/build/outputs/apk/release/androidApp-release.apk",
+        "apkSizeBytes": 1_200_000,
+        "totalDexSizeBytes": 2_000_000,
+        "dexMethodCount": 14_000,
+        "glideDexSizeBytes": 180_000,
+        "glideComposeDexSizeBytes": 33_000,
+        "kotlinKmpRuntimeDexSizeBytes": 280_000,
+        "kotlinKmpRuntimeBreakdown": {"kotlin": 120_000, "kotlinx": 130_000, "okio": 30_000},
+    }
+    base["glideComposeAar"] = {
+        "module": ":glide-compose",
+        "aarFile": "glide-compose/build/outputs/aar/glide-compose.aar",
+        "aarSizeBytes": 300_000,
+        "classesJarSizeBytes": 310_000,
+        "dexSizeBytes": 310_000,
+        "dexMethodCount": 1_800,
+    }
+    base["thresholds"]["kmpGallery"] = {
+        "maxGlideDexIncreaseBytes": 102400,
+        "maxGlideDexIncreasePercent": 10.0,
+        "maxGlideComposeDexIncreaseBytes": 51200,
+        "maxGlideComposeDexIncreasePercent": 10.0,
+        "maxTotalDexIncreaseBytes": 307200,
+        "maxTotalDexIncreasePercent": 10.0,
+    }
+    base["thresholds"]["glideComposeAar"] = {
+        "maxAarIncreasePercent": 10.0,
+        "maxDexIncreaseBytes": 102400,
+        "maxDexIncreasePercent": 10.0,
+    }
+    base["iosKmpGalleryXcframework"] = {
+        "enabled": False,
+        "maxStrippedBytes": 115_343_360,
+        "maxIncreasePercent": 10.0,
+    }
+    base["kmpGalleryWasmJsBundle"] = {
+        "enabled": True,
+        "module": ":samples:kmp-gallery:wasmJsApp",
+        "maxIncreasePercent": 10.0,
+        "gzipBytes": 4_000_000,
+        "rawBytes": 11_000_000,
+        "jsGzipBytes": 60_000,
+        "wasmGzipBytes": 3_940_000,
+        "fileCount": 3,
+    }
+    return base
+
+
+def write_zip_bytes(path: Path, entries: Dict[str, bytes]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+
+
+def _encode_uleb128(value: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = value & 0x7F
+        value >>= 7
+        if value != 0:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            break
+    return bytes(out)
+
+
+def build_synthetic_dex(
+    type_descriptors: Sequence[str],
+    method_ids_size: int = 16,
+    code_insns_per_class: int = 16,
+) -> bytes:
+    """Build a minimal valid DEX binary compatible with analyze_dex_bytes_python."""
+    n = len(type_descriptors)
+    header_size = 112
+    string_ids_off = header_size
+    type_ids_off = string_ids_off + 4 * n
+    class_defs_off = type_ids_off + 4 * n
+    data_start = class_defs_off + 32 * n
+
+    buf = bytearray(data_start)
+    string_offsets: List[int] = []
+    for desc in type_descriptors:
+        string_offsets.append(len(buf))
+        raw = desc.encode("utf-8")
+        buf.extend(_encode_uleb128(len(desc)))
+        buf.extend(raw)
+        buf.append(0)
+
+    class_data_offsets: List[int] = []
+    for _ in type_descriptors:
+        while len(buf) % 4 != 0:
+            buf.append(0)
+        code_off = len(buf)
+        buf.extend(struct.pack("<HHHHII", 1, 1, 0, 0, 0, code_insns_per_class))
+        buf.extend(b"\x00\x00" * code_insns_per_class)
+        class_data_offsets.append(len(buf))
+        buf.extend(b"\x00\x00\x01\x00")
+        buf.extend(_encode_uleb128(0))
+        buf.extend(_encode_uleb128(1))
+        buf.extend(_encode_uleb128(code_off))
+
+    for i, off in enumerate(string_offsets):
+        struct.pack_into("<I", buf, string_ids_off + i * 4, off)
+        struct.pack_into("<I", buf, type_ids_off + i * 4, i)
+        struct.pack_into(
+            "<IIIIIIII",
+            buf,
+            class_defs_off + i * 32,
+            i,
+            1,
+            0xFFFFFFFF,
+            0,
+            0xFFFFFFFF,
+            0,
+            class_data_offsets[i],
+            0,
+        )
+
+    buf[0:8] = b"dex\n035\x00"
+    struct.pack_into("<III", buf, 32, len(buf), header_size, 0x12345678)
+    struct.pack_into("<II", buf, 56, n, string_ids_off)
+    struct.pack_into("<II", buf, 64, n, type_ids_off)
+    struct.pack_into("<I", buf, 88, method_ids_size)
+    struct.pack_into("<II", buf, 96, n, class_defs_off)
+    return bytes(buf)
+
+
+def create_synthetic_measure_workspace(
+    tmp_dir: Path, populate_artifacts: bool = True
+) -> Dict[str, Any]:
+    """Create an isolated synthetic repo layout with mock apkanalyzer/d8 tools."""
+    repo_dir = tmp_dir / "repo"
+    script_copy = repo_dir / "scripts" / "measure_footprint.sh"
+    script_copy.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(MEASURE_SCRIPT, script_copy)
+    script_copy.chmod(0o755)
+    (repo_dir / "gradle.properties").write_text("VERSION_NAME=5.0.10\n", encoding="utf-8")
+
+    glide_dex = build_synthetic_dex(("La/a;", "Lb/a;"), method_ids_size=120, code_insns_per_class=24)
+    kmp_dex = build_synthetic_dex(
+        ("La/a;", "La/b;", "Lb/a;"), method_ids_size=240, code_insns_per_class=24
+    )
+    aar_dex = build_synthetic_dex(("La/b;",), method_ids_size=80, code_insns_per_class=16)
+
+    std_map = "com.bumptech.glide.Glide -> a.a:\nkotlin.Unit -> b.a:\n"
+    kmp_map = (
+        "com.bumptech.glide.Glide -> a.a:\n"
+        "com.bumptech.glide.compose.GlideImage -> a.b:\n"
+        "kotlin.Unit -> b.a:\n"
+    )
+    js_bytes = b"console.log('kmpGallery');\n" * 40
+    wasm_bytes = b"\x00asm\x01\x00\x00\x00" + (b"W" * 4096)
+
+    staged_dir = tmp_dir / "staged"
+    gallery_apk_rel = "samples/gallery/build/outputs/apk/release/gallery-release.apk"
+    flickr_apk_rel = "samples/flickr/build/outputs/apk/release/flickr-release.apk"
+    kmp_apk_rel = "samples/kmp-gallery/androidApp/build/outputs/apk/release/androidApp-release.apk"
+    aar_rel = "glide-compose/build/outputs/aar/glide-compose.aar"
+    zip_artifacts = {
+        gallery_apk_rel: {
+            "classes.dex": glide_dex,
+            "AndroidManifest.xml": b"<manifest/>",
+        },
+        flickr_apk_rel: {
+            "classes.dex": glide_dex,
+            "AndroidManifest.xml": b"<manifest/>",
+        },
+        kmp_apk_rel: {
+            "classes.dex": kmp_dex,
+            "AndroidManifest.xml": b"<manifest/>",
+        },
+        aar_rel: {
+            "AndroidManifest.xml": b"<manifest/>",
+            "classes.jar": b"PK\x03\x04dummy-classes-jar-payload",
+        },
+    }
+    raw_artifacts = {
+        "samples/gallery/build/outputs/mapping/release/mapping.txt": std_map.encode("utf-8"),
+        "samples/flickr/build/outputs/mapping/release/mapping.txt": std_map.encode("utf-8"),
+        "samples/kmp-gallery/androidApp/build/outputs/mapping/release/mapping.txt": kmp_map.encode(
+            "utf-8"
+        ),
+        "samples/kmp-gallery/wasmJsApp/build/dist/wasmJs/productionExecutable/kmpGallery.js": js_bytes,
+        "samples/kmp-gallery/wasmJsApp/build/dist/wasmJs/productionExecutable/skiko.wasm": wasm_bytes,
+    }
+    for rel, entries in zip_artifacts.items():
+        write_zip_bytes(staged_dir / rel, entries)
+    for rel, content in raw_artifacts.items():
+        dest = staged_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(content)
+
+    if populate_artifacts:
+        shutil.copytree(staged_dir, repo_dir, dirs_exist_ok=True)
+
+    aar_dex_file = tmp_dir / "aar_classes.dex"
+    aar_dex_file.write_bytes(aar_dex)
+
+    mock_apkanalyzer = tmp_dir / "mock_apkanalyzer"
+    mock_apkanalyzer.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'if [ "$1" = "dex" ] && [ "$2" = "references" ]; then\n'
+        '  echo -e "classes.dex\\t12000"\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "dex" ] && [ "$2" = "packages" ]; then\n'
+        '  apk="${@: -1}"\n'
+        '  if [[ "$apk" == *"kmp-gallery"* ]]; then\n'
+        '    echo "P d 1 1 200000 com.bumptech.glide"\n'
+        '    echo "P d 1 1 38000 com.bumptech.glide.compose"\n'
+        '    echo "P d 1 1 10000 com.bumptech.glide.compose.resources"\n'
+        '    echo "P d 1 1 135000 com.bumptech.glide.core"\n'
+        '    echo "P d 1 1 11000 com.bumptech.glide.ktor"\n'
+        '    echo "P d 1 1 130000 kotlin"\n'
+        '    echo "P d 1 1 135000 kotlinx"\n'
+        '    echo "P d 1 1 34000 okio"\n'
+        "  else\n"
+        '    echo "P d 1 1 195000 com.bumptech.glide"\n'
+        '    echo "P d 1 1 80000 kotlin"\n'
+        '    echo "P d 1 1 100000 kotlinx"\n'
+        "  fi\n"
+        "  exit 0\n"
+        "fi\n"
+        'echo "Unsupported apkanalyzer args: $*" >&2\n'
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    mock_apkanalyzer.chmod(0o755)
+
+    mock_d8 = tmp_dir / "mock_d8"
+    mock_d8.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'out_dir=""\n'
+        'while [ "$#" -gt 0 ]; do\n'
+        '  if [ "$1" = "--output" ]; then\n'
+        '    out_dir="$2"\n'
+        "    shift 2\n"
+        "  else\n"
+        "    shift\n"
+        "  fi\n"
+        "done\n"
+        'mkdir -p "$out_dir"\n'
+        f'cp "{aar_dex_file}" "$out_dir/classes.dex"\n',
+        encoding="utf-8",
+    )
+    mock_d8.chmod(0o755)
+
+    wasm_gz = len(gzip.compress(js_bytes, compresslevel=9, mtime=0)) + len(
+        gzip.compress(wasm_bytes, compresslevel=9, mtime=0)
+    )
+    baseline = make_synthetic_kmp_baseline()
+    baseline["samples"]["gallery"].update(
+        {
+            "apkSizeBytes": (staged_dir / gallery_apk_rel).stat().st_size,
+            "totalDexSizeBytes": len(glide_dex),
+            "glideDexSizeBytes": 195_000,
+        }
+    )
+    baseline["samples"]["flickr"].update(
+        {
+            "apkSizeBytes": (staged_dir / flickr_apk_rel).stat().st_size,
+            "totalDexSizeBytes": len(glide_dex),
+            "glideDexSizeBytes": 195_000,
+        }
+    )
+    baseline["samples"]["kmpGallery"].update(
+        {
+            "apkSizeBytes": (staged_dir / kmp_apk_rel).stat().st_size,
+            "totalDexSizeBytes": len(kmp_dex),
+            "glideDexSizeBytes": 200_000,
+            "glideComposeDexSizeBytes": 38_000,
+        }
+    )
+    baseline["glideComposeAar"].update(
+        {
+            "aarSizeBytes": (staged_dir / aar_rel).stat().st_size,
+            "dexSizeBytes": len(aar_dex),
+        }
+    )
+    baseline["kmpGalleryWasmJsBundle"]["gzipBytes"] = wasm_gz
+
+    baseline_path = tmp_dir / "synthetic-baseline.json"
+    baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+
+    return {
+        "repo_dir": repo_dir,
+        "staged_dir": staged_dir,
+        "measure_script": script_copy,
+        "baseline_path": baseline_path,
+        "mock_apkanalyzer": mock_apkanalyzer,
+        "mock_d8": mock_d8,
+    }
+
+
 def run_cmd(
     args: List[str], env_overrides: Optional[Dict[str, str]] = None
 ) -> subprocess.CompletedProcess:
@@ -122,8 +431,36 @@ def load_measure_footprint_module() -> types.ModuleType:
 class MeasureFootprintTests(unittest.TestCase):
     def test_real_baseline_check_passes(self) -> None:
         self.assertTrue(BASELINE_FILE.is_file(), f"Missing {BASELINE_FILE}")
+        baseline = json.loads(BASELINE_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(baseline.get("schemaVersion"), 1)
+        self.assertTrue(baseline.get("glideVersion"))
+        self.assertTrue(baseline.get("baselineCommit"))
+
+        samples = baseline.get("samples", {})
+        for key in ("gallery", "flickr", "kmpGallery"):
+            self.assertIn(key, samples)
+            for metric in ("apkSizeBytes", "totalDexSizeBytes", "dexMethodCount", "glideDexSizeBytes"):
+                self.assertGreater(samples[key][metric], 0)
+        self.assertEqual(samples["gallery"].get("glideComposeDexSizeBytes"), 0)
+        self.assertEqual(samples["flickr"].get("glideComposeDexSizeBytes"), 0)
+        self.assertEqual(samples["flickr"].get("androidxComposeDexSizeBytes"), 0)
+        self.assertGreater(samples["kmpGallery"].get("glideComposeDexSizeBytes", 0), 0)
+
+        self.assertGreater(baseline["glideComposeAar"]["aarSizeBytes"], 0)
+        self.assertGreater(baseline["glideComposeAar"]["dexSizeBytes"], 0)
+        self.assertTrue(baseline["kmpGalleryWasmJsBundle"]["enabled"])
+        self.assertGreater(baseline["kmpGalleryWasmJsBundle"]["gzipBytes"], 0)
+        self.assertEqual(baseline["buildVelocity"]["requiredHitRatePercent"], 100)
+
         res = run_cmd(
-            [str(MEASURE_SCRIPT), "--baseline", str(BASELINE_FILE), "--check"]
+            [
+                str(MEASURE_SCRIPT),
+                "--baseline",
+                str(BASELINE_FILE),
+                "--current-json",
+                str(BASELINE_FILE),
+                "--check",
+            ]
         )
         combined = res.stdout + "\n" + res.stderr
         self.assertEqual(res.returncode, 0, f"Real baseline check failed:\n{combined}")
@@ -718,6 +1055,7 @@ class MeasureFootprintTests(unittest.TestCase):
     def test_diffuse_integration_with_mock_binary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
+            ws = create_synthetic_measure_workspace(tmp_dir, populate_artifacts=True)
             mock_diffuse = tmp_dir / "diffuse"
             mock_diffuse.write_text(
                 "#!/usr/bin/env bash\n"
@@ -730,80 +1068,107 @@ class MeasureFootprintTests(unittest.TestCase):
             base_apk_dir.mkdir()
             (base_apk_dir / "gallery-release.apk").write_bytes(b"PK\x03\x04dummy")
             (base_apk_dir / "flickr-release.apk").write_bytes(b"PK\x03\x04dummy")
+            (base_apk_dir / "kmpGallery-release.apk").write_bytes(b"PK\x03\x04dummy")
 
             summary = tmp_dir / "summary.md"
             res = run_cmd(
                 [
-                    str(MEASURE_SCRIPT),
+                    str(ws["measure_script"]),
                     "--skip-build",
                     "--baseline",
-                    str(BASELINE_FILE),
+                    str(ws["baseline_path"]),
                     "--baseline-apk-dir",
                     str(base_apk_dir),
                     "--diffuse-bin",
                     str(mock_diffuse),
+                    "--apkanalyzer",
+                    str(ws["mock_apkanalyzer"]),
+                    "--d8",
+                    str(ws["mock_d8"]),
                     "--check",
                 ],
                 env_overrides={"GITHUB_STEP_SUMMARY": str(summary)},
             )
-            self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+            combined = res.stdout + "\n" + res.stderr
+            self.assertEqual(res.returncode, 0, combined)
+            self.assertIn("PASS", res.stdout)
+            self.assertIn("zero-bleed", res.stdout)
             self.assertIn("Diffuse APK Diff", res.stdout)
             self.assertIn("MOCK DIFFUSE: diff", res.stdout)
             self.assertIn("MOCK DIFFUSE: diff", summary.read_text(encoding="utf-8"))
 
+    def test_ensure_artifacts_built_and_skip_build_hermetic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ws = create_synthetic_measure_workspace(tmp_dir, populate_artifacts=False)
+            repo_dir = ws["repo_dir"]
+            staged_dir = ws["staged_dir"]
+
+            res_skip = run_cmd(
+                [
+                    str(ws["measure_script"]),
+                    "--skip-build",
+                    "--baseline",
+                    str(ws["baseline_path"]),
+                    "--apkanalyzer",
+                    str(ws["mock_apkanalyzer"]),
+                    "--d8",
+                    str(ws["mock_d8"]),
+                    "--check",
+                ]
+            )
+            self.assertNotEqual(res_skip.returncode, 0)
+            self.assertIn("Missing build outputs under --skip-build", res_skip.stderr)
+            self.assertIn("gallery release APK", res_skip.stderr)
+            self.assertIn(":glide-compose release AAR", res_skip.stderr)
+            self.assertIn(":samples:kmp-gallery:wasmJsApp bundle", res_skip.stderr)
+
+            args_log = tmp_dir / "gradlew_args.txt"
+            stub_gradlew = repo_dir / "gradlew"
+            stub_gradlew.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                f'printf "%s\\n" "$@" > "{args_log}"\n'
+                f'cp -a "{staged_dir}/." "{repo_dir}/"\n',
+                encoding="utf-8",
+            )
+            stub_gradlew.chmod(0o755)
+
+            fake_init = tmp_dir / "ci-init.gradle.kts"
+            fake_init.write_text("// stub init\n", encoding="utf-8")
+
+            res_build = run_cmd(
+                [
+                    str(ws["measure_script"]),
+                    "--baseline",
+                    str(ws["baseline_path"]),
+                    "--init-script",
+                    str(fake_init),
+                    "--gradle-arg=--max-workers=4",
+                    "--apkanalyzer",
+                    str(ws["mock_apkanalyzer"]),
+                    "--d8",
+                    str(ws["mock_d8"]),
+                    "--check",
+                ]
+            )
+            self.assertEqual(res_build.returncode, 0, res_build.stdout + "\n" + res_build.stderr)
+            self.assertIn("PASS", res_build.stdout)
+            recorded_args = args_log.read_text(encoding="utf-8").splitlines()
+            for expected_arg in (
+                ":samples:gallery:assembleRelease",
+                ":samples:flickr:assembleRelease",
+                ":samples:kmp-gallery:androidApp:assembleRelease",
+                ":glide-compose:bundleAndroidMainAar",
+                ":samples:kmp-gallery:wasmJsApp:wasmJsBrowserDistribution",
+                "--init-script",
+                str(fake_init),
+                "--max-workers=4",
+            ):
+                self.assertIn(expected_arg, recorded_args)
+
     def _make_kmp_baseline(self) -> Dict:
-        base = make_synthetic_baseline()
-        base["samples"]["gallery"]["glideComposeDexSizeBytes"] = 0
-        base["samples"]["flickr"]["glideComposeDexSizeBytes"] = 0
-        base["samples"]["flickr"]["androidxComposeDexSizeBytes"] = 0
-        base["samples"]["kmpGallery"] = {
-            "module": ":samples:kmp-gallery:androidApp",
-            "apkFile": "samples/kmp-gallery/androidApp/build/outputs/apk/release/androidApp-release.apk",
-            "apkSizeBytes": 1_200_000,
-            "totalDexSizeBytes": 2_000_000,
-            "dexMethodCount": 14_000,
-            "glideDexSizeBytes": 180_000,
-            "glideComposeDexSizeBytes": 33_000,
-            "kotlinKmpRuntimeDexSizeBytes": 280_000,
-            "kotlinKmpRuntimeBreakdown": {"kotlin": 120_000, "kotlinx": 130_000, "okio": 30_000},
-        }
-        base["glideComposeAar"] = {
-            "module": ":glide-compose",
-            "aarFile": "glide-compose/build/outputs/aar/glide-compose.aar",
-            "aarSizeBytes": 300_000,
-            "classesJarSizeBytes": 310_000,
-            "dexSizeBytes": 310_000,
-            "dexMethodCount": 1_800,
-        }
-        base["thresholds"]["kmpGallery"] = {
-            "maxGlideDexIncreaseBytes": 102400,
-            "maxGlideDexIncreasePercent": 10.0,
-            "maxGlideComposeDexIncreaseBytes": 51200,
-            "maxGlideComposeDexIncreasePercent": 10.0,
-            "maxTotalDexIncreaseBytes": 307200,
-            "maxTotalDexIncreasePercent": 10.0,
-        }
-        base["thresholds"]["glideComposeAar"] = {
-            "maxAarIncreasePercent": 10.0,
-            "maxDexIncreaseBytes": 102400,
-            "maxDexIncreasePercent": 10.0,
-        }
-        base["iosKmpGalleryXcframework"] = {
-            "enabled": False,
-            "maxStrippedBytes": 115_343_360,
-            "maxIncreasePercent": 10.0,
-        }
-        base["kmpGalleryWasmJsBundle"] = {
-            "enabled": True,
-            "module": ":samples:kmp-gallery:wasmJsApp",
-            "maxIncreasePercent": 10.0,
-            "gzipBytes": 4_000_000,
-            "rawBytes": 11_000_000,
-            "jsGzipBytes": 60_000,
-            "wasmGzipBytes": 3_940_000,
-            "fileCount": 3,
-        }
-        return base
+        return make_synthetic_kmp_baseline()
 
     def test_kmp_gallery_android_and_glide_compose_aar_thresholds(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1010,21 +1375,53 @@ class MeasureFootprintTests(unittest.TestCase):
     def test_python_dex_fallback_and_missing_apkanalyzer(self) -> None:
         mod = load_measure_footprint_module()
         with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
             with (
-                mock.patch.object(mod, "iter_android_sdk_roots", return_value=[Path(tmp)]),
+                mock.patch.object(mod, "iter_android_sdk_roots", return_value=[tmp_dir]),
                 mock.patch.object(mod.shutil, "which", return_value=None),
             ):
                 self.assertIsNone(mod.locate_apkanalyzer(REPO_ROOT))
             with self.assertRaises(SystemExit):
-                mod.locate_apkanalyzer(REPO_ROOT, explicit_path=str(Path(tmp) / "missing_apkanalyzer"))
+                mod.locate_apkanalyzer(REPO_ROOT, explicit_path=str(tmp_dir / "missing_apkanalyzer"))
 
-        kmp_apk = REPO_ROOT / "samples/kmp-gallery/androidApp/build/outputs/apk/release/androidApp-release.apk"
-        kmp_map = REPO_ROOT / "samples/kmp-gallery/androidApp/build/outputs/mapping/release/mapping.txt"
-        if kmp_apk.is_file() and kmp_map.is_file():
-            method_count, pkg_sizes = mod.analyze_apk_dex_python(kmp_apk, kmp_map)
-            self.assertGreater(method_count, 10_000)
-            self.assertGreater(pkg_sizes.get("com.bumptech.glide", 0), 100_000)
-            self.assertGreater(pkg_sizes.get("com.bumptech.glide.compose", 0), 20_000)
+            syn_dex = build_synthetic_dex(
+                ("La/a;", "La/b;", "Lb/a;"),
+                method_ids_size=42,
+                code_insns_per_class=20,
+            )
+            syn_apk = tmp_dir / "samples/kmp-gallery/androidApp/build/outputs/apk/release/androidApp-release.apk"
+            write_zip_bytes(syn_apk, {"classes.dex": syn_dex})
+            syn_map = tmp_dir / "mapping.txt"
+            syn_map.write_text(
+                "com.bumptech.glide.Glide -> a.a:\n"
+                "com.bumptech.glide.compose.GlideImage -> a.b:\n"
+                "kotlin.Unit -> b.a:\n",
+                encoding="utf-8",
+            )
+
+            method_count, pkg_sizes = mod.analyze_apk_dex_python(syn_apk, syn_map)
+            self.assertEqual(method_count, 42)
+            self.assertGreater(pkg_sizes.get("com.bumptech.glide", 0), 0)
+            self.assertGreater(pkg_sizes.get("com.bumptech.glide.compose", 0), 0)
+            self.assertGreater(
+                pkg_sizes["com.bumptech.glide"],
+                pkg_sizes["com.bumptech.glide.compose"],
+            )
+            self.assertGreater(pkg_sizes.get("kotlin", 0), 0)
+
+            sample_metrics = mod.measure_android_sample(
+                tmp_dir, "kmpGallery", syn_apk, syn_map, apkanalyzer_exe=None
+            )
+            self.assertEqual(sample_metrics["dexMethodCount"], 42)
+            self.assertEqual(sample_metrics["glideDexSizeBytes"], pkg_sizes["com.bumptech.glide"])
+            self.assertEqual(
+                sample_metrics["glideComposeDexSizeBytes"],
+                pkg_sizes["com.bumptech.glide.compose"],
+            )
+            self.assertEqual(
+                sample_metrics["kotlinKmpRuntimeBreakdown"]["kotlin"],
+                pkg_sizes["kotlin"],
+            )
 
 
 class VerifyConfigCacheTests(unittest.TestCase):

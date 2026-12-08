@@ -199,18 +199,87 @@ def append_github_step_summary(markdown: str) -> None:
         fh.write(markdown)
 
 
-def strip_kotlin_comments(src: str) -> str:
-    pattern = re.compile(
-        r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*[\s\S]*?\*/'
-    )
+_KOTLIN_COMMENT_OR_STRING_RE = re.compile(
+    r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*[\s\S]*?\*/'
+)
+_CONSUMER_KEEP_RULES_PUBLISH_RE = re.compile(r"\bconsumerKeepRules\.publish\s*=\s*true\b")
+_CONSUMER_KEEP_RULES_BLOCK_RE = re.compile(r"\bconsumerKeepRules\s*\{")
+_CONSUMER_KEEP_RULES_ASSIGN_TRUE_RE = re.compile(r"\bpublish\s*=\s*true\b")
+_AGP_CONSUMER_PROGUARD_CALL_RE = re.compile(
+    r"\b(?:(?:setC|c)onsumerProguardFiles?|consumerProguardFiles\.(?:add|addAll))\s*\("
+)
+_AGP_CONSUMER_PROGUARD_PLUS_ASSIGN_RE = re.compile(
+    r"\bconsumerProguardFiles\s*\+=\s*([^\n;{}]+)"
+)
+_EMPTY_COLLECTION_EXPR_RE = re.compile(
+    r"^(?:emptyList|listOf|mutableListOf|setOf|mutableSetOf|arrayOf)\s*(?:<[^>]*>)?\s*\(\s*\)$"
+)
+
+
+def _rewrite_kotlin_comments_and_strings(src: str, mask_strings: bool) -> str:
+    """Strip Kotlin comments and optionally mask string literal contents."""
 
     def _repl(match: re.Match) -> str:
         tok = match.group(0)
         if tok.startswith("//") or tok.startswith("/*"):
             return ""
-        return tok
+        return '""' if mask_strings else tok
 
-    return pattern.sub(_repl, src)
+    return _KOTLIN_COMMENT_OR_STRING_RE.sub(_repl, src)
+
+
+def strip_kotlin_comments(src: str) -> str:
+    return _rewrite_kotlin_comments_and_strings(src, mask_strings=False)
+
+
+def _extract_balanced_delim(
+    text: str, open_idx: int, open_ch: str, close_ch: str
+) -> Optional[str]:
+    """Return substring inside balanced delimiters starting at open_idx."""
+    if open_idx < 0 or open_idx >= len(text) or text[open_idx] != open_ch:
+        return None
+    depth = 1
+    i = open_idx + 1
+    while i < len(text):
+        ch = text[i]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1 : i]
+        i += 1
+    return None
+
+
+def _is_non_empty_gradle_arg_expr(expr: str) -> bool:
+    cleaned = expr.strip().rstrip(",").strip()
+    if not cleaned:
+        return False
+    return not _EMPTY_COLLECTION_EXPR_RE.match(cleaned)
+
+
+def has_configured_consumer_keep_rules(build_code: str, kind: str) -> bool:
+    """Return True if a KMP or Android library module configures consumer keep rules."""
+    if kind not in ("kmp", "aar"):
+        return False
+    masked = _rewrite_kotlin_comments_and_strings(build_code, mask_strings=True)
+    if _CONSUMER_KEEP_RULES_PUBLISH_RE.search(masked):
+        return True
+    for match in _CONSUMER_KEEP_RULES_BLOCK_RE.finditer(masked):
+        body = _extract_balanced_delim(masked, match.end() - 1, "{", "}")
+        if body is not None and _CONSUMER_KEEP_RULES_ASSIGN_TRUE_RE.search(body):
+            return True
+    if kind != "aar":
+        return False
+    for match in _AGP_CONSUMER_PROGUARD_CALL_RE.finditer(masked):
+        args = _extract_balanced_delim(masked, match.end() - 1, "(", ")")
+        if args is not None and _is_non_empty_gradle_arg_expr(args):
+            return True
+    for match in _AGP_CONSUMER_PROGUARD_PLUS_ASSIGN_RE.finditer(masked):
+        if _is_non_empty_gradle_arg_expr(match.group(1)):
+            return True
+    return False
 
 
 def parse_gradle_properties(path: Path) -> Dict[str, str]:
@@ -285,7 +354,6 @@ def discover_expected_coordinates(
     compose_resources_plugin_re = re.compile(
         r'\balias\(\s*libs\.plugins\.compose\.multiplatform\s*\)|\bid\(\s*"org\.jetbrains\.compose"\s*\)'
     )
-    consumer_keep_rules_re = re.compile(r'\bconsumerKeepRules\.publish\s*=\s*true\b')
 
     for dirpath, dirnames, filenames in os.walk(repo_root):
         dirnames[:] = sorted(
@@ -318,7 +386,7 @@ def discover_expected_coordinates(
         version = mod_props.get("VERSION_NAME", "").strip() or default_version
         kind = detect_module_kind(build_code, module_path)
         has_compose_resources = bool(compose_resources_plugin_re.search(build_code))
-        has_consumer_keep_rules = bool(consumer_keep_rules_re.search(build_code))
+        has_consumer_keep_rules = has_configured_consumer_keep_rules(build_code, kind)
 
         if artifact_id in seen_artifact_ids:
             raise ValueError(f"Duplicate POM_ARTIFACT_ID detected: {artifact_id}")
@@ -551,16 +619,33 @@ def validate_primary_artifact(version_dir: Path, spec: CoordinateSpec) -> List[s
     prefix = f"{spec.artifact_id}-{spec.version}"
     label = f"{spec.artifact_id}:{spec.version} primary artifact"
     if spec.kind == "aar":
+        aar_path = version_dir / f"{prefix}.aar"
         required = ["AndroidManifest.xml", "classes.jar"]
         if spec.has_consumer_keep_rules:
             required.append("proguard.txt")
-        return validate_zip_archive(
-            version_dir / f"{prefix}.aar",
+        errors = validate_zip_archive(
+            aar_path,
             label=label,
             require_non_meta_entry=True,
             required_entries=tuple(required),
             require_non_empty_entries=tuple(required),
         )
+        if spec.has_consumer_keep_rules and aar_path.is_file() and aar_path.stat().st_size > 0:
+            try:
+                with zipfile.ZipFile(aar_path, "r") as zf:
+                    if "proguard.txt" in zf.namelist():
+                        info = zf.getinfo("proguard.txt")
+                        if info.file_size > 0:
+                            proguard_text = zf.read("proguard.txt").decode(
+                                "utf-8", errors="replace"
+                            )
+                            if not proguard_text.strip():
+                                errors.append(
+                                    f"{label} ({aar_path.name}) entry 'proguard.txt' contains only whitespace"
+                                )
+            except (zipfile.BadZipFile, OSError):
+                pass
+        return errors
     if spec.kind == "jar":
         return validate_zip_archive(
             version_dir / f"{prefix}.jar",
