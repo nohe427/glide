@@ -1,12 +1,19 @@
+import com.ncorti.ktfmt.gradle.tasks.KtfmtBaseTask
+import dev.detekt.gradle.Detekt
 import dev.detekt.gradle.extensions.DetektExtension
+import java.io.StringReader
+import java.util.Properties
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.MapProperty
+import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.JavaExec
+import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.testing.Test
 import org.gradle.jvm.toolchain.JavaLanguageVersion
@@ -19,6 +26,69 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     alias(libs.plugins.compose.multiplatform)
 }
+
+abstract class GenerateFlickrBuildConfigTask : DefaultTask() {
+    @get:Input abstract val escapedApiKey: Property<String>
+
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val packageDir = outputDir.get().asFile.resolve("com/bumptech/glide/samples/kmpflickr/api")
+        packageDir.mkdirs()
+        val key = escapedApiKey.get()
+        packageDir
+            .resolve("FlickrBuildConfig.kt")
+            .writeText(
+                """
+            |package com.bumptech.glide.samples.kmpflickr.api
+            |
+            |internal object FlickrBuildConfig {
+            |    const val FLICKR_API_KEY: String = "$key"
+            |}
+            |"""
+                    .trimMargin()
+            )
+    }
+}
+
+val localFlickrApiKey =
+    providers
+        .fileContents(isolated.rootProject.projectDirectory.file("local.properties"))
+        .asText
+        .map { content ->
+            val props = Properties()
+            props.load(StringReader(content))
+            props.getProperty("flickr.api.key")?.trim().orEmpty()
+        }
+        .filter { it.isNotEmpty() }
+
+val flickrApiKey =
+    providers
+        .gradleProperty("flickrApiKey")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .orElse(
+            providers.gradleProperty("FLICKR_API_KEY").map { it.trim() }.filter { it.isNotEmpty() }
+        )
+        .orElse(
+            providers
+                .environmentVariable("FLICKR_API_KEY")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        )
+        .orElse(localFlickrApiKey)
+        .orElse("")
+        .get()
+
+val escapedFlickrApiKey =
+    flickrApiKey.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "").replace("\r", "")
+
+val generateFlickrBuildConfig =
+    tasks.register<GenerateFlickrBuildConfigTask>("generateFlickrBuildConfig") {
+        escapedApiKey.set(escapedFlickrApiKey)
+        outputDir.set(layout.buildDirectory.dir("generated/flickrConfig/commonMain/kotlin"))
+    }
 
 val hostOsName = providers.systemProperty("os.name").orElse("").get().lowercase()
 val hostOsArch = providers.systemProperty("os.arch").orElse("").get().lowercase()
@@ -52,19 +122,22 @@ kotlin {
     applyDefaultHierarchyTemplate()
 
     sourceSets {
-        commonMain.dependencies {
-            api(project(":glide-core"))
-            api(project(":glide-ktor"))
-            api(project(":glide-compose"))
-            api(project(":glide-compose-resources"))
-            api(libs.compose.mp.runtime)
-            api(libs.compose.mp.foundation)
-            api(libs.compose.mp.ui)
-            api(libs.compose.mp.animation.core)
-            api(libs.compose.mp.components.resources)
-            implementation(libs.coroutines.core)
-            implementation(libs.ktor.client.core)
-            implementation(libs.ktor.client.mock)
+        commonMain {
+            kotlin.srcDir(generateFlickrBuildConfig.flatMap { it.outputDir })
+            dependencies {
+                api(project(":glide-core"))
+                api(project(":glide-ktor"))
+                api(project(":glide-compose"))
+                api(project(":glide-compose-resources"))
+                api(libs.compose.mp.runtime)
+                api(libs.compose.mp.foundation)
+                api(libs.compose.mp.ui)
+                api(libs.compose.mp.animation.core)
+                api(libs.compose.mp.components.resources)
+                implementation(libs.coroutines.core)
+                implementation(libs.ktor.client.core)
+                implementation(libs.ktor.client.mock)
+            }
         }
         androidMain.dependencies { implementation(libs.ktor.client.cio) }
         getByName("desktopMain").dependencies {
@@ -119,6 +192,16 @@ tasks.register("jvmTest") {
     group = "verification"
     description = "Lifecycle alias running desktopTest on the Desktop JVM target."
     dependsOn("desktopTest")
+}
+
+ktfmt { srcSetPathExclusionPattern.set(Regex(".*generated.*")) }
+
+tasks.withType<KtfmtBaseTask>().configureEach {
+    exclude { it.file.path.replace('\\', '/').contains("/generated/") }
+}
+
+tasks.withType<Detekt>().configureEach {
+    exclude { it.file.path.replace('\\', '/').contains("/generated/") }
 }
 
 extensions.configure(DetektExtension::class.java) {

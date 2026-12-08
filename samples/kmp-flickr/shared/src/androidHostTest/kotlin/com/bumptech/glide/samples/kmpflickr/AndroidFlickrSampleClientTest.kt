@@ -2,9 +2,12 @@ package com.bumptech.glide.samples.kmpflickr
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.bumptech.glide.samples.kmpflickr.api.FlickrApi
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import org.junit.runner.RunWith
@@ -41,6 +44,38 @@ class AndroidFlickrSampleClientTest : FlickrSampleClientTestBase() {
         val engine = createPlatformHttpClientEngine()
         assertNotNull(engine)
         engine.close()
+    }
+
+    @Test
+    fun modeIsolationSeparatesAndroidDiskCacheDirectories() {
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        val baseContext = AndroidFlickrPlatformContext(context = appContext)
+        val offlineContext =
+            assertIs<AndroidFlickrPlatformContext>(
+                baseContext.isolatedForMode(isOfflineMode = true)
+            )
+        val liveContext =
+            assertIs<AndroidFlickrPlatformContext>(
+                baseContext.isolatedForMode(isOfflineMode = false)
+            )
+        assertNotEquals(offlineContext.diskCacheDirectoryName, liveContext.diskCacheDirectoryName)
+        assertEquals(
+            offlineContext.diskCacheDirectoryName,
+            assertIs<AndroidFlickrPlatformContext>(offlineContext.isolatedForMode(true))
+                .diskCacheDirectoryName,
+        )
+    }
+
+    @Test
+    fun flickrApiReadsSystemPropertyOnResetAndClearsOverride() {
+        try {
+            System.setProperty("flickr.api.key", "  android-prop-key  ")
+            FlickrApi.resetApiKeyForTest()
+            assertEquals("android-prop-key", FlickrApi.getApiKey())
+        } finally {
+            System.clearProperty("flickr.api.key")
+            FlickrApi.resetApiKeyForTest()
+        }
     }
 
     private companion object {

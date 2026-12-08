@@ -1,10 +1,15 @@
 package com.bumptech.glide.samples.kmpflickr.api
 
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.get
 import io.ktor.client.statement.readRawBytes
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.http.headersOf
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -132,6 +137,148 @@ class FlickrPhotoSearchServiceTest {
         }
     }
 
+    @Test
+    fun liveSearchRecordsFailedOutcomeWhenHttp200ReturnsStatFailOrMalformedJson() = runTest {
+        val engine = createStatFailThenMalformedThenOkEngine()
+        val tracker = FlickrRequestTracker()
+        val service =
+            FlickrPhotoSearchService.live(
+                httpClient = HttpClient(engine),
+                ownsHttpClient = true,
+                tracker = tracker,
+            )
+        try {
+            val statFailErr = assertFailsWith<FlickrApiException> { service.search("sunset") }
+            assertEquals(EXPECTED_STAT_FAIL_CODE, statFailErr.apiErrorCode)
+            assertFailedRecord(
+                tracker = tracker,
+                expectedCount = 1,
+                expectedKind = FlickrRequestKind.API_SEARCH,
+            )
+
+            // Failed stat=fail response must clear cache so retry hits network again; malformed
+            // HTTP 200 recent response also records failure with HTTP 200 status.
+            assertFailsWith<FlickrApiException> { service.getRecent() }
+            assertFailedRecord(
+                tracker = tracker,
+                expectedCount = 2,
+                expectedKind = FlickrRequestKind.API_RECENT,
+            )
+
+            val recovered = service.search("sunset")
+            assertEquals(listOf(FlickrFixtures.PRIMARY_PHOTO), recovered)
+            assertEquals(EXPECTED_THREE_REQUESTS, tracker.totalRequests)
+            assertEquals(EXPECTED_THREE_REQUESTS, tracker.apiRequests)
+            assertEquals(2, tracker.failedRequests)
+            assertTrue(tracker.records.last().succeeded)
+        } finally {
+            service.close()
+            engine.close()
+        }
+    }
+
+    private fun createStatFailThenMalformedThenOkEngine(): MockEngine {
+        var callCount = 0
+        return MockEngine {
+            callCount++
+            when (callCount) {
+                1 ->
+                    respond(
+                        content =
+                            """jsonFlickrApi({"stat":"fail","code":100,"message":"Bad key"})""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                2 ->
+                    respond(
+                        content = "{malformed-json",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                else ->
+                    respond(
+                        content =
+                            FlickrFixtures.toJsonFlickrApiResponse(
+                                listOf(FlickrFixtures.PRIMARY_PHOTO)
+                            ),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+            }
+        }
+    }
+
+    private fun assertFailedRecord(
+        tracker: FlickrRequestTracker,
+        expectedCount: Int,
+        expectedKind: FlickrRequestKind,
+    ) {
+        assertEquals(expectedCount, tracker.totalRequests)
+        assertEquals(expectedCount, tracker.apiRequests)
+        assertEquals(expectedCount, tracker.failedRequests)
+        assertEquals(HttpStatusCode.OK.value, tracker.records.last().statusCode)
+        assertEquals(expectedKind, tracker.records.last().kind)
+        assertFalse(tracker.records.last().succeeded)
+    }
+
+    @Test
+    fun liveSearchDoesNotDoubleCountHttpErrorAndDeduplicatesPhotos() = runTest {
+        var callCount = 0
+        val dupPhoto = FlickrFixtures.PRIMARY_PHOTO.copy(title = "Duplicate Title")
+        val duplicatePayload =
+            FlickrFixtures.toJsonFlickrApiResponse(
+                listOf(FlickrFixtures.PRIMARY_PHOTO, dupPhoto, FlickrFixtures.ERROR_PHOTO)
+            )
+        val engine = MockEngine {
+            callCount++
+            when (callCount) {
+                1 ->
+                    respond(
+                        content = "Server Error",
+                        status = HttpStatusCode.InternalServerError,
+                        headers = headersOf(HttpHeaders.ContentType, "text/plain"),
+                    )
+                2 -> error("Simulated network outage")
+                else ->
+                    respond(
+                        content = duplicatePayload,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+            }
+        }
+        val tracker = FlickrRequestTracker()
+        val service =
+            FlickrPhotoSearchService.live(
+                httpClient = HttpClient(engine),
+                ownsHttpClient = true,
+                tracker = tracker,
+            )
+        try {
+            val httpErr = assertFailsWith<FlickrApiException> { service.search("airplane") }
+            assertEquals(HttpStatusCode.InternalServerError.value, httpErr.httpStatusCode)
+            assertEquals(1, tracker.totalRequests)
+            assertEquals(1, tracker.failedRequests)
+            assertEquals(
+                HttpStatusCode.InternalServerError.value,
+                tracker.records.single().statusCode,
+            )
+
+            assertFailsWith<FlickrApiException> { service.search("airplane") }
+            assertEquals(2, tracker.totalRequests)
+            assertEquals(2, tracker.failedRequests)
+            assertEquals(0, tracker.records.last().statusCode)
+
+            val results = service.search("airplane")
+            assertEquals(listOf(FlickrFixtures.PRIMARY_PHOTO, FlickrFixtures.ERROR_PHOTO), results)
+            assertEquals(EXPECTED_THREE_REQUESTS, tracker.totalRequests)
+            assertEquals(2, tracker.failedRequests)
+        } finally {
+            service.close()
+            engine.close()
+        }
+    }
+
     private fun assertPngDimensions(bytes: ByteArray, expectedWidth: Int, expectedHeight: Int) {
         assertTrue(bytes.size >= PNG_IHDR_MIN_BYTES)
         for (i in PNG_SIGNATURE.indices) {
@@ -176,5 +323,6 @@ class FlickrPhotoSearchServiceTest {
         private const val EXPECTED_S_DIM_PX = 24
         private const val EXPECTED_N_DIM_PX = 80
         private const val EXPECTED_B_DIM_PX = 128
+        private const val EXPECTED_STAT_FAIL_CODE = 100
     }
 }

@@ -18,6 +18,7 @@ import com.bumptech.glide.samples.kmpflickr.api.FlickrPhoto
 import com.bumptech.glide.samples.kmpflickr.api.Query
 import com.bumptech.glide.samples.kmpflickr.api.RecentQuery
 import com.bumptech.glide.samples.kmpflickr.api.SearchQuery
+import com.bumptech.glide.samples.kmpflickr.api.deduplicatePhotosById
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -27,12 +28,14 @@ internal class FlickrBrowseState(
     initialQuery: Query,
     initialPhotos: List<FlickrPhoto>,
     initialCacheStats: FlickrCacheStats,
+    initialClient: FlickrSampleClient? = null,
 ) {
     var searchInput by mutableStateOf("")
     var activeQuery by mutableStateOf<Query?>(initialQuery)
     var searchGeneration by mutableIntStateOf(0)
     var forceNextRefresh by mutableStateOf(false)
     var photos by mutableStateOf(initialPhotos)
+    var photosOwnerClient by mutableStateOf(initialClient)
     var loadingQuery by mutableStateOf<Query?>(null)
     var errorQuery by mutableStateOf<Query?>(null)
     var activeTab by mutableStateOf(FlickrDisplayTab.SMALL)
@@ -42,6 +45,15 @@ internal class FlickrBrowseState(
 
     fun refreshCacheStats(client: FlickrSampleClient?) {
         cacheStats = client?.cacheStats() ?: EmptyCacheStats
+    }
+
+    fun clearResultsForClientSwitch(nextClient: FlickrSampleClient? = null) {
+        selectedPhoto = null
+        photos = emptyList()
+        errorQuery = null
+        loadingQuery = activeQuery
+        photosOwnerClient = nextClient
+        resultsVersion++
     }
 
     fun submitTextSearch() {
@@ -95,11 +107,13 @@ internal suspend fun prefetchThumbnailsInBackground(
 }
 
 internal fun previewPhotosForQuery(query: Query): List<FlickrPhoto> =
-    when (query) {
-        RecentQuery -> FlickrFixtures.defaultPhotos()
-        is SearchQuery -> FlickrFixtures.filterCatalog(query.queryString).map { it.photo }
-        else -> FlickrFixtures.defaultPhotos()
-    }
+    deduplicatePhotosById(
+        when (query) {
+            RecentQuery -> FlickrFixtures.defaultPhotos()
+            is SearchQuery -> FlickrFixtures.filterCatalog(query.queryString).map { it.photo }
+            else -> FlickrFixtures.defaultPhotos()
+        }
+    )
 
 internal val EmptyCacheStats =
     FlickrCacheStats(

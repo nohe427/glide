@@ -61,6 +61,32 @@ fun KmpFlickrApp(
     enableBackgroundPrefetch: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    KmpFlickrAppHost(
+        client = client,
+        initialQuery = initialQuery,
+        isOfflineByDefault = isOfflineByDefault,
+        enableBackgroundPrefetch = enableBackgroundPrefetch,
+        ownedClientFactory = DefaultOwnedClientFactory,
+        modifier = modifier,
+    )
+}
+
+private val DefaultOwnedClientFactory: (FlickrPlatformContext, Boolean) -> FlickrSampleClient =
+    { platformContext, isOfflineMode ->
+        FlickrSampleClient.create(platformContext = platformContext, isOfflineMode = isOfflineMode)
+    }
+
+@Suppress("LongParameterList")
+@Composable
+internal fun KmpFlickrAppHost(
+    client: FlickrSampleClient? = null,
+    initialQuery: Query = SearchQuery(FlickrFixtures.DEFAULT_SEARCH_TERM).requireSafeOverQuality(),
+    isOfflineByDefault: Boolean = true,
+    enableBackgroundPrefetch: Boolean = false,
+    ownedClientFactory: (FlickrPlatformContext, Boolean) -> FlickrSampleClient =
+        DefaultOwnedClientFactory,
+    modifier: Modifier = Modifier,
+) {
     if (LocalInspectionMode.current && client == null) {
         ProvideGlideResourcesRequestManager(
             glideCoreFactory = { error("GlideCore must not be initialized in LocalInspectionMode") }
@@ -81,7 +107,10 @@ fun KmpFlickrApp(
     var offlineMode by remember(isOfflineByDefault) { mutableStateOf(isOfflineByDefault) }
     val ownedClient =
         if (client == null) {
-            rememberOwnedFlickrClient(isOfflineMode = offlineMode)
+            rememberOwnedFlickrClient(
+                isOfflineMode = offlineMode,
+                clientFactory = ownedClientFactory,
+            )
         } else {
             null
         }
@@ -106,17 +135,70 @@ fun KmpFlickrApp(
     }
 }
 
+internal class OwnedFlickrClientStore(
+    private val basePlatformContext: FlickrPlatformContext,
+    private val clientFactory: (FlickrPlatformContext, Boolean) -> FlickrSampleClient,
+) {
+    private var offlineClient: FlickrSampleClient? = null
+    private var liveClient: FlickrSampleClient? = null
+    private var isDisposed: Boolean = false
+
+    fun clientForMode(isOfflineMode: Boolean): FlickrSampleClient {
+        check(!isDisposed) { "OwnedFlickrClientStore has been shut down" }
+        return if (isOfflineMode) {
+            offlineClient
+                ?: clientFactory(basePlatformContext.isolatedForMode(true), true).also {
+                    offlineClient = it
+                }
+        } else {
+            liveClient
+                ?: clientFactory(basePlatformContext.isolatedForMode(false), false).also {
+                    liveClient = it
+                }
+        }
+    }
+
+    fun trimInactiveMemory(activeClient: FlickrSampleClient) {
+        if (isDisposed) {
+            return
+        }
+        if (offlineClient !== activeClient) {
+            offlineClient?.clearMemory()
+        }
+        if (liveClient !== activeClient) {
+            liveClient?.clearMemory()
+        }
+    }
+
+    fun shutdown() {
+        if (isDisposed) {
+            return
+        }
+        isDisposed = true
+        offlineClient?.shutdown()
+        offlineClient = null
+        liveClient?.shutdown()
+        liveClient = null
+    }
+}
+
 @Composable
-private fun rememberOwnedFlickrClient(isOfflineMode: Boolean): FlickrSampleClient {
+private fun rememberOwnedFlickrClient(
+    isOfflineMode: Boolean,
+    clientFactory: (FlickrPlatformContext, Boolean) -> FlickrSampleClient,
+): FlickrSampleClient {
     val platformContext = rememberFlickrPlatformContext()
-    val ownedClient =
-        remember(platformContext, isOfflineMode) {
-            FlickrSampleClient.create(
-                platformContext = platformContext,
-                isOfflineMode = isOfflineMode,
+    val clientStore =
+        remember(platformContext, clientFactory) {
+            OwnedFlickrClientStore(
+                basePlatformContext = platformContext,
+                clientFactory = clientFactory,
             )
         }
-    DisposableEffect(ownedClient) { onDispose { ownedClient.shutdown() } }
+    DisposableEffect(clientStore) { onDispose { clientStore.shutdown() } }
+    val ownedClient =
+        remember(clientStore, isOfflineMode) { clientStore.clientForMode(isOfflineMode) }
+    LaunchedEffect(clientStore, ownedClient) { clientStore.trimInactiveMemory(ownedClient) }
     return ownedClient
 }
 
@@ -138,7 +220,20 @@ private fun KmpFlickrAppContent(
                 initialQuery = initialQuery,
                 initialPhotos = if (isPreview) previewPhotosForQuery(initialQuery) else emptyList(),
                 initialCacheStats = activeClient?.cacheStats() ?: EmptyCacheStats,
+                initialClient = activeClient,
             )
+        }
+    val isClientTransitionPending = !isPreview && state.photosOwnerClient !== activeClient
+    val visiblePhotos = if (isClientTransitionPending) emptyList() else state.photos
+    val visibleSelection = if (isClientTransitionPending) null else state.selectedPhoto
+    val visibleLoadingQuery =
+        if (isClientTransitionPending) state.activeQuery else state.loadingQuery
+    val visibleErrorQuery = if (isClientTransitionPending) null else state.errorQuery
+    val visibleCacheStats =
+        if (isClientTransitionPending) {
+            activeClient?.cacheStats() ?: EmptyCacheStats
+        } else {
+            state.cacheStats
         }
     val (smallGridState, mediumGridState, listState) =
         key(state.resultsVersion) {
@@ -149,6 +244,7 @@ private fun KmpFlickrAppContent(
     FlickrSideEffects(
         activeClient = activeClient,
         state = state,
+        visiblePhotos = visiblePhotos,
         isPreview = isPreview,
         enableBackgroundPrefetch = enableBackgroundPrefetch,
         requestStats = requestStats,
@@ -156,10 +252,18 @@ private fun KmpFlickrAppContent(
     FlickrScreenBody(
         activeClient = activeClient,
         state = state,
+        visiblePhotos = visiblePhotos,
+        visibleSelection = visibleSelection,
+        visibleLoadingQuery = visibleLoadingQuery,
+        visibleErrorQuery = visibleErrorQuery,
+        visibleCacheStats = visibleCacheStats,
         isOfflineMode = isOfflineMode,
         canToggleOfflineMode = canToggleOfflineMode,
         requestStats = requestStats,
-        onToggleOfflineMode = onToggleOfflineMode,
+        onToggleOfflineMode = {
+            state.clearResultsForClientSwitch(nextClient = null)
+            onToggleOfflineMode()
+        },
         smallGridState = smallGridState,
         mediumGridState = mediumGridState,
         listState = listState,
@@ -172,6 +276,11 @@ private fun KmpFlickrAppContent(
 private fun FlickrScreenBody(
     activeClient: FlickrSampleClient?,
     state: FlickrBrowseState,
+    visiblePhotos: List<FlickrPhoto>,
+    visibleSelection: FlickrPhoto?,
+    visibleLoadingQuery: Query?,
+    visibleErrorQuery: Query?,
+    visibleCacheStats: com.bumptech.glide.samples.kmpflickr.FlickrCacheStats,
     isOfflineMode: Boolean,
     canToggleOfflineMode: Boolean,
     requestStats: FlickrRequestStats,
@@ -189,11 +298,10 @@ private fun FlickrScreenBody(
                 .padding(12.dp)
                 .testTag(KmpFlickrTestTags.ROOT)
     ) {
-        val currentSelection = state.selectedPhoto
-        if (currentSelection != null) {
+        if (visibleSelection != null) {
             FullscreenPhotoView(
-                photo = currentSelection,
-                cacheStats = state.cacheStats,
+                photo = visibleSelection,
+                cacheStats = visibleCacheStats,
                 requestStats = requestStats,
                 onBack = {
                     state.selectedPhoto = null
@@ -209,13 +317,14 @@ private fun FlickrScreenBody(
             FlickrBrowseScaffold(
                 activeClient = activeClient,
                 state = state,
+                visiblePhotos = visiblePhotos,
+                visibleLoadingQuery = visibleLoadingQuery,
+                visibleErrorQuery = visibleErrorQuery,
+                visibleCacheStats = visibleCacheStats,
                 isOfflineMode = isOfflineMode,
                 canToggleOfflineMode = canToggleOfflineMode,
                 requestStats = requestStats,
-                onToggleOfflineMode = {
-                    state.selectedPhoto = null
-                    onToggleOfflineMode()
-                },
+                onToggleOfflineMode = onToggleOfflineMode,
                 smallGridState = smallGridState,
                 mediumGridState = mediumGridState,
                 listState = listState,
@@ -232,10 +341,12 @@ private fun collectRequestStats(activeClient: FlickrSampleClient?) =
         remember { mutableStateOf(FlickrRequestStats()) }
     }
 
+@Suppress("LongParameterList")
 @Composable
 private fun FlickrSideEffects(
     activeClient: FlickrSampleClient?,
     state: FlickrBrowseState,
+    visiblePhotos: List<FlickrPhoto>,
     isPreview: Boolean,
     enableBackgroundPrefetch: Boolean,
     requestStats: FlickrRequestStats,
@@ -245,11 +356,11 @@ private fun FlickrSideEffects(
         withFrameNanos {}
         state.refreshCacheStats(activeClient)
     }
-    if (enableBackgroundPrefetch && !isPreview && state.photos.isNotEmpty()) {
+    if (enableBackgroundPrefetch && !isPreview && visiblePhotos.isNotEmpty()) {
         val requestManager = LocalGlideRequestManager.current
-        LaunchedEffect(activeClient, requestManager, state.activeQuery, state.photos) {
+        LaunchedEffect(activeClient, requestManager, state.activeQuery, visiblePhotos) {
             if (requestManager != null) {
-                prefetchThumbnailsInBackground(requestManager, state.photos)
+                prefetchThumbnailsInBackground(requestManager, visiblePhotos)
                 state.refreshCacheStats(activeClient)
             }
         }
@@ -267,6 +378,10 @@ private fun FlickrSearchEffect(
         if (isPreview || activeClient == null) {
             return@LaunchedEffect
         }
+        if (state.photosOwnerClient !== activeClient) {
+            state.clearResultsForClientSwitch(nextClient = activeClient)
+            state.refreshCacheStats(activeClient)
+        }
         val query = state.activeQuery
         val expectedGeneration = state.searchGeneration
         val forceRefresh = state.forceNextRefresh
@@ -275,6 +390,7 @@ private fun FlickrSearchEffect(
             state.loadingQuery = null
             state.errorQuery = null
             state.photos = emptyList()
+            state.photosOwnerClient = activeClient
             state.resultsVersion++
             state.refreshCacheStats(activeClient)
             return@LaunchedEffect
@@ -285,6 +401,7 @@ private fun FlickrSearchEffect(
             val loaded = activeClient.searchService.search(query, forceRefresh = forceRefresh)
             if (state.activeQuery == query && state.searchGeneration == expectedGeneration) {
                 state.photos = loaded
+                state.photosOwnerClient = activeClient
                 state.resultsVersion++
                 state.loadingQuery = null
                 state.errorQuery = null
@@ -296,6 +413,7 @@ private fun FlickrSearchEffect(
                 state.loadingQuery = null
                 state.errorQuery = query
                 state.photos = emptyList()
+                state.photosOwnerClient = activeClient
             }
         } finally {
             state.refreshCacheStats(activeClient)
@@ -308,6 +426,10 @@ private fun FlickrSearchEffect(
 private fun FlickrBrowseScaffold(
     activeClient: FlickrSampleClient?,
     state: FlickrBrowseState,
+    visiblePhotos: List<FlickrPhoto>,
+    visibleLoadingQuery: Query?,
+    visibleErrorQuery: Query?,
+    visibleCacheStats: com.bumptech.glide.samples.kmpflickr.FlickrCacheStats,
     isOfflineMode: Boolean,
     canToggleOfflineMode: Boolean,
     requestStats: FlickrRequestStats,
@@ -323,9 +445,9 @@ private fun FlickrBrowseScaffold(
             isOfflineMode = isOfflineMode,
             canToggleOfflineMode = canToggleOfflineMode,
             activeTab = state.activeTab,
-            cacheStats = state.cacheStats,
+            cacheStats = visibleCacheStats,
             requestStats = requestStats,
-            resultCount = state.photos.size,
+            resultCount = visiblePhotos.size,
         )
     val headerActions =
         FlickrHeaderActions(
@@ -345,16 +467,16 @@ private fun FlickrBrowseScaffold(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
         FlickrSearchHeader(state = headerState, actions = headerActions)
         FlickrStatusBanners(
-            loadingQuery = state.loadingQuery,
-            errorQuery = state.errorQuery,
+            loadingQuery = visibleLoadingQuery,
+            errorQuery = visibleErrorQuery,
             onRetry = { state.retrySearch() },
         )
         BrowsePhotoContent(
-            photos = state.photos,
+            photos = visiblePhotos,
             activeTab = state.activeTab,
             activeQuery = state.activeQuery,
-            isLoading = state.loadingQuery != null,
-            hasError = state.errorQuery != null,
+            isLoading = visibleLoadingQuery != null,
+            hasError = visibleErrorQuery != null,
             smallGridState = smallGridState,
             mediumGridState = mediumGridState,
             listState = listState,

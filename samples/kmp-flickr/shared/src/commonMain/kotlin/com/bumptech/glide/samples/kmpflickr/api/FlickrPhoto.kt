@@ -49,3 +49,46 @@ data class FlickrPhoto(
  * `"b"`), matching `Api.UrlCacheKey` in legacy `:samples:flickr`.
  */
 data class UrlCacheKey(val photo: FlickrPhoto, val sizeKey: String)
+
+/**
+ * Returns a list containing the first occurrence of each [FlickrPhoto] by [FlickrPhoto.id] in
+ * original iteration order, returning [photos] directly without copying when all IDs are unique.
+ */
+internal fun deduplicatePhotosById(photos: List<FlickrPhoto>): List<FlickrPhoto> {
+    var result: List<FlickrPhoto> = photos
+    if (photos.size > 1) {
+        val seenIds = HashSet<String>(expectedHashSetCapacity(photos.size))
+        var firstDuplicateIndex = -1
+        for (index in photos.indices) {
+            if (!seenIds.add(photos[index].id)) {
+                firstDuplicateIndex = index
+                break
+            }
+        }
+        if (firstDuplicateIndex >= 0) {
+            val deduplicated = ArrayList<FlickrPhoto>(photos.size - 1)
+            for (i in 0 until firstDuplicateIndex) {
+                deduplicated.add(photos[i])
+            }
+            for (i in firstDuplicateIndex + 1 until photos.size) {
+                val photo = photos[i]
+                if (seenIds.add(photo.id)) {
+                    deduplicated.add(photo)
+                }
+            }
+            result = deduplicated
+        }
+    }
+    return result
+}
+
+private const val HASH_SET_SMALL_THRESHOLD = 3
+private const val HASH_SET_NUMERATOR = 4
+private const val HASH_SET_DENOMINATOR = 3
+
+internal fun expectedHashSetCapacity(expectedSize: Int): Int =
+    if (expectedSize < HASH_SET_SMALL_THRESHOLD) {
+        expectedSize + 1
+    } else {
+        (expectedSize * HASH_SET_NUMERATOR) / HASH_SET_DENOMINATOR + 1
+    }

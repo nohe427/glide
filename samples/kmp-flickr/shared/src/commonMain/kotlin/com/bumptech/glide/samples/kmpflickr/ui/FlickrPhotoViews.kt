@@ -49,6 +49,7 @@ import com.bumptech.glide.core.CorePriority
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.samples.kmpflickr.api.FlickrApi
 import com.bumptech.glide.samples.kmpflickr.api.FlickrPhoto
+import com.bumptech.glide.samples.kmpflickr.api.deduplicatePhotosById
 import com.bumptech.glide.samples.kmpflickr.resources.Res
 import com.bumptech.glide.samples.kmpflickr.resources.ic_flickr_error
 import com.bumptech.glide.samples.kmpflickr.resources.ic_flickr_placeholder
@@ -73,6 +74,10 @@ private val GridPadding =
         bottom = GRID_TOP_PADDING_DP.dp,
     )
 
+@Composable
+private fun rememberUniquePhotos(photos: List<FlickrPhoto>): List<FlickrPhoto> =
+    remember(photos) { deduplicatePhotosById(photos) }
+
 @Suppress("LongParameterList")
 @Composable
 internal fun SmallPhotoGrid(
@@ -82,13 +87,14 @@ internal fun SmallPhotoGrid(
     onImageStateChanged: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val displayPhotos = rememberUniquePhotos(photos)
     val requestManager = LocalGlideRequestManager.current
     val smallSizePx =
         with(LocalDensity.current) { SMALL_GRID_SIDE_DP.dp.roundToPx().coerceAtLeast(1) }
     if (!LocalInspectionMode.current && requestManager != null) {
         rememberGlideLazyGridPreloader(
             state = gridState,
-            data = photos,
+            data = displayPhotos,
             preloadSize = GlideSize(smallSizePx, smallSizePx),
             maxPreload = SMALL_MAX_PRELOAD,
             keyProvider = { photo, _ -> photo.id },
@@ -109,7 +115,7 @@ internal fun SmallPhotoGrid(
         verticalArrangement = Arrangement.spacedBy(GRID_MARGIN_DP.dp),
         modifier = modifier.fillMaxSize().testTag(KmpFlickrTestTags.GRID),
     ) {
-        items(items = photos, key = { it.id }) { photo ->
+        items(items = displayPhotos, key = { it.id }) { photo ->
             FlickrGridImage(
                 photo = photo,
                 requestManager = requestManager,
@@ -130,12 +136,13 @@ internal fun MediumPhotoGrid(
     onImageStateChanged: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val displayPhotos = rememberUniquePhotos(photos)
     val requestManager = LocalGlideRequestManager.current
     val thumbSize = FlickrApi.SQUARE_THUMB_SIZE
     if (!LocalInspectionMode.current && requestManager != null) {
         rememberGlideLazyGridPreloader(
             state = gridState,
-            data = photos,
+            data = displayPhotos,
             preloadSize = GlideSize(thumbSize, thumbSize),
             maxPreload = MEDIUM_MAX_PRELOAD,
             keyProvider = { photo, _ -> photo.id },
@@ -169,7 +176,7 @@ internal fun MediumPhotoGrid(
         verticalArrangement = Arrangement.spacedBy(GRID_MARGIN_DP.dp),
         modifier = modifier.fillMaxSize().testTag(KmpFlickrTestTags.GRID),
     ) {
-        items(items = photos, key = { it.id }) { photo ->
+        items(items = displayPhotos, key = { it.id }) { photo ->
             FlickrGridImage(
                 photo = photo,
                 requestManager = requestManager,
@@ -218,12 +225,13 @@ internal fun PhotoListView(
     onImageStateChanged: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val displayPhotos = rememberUniquePhotos(photos)
     val requestManager = LocalGlideRequestManager.current
     val thumbSize = FlickrApi.SQUARE_THUMB_SIZE
     if (!LocalInspectionMode.current && requestManager != null) {
         rememberGlideLazyListPreloader(
             state = listState,
-            data = photos,
+            data = displayPhotos,
             preloadSize = GlideSize(thumbSize, thumbSize),
             maxPreload = LIST_MAX_PRELOAD,
             keyProvider = { photo, _ -> photo.id },
@@ -253,7 +261,7 @@ internal fun PhotoListView(
         state = listState,
         modifier = modifier.fillMaxSize().testTag(KmpFlickrTestTags.LIST),
     ) {
-        items(items = photos, key = { it.id }) { photo ->
+        items(items = displayPhotos, key = { it.id }) { photo ->
             PhotoListRow(
                 photo = photo,
                 requestManager = requestManager,

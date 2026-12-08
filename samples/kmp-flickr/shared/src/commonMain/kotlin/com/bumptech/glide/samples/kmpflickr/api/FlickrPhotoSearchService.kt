@@ -360,49 +360,78 @@ class FlickrPhotoSearchService(
     private val tracker: FlickrRequestTracker? = null,
     private val recordApiRequestsDirectly: Boolean = false,
 ) : AutoCloseable {
-    private data class QueryResult(val query: Query, val photos: List<FlickrPhoto>)
+    private data class QueryResult(
+        val query: Query,
+        val requestUrl: String,
+        val photos: List<FlickrPhoto>,
+    )
 
     private val cacheLock = ReentrantLock()
     private var lastQueryResult: QueryResult? = null
 
     /** Executes [query] over Ktor and parses the returned `jsonFlickrApi(...)` payload. */
     suspend fun search(query: Query, forceRefresh: Boolean = false): List<FlickrPhoto> {
+        val requestUrl = query.url
         if (!forceRefresh) {
             val cached = cacheLock.withLock { lastQueryResult }
-            if (cached != null && cached.query == query) {
+            if (cached != null && cached.query == query && cached.requestUrl == requestUrl) {
                 return cached.photos
             }
         }
-        return executeNetworkSearch(query)
+        return executeNetworkSearch(query, requestUrl)
     }
 
     @Suppress("TooGenericExceptionCaught", "ThrowsCount")
-    private suspend fun executeNetworkSearch(query: Query): List<FlickrPhoto> {
+    private suspend fun executeNetworkSearch(query: Query, requestUrl: String): List<FlickrPhoto> {
         val kind =
             if (query is RecentQuery) FlickrRequestKind.API_RECENT else FlickrRequestKind.API_SEARCH
-        val requestUrl = query.url
+        var responseStatusCode = 0
+        var recordedOutcome = false
         try {
             val response = httpClient.get(requestUrl)
+            responseStatusCode = response.status.value
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
-                recordApiOutcomeIfNeeded(requestUrl, kind, response.status.value, succeeded = false)
+                recordedOutcome = true
+                recordApiOutcomeIfNeeded(requestUrl, kind, responseStatusCode, succeeded = false)
                 throw FlickrApiException(
-                    message = "Flickr API HTTP ${response.status.value} for ${query.description}",
-                    httpStatusCode = response.status.value,
+                    message = "Flickr API HTTP $responseStatusCode for ${query.description}",
+                    httpStatusCode = responseStatusCode,
                 )
             }
             val parsed = parser.parse(body)
-            recordApiOutcomeIfNeeded(requestUrl, kind, response.status.value, succeeded = true)
-            cacheLock.withLock { lastQueryResult = QueryResult(query = query, photos = parsed) }
+            recordedOutcome = true
+            recordApiOutcomeIfNeeded(requestUrl, kind, responseStatusCode, succeeded = true)
+            cacheLock.withLock {
+                lastQueryResult =
+                    QueryResult(query = query, requestUrl = requestUrl, photos = parsed)
+            }
             return parsed
         } catch (e: CancellationException) {
             throw e
         } catch (e: FlickrApiException) {
             cacheLock.withLock { lastQueryResult = null }
+            if (!recordedOutcome) {
+                recordedOutcome = true
+                recordApiOutcomeIfNeeded(
+                    requestUrl,
+                    kind,
+                    statusCode = e.httpStatusCode ?: responseStatusCode,
+                    succeeded = false,
+                )
+            }
             throw e
         } catch (e: Exception) {
             cacheLock.withLock { lastQueryResult = null }
-            recordApiOutcomeIfNeeded(requestUrl, kind, statusCode = 0, succeeded = false)
+            if (!recordedOutcome) {
+                recordedOutcome = true
+                recordApiOutcomeIfNeeded(
+                    requestUrl,
+                    kind,
+                    statusCode = responseStatusCode,
+                    succeeded = false,
+                )
+            }
             throw FlickrApiException(
                 message = "Flickr search failed for '${query.description}': ${e.message}",
                 cause = e,

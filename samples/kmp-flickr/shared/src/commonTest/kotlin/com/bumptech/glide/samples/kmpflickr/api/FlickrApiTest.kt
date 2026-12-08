@@ -8,6 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -26,19 +27,22 @@ class FlickrApiTest {
     @BeforeTest
     fun resetApiUrlCacheBefore() {
         FlickrApi.clearUrlCache()
+        FlickrApi.resetApiKeyForTest()
     }
 
     @AfterTest
     fun resetApiUrlCacheAfter() {
         FlickrApi.clearUrlCache()
+        FlickrApi.resetApiKeyForTest()
     }
 
     @Test
     fun searchAndRecentUrlsIncludeExpectedMethodParamsSafeFlagAndUtf8Encoding() {
+        FlickrApi.setApiKey("test-api-key")
         val plainSearch = FlickrApi.getSearchUrl("airplane", requireSafeOverQuality = false)
         assertEquals(
             "https://api.flickr.com/services/rest/?method=flickr.photos.search" +
-                "&format=json&api_key=${FlickrApi.API_KEY}" +
+                "&format=json&api_key=test-api-key" +
                 "&text=airplane&per_page=${FlickrApi.MAX_ITEMS_PER_PAGE}",
             plainSearch,
         )
@@ -49,13 +53,57 @@ class FlickrApiTest {
         assertTrue(safeSearch.contains("&text=vintage%20plane%20%26%20caf%C3%A9"))
         assertTrue(safeSearch.endsWith("&per_page=${FlickrApi.MAX_ITEMS_PER_PAGE}&is_commons=1"))
 
-        val recentUrl = FlickrApi.getRecentUrl()
+        FlickrApi.setApiKey("sample key&1")
         assertEquals(
             "https://api.flickr.com/services/rest/?method=flickr.photos.getRecent" +
-                "&format=json&api_key=${FlickrApi.API_KEY}" +
+                "&format=json&api_key=sample%20key%261" +
                 "&per_page=${FlickrApi.MAX_ITEMS_PER_PAGE}",
-            recentUrl,
+            FlickrApi.getRecentUrl(),
         )
+
+        FlickrApi.setApiKey("")
+        assertEquals(
+            "https://api.flickr.com/services/rest/?method=flickr.photos.getRecent" +
+                "&format=json&api_key=&per_page=${FlickrApi.MAX_ITEMS_PER_PAGE}",
+            FlickrApi.getRecentUrl(),
+        )
+    }
+
+    @Test
+    fun apiKeyExternalizedWithEmptyDefaultAndConfigureDoesNotOverrideExplicitKey() {
+        assertNotNull(FlickrBuildConfig.FLICKR_API_KEY)
+        assertEquals(FlickrBuildConfig.FLICKR_API_KEY, FlickrApi.getApiKey())
+
+        FlickrApi.configureApiKey("   ")
+        FlickrApi.configureApiKey(null)
+        assertEquals(FlickrBuildConfig.FLICKR_API_KEY, FlickrApi.getApiKey())
+
+        FlickrApi.configureApiKey("  configured-build-key  ")
+        assertEquals("configured-build-key", FlickrApi.getApiKey())
+
+        FlickrApi.setApiKey("  explicit-key  ")
+        assertEquals("explicit-key", FlickrApi.getApiKey())
+
+        FlickrApi.configureApiKey("ignored-after-explicit")
+        assertEquals("explicit-key", FlickrApi.getApiKey())
+
+        FlickrApi.resetApiKeyForTest()
+        assertEquals(FlickrBuildConfig.FLICKR_API_KEY, FlickrApi.getApiKey())
+    }
+
+    @Test
+    fun allConstructedApiAndPhotoUrlsRequireHttps() {
+        FlickrApi.setApiKey("https-check")
+        assertTrue(FlickrApi.getRecentUrl().startsWith("https://"))
+        assertTrue(FlickrApi.getSearchUrl("airplane", true).startsWith("https://"))
+        assertTrue(FlickrApi.getCacheableUrl(samplePhoto).startsWith("https://"))
+        assertTrue(FlickrApi.getCacheableUrl(samplePhoto.copy(farm = "0")).startsWith("https://"))
+        assertTrue(samplePhoto.thumbnailUrl.startsWith("https://"))
+        assertTrue(samplePhoto.mediumUrl.startsWith("https://"))
+        assertTrue(samplePhoto.fullUrl.startsWith("https://"))
+        for (altUrl in samplePhoto.alternateUrls(EDGE_75, EDGE_75)) {
+            assertTrue(altUrl.startsWith("https://"))
+        }
     }
 
     @Test

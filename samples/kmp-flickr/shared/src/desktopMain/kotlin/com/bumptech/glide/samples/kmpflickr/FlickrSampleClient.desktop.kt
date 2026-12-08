@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import com.bumptech.glide.compose.resources.installComposeResources
 import com.bumptech.glide.core.GlideCore
+import com.bumptech.glide.core.load.engine.cache.defaultJvmCacheDir
 import com.bumptech.glide.core.withJvmDefaults
 import com.bumptech.glide.ktor.installKtor
 import com.bumptech.glide.samples.kmpflickr.api.FlickrModelLoader
@@ -22,6 +23,19 @@ class DesktopFlickrPlatformContext(val cacheDirectory: Path? = null) : FlickrPla
 @Composable
 actual fun rememberFlickrPlatformContext(): FlickrPlatformContext = remember {
     DesktopFlickrPlatformContext()
+}
+
+internal actual fun FlickrPlatformContext.isolatedForMode(
+    isOfflineMode: Boolean
+): FlickrPlatformContext {
+    val desktopContext =
+        requireNotNull(this as? DesktopFlickrPlatformContext) {
+            "Expected DesktopFlickrPlatformContext on Desktop JVM, got $this"
+        }
+    val baseDir = desktopContext.cacheDirectory ?: defaultJvmCacheDir()
+    val modeDirName = if (isOfflineMode) "offline" else "live"
+    val isolatedDir = if (baseDir.name == modeDirName) baseDir else baseDir / modeDirName
+    return DesktopFlickrPlatformContext(cacheDirectory = isolatedDir)
 }
 
 actual fun createFlickrGlideCore(

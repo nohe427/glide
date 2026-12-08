@@ -201,6 +201,32 @@ class PhotoJsonStringParserTest {
         }
     }
 
+    @Test
+    fun parseDeduplicatesPhotosByIdPreservingFirstOccurrenceAndOrder() {
+        val response =
+            """
+            jsonFlickrApi({
+              "photos": {
+                "photo": [
+                  {"id":"10","owner":"o1","secret":"s1","server":"1","farm":1,"title":"First 10"},
+                  {"id":"20","owner":"o2","secret":"s2","server":"2","farm":2,"title":"First 20"},
+                  {"id":"10","owner":"o1b","secret":"s1b","server":"1b","farm":3,"title":"Dup 10"},
+                  {"id":"30","owner":"o3","secret":"s3","server":"3","farm":4,"title":"First 30"},
+                  {"id":"20","owner":"o2b","secret":"s2b","server":"2b","farm":5,"title":"Dup 20"},
+                  {"id":10,"owner":"o1c","secret":"s1c","server":"1c","farm":6,"title":"Num 10"}
+                ]
+              },
+              "stat": "ok"
+            })
+            """
+                .trimIndent()
+
+        val photos = parser.parse(response)
+        assertEquals(EXPECTED_THREE_PHOTOS, photos.size)
+        assertEquals(listOf("10", "20", "30"), photos.map { it.id })
+        assertEquals(listOf("First 10", "First 20", "First 30"), photos.map { it.title })
+    }
+
     private companion object {
         private const val EXPECTED_THREE_PHOTOS = 3
         private const val EXPECTED_API_ERROR_CODE = 100

@@ -1,7 +1,10 @@
 package com.bumptech.glide.samples.kmpflickr.api
 
+import com.bumptech.glide.core.concurrent.ReentrantLock
+import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.core.util.CoreLruCache
+import kotlin.concurrent.Volatile
 
 /**
  * Pure-KMP Flickr REST endpoint & photo URL builder matching legacy `:samples:flickr`'s `Api`.
@@ -9,8 +12,8 @@ import com.bumptech.glide.core.util.CoreLruCache
  * Uses `https://` URLs for modern Android/JVM/KMP compatibility and caches constructed photo URLs
  * in a thread-safe [CoreLruCache] keyed by [UrlCacheKey].
  */
+@Suppress("TooManyFunctions")
 object FlickrApi {
-    const val API_KEY: String = "f0e6fbb5fdf1f3842294a1d21f84e8a6"
     const val MAX_ITEMS_PER_PAGE: Int = 300
     const val MAX_URLS_TO_CACHE: Int = 2000
 
@@ -50,10 +53,53 @@ object FlickrApi {
         )
 
     private val cachedUrls = CoreLruCache<UrlCacheKey, String>(MAX_URLS_TO_CACHE.toLong())
+    private val apiKeyLock = ReentrantLock()
+    @Volatile private var apiKeyConfig = ApiKeyConfig(resolveInitialApiKey())
+    @Volatile private var hasExplicitApiKeyOverride: Boolean = false
 
     /** Current number of cached photo URLs in the LRU cache. */
     val cachedUrlCount: Long
         get() = cachedUrls.currentSize
+
+    /** Returns the currently configured Flickr API key, or an empty string if unconfigured. */
+    fun getApiKey(): String = apiKeyConfig.raw
+
+    /**
+     * Applies a build-time API key (such as `BuildConfig.FLICKR_API_KEY`) unless an explicit
+     * runtime override has already been set via [setApiKey] or [apiKey] is null/blank.
+     */
+    fun configureApiKey(apiKey: String?) {
+        val normalized = normalizeApiKey(apiKey)
+        if (normalized.isNotEmpty()) {
+            apiKeyLock.withLock {
+                if (!hasExplicitApiKeyOverride && apiKeyConfig.raw != normalized) {
+                    apiKeyConfig = ApiKeyConfig(normalized)
+                }
+            }
+        }
+    }
+
+    /** Explicitly sets the Flickr API key used for REST requests. */
+    fun setApiKey(apiKey: String?) {
+        val normalized = normalizeApiKey(apiKey)
+        apiKeyLock.withLock {
+            hasExplicitApiKeyOverride = true
+            if (apiKeyConfig.raw != normalized) {
+                apiKeyConfig = ApiKeyConfig(normalized)
+            }
+        }
+    }
+
+    /** Resets any explicit runtime API key override back to environment/BuildConfig defaults. */
+    fun resetApiKeyForTest() {
+        val initial = resolveInitialApiKey()
+        apiKeyLock.withLock {
+            hasExplicitApiKeyOverride = false
+            if (apiKeyConfig.raw != initial) {
+                apiKeyConfig = ApiKeyConfig(initial)
+            }
+        }
+    }
 
     /** Clears all cached photo URLs from the LRU cache. */
     fun clearUrlCache() {
@@ -141,13 +187,35 @@ object FlickrApi {
     fun getRecentUrl(): String = "${getUrlForMethod("flickr.photos.getRecent")}$PER_PAGE_PARAM"
 
     private fun getUrlForMethod(method: String): String =
-        "$REST_BASE_URL?method=$method&format=json&api_key=$API_KEY"
+        "$REST_BASE_URL?method=$method&format=json&api_key=${apiKeyConfig.encoded}"
 }
 
+private const val API_KEY_PROPERTY = "flickr.api.key"
+private const val API_KEY_ENV = "FLICKR_API_KEY"
 private const val URL_HEX_SHIFT = 4
 private const val URL_HEX_MASK = 0x0F
 private const val BYTE_MASK = 0xFF
 private const val HEX_DIGITS = "0123456789ABCDEF"
+
+private class ApiKeyConfig(val raw: String) {
+    val encoded: String = encodeQueryComponent(raw)
+}
+
+internal expect fun readFlickrSystemProperty(name: String): String?
+
+internal expect fun readFlickrEnvironmentVariable(name: String): String?
+
+private fun resolveInitialApiKey(): String {
+    val fromProp = normalizeApiKey(readFlickrSystemProperty(API_KEY_PROPERTY))
+    val fromEnv = normalizeApiKey(readFlickrEnvironmentVariable(API_KEY_ENV))
+    return when {
+        fromProp.isNotEmpty() -> fromProp
+        fromEnv.isNotEmpty() -> fromEnv
+        else -> normalizeApiKey(FlickrBuildConfig.FLICKR_API_KEY)
+    }
+}
+
+private fun normalizeApiKey(value: String?): String = value?.trim().orEmpty()
 
 private fun isOriginalOrUnbounded(width: Int, height: Int): Boolean =
     width == CoreTarget.SIZE_ORIGINAL ||

@@ -23,6 +23,14 @@ interface FlickrPlatformContext
 /** Remembers a platform-appropriate [FlickrPlatformContext] in Compose. */
 @Composable expect fun rememberFlickrPlatformContext(): FlickrPlatformContext
 
+/**
+ * Returns a [FlickrPlatformContext] with mode-isolated disk cache storage so Offline and Live
+ * clients never open overlapping caches on the same directory.
+ */
+internal expect fun FlickrPlatformContext.isolatedForMode(
+    isOfflineMode: Boolean
+): FlickrPlatformContext
+
 /** Creates a live platform-native Ktor [HttpClientEngine] (CIO on Android and Desktop JVM). */
 expect fun createPlatformHttpClientEngine(): HttpClientEngine
 

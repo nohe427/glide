@@ -29,6 +29,22 @@ actual fun rememberFlickrPlatformContext(): FlickrPlatformContext {
     return remember(context) { AndroidFlickrPlatformContext(context.applicationContext ?: context) }
 }
 
+internal actual fun FlickrPlatformContext.isolatedForMode(
+    isOfflineMode: Boolean
+): FlickrPlatformContext {
+    val androidContext =
+        requireNotNull(this as? AndroidFlickrPlatformContext) {
+            "Expected AndroidFlickrPlatformContext on Android, got $this"
+        }
+    val suffix = if (isOfflineMode) "_offline" else "_live"
+    val baseName = androidContext.diskCacheDirectoryName
+    val isolatedName = if (baseName.endsWith(suffix)) baseName else "$baseName$suffix"
+    return AndroidFlickrPlatformContext(
+        context = androidContext.context,
+        diskCacheDirectoryName = isolatedName,
+    )
+}
+
 actual fun createFlickrGlideCore(
     platformContext: FlickrPlatformContext,
     httpClient: HttpClient,

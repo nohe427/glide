@@ -14,17 +14,29 @@ class FlickrApiException(
  * `:samples:flickr`'s `PhotoJsonStringParser`.
  */
 class PhotoJsonStringParser {
-    /** Parses [response] into [FlickrPhoto] entries or throws [FlickrApiException] if invalid. */
+    /**
+     * Parses [response] into deduplicated [FlickrPhoto] entries preserving first occurrence order,
+     * or throws [FlickrApiException] if invalid.
+     */
     fun parse(response: String): List<FlickrPhoto> {
         val jsonPayload = unwrapJsonFlickrApi(response)
         val rootValue = KmpJsonReader(jsonPayload).parseDocument()
         val photoArray = extractPhotoArray(rootValue)
-        val results = ArrayList<FlickrPhoto>(photoArray.items.size)
+        val photoCount = photoArray.items.size
+        if (photoCount == 0) {
+            return emptyList()
+        }
+        val results = ArrayList<FlickrPhoto>(photoCount)
+        val seenIds =
+            if (photoCount > 1) HashSet<String>(expectedHashSetCapacity(photoCount)) else null
         for ((index, element) in photoArray.items.withIndex()) {
             val photoObj =
                 element as? JsonValue.Obj
                     ?: throw FlickrApiException("Expected photo object at index $index")
-            results.add(parsePhoto(photoObj, index))
+            val photo = parsePhoto(photoObj, index)
+            if (seenIds == null || seenIds.add(photo.id)) {
+                results.add(photo)
+            }
         }
         return results
     }

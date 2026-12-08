@@ -1,3 +1,5 @@
+import java.io.StringReader
+import java.util.Properties
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.JavaVersion
@@ -15,6 +17,38 @@ plugins {
     id("glide.quality.kotlin")
 }
 
+val localFlickrApiKey =
+    providers
+        .fileContents(isolated.rootProject.projectDirectory.file("local.properties"))
+        .asText
+        .map { content ->
+            val props = Properties()
+            props.load(StringReader(content))
+            props.getProperty("flickr.api.key")?.trim().orEmpty()
+        }
+        .filter { it.isNotEmpty() }
+
+val flickrApiKey =
+    providers
+        .gradleProperty("flickrApiKey")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .orElse(
+            providers.gradleProperty("FLICKR_API_KEY").map { it.trim() }.filter { it.isNotEmpty() }
+        )
+        .orElse(
+            providers
+                .environmentVariable("FLICKR_API_KEY")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        )
+        .orElse(localFlickrApiKey)
+        .orElse("")
+        .get()
+
+val escapedFlickrApiKey =
+    flickrApiKey.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "").replace("\r", "")
+
 kotlin {
     jvmToolchain(21)
     compilerOptions { jvmTarget.set(JvmTarget.JVM_11) }
@@ -28,6 +62,7 @@ android {
         targetSdk = libs.versions.target.sdk.version.get().toInt()
         versionCode = 1
         versionName = "1.0"
+        buildConfigField("String", "FLICKR_API_KEY", "\"$escapedFlickrApiKey\"")
     }
 
     buildTypes {
@@ -41,7 +76,12 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    testOptions { unitTests { isIncludeAndroidResources = true } }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -52,6 +92,11 @@ android {
 dependencies {
     implementation(project(":samples:kmp-flickr:shared"))
     implementation(libs.androidx.activity.compose)
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlin.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.junit)
 }
 
 abstract class VerifyKmpClasspathTask : DefaultTask() {
