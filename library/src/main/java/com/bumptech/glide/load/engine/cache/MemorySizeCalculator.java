@@ -35,30 +35,34 @@ public final class MemorySizeCalculator {
   MemorySizeCalculator(MemorySizeCalculator.Builder builder) {
     this.context = builder.context;
 
-    arrayPoolSize =
+    int rawArrayPoolSize =
         isLowMemoryDevice(builder.activityManager)
             ? builder.arrayPoolSizeBytes / LOW_MEMORY_BYTE_ARRAY_POOL_DIVISOR
             : builder.arrayPoolSizeBytes;
+    arrayPoolSize = Math.max(0, rawArrayPoolSize);
     int maxSize =
         getMaxSize(
             builder.activityManager, builder.maxSizeMultiplier, builder.lowMemoryMaxSizeMultiplier);
 
-    int widthPixels = builder.screenDimensions.getWidthPixels();
-    int heightPixels = builder.screenDimensions.getHeightPixels();
-    int screenSize = widthPixels * heightPixels * BYTES_PER_ARGB_8888_PIXEL;
+    int widthPixels = Math.max(0, builder.screenDimensions.getWidthPixels());
+    int heightPixels = Math.max(0, builder.screenDimensions.getHeightPixels());
+    double screenSize = (double) widthPixels * heightPixels * BYTES_PER_ARGB_8888_PIXEL;
 
-    int targetBitmapPoolSize = Math.round(screenSize * builder.bitmapPoolScreens);
+    long targetBitmapPoolSize = Math.round(screenSize * builder.bitmapPoolScreens);
 
-    int targetMemoryCacheSize = Math.round(screenSize * builder.memoryCacheScreens);
-    int availableSize = maxSize - arrayPoolSize;
+    long targetMemoryCacheSize = Math.round(screenSize * builder.memoryCacheScreens);
+    int availableSize = Math.max(0, maxSize - arrayPoolSize);
 
-    if (targetMemoryCacheSize + targetBitmapPoolSize <= availableSize) {
-      memoryCacheSize = targetMemoryCacheSize;
-      bitmapPoolSize = targetBitmapPoolSize;
+    if (targetMemoryCacheSize <= (long) availableSize - targetBitmapPoolSize) {
+      memoryCacheSize = (int) targetMemoryCacheSize;
+      bitmapPoolSize = (int) targetBitmapPoolSize;
     } else {
-      float part = availableSize / (builder.bitmapPoolScreens + builder.memoryCacheScreens);
-      memoryCacheSize = Math.round(part * builder.memoryCacheScreens);
-      bitmapPoolSize = Math.round(part * builder.bitmapPoolScreens);
+      double part =
+          availableSize / ((double) builder.bitmapPoolScreens + builder.memoryCacheScreens);
+      memoryCacheSize =
+          (int) Math.min(Integer.MAX_VALUE, Math.round(part * builder.memoryCacheScreens));
+      bitmapPoolSize =
+          (int) Math.min(Integer.MAX_VALUE, Math.round(part * builder.bitmapPoolScreens));
     }
 
     if (Log.isLoggable(TAG, Log.DEBUG)) {
@@ -72,7 +76,7 @@ public final class MemorySizeCalculator {
               + ", byte array size: "
               + toMb(arrayPoolSize)
               + ", memory class limited? "
-              + (targetMemoryCacheSize + targetBitmapPoolSize > maxSize)
+              + (targetMemoryCacheSize > (long) maxSize - targetBitmapPoolSize)
               + ", max size: "
               + toMb(maxSize)
               + ", memoryClass: "
@@ -99,10 +103,12 @@ public final class MemorySizeCalculator {
 
   private static int getMaxSize(
       ActivityManager activityManager, float maxSizeMultiplier, float lowMemoryMaxSizeMultiplier) {
-    final int memoryClassBytes = activityManager.getMemoryClass() * 1024 * 1024;
+    final long memoryClassBytes =
+        Math.max(0L, (long) activityManager.getMemoryClass() * 1024L * 1024L);
     final boolean isLowMemoryDevice = isLowMemoryDevice(activityManager);
-    return Math.round(
-        memoryClassBytes * (isLowMemoryDevice ? lowMemoryMaxSizeMultiplier : maxSizeMultiplier));
+    final float multiplier = isLowMemoryDevice ? lowMemoryMaxSizeMultiplier : maxSizeMultiplier;
+    final long maxSize = Math.round(memoryClassBytes * (double) multiplier);
+    return (int) Math.min(Integer.MAX_VALUE, maxSize);
   }
 
   private String toMb(int bytes) {

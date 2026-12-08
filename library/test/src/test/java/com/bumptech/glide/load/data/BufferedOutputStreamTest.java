@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -772,7 +773,10 @@ public class BufferedOutputStreamTest {
   }
 
   @Test
-  public void close_whenUnderlyingStreamThrows_closesStream() throws IOException {
+  public void close_whenUnderlyingStreamThrows_closesStreamAndReturnsBufferToPool()
+      throws IOException {
+    byte[] data = new byte[bufferSize];
+    when(arrayPool.get(bufferSize, byte[].class)).thenReturn(data);
     os = new BufferedOutputStream(mockOutputStream, arrayPool, bufferSize);
     doThrow(new IOException()).when(mockOutputStream).write(any(byte[].class), anyInt(), anyInt());
 
@@ -785,6 +789,68 @@ public class BufferedOutputStreamTest {
     }
 
     verify(mockOutputStream).close();
+    verify(arrayPool).put(data);
+  }
+
+  @Test
+  public void close_whenOutFlushThrows_closesStreamAndReturnsBufferToPool() throws IOException {
+    byte[] data = new byte[bufferSize];
+    when(arrayPool.get(bufferSize, byte[].class)).thenReturn(data);
+    os = new BufferedOutputStream(mockOutputStream, arrayPool, bufferSize);
+    doThrow(new IOException()).when(mockOutputStream).flush();
+
+    assertThrows(
+        IOException.class,
+        new ThrowingRunnable() {
+          @Override
+          public void run() throws Throwable {
+            os.close();
+          }
+        });
+
+    verify(mockOutputStream).close();
+    verify(arrayPool).put(data);
+  }
+
+  @Test
+  public void close_whenOutCloseThrows_returnsBufferToPool() throws IOException {
+    byte[] data = new byte[bufferSize];
+    when(arrayPool.get(bufferSize, byte[].class)).thenReturn(data);
+    os = new BufferedOutputStream(mockOutputStream, arrayPool, bufferSize);
+    doThrow(new IOException()).when(mockOutputStream).close();
+
+    assertThrows(
+        IOException.class,
+        new ThrowingRunnable() {
+          @Override
+          public void run() throws Throwable {
+            os.close();
+          }
+        });
+
+    verify(arrayPool).put(data);
+  }
+
+  @Test
+  public void close_whenCalledTwiceAfterFlushThrows_returnsBufferOnce() throws IOException {
+    byte[] data = new byte[bufferSize];
+    when(arrayPool.get(bufferSize, byte[].class)).thenReturn(data);
+    os = new BufferedOutputStream(mockOutputStream, arrayPool, bufferSize);
+    doThrow(new IOException()).when(mockOutputStream).write(any(byte[].class), anyInt(), anyInt());
+
+    os.write(1);
+    assertThrows(
+        IOException.class,
+        new ThrowingRunnable() {
+          @Override
+          public void run() throws Throwable {
+            os.close();
+          }
+        });
+
+    os.close();
+
+    verify(arrayPool, times(1)).put(data);
   }
 
   @Test

@@ -137,6 +137,72 @@ public class MemorySizeCalculatorTest {
     assertThat(byteArrayPoolSize).isEqualTo(harness.byteArrayPoolSizeBytes / 2);
   }
 
+  @Test
+  public void memorySize_whenMemoryClassIs2048MiB_doesNotOverflowToNegative() {
+    Shadows.shadowOf(harness.activityManager).setMemoryClass(2048);
+
+    MemorySizeCalculator calculator = harness.getCalculator();
+
+    assertThat(calculator.getMemoryCacheSize())
+        .isEqualTo(Math.round(harness.getScreenSize() * harness.memoryCacheScreens));
+    assertThat(calculator.getBitmapPoolSize())
+        .isEqualTo(Math.round(harness.getScreenSize() * harness.bitmapPoolScreens));
+  }
+
+  @Test
+  public void memorySize_whenMemoryClassIs4096MiB_doesNotOverflowToZero() {
+    Shadows.shadowOf(harness.activityManager).setMemoryClass(4096);
+
+    MemorySizeCalculator calculator = harness.getCalculator();
+
+    assertThat(calculator.getMemoryCacheSize())
+        .isEqualTo(Math.round(harness.getScreenSize() * harness.memoryCacheScreens));
+    assertThat(calculator.getBitmapPoolSize())
+        .isEqualTo(Math.round(harness.getScreenSize() * harness.bitmapPoolScreens));
+  }
+
+  @Test
+  public void memorySize_whenMemoryClassExceedsIntMaxBytes_saturatesWithoutNegativeSizes() {
+    Shadows.shadowOf(harness.activityManager).setMemoryClass(8192);
+    harness.memoryCacheScreens = 3000f;
+    harness.bitmapPoolScreens = 1000f;
+
+    MemorySizeCalculator calculator = harness.getCalculator();
+
+    assertThat(calculator.getMemoryCacheSize()).isGreaterThan(0);
+    assertThat(calculator.getBitmapPoolSize()).isGreaterThan(0);
+    assertThat((long) calculator.getMemoryCacheSize() + calculator.getBitmapPoolSize())
+        .isAtMost((long) Integer.MAX_VALUE);
+  }
+
+  @Test
+  public void memorySize_whenTargetSumOverflowsInt_respectsAvailableSize() {
+    Shadows.shadowOf(harness.activityManager).setMemoryClass(2048);
+    harness.memoryCacheScreens = 1500f;
+    harness.bitmapPoolScreens = 1500f;
+
+    MemorySizeCalculator calculator = harness.getCalculator();
+
+    long expectedMaxSize = Math.round(2048L * 1024L * 1024L * (double) harness.sizeMultiplier);
+    long expectedAvailableSize = expectedMaxSize - harness.byteArrayPoolSizeBytes;
+    assertThat(calculator.getMemoryCacheSize()).isGreaterThan(0);
+    assertThat(calculator.getBitmapPoolSize()).isGreaterThan(0);
+    assertThat((long) calculator.getMemoryCacheSize() + calculator.getBitmapPoolSize())
+        .isAtMost(expectedAvailableSize);
+  }
+
+  @Test
+  public void memorySize_whenArrayPoolSizeExceedsMaxSize_clampsCacheAndPoolToZero() {
+    Shadows.shadowOf(harness.activityManager).setMemoryClass(16);
+    harness.byteArrayPoolSizeBytes = 10 * 1024 * 1024;
+
+    MemorySizeCalculator calculator = harness.getCalculator();
+
+    assertThat(calculator.getMemoryCacheSize()).isEqualTo(0);
+    assertThat(calculator.getBitmapPoolSize()).isEqualTo(0);
+    assertThat(calculator.getArrayPoolSizeInBytes()).isEqualTo(10 * 1024 * 1024);
+  }
+
   private int getLargeEnoughMemoryClass() {
     float totalScreenBytes =
         harness.getScreenSize() * (harness.bitmapPoolScreens + harness.memoryCacheScreens);

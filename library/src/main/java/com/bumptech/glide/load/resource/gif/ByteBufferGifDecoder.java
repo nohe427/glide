@@ -111,19 +111,31 @@ public class ByteBufferGifDecoder implements ResourceDecoder<ByteBuffer, GifDraw
 
       int sampleSize = getSampleSize(header, width, height);
       GifDecoder gifDecoder = gifDecoderFactory.build(provider, header, byteBuffer, sampleSize);
-      gifDecoder.setDefaultBitmapConfig(config);
-      gifDecoder.advance();
-      Bitmap firstFrame = gifDecoder.getNextFrame();
-      if (firstFrame == null) {
-        return null;
+      GifDrawableResource resource = null;
+      Bitmap firstFrame = null;
+      try {
+        gifDecoder.setDefaultBitmapConfig(config);
+        gifDecoder.advance();
+        firstFrame = gifDecoder.getNextFrame();
+        if (firstFrame == null) {
+          return null;
+        }
+
+        Transformation<Bitmap> unitTransformation = UnitTransformation.get();
+
+        GifDrawable gifDrawable =
+            new GifDrawable(context, gifDecoder, unitTransformation, width, height, firstFrame);
+
+        resource = new GifDrawableResource(gifDrawable);
+        return resource;
+      } finally {
+        if (resource == null) {
+          if (firstFrame != null) {
+            provider.release(firstFrame);
+          }
+          gifDecoder.clear();
+        }
       }
-
-      Transformation<Bitmap> unitTransformation = UnitTransformation.get();
-
-      GifDrawable gifDrawable =
-          new GifDrawable(context, gifDecoder, unitTransformation, width, height, firstFrame);
-
-      return new GifDrawableResource(gifDrawable);
     } finally {
       if (Log.isLoggable(TAG, Log.VERBOSE)) {
         Log.v(TAG, "Decoded GIF from stream in " + LogTime.getElapsedMillis(startTime));

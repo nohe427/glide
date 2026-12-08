@@ -87,9 +87,12 @@ public final class BufferedOutputStream extends OutputStream {
     try {
       flush();
     } finally {
-      out.close();
+      try {
+        out.close();
+      } finally {
+        release();
+      }
     }
-    release();
   }
 
   private void release() {
@@ -97,5 +100,6 @@ public final class BufferedOutputStream extends OutputStream {
       arrayPool.put(buffer);
       buffer = null;
     }
+    index = 0;
   }
 }

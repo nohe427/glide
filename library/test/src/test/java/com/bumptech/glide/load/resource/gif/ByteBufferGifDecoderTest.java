@@ -4,9 +4,11 @@ import static com.bumptech.glide.RobolectricConstants.ROBOLECTRIC_SDK;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.fail;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -149,5 +151,53 @@ public class ByteBufferGifDecoderTest {
     when(gifDecoder.getNextFrame()).thenReturn(null);
 
     assertNull(decoder.decode(ByteBuffer.allocate(10), 100, 100, options));
+    verify(gifDecoder).clear();
+  }
+
+  @Test
+  public void decode_whenGetNextFrameThrows_clearsGifDecoder() {
+    when(gifHeader.getNumFrames()).thenReturn(1);
+    when(gifHeader.getStatus()).thenReturn(GifDecoder.STATUS_OK);
+    when(gifDecoder.getNextFrame()).thenThrow(new RuntimeException("Test"));
+
+    try {
+      decoder.decode(ByteBuffer.allocate(10), 100, 100, options);
+      fail("Failed to receive expected exception");
+    } catch (RuntimeException e) {
+      // Expected.
+    }
+
+    verify(gifDecoder).clear();
+    verify(parserPool).release(eq(parser));
+  }
+
+  @Test
+  public void decode_whenFirstFrameNullWithStandardGifDecoder_releasesPooledArrays() {
+    LruArrayPool spyArrayPool = Mockito.spy(new LruArrayPool(ARRAY_POOL_SIZE_BYTES));
+    List<ImageHeaderParser> parsers = new ArrayList<>();
+    parsers.add(new DefaultImageHeaderParser());
+    ByteBufferGifDecoder realDecoder =
+        new ByteBufferGifDecoder(
+            ApplicationProvider.getApplicationContext(),
+            parsers,
+            bitmapPool,
+            spyArrayPool,
+            new ByteBufferGifDecoder.GifHeaderParserPool(),
+            new ByteBufferGifDecoder.GifDecoderFactory());
+
+    // Minimal valid GIF89a with 1 frame (10x10) and neither Global nor Local Color Table.
+    byte[] gifWithoutColorTable =
+        new byte[] {
+          'G', 'I', 'F', '8', '9', 'a',
+          0x0A, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00,
+          0x2C, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x0A, 0x00, 0x00,
+          0x02, 0x00,
+          0x3B
+        };
+
+    assertNull(realDecoder.decode(ByteBuffer.wrap(gifWithoutColorTable), 10, 10, options));
+    // StandardGifDecoder obtains mainPixels (byte[]), mainScratch (int[]), and block (byte[]).
+    verify(spyArrayPool, times(2)).put(any(byte[].class));
+    verify(spyArrayPool, times(1)).put(any(int[].class));
   }
 }
