@@ -10,12 +10,16 @@ import com.bumptech.glide.core.load.engine.cache.LruCoreMemoryCache
 import com.bumptech.glide.core.withAppleDefaults
 import com.bumptech.glide.ktor.installKtor
 import io.ktor.client.HttpClient
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.usePinned
 import okio.BufferedSource
 import okio.FileSystem
+import okio.IOException
 import okio.Path
 import okio.Path.Companion.toPath
 import platform.CoreGraphics.CGBitmapContextCreate
@@ -28,6 +32,7 @@ import platform.CoreGraphics.CGRectMake
 import platform.CoreGraphics.kCGBitmapByteOrder32Big
 import platform.Foundation.NSLock
 import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSThread
 import platform.Foundation.NSUUID
 
 private const val BYTES_PER_PIXEL = 4
@@ -36,6 +41,37 @@ private const val BYTE_MASK = 0xFF
 private const val SHIFT_ALPHA = 24
 private const val SHIFT_RED = 16
 private const val SHIFT_GREEN = 8
+private const val BACKOFF_MULTIPLIER = 2
+private const val MILLIS_PER_SECOND = 1000.0
+private val DELETE_RETRY_TIMEOUT = 5.seconds
+private val INITIAL_DELETE_BACKOFF = 10.milliseconds
+private val MAX_DELETE_BACKOFF = 100.milliseconds
+
+/**
+ * Deletes [cacheDir] recursively, retrying transient `IOException` failures (such as POSIX
+ * `ENOTEMPTY`) with bounded backoff while background disk-cache workers finish shutting down.
+ */
+internal fun deleteAppleCacheDirWithRetry(cacheDir: Path) {
+    val mark = TimeSource.Monotonic.markNow()
+    var backoff = INITIAL_DELETE_BACKOFF
+    while (true) {
+        try {
+            FileSystem.SYSTEM.deleteRecursively(cacheDir, mustExist = false)
+            return
+        } catch (e: IOException) {
+            if (!FileSystem.SYSTEM.exists(cacheDir)) {
+                return
+            }
+            if (mark.elapsedNow() >= DELETE_RETRY_TIMEOUT) {
+                throw e
+            }
+            NSThread.sleepForTimeInterval(
+                backoff.inWholeMilliseconds.toDouble() / MILLIS_PER_SECOND
+            )
+            backoff = (backoff * BACKOFF_MULTIPLIER).coerceAtMost(MAX_DELETE_BACKOFF)
+        }
+    }
+}
 
 internal actual abstract class PlatformParityTestBase
 
@@ -86,7 +122,7 @@ internal actual object ParityPlatformHarness {
             glideCore.shutdown()
         } finally {
             if (cacheDir != null) {
-                FileSystem.SYSTEM.deleteRecursively(cacheDir, mustExist = false)
+                deleteAppleCacheDirWithRetry(cacheDir)
             }
         }
     }

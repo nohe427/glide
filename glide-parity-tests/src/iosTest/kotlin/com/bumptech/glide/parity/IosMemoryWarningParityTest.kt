@@ -25,7 +25,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import okio.BufferedSource
-import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
 import platform.Foundation.NSDate
@@ -95,7 +94,7 @@ internal class IosMemoryWarningParityTest {
                 assertTrue(core.arrayPool.currentSize < ARRAY_POOL_CAPACITY_BYTES)
             } finally {
                 core.shutdown()
-                FileSystem.SYSTEM.deleteRecursively(cacheDir, mustExist = false)
+                deleteAppleCacheDirWithRetry(cacheDir)
             }
         }
 

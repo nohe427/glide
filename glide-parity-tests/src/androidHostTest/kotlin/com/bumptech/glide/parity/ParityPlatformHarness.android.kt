@@ -80,7 +80,7 @@ internal actual object ParityPlatformHarness {
         try {
             glideCore.shutdown()
         } finally {
-            cacheDir?.deleteRecursively()
+            cacheDir?.let(::deleteTempCacheDirWithRetry)
         }
     }
 

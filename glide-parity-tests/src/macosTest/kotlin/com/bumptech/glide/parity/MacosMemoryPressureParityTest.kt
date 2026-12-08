@@ -26,7 +26,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import okio.BufferedSource
-import okio.FileSystem
 import okio.Path.Companion.toPath
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSTemporaryDirectory
@@ -116,7 +115,7 @@ internal class MacosMemoryPressureParityTest {
             } finally {
                 core.clearDiskCache()
                 core.shutdown()
-                FileSystem.SYSTEM.deleteRecursively(cacheDir, mustExist = false)
+                deleteAppleCacheDirWithRetry(cacheDir)
             }
 
             assertFalse(observer.isRegistered)
