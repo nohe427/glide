@@ -115,7 +115,7 @@ internal class ExifOrientationParityTest : PlatformParityTestBase() {
                     )
                 }
             } finally {
-                glideCore.shutdown()
+                ParityPlatformHarness.shutdown(glideCore)
             }
         }
 
@@ -148,7 +148,7 @@ internal class ExifOrientationParityTest : PlatformParityTestBase() {
                     )
                 }
             } finally {
-                glideCore.shutdown()
+                ParityPlatformHarness.shutdown(glideCore)
             }
         }
 
@@ -194,7 +194,7 @@ internal class ExifOrientationParityTest : PlatformParityTestBase() {
                 assertEquals(SHORT_EXIF_HEIGHT, shortExif.height, "short_exif_sample.jpg height")
                 assertNonBlankPixels(shortExif, "short_exif_sample.jpg")
             } finally {
-                glideCore.shutdown()
+                ParityPlatformHarness.shutdown(glideCore)
             }
         }
 

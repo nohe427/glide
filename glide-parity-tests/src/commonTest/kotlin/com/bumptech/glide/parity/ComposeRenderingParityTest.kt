@@ -10,8 +10,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -67,7 +70,7 @@ internal class ComposeRenderingParityTest : PlatformParityTestBase() {
             waitForIdle()
             verifyExifRenderedGridParity()
         } finally {
-            glideCore.shutdown()
+            ParityPlatformHarness.shutdown(glideCore)
         }
     }
 
@@ -105,7 +108,122 @@ internal class ComposeRenderingParityTest : PlatformParityTestBase() {
             val rendered = onNodeWithTag(TAG_SHORT_EXIF).captureParityNodeToImage()
             assertRenderedPixelsMatchCoreDecoded(rendered, rawDecoded, "short_exif_sample.jpg")
         } finally {
-            glideCore.shutdown()
+            ParityPlatformHarness.shutdown(glideCore)
+        }
+    }
+
+    @Test
+    fun gifFixturesRenderAndAnimateEndToEndThroughGlideImage() = runComposeUiTest {
+        mainClock.autoAdvance = false
+        val glideCore = ParityPlatformHarness.createGlideCore()
+        val requestManager = GlideRequestManager(glideCore)
+        val bgPayload =
+            ParityBytePayload(
+                id = "compose-gif/transparent_disposal_background.gif",
+                bytes = ParityFixtures.loadGif("transparent_disposal_background.gif"),
+            )
+        val rowPayload =
+            ParityBytePayload(
+                id = "compose-gif/white_black_row.gif",
+                bytes = ParityFixtures.loadGif("white_black_row.gif"),
+            )
+        var rowLoaded = false
+        var showBgGif by mutableStateOf(false)
+        var bgLoaded = false
+        try {
+            setContent {
+                GlideImageGifLayout(
+                    requestManager = requestManager,
+                    rowPayload = rowPayload,
+                    bgPayload = bgPayload,
+                    showBgGif = showBgGif,
+                    onRowSuccess = { rowLoaded = true },
+                    onBgSuccess = { bgLoaded = true },
+                )
+            }
+
+            awaitParityConditionWithManualClock { rowLoaded }
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+            verifyWhiteBlackRowStripes(TAG_GLIDE_IMAGE_GIF_ROW)
+
+            showBgGif = true
+            awaitParityConditionWithManualClock { bgLoaded }
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+            verifyGlideImageGifFrameTransition()
+        } finally {
+            ParityPlatformHarness.shutdown(glideCore)
+        }
+    }
+
+    private suspend fun ComposeUiTest.verifyGlideImageGifFrameTransition() {
+        val frame0 = capturePixels(TAG_GLIDE_IMAGE_GIF_BG)
+        assertTrue(
+            frame0.any { matchesColorNear(it, COLOR_MAGENTA) },
+            "GlideImage animated GIF frame 0 must preserve transparent backdrop",
+        )
+
+        var frame1 = frame0
+        for (step in 1..MAX_GIF_SUB_STEPS) {
+            advanceParityGifAnimation(GIF_SUB_STEP_MS)
+            val probe = capturePixels(TAG_GLIDE_IMAGE_GIF_BG)
+            if (!frame0.contentEquals(probe)) {
+                frame1 = probe
+                break
+            }
+        }
+        val f0Tl = frame0[0].toUInt().toString(HEX_RADIX)
+        val f0Tr = frame0[GIF_BOX_DP - 1].toUInt().toString(HEX_RADIX)
+        val f1Tl = frame1[0].toUInt().toString(HEX_RADIX)
+        val f1Tr = frame1[GIF_BOX_DP - 1].toUInt().toString(HEX_RADIX)
+        assertFalse(
+            frame0.contentEquals(frame1),
+            "GlideImage animated GIF frame 0 vs frame 1 pixels must differ on " +
+                "${ParityPlatformHarness.platform} (f0=[$f0Tl,$f0Tr], f1=[$f1Tl,$f1Tr])",
+        )
+    }
+
+    @Composable
+    @Suppress("LongParameterList")
+    private fun GlideImageGifLayout(
+        requestManager: GlideRequestManager,
+        rowPayload: ParityBytePayload,
+        bgPayload: ParityBytePayload,
+        showBgGif: Boolean,
+        onRowSuccess: () -> Unit,
+        onBgSuccess: () -> Unit,
+    ) {
+        CompositionLocalProvider(LocalDensity provides Density(DENSITY_ONE)) {
+            Column {
+                GlideImage(
+                    model = rowPayload,
+                    contentDescription = null,
+                    requestManager = requestManager,
+                    contentScale = ContentScale.FillBounds,
+                    onSuccess = { onRowSuccess() },
+                    modifier =
+                        Modifier.size(ROW_GIF_NATIVE_W_DP.dp, ROW_GIF_H_DP.dp)
+                            .testTag(TAG_GLIDE_IMAGE_GIF_ROW),
+                )
+                if (showBgGif) {
+                    Box(
+                        modifier =
+                            Modifier.size(GIF_BOX_DP.dp)
+                                .background(Color.Magenta)
+                                .testTag(TAG_GLIDE_IMAGE_GIF_BG)
+                    ) {
+                        GlideImage(
+                            model = bgPayload,
+                            contentDescription = null,
+                            requestManager = requestManager,
+                            contentScale = ContentScale.FillBounds,
+                            onSuccess = { onBgSuccess() },
+                            modifier = Modifier.matchParentSize(),
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -134,7 +252,7 @@ internal class ComposeRenderingParityTest : PlatformParityTestBase() {
 
             mainClock.advanceTimeByFrame()
             waitForIdle()
-            verifyWhiteBlackRowStripes()
+            verifyWhiteBlackRowStripes(TAG_GIF_ROW)
             verifyDisposalBackgroundAnimation(bgPainter, lifecycleState)
         }
 
@@ -320,14 +438,19 @@ internal class ComposeRenderingParityTest : PlatformParityTestBase() {
         )
     }
 
-    private fun ComposeUiTest.verifyWhiteBlackRowStripes() {
-        val rowImg = onNodeWithTag(TAG_GIF_ROW).captureParityNodeToImage()
+    private fun ComposeUiTest.verifyWhiteBlackRowStripes(tag: String) {
+        val rowImg = onNodeWithTag(tag).captureParityNodeToImage()
         val pixels = IntArray(rowImg.width * rowImg.height)
         rowImg.readPixels(pixels)
         val midY = rowImg.height / 2
         val expected = listOf(COLOR_WHITE, COLOR_BLACK, COLOR_WHITE, COLOR_BLACK)
         expected.forEachIndexed { idx, color ->
-            val x = rowImg.width * (idx * 2 + 1) / ROW_COL_STEPS
+            val x =
+                if (rowImg.width == ROW_GIF_NATIVE_W_DP) {
+                    idx
+                } else {
+                    rowImg.width * (idx * 2 + 1) / ROW_COL_STEPS
+                }
             assertRgbNear(color, pixels[midY * rowImg.width + x], "white_black_row col $idx")
         }
     }
@@ -422,7 +545,9 @@ internal class ComposeRenderingParityTest : PlatformParityTestBase() {
     private fun assertRgbNear(expected: Int, actual: Int, label: String) {
         assertTrue(
             matchesColorNear(actual, expected),
-            "$label mismatch on ${ParityPlatformHarness.platform}",
+            "$label mismatch on ${ParityPlatformHarness.platform}: expected=" +
+                "0x${expected.toUInt().toString(HEX_RADIX)} actual=" +
+                "0x${actual.toUInt().toString(HEX_RADIX)}",
         )
     }
 
@@ -446,10 +571,13 @@ internal class ComposeRenderingParityTest : PlatformParityTestBase() {
         private const val SHORT_EXIF_W = 280
         private const val SHORT_EXIF_H = 140
         private const val GIF_BOX_DP = 32
+        private const val ROW_GIF_NATIVE_W_DP = 8
         private const val ROW_GIF_W_DP = 64
         private const val ROW_GIF_H_DP = 8
         private const val ROW_COL_STEPS = 16
         private const val GIF_STEP_ADVANCE_MS = 112L
+        private const val GIF_SUB_STEP_MS = 40L
+        private const val MAX_GIF_SUB_STEPS = 4
         private const val GIF_FROZEN_ADVANCE_MS = 500L
 
         private const val ALPHA_AA_TOLERANCE = 1
@@ -469,6 +597,8 @@ internal class ComposeRenderingParityTest : PlatformParityTestBase() {
         private const val TAG_SHORT_EXIF = "parity_short_exif"
         private const val TAG_GIF_BG = "parity_gif_bg"
         private const val TAG_GIF_ROW = "parity_gif_row"
+        private const val TAG_GLIDE_IMAGE_GIF_BG = "parity_glide_image_gif_bg"
+        private const val TAG_GLIDE_IMAGE_GIF_ROW = "parity_glide_image_gif_row"
 
         private const val SHIFT_RED = 16
         private const val SHIFT_GREEN = 8
@@ -476,5 +606,6 @@ internal class ComposeRenderingParityTest : PlatformParityTestBase() {
         private const val CH_R = 0
         private const val CH_G = 1
         private const val CH_B = 2
+        private const val HEX_RADIX = 16
     }
 }

@@ -77,7 +77,7 @@ internal class MemoryPressureReclamationParityTest : PlatformParityTestBase() {
                 assertEquals(0L, core.memoryCache.currentSize, "clearMemory must clear 100% cache")
                 assertEquals(0, core.arrayPool.currentSize, "clearMemory must clear 100% pool")
             } finally {
-                core.shutdown()
+                ParityPlatformHarness.shutdown(core)
             }
         }
 
@@ -99,7 +99,7 @@ internal class MemoryPressureReclamationParityTest : PlatformParityTestBase() {
                 success.release()
             }
         } finally {
-            probeCore.shutdown()
+            ParityPlatformHarness.shutdown(probeCore)
         }
     }
 

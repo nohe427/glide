@@ -89,7 +89,7 @@ internal class DownsampleStrategyParityTest : PlatformParityTestBase() {
                     "Landscape_6.jpg EXIF-aware downsample must be 160x120",
                 )
             } finally {
-                glideCore.shutdown()
+                ParityPlatformHarness.shutdown(glideCore)
             }
         }
 
@@ -103,9 +103,88 @@ internal class DownsampleStrategyParityTest : PlatformParityTestBase() {
                 verifyNonPow2Landscape(glideCore, landscapeBytes)
                 verifyNonPow2Portrait(glideCore, portraitBytes)
             } finally {
-                glideCore.shutdown()
+                ParityPlatformHarness.shutdown(glideCore)
             }
         }
+
+    @Test
+    fun fitCenterNonDivisiblePrimeRatiosNeverOvershootTargetDueToFloatCeil() =
+        runTest(timeout = DECODE_TIMEOUT) {
+            val glideCore = ParityPlatformHarness.createGlideCore()
+            try {
+                for (case in primeFitCenterCases()) {
+                    val pngBytes =
+                        ParityTestPngEncoder.createSolidPng(
+                            width = case.srcW,
+                            height = case.srcH,
+                            argbColor = SOLID_BLUE_ARGB,
+                        )
+                    val dims =
+                        decodeDimensions(
+                            glideCore = glideCore,
+                            id = case.id,
+                            bytes = pngBytes,
+                            strategy = CoreDownsampleStrategy.FIT_CENTER,
+                            targetW = case.targetW,
+                            targetH = case.targetH,
+                        )
+                    assertTrue(
+                        dims.first <= case.targetW && dims.second <= case.targetH,
+                        "${case.id} must not overshoot target (${case.targetW}x${case.targetH}), " +
+                            "got $dims on ${ParityPlatformHarness.platform}",
+                    )
+                    if (!ParityPlatformHarness.usesPowerOfTwoSubsampling) {
+                        assertEquals(
+                            case.expectedW to case.expectedH,
+                            dims,
+                            "${case.id} precision mismatch on ${ParityPlatformHarness.platform}",
+                        )
+                    }
+                }
+            } finally {
+                ParityPlatformHarness.shutdown(glideCore)
+            }
+        }
+
+    private fun primeFitCenterCases(): List<NonDivisibleFitCenterCase> =
+        listOf(
+            NonDivisibleFitCenterCase(
+                id = "prime-149x100-to-100",
+                srcW = PRIME_149,
+                srcH = NON_POW2_TARGET,
+                targetW = NON_POW2_TARGET,
+                targetH = NON_POW2_TARGET,
+                expectedW = NON_POW2_TARGET,
+                expectedH = FIT_CENTER_149_HEIGHT,
+            ),
+            NonDivisibleFitCenterCase(
+                id = "prime-149x149-to-100",
+                srcW = PRIME_149,
+                srcH = PRIME_149,
+                targetW = NON_POW2_TARGET,
+                targetH = NON_POW2_TARGET,
+                expectedW = NON_POW2_TARGET,
+                expectedH = NON_POW2_TARGET,
+            ),
+            NonDivisibleFitCenterCase(
+                id = "prime-298x149-to-200x100",
+                srcW = DOUBLE_PRIME_298,
+                srcH = PRIME_149,
+                targetW = TARGET_200,
+                targetH = NON_POW2_TARGET,
+                expectedW = TARGET_200,
+                expectedH = NON_POW2_TARGET,
+            ),
+            NonDivisibleFitCenterCase(
+                id = "prime-137x100-to-100",
+                srcW = PRIME_137,
+                srcH = NON_POW2_TARGET,
+                targetW = NON_POW2_TARGET,
+                targetH = NON_POW2_TARGET,
+                expectedW = NON_POW2_TARGET,
+                expectedH = FIT_CENTER_137_HEIGHT,
+            ),
+        )
 
     @Suppress("LongParameterList")
     private suspend fun verifyExactDownsampleForAllStrategies(
@@ -189,7 +268,7 @@ internal class DownsampleStrategyParityTest : PlatformParityTestBase() {
             assertEquals(HALF_LANDSCAPE_W to HALF_LANDSCAPE_H, centerOutside)
         } else {
             assertEquals(NON_POW2_TARGET to FIT_CENTER_EXACT_H, fitCenter)
-            assertTrue(centerOutside.second in (NON_POW2_TARGET - 1)..(NON_POW2_TARGET + 1))
+            assertEquals(CENTER_OUTSIDE_EXACT_W to NON_POW2_TARGET, centerOutside)
         }
     }
 
@@ -208,8 +287,26 @@ internal class DownsampleStrategyParityTest : PlatformParityTestBase() {
                 portraitBytes,
                 CoreDownsampleStrategy.AT_LEAST,
             )
+        val portraitFitCenter =
+            decodeNonPow2(
+                glideCore,
+                "np2-port-fitCenter",
+                portraitBytes,
+                CoreDownsampleStrategy.FIT_CENTER,
+            )
+        val portraitCenterOutside =
+            decodeNonPow2(
+                glideCore,
+                "np2-port-centerOutside",
+                portraitBytes,
+                CoreDownsampleStrategy.CENTER_OUTSIDE,
+            )
         assertEquals(QUARTER_PORTRAIT_W to QUARTER_PORTRAIT_H, portraitAtMost)
         assertEquals(HALF_PORTRAIT_W to HALF_PORTRAIT_H, portraitAtLeast)
+        if (!ParityPlatformHarness.usesPowerOfTwoSubsampling) {
+            assertEquals(FIT_CENTER_EXACT_H to NON_POW2_TARGET, portraitFitCenter)
+            assertEquals(NON_POW2_TARGET to CENTER_OUTSIDE_EXACT_W, portraitCenterOutside)
+        }
     }
 
     private suspend fun decodeNonPow2(
@@ -258,6 +355,16 @@ internal class DownsampleStrategyParityTest : PlatformParityTestBase() {
         }
     }
 
+    private data class NonDivisibleFitCenterCase(
+        val id: String,
+        val srcW: Int,
+        val srcH: Int,
+        val targetW: Int,
+        val targetH: Int,
+        val expectedW: Int,
+        val expectedH: Int,
+    )
+
     private data class ScaleExpectation(
         val strategy: CoreDownsampleStrategy,
         val sourceW: Int,
@@ -287,6 +394,14 @@ internal class DownsampleStrategyParityTest : PlatformParityTestBase() {
         private const val UPSCALE_H = 480
         private const val NON_POW2_TARGET = 100
         private const val FIT_CENTER_EXACT_H = 75
+        private const val CENTER_OUTSIDE_EXACT_W = 133
+        private const val PRIME_149 = 149
+        private const val DOUBLE_PRIME_298 = 298
+        private const val TARGET_200 = 200
+        private const val FIT_CENTER_149_HEIGHT = 67
+        private const val PRIME_137 = 137
+        private const val FIT_CENTER_137_HEIGHT = 73
+        private const val SOLID_BLUE_ARGB = 0xFF1E88E5.toInt()
         private val ALL_STRATEGIES =
             listOf(
                 CoreDownsampleStrategy.AT_LEAST,

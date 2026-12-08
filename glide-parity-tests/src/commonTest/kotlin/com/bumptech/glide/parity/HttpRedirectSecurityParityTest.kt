@@ -28,8 +28,9 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.test.runTest
 
 /**
- * Cross-platform HTTP redirect security parity suite exercising `:glide-ktor` (`KtorFetcher` +
- * `GlideCore.Builder.installKtor`) against Ktor `MockEngine`.
+ * Cross-platform HTTP redirect security parity suite exercising both `:glide-ktor` (`KtorFetcher` +
+ * `GlideCore.Builder.installKtor`) against Ktor `MockEngine` and each platform's default HTTP
+ * fetcher (`HttpUrlConnectionDataFetcher`, `AppleUrlSessionDataFetcher`, `WasmFetchDataFetcher`).
  */
 internal class HttpRedirectSecurityParityTest : PlatformParityTestBase() {
     @Test
@@ -279,10 +280,59 @@ internal class HttpRedirectSecurityParityTest : PlatformParityTestBase() {
                 assertNull(headers["Cookie2"])
                 assertEquals(CUSTOM_VALUE, headers["X-Glide-Trace"])
             } finally {
-                glideCore.shutdown()
+                ParityPlatformHarness.shutdown(glideCore)
                 client.close()
             }
         }
+
+    @Test
+    fun multiHopSameOriginThenCrossOriginRedirectPreservesThenStripsSensitiveHeaders() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val hopHeaders = mutableListOf<Headers>()
+            val engine = MockEngine { request ->
+                hopHeaders.add(request.headers)
+                when (request.url.toString()) {
+                    "https://auth.example.com/hop-0" ->
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.Found,
+                            headers = headersOf(HttpHeaders.Location, "/hop-1"),
+                        )
+                    "https://auth.example.com/hop-1" ->
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.Found,
+                            headers =
+                                headersOf(
+                                    HttpHeaders.Location,
+                                    "https://public-cdn.example.org/final.bin",
+                                ),
+                        )
+                    "https://public-cdn.example.org/final.bin" ->
+                        respond(content = SAMPLE_PAYLOAD, status = HttpStatusCode.OK)
+                    else -> error("Unexpected request URL: ${request.url}")
+                }
+            }
+            val client = HttpClient(engine) { followRedirects = true }
+            try {
+                val glideUrl =
+                    CoreGlideUrl("https://auth.example.com/hop-0", buildSensitiveAndCustomHeaders())
+                val fetcher = KtorFetcher(client, glideUrl, KtorFetcherConfig())
+                assertContentEquals(SAMPLE_PAYLOAD, fetcher.fetchBytes())
+                fetcher.cleanup()
+
+                assertEquals(MULTI_HOP_COUNT, hopHeaders.size)
+                assertAllHeadersPresent(hopHeaders[0], "multi-hop initial")
+                assertAllHeadersPresent(hopHeaders[1], "multi-hop same-origin hop 1")
+                assertSensitiveHeadersStripped(hopHeaders[2], "multi-hop cross-origin hop 2")
+            } finally {
+                client.close()
+            }
+        }
+
+    @Test
+    fun platformDefaultHttpFetcherSecurityAndPipelineParity() =
+        runTest(timeout = TEST_TIMEOUT) { verifyPlatformDefaultHttpFetcherParity() }
 
     private fun buildSensitiveAndCustomHeaders(): CoreLazyHeaders =
         CoreLazyHeaders.Builder()
@@ -298,6 +348,7 @@ internal class HttpRedirectSecurityParityTest : PlatformParityTestBase() {
         private val TEST_TIMEOUT = 60.seconds
         private val SAMPLE_PAYLOAD = "parity-http-body".encodeToByteArray()
         private const val MAX_REDIRECTS = 5
+        private const val MULTI_HOP_COUNT = 3
         private const val LANDSCAPE_WIDTH = 320
         private const val LANDSCAPE_HEIGHT = 240
         private const val AUTH_VALUE = "Bearer super-secret-token"

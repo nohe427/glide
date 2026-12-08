@@ -7,7 +7,6 @@ import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
 import com.bumptech.glide.core.load.engine.cache.LruCoreMemoryCache
-import com.bumptech.glide.core.load.engine.cache.NoOpDiskCache
 import com.bumptech.glide.core.withAppleDefaults
 import com.bumptech.glide.ktor.installKtor
 import io.ktor.client.HttpClient
@@ -16,6 +15,9 @@ import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.usePinned
 import okio.BufferedSource
+import okio.FileSystem
+import okio.Path
+import okio.Path.Companion.toPath
 import platform.CoreGraphics.CGBitmapContextCreate
 import platform.CoreGraphics.CGColorSpaceCreateDeviceRGB
 import platform.CoreGraphics.CGColorSpaceRelease
@@ -24,6 +26,9 @@ import platform.CoreGraphics.CGContextRelease
 import platform.CoreGraphics.CGImageAlphaInfo
 import platform.CoreGraphics.CGRectMake
 import platform.CoreGraphics.kCGBitmapByteOrder32Big
+import platform.Foundation.NSLock
+import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSUUID
 
 private const val BYTES_PER_PIXEL = 4
 private const val BITS_PER_COMPONENT = 8
@@ -39,28 +44,60 @@ internal actual object ParityPlatformHarness {
 
     actual val usesPowerOfTwoSubsampling: Boolean = false
 
+    actual val expectsRealDiskCache: Boolean = true
+
+    private val cacheDirLock = NSLock()
+    private val isolatedCacheDirs = mutableMapOf<GlideCore, Path>()
+
     actual fun createGlideCore(
-        memoryCacheBytes: Long,
-        arrayPoolBytes: Int,
+        memoryCacheBytes: Long?,
+        arrayPoolBytes: Int?,
         httpClient: HttpClient?,
     ): GlideCore {
+        val tempDir = NSTemporaryDirectory().toPath() / "glide-parity-apple-${NSUUID().UUIDString}"
         val builder =
-            GlideCore.Builder()
-                .withAppleDefaults(registerMemoryWarningObserver = false)
-                .memoryCache(LruCoreMemoryCache(memoryCacheBytes))
-                .arrayPool(CoreLruArrayPool(arrayPoolBytes))
-                .diskCache(NoOpDiskCache())
-                .components {
-                    append(
-                        ParityBytePayload::class,
-                        BufferedSource::class,
-                        ParityBytePayloadModelLoader.Factory(),
-                    )
-                }
+            GlideCore.Builder().withAppleDefaults(cacheDirectory = tempDir).components {
+                append(
+                    ParityBytePayload::class,
+                    BufferedSource::class,
+                    ParityBytePayloadModelLoader.Factory(),
+                )
+            }
+        if (memoryCacheBytes != null) {
+            builder.memoryCache(LruCoreMemoryCache(memoryCacheBytes))
+        }
+        if (arrayPoolBytes != null) {
+            builder.arrayPool(CoreLruArrayPool(arrayPoolBytes))
+        }
         if (httpClient != null) {
             builder.installKtor(httpClient)
         }
-        return builder.build()
+        return builder.build().also { core ->
+            withCacheDirLock { isolatedCacheDirs[core] = tempDir }
+        }
+    }
+
+    actual fun createProductionDefaultsGlideCore(): GlideCore =
+        GlideCore.Builder().withAppleDefaults().build()
+
+    actual fun shutdown(glideCore: GlideCore) {
+        val cacheDir = withCacheDirLock { isolatedCacheDirs.remove(glideCore) }
+        try {
+            glideCore.shutdown()
+        } finally {
+            if (cacheDir != null) {
+                FileSystem.SYSTEM.deleteRecursively(cacheDir, mustExist = false)
+            }
+        }
+    }
+
+    private inline fun <T> withCacheDirLock(block: () -> T): T {
+        cacheDirLock.lock()
+        return try {
+            block()
+        } finally {
+            cacheDirLock.unlock()
+        }
     }
 
     actual fun extractRgbaPixels(image: PlatformImage): DecodedRgbaImage {

@@ -124,14 +124,26 @@ internal expect object ParityPlatformHarness {
      */
     val usesPowerOfTwoSubsampling: Boolean
 
+    /**
+     * `true` on targets where `with*Defaults()` creates a non-NoOp disk cache (`AndroidDiskCache`,
+     * `JvmDiskCache`, `AppleDiskCache`, or browser `CacheStorageDiskCache` when available).
+     */
+    val expectsRealDiskCache: Boolean
+
     fun createGlideCore(
-        memoryCacheBytes: Long = DEFAULT_PARITY_MEMORY_CACHE_BYTES,
-        arrayPoolBytes: Int = DEFAULT_PARITY_ARRAY_POOL_BYTES,
+        memoryCacheBytes: Long? = null,
+        arrayPoolBytes: Int? = null,
         httpClient: HttpClient? = null,
     ): GlideCore
 
+    /**
+     * Creates a [GlideCore] instance using unmodified production `with*Defaults()` (real default
+     * disk cache, memory cache / array pool sizing, decoders, and OS memory-pressure bridges).
+     */
+    fun createProductionDefaultsGlideCore(): GlideCore
+
+    /** Shuts down [glideCore] and removes any isolated parity temp disk cache directory/bucket. */
+    fun shutdown(glideCore: GlideCore)
+
     fun extractRgbaPixels(image: PlatformImage): DecodedRgbaImage
 }
-
-internal const val DEFAULT_PARITY_MEMORY_CACHE_BYTES: Long = 16L * 1024L * 1024L
-internal const val DEFAULT_PARITY_ARRAY_POOL_BYTES: Int = 4 * 1024 * 1024

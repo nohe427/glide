@@ -7,7 +7,7 @@ import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.WasmPlatformImage
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
 import com.bumptech.glide.core.load.engine.cache.LruCoreMemoryCache
-import com.bumptech.glide.core.load.engine.cache.NoOpDiskCache
+import com.bumptech.glide.core.load.engine.cache.isCacheStorageAvailable
 import com.bumptech.glide.core.withWasmDefaults
 import com.bumptech.glide.ktor.installKtor
 import io.ktor.client.HttpClient
@@ -44,33 +44,67 @@ private fun jsExtractImageBitmapArgb(imageBitmap: JsAny, width: Int, height: Int
 
 private fun jsInt32ArrayGet(arr: JsAny, index: Int): Int = js("arr[index] | 0")
 
+private fun jsDeleteCacheBucket(cacheName: String): Unit =
+    js(
+        """{
+            try {
+                if (typeof globalThis.caches?.delete === 'function') {
+                    void globalThis.caches.delete(cacheName);
+                }
+            } catch (ignored) {}
+        }"""
+    )
+
 internal actual object ParityPlatformHarness {
     actual val platform: ParityPlatform = ParityPlatform.WASM_JS
 
     actual val usesPowerOfTwoSubsampling: Boolean = false
 
+    actual val expectsRealDiskCache: Boolean
+        get() = isCacheStorageAvailable()
+
+    private var cacheBucketCounter = 0L
+    private val isolatedCacheNames = mutableMapOf<GlideCore, String>()
+
     actual fun createGlideCore(
-        memoryCacheBytes: Long,
-        arrayPoolBytes: Int,
+        memoryCacheBytes: Long?,
+        arrayPoolBytes: Int?,
         httpClient: HttpClient?,
     ): GlideCore {
+        cacheBucketCounter++
+        val cacheName = "glide-parity-wasm-$cacheBucketCounter"
         val builder =
-            GlideCore.Builder()
-                .withWasmDefaults()
-                .memoryCache(LruCoreMemoryCache(memoryCacheBytes))
-                .arrayPool(CoreLruArrayPool(arrayPoolBytes))
-                .diskCache(NoOpDiskCache())
-                .components {
-                    append(
-                        ParityBytePayload::class,
-                        BufferedSource::class,
-                        ParityBytePayloadModelLoader.Factory(),
-                    )
-                }
+            GlideCore.Builder().withWasmDefaults(cacheName = cacheName).components {
+                append(
+                    ParityBytePayload::class,
+                    BufferedSource::class,
+                    ParityBytePayloadModelLoader.Factory(),
+                )
+            }
+        if (memoryCacheBytes != null) {
+            builder.memoryCache(LruCoreMemoryCache(memoryCacheBytes))
+        }
+        if (arrayPoolBytes != null) {
+            builder.arrayPool(CoreLruArrayPool(arrayPoolBytes))
+        }
         if (httpClient != null) {
             builder.installKtor(httpClient)
         }
-        return builder.build()
+        return builder.build().also { core -> isolatedCacheNames[core] = cacheName }
+    }
+
+    actual fun createProductionDefaultsGlideCore(): GlideCore =
+        GlideCore.Builder().withWasmDefaults().build()
+
+    actual fun shutdown(glideCore: GlideCore) {
+        val cacheName = isolatedCacheNames.remove(glideCore)
+        try {
+            glideCore.shutdown()
+        } finally {
+            if (cacheName != null) {
+                jsDeleteCacheBucket(cacheName)
+            }
+        }
     }
 
     actual fun extractRgbaPixels(image: PlatformImage): DecodedRgbaImage {

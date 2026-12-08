@@ -1,22 +1,47 @@
 package com.bumptech.glide.parity
 
+import com.bumptech.glide.core.GlideCore
+import com.bumptech.glide.core.GlideResult
+import com.bumptech.glide.core.ImageRequest
+import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
 import com.bumptech.glide.core.gifdecoder.CoreGifFrame
 import com.bumptech.glide.core.gifdecoder.CoreGifHeader
 import com.bumptech.glide.core.gifdecoder.CoreGifHeaderParser
+import com.bumptech.glide.core.load.CoreDataSource
+import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
+import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.parity.fixtures.ParityFixtures
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import okio.Buffer
 
 /**
  * Cross-platform GIF decoding parity suite exercising all 11 real GIF fixtures from
- * `third_party/gif_decoder/src/test/resources/` plus synthetic GIF89a delay-clamping payloads.
+ * `third_party/gif_decoder/src/test/resources/` both via `CoreGifHeaderParser`/`CoreGifDecoder` and
+ * end-to-end through `GlideCore.execute` (including Android `DrawableImage(CoreGifDrawable)` pixel
+ * extraction, `DISABLE_ANIMATION_OPTION`, and `DATA_DISK_CACHE` preservation).
  */
 internal class GifParityTest : PlatformParityTestBase() {
     @Test
@@ -176,6 +201,211 @@ internal class GifParityTest : PlatformParityTestBase() {
         }
     }
 
+    @Test
+    fun glideCoreExecutesAnimatedAndStaticGifPipelinesEndToEndAcrossAllPlatforms() =
+        runTest(timeout = EXECUTE_TIMEOUT) {
+            val glideCore = ParityPlatformHarness.createGlideCore()
+            try {
+                verifyEndToEndAnimatedGif(glideCore, "transparent_disposal_background.gif")
+                verifyEndToEndAnimatedGif(glideCore, "transparent_disposal_none.gif")
+
+                val rowBytes = ParityFixtures.loadGif("white_black_row.gif")
+                val rowHeader = CoreGifHeaderParser().setData(rowBytes).parseHeader()
+                val rowResult =
+                    glideCore.execute(
+                        ImageRequest.Builder(
+                                ParityBytePayload("gif/e2e/white_black_row.gif", rowBytes),
+                                PlatformImage::class,
+                            )
+                            .build()
+                    )
+                val rowSuccess = assertIs<GlideResult.Success<PlatformImage>>(rowResult)
+                try {
+                    assertEquals(rowHeader.frameCount > 1, rowSuccess.value.isAnimated)
+                    val pixels = ParityPlatformHarness.extractRgbaPixels(rowSuccess.value)
+                    assertEquals(rowHeader.width, pixels.width)
+                    assertEquals(rowHeader.height, pixels.height)
+                    assertEquals(pixels.pixel(0, 0), pixels.pixel(2, 0))
+                    assertEquals(pixels.pixel(1, 0), pixels.pixel(3, 0))
+                    assertNotEquals(pixels.pixel(0, 0), pixels.pixel(1, 0))
+                } finally {
+                    rowSuccess.release()
+                }
+            } finally {
+                ParityPlatformHarness.shutdown(glideCore)
+            }
+        }
+
+    @Test
+    fun glideCoreRespectsDisableAnimationOptionAndPreservesAnimationAcrossDiskCache() =
+        runTest(timeout = EXECUTE_TIMEOUT) {
+            val gifBytes = ParityFixtures.loadGif("transparent_disposal_background.gif")
+            val header = CoreGifHeaderParser().setData(gifBytes).parseHeader()
+            var httpCalls = 0
+            val client =
+                HttpClient(
+                    MockEngine { _ ->
+                        httpCalls++
+                        respond(
+                            content = gifBytes,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "image/gif"),
+                        )
+                    }
+                )
+            val glideCore = ParityPlatformHarness.createGlideCore(httpClient = client)
+            try {
+                verifyDisableAnimationOption(glideCore, gifBytes, header)
+                if (ParityPlatformHarness.expectsRealDiskCache) {
+                    verifyAnimatedGifDiskCacheRetention(glideCore, getHttpCalls = { httpCalls })
+                }
+            } finally {
+                glideCore.clearDiskCache()
+                ParityPlatformHarness.shutdown(glideCore)
+                client.close()
+            }
+        }
+
+    private suspend fun verifyDisableAnimationOption(
+        glideCore: GlideCore,
+        gifBytes: ByteArray,
+        header: CoreGifHeader,
+    ) {
+        val staticRequest =
+            ImageRequest.Builder(
+                    ParityBytePayload("gif/disable-anim/bg.gif", gifBytes),
+                    PlatformImage::class,
+                )
+                .config(
+                    RequestConfig.Builder()
+                        .option(CoreGifDecoder.DISABLE_ANIMATION_OPTION, true)
+                        .build()
+                )
+                .build()
+        val staticSuccess =
+            assertIs<GlideResult.Success<PlatformImage>>(glideCore.execute(staticRequest))
+        try {
+            assertFalse(staticSuccess.value.isAnimated)
+            assertNull(CoreGifDecoder.fromPlatformImage(staticSuccess.value))
+            val staticPixels = ParityPlatformHarness.extractRgbaPixels(staticSuccess.value)
+            assertEquals(header.width, staticPixels.width)
+            assertEquals(header.height, staticPixels.height)
+        } finally {
+            staticSuccess.release()
+        }
+    }
+
+    private suspend fun verifyAnimatedGifDiskCacheRetention(
+        glideCore: GlideCore,
+        getHttpCalls: () -> Int,
+    ) {
+        val remoteRequest =
+            ImageRequest.Builder("https://parity.example/animated.gif", PlatformImage::class)
+                .config(
+                    RequestConfig.Builder().diskCacheStrategy(CoreDiskCacheStrategy.ALL).build()
+                )
+                .build()
+        val remote = assertIs<GlideResult.Success<PlatformImage>>(glideCore.execute(remoteRequest))
+        try {
+            assertEquals(CoreDataSource.REMOTE, remote.dataSource)
+            assertTrue(remote.value.isAnimated)
+            assertEquals(1, getHttpCalls())
+        } finally {
+            remote.release()
+        }
+
+        val cached = awaitAnimatedDiskHit(glideCore, remoteRequest)
+        try {
+            assertEquals(CoreDataSource.DATA_DISK_CACHE, cached.dataSource)
+            assertTrue(cached.value.isAnimated)
+            assertEquals(1, getHttpCalls())
+        } finally {
+            cached.release()
+        }
+    }
+
+    private suspend fun verifyEndToEndAnimatedGif(glideCore: GlideCore, fileName: String) {
+        val bytes = ParityFixtures.loadGif(fileName)
+        val header = CoreGifHeaderParser().setData(bytes).parseHeader()
+        assertEquals(CoreGifDecoder.STATUS_OK, header.status, "$fileName header status")
+        assertTrue(header.frameCount >= 2, "$fileName must be animated")
+
+        val directDecoder = CoreGifDecoder(header, bytes)
+        directDecoder.advance()
+        val expectedFrame0 = assertNotNull(directDecoder.getNextFrame())
+        directDecoder.advance()
+        val expectedFrame1 = assertNotNull(directDecoder.getNextFrame())
+
+        val result =
+            glideCore.execute(
+                ImageRequest.Builder(
+                        ParityBytePayload("gif/e2e/$fileName", bytes),
+                        PlatformImage::class,
+                    )
+                    .build()
+            )
+        val success = assertIs<GlideResult.Success<PlatformImage>>(result)
+        try {
+            assertTrue(success.value.isAnimated, "$fileName PlatformImage must be animated")
+            assertEquals(header.width, success.value.width)
+            assertEquals(header.height, success.value.height)
+
+            // Exercises Android DrawableImage(CoreGifDrawable) pixel readback alongside
+            // JVM/Apple/Wasm.
+            val extracted = ParityPlatformHarness.extractRgbaPixels(success.value)
+            assertEquals(expectedFrame0.width, extracted.width)
+            assertEquals(expectedFrame0.height, extracted.height)
+            assertTrue(extracted.argbPixels.any { it != 0 }, "$fileName frame 0 must have pixels")
+
+            val platformDecoder =
+                assertNotNull(
+                    CoreGifDecoder.fromPlatformImage(success.value),
+                    "Expected CoreGifDecoder.fromPlatformImage for $fileName",
+                )
+            try {
+                assertEquals(header.frameCount, platformDecoder.frameCount)
+                platformDecoder.advance()
+                val actualFrame0 = assertNotNull(platformDecoder.getNextFrame())
+                assertContentEquals(
+                    expectedFrame0.pixels,
+                    actualFrame0.pixels,
+                    "$fileName frame 0 fromPlatformImage must match CoreGifDecoder",
+                )
+                platformDecoder.advance()
+                val actualFrame1 = assertNotNull(platformDecoder.getNextFrame())
+                assertContentEquals(
+                    expectedFrame1.pixels,
+                    actualFrame1.pixels,
+                    "$fileName frame 1 fromPlatformImage must match CoreGifDecoder",
+                )
+            } finally {
+                platformDecoder.clear()
+            }
+        } finally {
+            success.release()
+            directDecoder.clear()
+        }
+    }
+
+    private suspend fun awaitAnimatedDiskHit(
+        glideCore: GlideCore,
+        request: ImageRequest<PlatformImage>,
+    ): GlideResult.Success<PlatformImage> {
+        val mark = TimeSource.Monotonic.markNow()
+        var lastSource: CoreDataSource? = null
+        while (mark.elapsedNow() < DISK_WAIT_TIMEOUT) {
+            glideCore.clearMemory()
+            val candidate = assertIs<GlideResult.Success<PlatformImage>>(glideCore.execute(request))
+            if (candidate.dataSource == CoreDataSource.DATA_DISK_CACHE) {
+                return candidate
+            }
+            lastSource = candidate.dataSource
+            candidate.release()
+            withContext(Dispatchers.Default) { delay(DISK_POLL_DELAY) }
+        }
+        error("Expected DATA_DISK_CACHE hit for animated GIF, last source was $lastSource")
+    }
+
     private fun verifyDisposalWrapAndTransparency(fileName: String, expectedDisposal: Int) {
         val bytes = ParityFixtures.loadGif(fileName)
         val header = CoreGifHeaderParser().setData(bytes).parseHeader()
@@ -264,6 +494,9 @@ internal class GifParityTest : PlatformParityTestBase() {
     )
 
     private companion object {
+        private val EXECUTE_TIMEOUT = 60.seconds
+        private val DISK_WAIT_TIMEOUT = 5.seconds
+        private val DISK_POLL_DELAY = 20.milliseconds
         private const val MIN_ROW_WIDTH = 4
         private const val MIN_VALID_DELAY_CS = 2
         private const val DEFAULT_DELAY_MS = 100
