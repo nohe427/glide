@@ -21,13 +21,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.TimeSource
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
 
 /**
  * Production-fidelity parity tests verifying unmodified `with*Defaults()` (real disk caches,
@@ -124,15 +119,12 @@ internal class ProductionDefaultsParityTest : PlatformParityTestBase() {
     private suspend fun verifyRemoteResourceStrategy(core: GlideCore, getHttpCount: () -> Int) {
         val countBefore = getHttpCount()
         val request =
-            ImageRequest.Builder(REMOTE_RESOURCE_URL, PlatformImage::class)
-                .config(
-                    RequestConfig.Builder()
-                        .override(SMALL_TARGET_W, SMALL_TARGET_H)
-                        .option(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.FIT_CENTER)
-                        .diskCacheStrategy(CoreDiskCacheStrategy.RESOURCE)
-                        .build()
-                )
-                .build()
+            buildRemoteRequest(
+                url = REMOTE_RESOURCE_URL,
+                width = SMALL_TARGET_W,
+                height = SMALL_TARGET_H,
+                strategy = CoreDiskCacheStrategy.RESOURCE,
+            )
 
         val remote = assertIs<GlideResult.Success<PlatformImage>>(core.execute(request))
         try {
@@ -149,7 +141,12 @@ internal class ProductionDefaultsParityTest : PlatformParityTestBase() {
                 expectedDataSource = CoreDataSource.RESOURCE_DISK_CACHE,
             )
         try {
-            assertEquals(countBefore + 1, getHttpCount())
+            assertEquals(
+                countBefore + 1,
+                getHttpCount(),
+                "Cache-only RESOURCE poll for $REMOTE_RESOURCE_URL must not re-fetch HTTP " +
+                    "(expected=${countBefore + 1}, actual=${getHttpCount()})",
+            )
             val pixels = ParityPlatformHarness.extractRgbaPixels(resourceHit.value)
             assertTrue(pixels.width > 0 && pixels.height > 0)
         } finally {
@@ -160,78 +157,67 @@ internal class ProductionDefaultsParityTest : PlatformParityTestBase() {
     private suspend fun verifyRemoteAllStrategy(core: GlideCore, getHttpCount: () -> Int) {
         val countBefore = getHttpCount()
         val primaryRequest =
-            ImageRequest.Builder(REMOTE_ALL_URL, PlatformImage::class)
-                .config(
-                    RequestConfig.Builder()
-                        .override(SMALL_TARGET_W, SMALL_TARGET_H)
-                        .option(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.FIT_CENTER)
-                        .diskCacheStrategy(CoreDiskCacheStrategy.ALL)
-                        .build()
-                )
-                .build()
+            buildRemoteRequest(
+                url = REMOTE_ALL_URL,
+                width = SMALL_TARGET_W,
+                height = SMALL_TARGET_H,
+                strategy = CoreDiskCacheStrategy.ALL,
+            )
 
         val remote = assertIs<GlideResult.Success<PlatformImage>>(core.execute(primaryRequest))
         try {
             assertEquals(CoreDataSource.REMOTE, remote.dataSource)
-            assertEquals(countBefore + 1, getHttpCount())
+            assertEquals(
+                countBefore + 1,
+                getHttpCount(),
+                "Initial REMOTE load for $REMOTE_ALL_URL must perform 1 HTTP fetch",
+            )
         } finally {
             remote.release()
         }
 
-        val resourceHit =
-            awaitDiskCacheHit(
-                core = core,
-                request = primaryRequest,
-                expectedDataSource = CoreDataSource.RESOURCE_DISK_CACHE,
+        awaitDiskCacheHit(core, primaryRequest, CoreDataSource.RESOURCE_DISK_CACHE).use {
+            assertEquals(
+                countBefore + 1,
+                getHttpCount(),
+                "Cache-only RESOURCE poll for $REMOTE_ALL_URL must not re-fetch HTTP",
             )
-        resourceHit.release()
-        assertEquals(countBefore + 1, getHttpCount())
+        }
 
         val resizedRequest =
-            ImageRequest.Builder(REMOTE_ALL_URL, PlatformImage::class)
-                .config(
-                    RequestConfig.Builder()
-                        .override(MEDIUM_TARGET_W, MEDIUM_TARGET_H)
-                        .option(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.FIT_CENTER)
-                        .diskCacheStrategy(CoreDiskCacheStrategy.ALL)
-                        .build()
-                )
-                .build()
-        core.clearMemory()
-        val dataHit =
-            awaitDiskCacheHit(
-                core = core,
-                request = resizedRequest,
-                expectedDataSource = CoreDataSource.DATA_DISK_CACHE,
+            buildRemoteRequest(
+                url = REMOTE_ALL_URL,
+                width = MEDIUM_TARGET_W,
+                height = MEDIUM_TARGET_H,
+                strategy = CoreDiskCacheStrategy.ALL,
             )
-        dataHit.release()
-        assertEquals(countBefore + 1, getHttpCount())
+        awaitDiskCacheHit(core, resizedRequest, CoreDataSource.DATA_DISK_CACHE).use {
+            assertEquals(
+                countBefore + 1,
+                getHttpCount(),
+                "Cache-only DATA_DISK_CACHE decode for $REMOTE_ALL_URL must not re-fetch HTTP",
+            )
+        }
     }
 
-    private suspend fun awaitDiskCacheHit(
-        core: GlideCore,
-        request: ImageRequest<PlatformImage>,
-        expectedDataSource: CoreDataSource,
-    ): GlideResult.Success<PlatformImage> {
-        val mark = TimeSource.Monotonic.markNow()
-        var lastSource: CoreDataSource? = null
-        while (mark.elapsedNow() < DISK_WRITE_SETTLE_TIMEOUT) {
-            core.clearMemory()
-            val candidate = assertIs<GlideResult.Success<PlatformImage>>(core.execute(request))
-            if (candidate.dataSource == expectedDataSource) {
-                return candidate
-            }
-            lastSource = candidate.dataSource
-            candidate.release()
-            withContext(Dispatchers.Default) { delay(DISK_POLL_INTERVAL) }
-        }
-        error("Expected disk cache hit $expectedDataSource within timeout, last was $lastSource")
-    }
+    private fun buildRemoteRequest(
+        url: String,
+        width: Int,
+        height: Int,
+        strategy: CoreDiskCacheStrategy,
+    ): ImageRequest<PlatformImage> =
+        ImageRequest.Builder(url, PlatformImage::class)
+            .config(
+                RequestConfig.Builder()
+                    .override(width, height)
+                    .option(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.FIT_CENTER)
+                    .diskCacheStrategy(strategy)
+                    .build()
+            )
+            .build()
 
     private companion object {
         private val TEST_TIMEOUT = 60.seconds
-        private val DISK_WRITE_SETTLE_TIMEOUT = 5.seconds
-        private val DISK_POLL_INTERVAL = 20.milliseconds
         private const val DATA_URL_SIZE = 1
         private const val SMALL_TARGET_W = 80
         private const val SMALL_TARGET_H = 60

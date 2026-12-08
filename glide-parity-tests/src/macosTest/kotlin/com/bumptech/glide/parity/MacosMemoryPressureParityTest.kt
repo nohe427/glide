@@ -10,6 +10,7 @@ import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
 import com.bumptech.glide.core.load.engine.cache.LruCoreMemoryCache
 import com.bumptech.glide.core.load.engine.cache.NoOpDiskCache
+import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.core.withAppleDefaults
 import com.bumptech.glide.parity.fixtures.ParityFixtures
 import kotlin.test.Test
@@ -42,11 +43,23 @@ internal class MacosMemoryPressureParityTest {
         runTest(timeout = TEST_TIMEOUT) {
             val core = GlideCore.Builder().withAppleDefaults().build()
             try {
-                assertFalse(core.diskCache is NoOpDiskCache)
+                assertFalse(
+                    core.diskCache is NoOpDiskCache,
+                    "Expected unmodified withAppleDefaults() to attach a real disk cache",
+                )
                 val jpegBytes = ParityFixtures.loadExifSample("Landscape_1.jpg")
                 populateCacheAndArrayPool(core, jpegBytes, "macos-unmod", entryCount = 1)
-                assertTrue(core.memoryCache.currentSize > 0L)
-                assertTrue(core.arrayPool.currentSize > 0)
+                val cacheSize = core.memoryCache.currentSize
+                val cacheMax = core.memoryCache.maxSize
+                assertTrue(
+                    cacheSize > 0L,
+                    "Expected memoryCache.currentSize > 0L after release " +
+                        "(current=$cacheSize, max=$cacheMax)",
+                )
+                assertTrue(
+                    core.arrayPool.currentSize > 0,
+                    "Expected arrayPool.currentSize > 0 (current=${core.arrayPool.currentSize})",
+                )
             } finally {
                 core.clearDiskCache()
                 core.shutdown()
@@ -139,9 +152,19 @@ internal class MacosMemoryPressureParityTest {
     ) {
         var totalExpected = 0L
         for (i in 0 until entryCount) {
-            val model: Any =
-                if (entryCount == 1) jpegBytes else ParityBytePayload("$prefix-$i", jpegBytes)
-            val result = core.execute(ImageRequest.Builder(model, PlatformImage::class).build())
+            val requestBuilder =
+                if (entryCount == 1) {
+                    // Raw ByteArray skips memory cache by default unless skipMemoryCache(false) is
+                    // set.
+                    ImageRequest.Builder(jpegBytes, PlatformImage::class)
+                        .config(RequestConfig.Builder().skipMemoryCache(false).build())
+                } else {
+                    ImageRequest.Builder(
+                        ParityBytePayload("$prefix-$i", jpegBytes),
+                        PlatformImage::class,
+                    )
+                }
+            val result = core.execute(requestBuilder.build())
             val success = assertIs<GlideResult.Success<PlatformImage>>(result)
             totalExpected += success.value.byteSize.toLong()
             success.release()

@@ -9,6 +9,7 @@ import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
 import com.bumptech.glide.core.load.engine.cache.LruCoreMemoryCache
 import com.bumptech.glide.core.load.engine.cache.NoOpDiskCache
+import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.core.withAppleDefaults
 import com.bumptech.glide.parity.fixtures.ParityFixtures
 import kotlin.test.Test
@@ -19,8 +20,10 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.yield
+import kotlinx.coroutines.withContext
 import okio.BufferedSource
 import okio.FileSystem
 import okio.Path
@@ -102,15 +105,33 @@ internal class IosMemoryWarningParityTest {
             val jpegBytes = ParityFixtures.loadExifSample("Landscape_1.jpg")
             val core = GlideCore.Builder().withAppleDefaults().build()
             try {
-                assertFalse(core.diskCache is NoOpDiskCache)
+                assertFalse(
+                    core.diskCache is NoOpDiskCache,
+                    "Expected unmodified withAppleDefaults() to attach a real disk cache",
+                )
+                // ByteArray defaults isMemoryCacheable to false in GlideCore.resolveConfig unless
+                // explicitly enabled via skipMemoryCache(false).
                 val first =
-                    core.execute(ImageRequest.Builder(jpegBytes, PlatformImage::class).build())
+                    core.execute(
+                        ImageRequest.Builder(jpegBytes, PlatformImage::class)
+                            .config(RequestConfig.Builder().skipMemoryCache(false).build())
+                            .build()
+                    )
                 val firstSuccess = assertIs<GlideResult.Success<PlatformImage>>(first)
+                val firstDataSource = firstSuccess.dataSource
                 firstSuccess.release()
-                awaitMemoryCacheNonEmpty(core)
+                awaitMemoryCacheAtLeast(core, minBytes = 1L)
                 core.arrayPool.put(ByteArray(BYTE_CHUNK_BYTES))
-                assertTrue(core.memoryCache.currentSize > 0L)
-                assertTrue(core.arrayPool.currentSize > 0)
+                assertTrue(
+                    core.memoryCache.currentSize > 0L,
+                    "Expected memoryCache.currentSize > 0L after release " +
+                        "(current=${core.memoryCache.currentSize}, " +
+                        "max=${core.memoryCache.maxSize}, source=$firstDataSource)",
+                )
+                assertTrue(
+                    core.arrayPool.currentSize > 0,
+                    "Expected arrayPool.currentSize > 0 (current=${core.arrayPool.currentSize})",
+                )
 
                 NSNotificationCenter.defaultCenter.postNotificationName(
                     aName = UIApplicationDidReceiveMemoryWarningNotification,
@@ -122,18 +143,30 @@ internal class IosMemoryWarningParityTest {
                     )
                 }
 
-                assertEquals(0L, core.memoryCache.currentSize)
-                assertEquals(0, core.arrayPool.currentSize)
+                assertEquals(
+                    0L,
+                    core.memoryCache.currentSize,
+                    "memoryCache must clear 100% after " +
+                        "UIApplicationDidReceiveMemoryWarningNotification",
+                )
+                assertEquals(
+                    0,
+                    core.arrayPool.currentSize,
+                    "arrayPool must clear 100% after " +
+                        "UIApplicationDidReceiveMemoryWarningNotification",
+                )
             } finally {
                 core.clearDiskCache()
                 core.shutdown()
             }
         }
 
-    private suspend fun awaitMemoryCacheNonEmpty(core: GlideCore) {
+    private suspend fun awaitMemoryCacheAtLeast(core: GlideCore, minBytes: Long) {
         val settleMark = TimeSource.Monotonic.markNow()
-        while (core.memoryCache.currentSize == 0L && settleMark.elapsedNow() < SETTLE_TIMEOUT) {
-            yield()
+        while (
+            core.memoryCache.currentSize < minBytes && settleMark.elapsedNow() < SETTLE_TIMEOUT
+        ) {
+            withContext(Dispatchers.Default) { delay(POLL_INTERVAL) }
         }
     }
 
@@ -191,13 +224,7 @@ internal class IosMemoryWarningParityTest {
             val success = assertIs<GlideResult.Success<PlatformImage>>(result)
             success.release()
         }
-        val settleMark = TimeSource.Monotonic.markNow()
-        while (
-            core.memoryCache.currentSize < expectedCacheBytes &&
-                settleMark.elapsedNow() < SETTLE_TIMEOUT
-        ) {
-            yield()
-        }
+        awaitMemoryCacheAtLeast(core, minBytes = expectedCacheBytes)
         core.arrayPool.clearMemory()
         repeat(ARRAY_CHUNK_COUNT) {
             core.arrayPool.put(ByteArray(BYTE_CHUNK_BYTES))
@@ -208,6 +235,7 @@ internal class IosMemoryWarningParityTest {
     private companion object {
         private val TEST_TIMEOUT = 60.seconds
         private val SETTLE_TIMEOUT = 2.seconds
+        private val POLL_INTERVAL = 10.milliseconds
         private val MAX_RECLAMATION_LATENCY = 100.milliseconds
         private const val RUNLOOP_PUMP_SECONDS = 0.01
         private const val ARRAY_POOL_CAPACITY_BYTES = 128 * 1024

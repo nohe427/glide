@@ -2,6 +2,8 @@ package com.bumptech.glide.parity
 
 import com.bumptech.glide.core.CorePriority
 import com.bumptech.glide.core.GlideCore
+import com.bumptech.glide.core.GlideResult
+import com.bumptech.glide.core.ImageRequest
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.CoreKey
@@ -13,6 +15,13 @@ import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
 import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
 import io.ktor.client.HttpClient
 import kotlin.reflect.KClass
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import okio.Buffer
 import okio.BufferedSource
 
@@ -146,4 +155,44 @@ internal expect object ParityPlatformHarness {
     fun shutdown(glideCore: GlideCore)
 
     fun extractRgbaPixels(image: PlatformImage): DecodedRgbaImage
+}
+
+private val DISK_CACHE_SETTLE_TIMEOUT = 10.seconds
+private val DISK_CACHE_POLL_INTERVAL = 20.milliseconds
+
+/**
+ * Polls [core] with `onlyRetrieveFromCache(true)` until the asynchronous background disk write
+ * completes and returns a [GlideResult.Success] originating from [expectedDataSource], without
+ * falling back to source/HTTP fetches while the write finishes.
+ */
+internal suspend fun awaitDiskCacheHit(
+    core: GlideCore,
+    request: ImageRequest<PlatformImage>,
+    expectedDataSource: CoreDataSource,
+    timeout: Duration = DISK_CACHE_SETTLE_TIMEOUT,
+    pollInterval: Duration = DISK_CACHE_POLL_INTERVAL,
+): GlideResult.Success<PlatformImage> {
+    val cacheOnlyRequest = request.copy { config { onlyRetrieveFromCache(true) } }
+    val mark = TimeSource.Monotonic.markNow()
+    var lastOutcome = "not-executed"
+    while (mark.elapsedNow() < timeout) {
+        core.clearMemory()
+        when (val candidate = core.execute(cacheOnlyRequest)) {
+            is GlideResult.Success -> {
+                if (candidate.dataSource == expectedDataSource) {
+                    return candidate
+                }
+                lastOutcome = "Success(${candidate.dataSource})"
+                candidate.release()
+            }
+            is GlideResult.Failure -> {
+                lastOutcome = "Failure(${candidate.exception.message})"
+            }
+        }
+        withContext(Dispatchers.Default) { delay(pollInterval) }
+    }
+    error(
+        "Expected cache-only hit from $expectedDataSource for ${request.model} within $timeout, " +
+            "last outcome was $lastOutcome"
+    )
 }

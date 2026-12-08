@@ -19,7 +19,12 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okio.BufferedSource
 
 internal actual suspend fun verifyPlatformDefaultHttpFetcherParity() {
@@ -123,32 +128,81 @@ private suspend fun verifyMalformedUrlAndCancellationViaDefaultCore() {
                 ImageRequest.Builder(CoreGlideUrl("http://[::invalid-apple"), PlatformImage::class)
                     .build()
             )
-        assertIs<GlideResult.Failure>(result)
+        assertIs<GlideResult.Failure>(
+            result,
+            "Expected GlideResult.Failure for malformed URL, got $result",
+        )
     } finally {
         ParityPlatformHarness.shutdown(glideCore)
     }
 
-    val invalidFetcher = AppleUrlSessionDataFetcher(CoreGlideUrl("://not-a-valid-url"))
-    var callbackFailure: Exception? = null
-    invalidFetcher.loadData(
-        CorePriority.NORMAL,
-        object : CoreDataFetcher.DataCallback<BufferedSource> {
-            override fun onDataReady(data: BufferedSource?) = Unit
-
-            override fun onLoadFailed(e: Exception) {
-                callbackFailure = e
-            }
-        },
-    )
-    assertIs<CoreHttpException>(callbackFailure)
-    assertFailsWith<CoreHttpException> { invalidFetcher.fetchBytes(CorePriority.NORMAL) }
-    invalidFetcher.cleanup()
+    // Apple SDKs with RFC 3986 NSURL parsing may defer invalid/schemeless URL rejection to the
+    // async NSURLSession completion handler, so await DataCallback completion on wall time.
+    verifyInvalidUrlFailure("://not-a-valid-url")
+    verifyInvalidUrlFailure("http://[::invalid-apple")
 
     val cancelledFetcher =
         AppleUrlSessionDataFetcher(CoreGlideUrl("https://127.0.0.1:1/unreachable"))
-    cancelledFetcher.cancel()
-    assertFailsWith<CancellationException> { cancelledFetcher.fetchBytes(CorePriority.NORMAL) }
-    cancelledFetcher.cleanup()
+    try {
+        cancelledFetcher.cancel()
+        assertFailsWith<CancellationException>(
+            "Expected pre-cancelled AppleUrlSessionDataFetcher to throw CancellationException"
+        ) {
+            cancelledFetcher.fetchBytes(CorePriority.NORMAL)
+        }
+    } finally {
+        cancelledFetcher.cleanup()
+    }
 }
+
+private suspend fun verifyInvalidUrlFailure(urlString: String) {
+    val loadDataFetcher = AppleUrlSessionDataFetcher(CoreGlideUrl(urlString))
+    try {
+        val callbackResult = CompletableDeferred<Result<BufferedSource?>>()
+        loadDataFetcher.loadData(
+            CorePriority.NORMAL,
+            object : CoreDataFetcher.DataCallback<BufferedSource> {
+                override fun onDataReady(data: BufferedSource?) {
+                    data?.close()
+                    callbackResult.complete(Result.success(data))
+                }
+
+                override fun onLoadFailed(e: Exception) {
+                    callbackResult.complete(Result.failure(e))
+                }
+            },
+        )
+        val callbackOutcome =
+            withContext(Dispatchers.Default) {
+                withTimeout(INVALID_URL_CALLBACK_TIMEOUT) { callbackResult.await() }
+            }
+        val callbackFailure = callbackOutcome.exceptionOrNull()
+        assertIs<CoreHttpException>(
+            callbackFailure,
+            "Expected CoreHttpException from AppleUrlSessionDataFetcher.loadData($urlString), " +
+                "got $callbackOutcome",
+        )
+    } finally {
+        loadDataFetcher.cleanup()
+    }
+
+    val fetchBytesFetcher = AppleUrlSessionDataFetcher(CoreGlideUrl(urlString))
+    try {
+        val fetchFailure =
+            assertFailsWith<CoreHttpException>(
+                "Expected CoreHttpException from AppleUrlSessionDataFetcher.fetchBytes($urlString)"
+            ) {
+                fetchBytesFetcher.fetchBytes(CorePriority.NORMAL)
+            }
+        assertTrue(
+            fetchFailure.message.orEmpty().isNotBlank(),
+            "CoreHttpException from fetchBytes($urlString) must include a diagnostic message",
+        )
+    } finally {
+        fetchBytesFetcher.cleanup()
+    }
+}
+
+private val INVALID_URL_CALLBACK_TIMEOUT = 10.seconds
 
 private const val PROBE_DIM = 100

@@ -28,13 +28,8 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.TimeSource
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
 import okio.Buffer
 
 /**
@@ -314,11 +309,21 @@ internal class GifParityTest : PlatformParityTestBase() {
             remote.release()
         }
 
-        val cached = awaitAnimatedDiskHit(glideCore, remoteRequest)
+        val cached =
+            awaitDiskCacheHit(
+                core = glideCore,
+                request = remoteRequest,
+                expectedDataSource = CoreDataSource.DATA_DISK_CACHE,
+            )
         try {
             assertEquals(CoreDataSource.DATA_DISK_CACHE, cached.dataSource)
             assertTrue(cached.value.isAnimated)
-            assertEquals(1, getHttpCalls())
+            assertEquals(
+                1,
+                getHttpCalls(),
+                "Animated GIF disk cache poll must not trigger extra HTTP fetch " +
+                    "(calls=${getHttpCalls()})",
+            )
         } finally {
             cached.release()
         }
@@ -385,25 +390,6 @@ internal class GifParityTest : PlatformParityTestBase() {
             success.release()
             directDecoder.clear()
         }
-    }
-
-    private suspend fun awaitAnimatedDiskHit(
-        glideCore: GlideCore,
-        request: ImageRequest<PlatformImage>,
-    ): GlideResult.Success<PlatformImage> {
-        val mark = TimeSource.Monotonic.markNow()
-        var lastSource: CoreDataSource? = null
-        while (mark.elapsedNow() < DISK_WAIT_TIMEOUT) {
-            glideCore.clearMemory()
-            val candidate = assertIs<GlideResult.Success<PlatformImage>>(glideCore.execute(request))
-            if (candidate.dataSource == CoreDataSource.DATA_DISK_CACHE) {
-                return candidate
-            }
-            lastSource = candidate.dataSource
-            candidate.release()
-            withContext(Dispatchers.Default) { delay(DISK_POLL_DELAY) }
-        }
-        error("Expected DATA_DISK_CACHE hit for animated GIF, last source was $lastSource")
     }
 
     private fun verifyDisposalWrapAndTransparency(fileName: String, expectedDisposal: Int) {
@@ -495,8 +481,6 @@ internal class GifParityTest : PlatformParityTestBase() {
 
     private companion object {
         private val EXECUTE_TIMEOUT = 60.seconds
-        private val DISK_WAIT_TIMEOUT = 5.seconds
-        private val DISK_POLL_DELAY = 20.milliseconds
         private const val MIN_ROW_WIDTH = 4
         private const val MIN_VALID_DELAY_CS = 2
         private const val DEFAULT_DELAY_MS = 100
