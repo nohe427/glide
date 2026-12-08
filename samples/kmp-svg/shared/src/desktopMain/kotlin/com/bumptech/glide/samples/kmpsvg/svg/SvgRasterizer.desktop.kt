@@ -22,6 +22,7 @@ actual fun rasterizeSvgToPlatformImage(
     width: Int,
     height: Int,
 ): PlatformImage {
+    SvgSizing.validateRenderDimensions(width, height)
     val viewport = computeViewportTransform(document, width, height)
     val image = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
     val g2d = image.createGraphics()

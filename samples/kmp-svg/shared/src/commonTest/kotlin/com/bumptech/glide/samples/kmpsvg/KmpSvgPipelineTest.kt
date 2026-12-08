@@ -7,18 +7,21 @@ import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.engine.CoreDataCacheKey
+import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.model.CoreGlideUrl
 import com.bumptech.glide.core.load.model.ExistingFilePathModelLoader
 import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.core.signature.CoreEmptySignature
 import com.bumptech.glide.samples.kmpsvg.svg.LocalSvgModel
 import com.bumptech.glide.samples.kmpsvg.svg.LocalSvgModelLoader
+import com.bumptech.glide.samples.kmpsvg.svg.MAX_SVG_XML_BYTES
 import com.bumptech.glide.samples.kmpsvg.svg.SvgBufferedSourceDecoder
 import com.bumptech.glide.samples.kmpsvg.svg.SvgDocument
 import com.bumptech.glide.samples.kmpsvg.svg.SvgParseException
 import com.bumptech.glide.samples.kmpsvg.svg.SvgParser
 import com.bumptech.glide.samples.kmpsvg.svg.SvgPathDecoder
 import com.bumptech.glide.samples.kmpsvg.svg.SvgSizing
+import com.bumptech.glide.samples.kmpsvg.svg.rasterizeSvgToPlatformImage
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -237,6 +240,131 @@ abstract class KmpSvgPipelineTest {
         }
     }
 
+    @Test
+    fun oversizedSvgDimensionsDownsampleCleanlyEndToEnd() = runTest {
+        withPipelineCore { core, _ ->
+            val extremeAspectSvg =
+                "<svg width='1' height='10000000'>" +
+                    "<rect width='1' height='10000000' fill='#ff0000'/></svg>"
+            val parsedExtreme = SvgParser.parse(extremeAspectSvg)
+            val directExtreme =
+                rasterizeSvgToPlatformImage(
+                    parsedExtreme,
+                    parsedExtreme.renderWidth,
+                    parsedExtreme.renderHeight,
+                )
+            assertEquals(1, directExtreme.width)
+            assertEquals(SvgSizing.MAX_RENDER_EDGE_PX, directExtreme.height)
+
+            val extremeAspectModel =
+                LocalSvgModel(
+                    id = "extreme_aspect",
+                    label = "Extreme Aspect SVG",
+                    svgContent = extremeAspectSvg,
+                )
+            val extremeRequest =
+                ImageRequest.Builder(extremeAspectModel, PlatformImage::class)
+                    .config {
+                        override(CoreTarget.SIZE_ORIGINAL)
+                        diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+                    }
+                    .build()
+            assertIs<GlideResult.Success<PlatformImage>>(core.execute(extremeRequest)).use { success
+                ->
+                assertEquals(1, success.value.width)
+                assertEquals(SvgSizing.MAX_RENDER_EDGE_PX, success.value.height)
+            }
+
+            val hugeModel =
+                LocalSvgModel(
+                    id = "huge_square",
+                    label = "Huge Square SVG",
+                    svgContent =
+                        "<svg width='50000' height='25000'>" +
+                            "<rect width='50000' height='25000' fill='#00ff00'/></svg>",
+                )
+            val hugeOverrideRequest =
+                ImageRequest.Builder(hugeModel, PlatformImage::class)
+                    .config {
+                        override(OVERRIDE_EXACT_WIDTH, OVERRIDE_EXACT_WIDTH)
+                        diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+                    }
+                    .build()
+            assertIs<GlideResult.Success<PlatformImage>>(core.execute(hugeOverrideRequest)).use {
+                success ->
+                assertEquals(OVERRIDE_EXACT_WIDTH, success.value.width)
+                assertEquals(OVERRIDE_EXACT_WIDTH / 2, success.value.height)
+                assertTrue(countNonTransparentPixels(success.value) > 0)
+            }
+        }
+    }
+
+    @Test
+    fun namespacedDoctypeSvgWithLeadingWhitespaceWorksEndToEnd() = runTest {
+        withPipelineCore { core, _ ->
+            val namespacedDoctypeSvg =
+                " ".repeat(WHITESPACE_PREFIX_LEN) +
+                    "<!DOCTYPE svg [ <!-- W3C's DTD comment --> ]>" +
+                    "<svg:svg xmlns:svg='http://www.w3.org/2000/svg' width='64' height='64'>" +
+                    "<svg:rect width='64' height='64' fill='#0000ff'/></svg:svg>"
+            val namespacedModel =
+                LocalSvgModel("ns_doctype", "Namespaced DOCTYPE SVG", namespacedDoctypeSvg)
+            assertIs<GlideResult.Success<PlatformImage>>(
+                    core.execute(
+                        ImageRequest.Builder(namespacedModel, PlatformImage::class)
+                            .config { override(CoreTarget.SIZE_ORIGINAL) }
+                            .build()
+                    )
+                )
+                .use { success ->
+                    assertEquals(NAMESPACED_SIZE, success.value.width)
+                    assertEquals(NAMESPACED_SIZE, success.value.height)
+                    assertTrue(countNonTransparentPixels(success.value) > 0)
+                }
+        }
+    }
+
+    @Test
+    fun oversizedXmlPayloadsFailCleanlyInPathDecoderAndPipeline() = runTest {
+        withPipelineCore { core, _ ->
+            val oversizedXmlBytes =
+                buildString(MAX_SVG_XML_BYTES + EXTRA_BYTES) {
+                        append("<svg width='10' height='10'><!-- ")
+                        repeat(MAX_SVG_XML_BYTES) { append('a') }
+                        append(" --></svg>")
+                    }
+                    .encodeToByteArray()
+            val oversizedDiskKey =
+                CoreDataCacheKey(
+                    CoreGlideUrl("https://glide-kmp-svg.local/oversized.svg"),
+                    CoreEmptySignature,
+                )
+            core.diskCache.put(oversizedDiskKey) { sink ->
+                sink.write(oversizedXmlBytes)
+                true
+            }
+            val oversizedSnap = assertNotNull(core.diskCache.get(oversizedDiskKey))
+            oversizedSnap.use { snap ->
+                val path = assertNotNull(snap.filePath)
+                val pathDecoder = SvgPathDecoder()
+                assertTrue(pathDecoder.handles(path, CoreOptions()))
+                assertFailsWith<SvgParseException> {
+                    pathDecoder.decode(path, NAMESPACED_SIZE, NAMESPACED_SIZE, CoreOptions())
+                }
+            }
+
+            val oversizedLocalModel =
+                LocalSvgModel("oversized_xml", "Oversized XML", oversizedXmlBytes.decodeToString())
+            val oversizedLocalResult =
+                core.execute(
+                    ImageRequest.Builder(oversizedLocalModel, PlatformImage::class)
+                        .config { diskCacheStrategy(CoreDiskCacheStrategy.NONE) }
+                        .build()
+                )
+            assertIs<GlideResult.Failure>(oversizedLocalResult)
+        }
+    }
+
     private suspend fun assertRemoteLoadPopulatesDiskCache(
         core: GlideCore,
         tracker: SvgRequestTracker,
@@ -334,6 +462,9 @@ abstract class KmpSvgPipelineTest {
         private const val OVERRIDE_EXACT_WIDTH = 320
         private const val OVERRIDE_EXACT_HEIGHT = 480
         private const val EXPECTED_TWO_REQUESTS = 2
+        private const val WHITESPACE_PREFIX_LEN = 128
+        private const val NAMESPACED_SIZE = 64
+        private const val EXTRA_BYTES = 64
         private val PNG_HEADER_BYTES =
             byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
     }

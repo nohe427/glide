@@ -135,19 +135,22 @@ internal class SvgXmlReader(private val src: String) {
         var bracketDepth = 0
         var quote: Char? = null
         while (pos < src.length) {
-            val ch = src[pos++]
             if (quote != null) {
-                if (ch == quote) {
+                if (src[pos++] == quote) {
                     quote = null
                 }
-            } else if (ch == '"' || ch == '\'') {
-                quote = ch
-            } else if (ch == '[') {
-                bracketDepth++
-            } else if (ch == ']') {
-                bracketDepth = (bracketDepth - 1).coerceAtLeast(0)
-            } else if (ch == '>' && bracketDepth == 0) {
-                return
+            } else if (src.startsWith("<!--", pos)) {
+                skipDelimited("<!--", "-->", "comment")
+            } else if (src.startsWith("<?", pos)) {
+                skipDelimited("<?", "?>", "processing instruction")
+            } else {
+                val ch = src[pos++]
+                when {
+                    ch == '"' || ch == '\'' -> quote = ch
+                    ch == '[' -> bracketDepth++
+                    ch == ']' -> bracketDepth = (bracketDepth - 1).coerceAtLeast(0)
+                    ch == '>' && bracketDepth == 0 -> return
+                }
             }
         }
         throw SvgParseException("Unclosed <!DOCTYPE declaration")

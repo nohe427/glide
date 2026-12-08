@@ -25,12 +25,24 @@ import okio.use
 
 private const val SVG_SNIFF_PROBE_BYTES = 64
 private const val SVG_HEADER_PEEK_BYTES = 8192
+private const val KIBIBYTE = 1024
+private const val MAX_SVG_XML_MIB = 8
+internal const val MAX_SVG_XML_BYTES: Int = MAX_SVG_XML_MIB * KIBIBYTE * KIBIBYTE
 private const val BASE_DOCUMENT_BYTE_SIZE = 64
 private const val ESTIMATED_BYTES_PER_ELEMENT = 64
 private const val UTF8_BOM_0 = 0xEF.toByte()
 private const val UTF8_BOM_1 = 0xBB.toByte()
 private const val UTF8_BOM_2 = 0xBF.toByte()
 private const val BOM_LENGTH = 3
+private val OPEN_ANGLE_BYTE = '<'.code.toByte()
+private val CLOSE_ANGLE_BYTE = '>'.code.toByte()
+private val SLASH_BYTE = '/'.code.toByte()
+private val BANG_BYTE = '!'.code.toByte()
+private val QUESTION_BYTE = '?'.code.toByte()
+private val SPACE_BYTE = ' '.code.toByte()
+private val TAB_BYTE = '\t'.code.toByte()
+private val LF_BYTE = '\n'.code.toByte()
+private val CR_BYTE = '\r'.code.toByte()
 
 /** Model representing an in-memory SVG payload for reflection-free Glide loading. */
 data class LocalSvgModel(val id: String, val label: String, val svgContent: String)
@@ -129,24 +141,27 @@ class SvgBufferedSourceDecoder : CoreResourceDecoder<BufferedSource, SvgDocument
         width: Int,
         height: Int,
         options: CoreOptions,
-    ): CoreResource<SvgDocument> = decodeSvgXml(source.readUtf8(), width, height)
+    ): CoreResource<SvgDocument> = decodeSvgXml(readBoundedSvgXml(source), width, height)
 }
 
 /** [CoreResourceDecoder] decoding [ByteArray] SVG payloads into aspect-sized [SvgDocument]s. */
 class SvgByteArrayDecoder : CoreResourceDecoder<ByteArray, SvgDocument> {
-    override fun handles(source: ByteArray, options: CoreOptions): Boolean {
-        val prefixLen = minOf(source.size, SVG_HEADER_PEEK_BYTES)
-        return source.isNotEmpty() &&
-            startsWithXmlTagMarker(source, prefixLen) &&
-            SvgParser.looksLikeSvg(source.decodeToString(endIndex = prefixLen))
-    }
+    override fun handles(source: ByteArray, options: CoreOptions): Boolean =
+        SvgSourceSniffer.looksLikeSvgBytes(source)
 
     override fun decode(
         source: ByteArray,
         width: Int,
         height: Int,
         options: CoreOptions,
-    ): CoreResource<SvgDocument> = decodeSvgXml(source.decodeToString(), width, height)
+    ): CoreResource<SvgDocument> {
+        if (source.size > MAX_SVG_XML_BYTES) {
+            throw SvgParseException(
+                "SVG XML payload exceeds maximum allowed size of $MAX_SVG_XML_BYTES bytes"
+            )
+        }
+        return decodeSvgXml(source.decodeToString(), width, height)
+    }
 }
 
 /**
@@ -167,7 +182,7 @@ class SvgPathDecoder : CoreResourceDecoder<Path, SvgDocument> {
         height: Int,
         options: CoreOptions,
     ): CoreResource<SvgDocument> {
-        val svgXml = readPathToBufferedSource(source).use { it.readUtf8() }
+        val svgXml = readPathToBufferedSource(source).use(::readBoundedSvgXml)
         return decodeSvgXml(svgXml, width, height)
     }
 }
@@ -211,14 +226,27 @@ object SvgGlideModule : GlideCoreModule {
     }
 }
 
+private fun readBoundedSvgXml(source: BufferedSource): String {
+    if (source.request(MAX_SVG_XML_BYTES.toLong() + 1L)) {
+        throw SvgParseException(
+            "SVG XML payload exceeds maximum allowed size of $MAX_SVG_XML_BYTES bytes"
+        )
+    }
+    return source.readUtf8()
+}
+
 private fun decodeSvgXml(svgXml: String, width: Int, height: Int): CoreResource<SvgDocument> {
     val parsed = SvgParser.parse(svgXml)
     val (resolvedWidth, resolvedHeight) = SvgSizing.resolveDimensions(parsed, width, height)
     return SvgResource(parsed.withRenderSize(resolvedWidth, resolvedHeight))
 }
 
-private fun estimateDocumentByteSize(doc: SvgDocument): Int =
-    maxOf(1, BASE_DOCUMENT_BYTE_SIZE + countElements(doc.elements) * ESTIMATED_BYTES_PER_ELEMENT)
+private fun estimateDocumentByteSize(doc: SvgDocument): Int {
+    val estimated =
+        BASE_DOCUMENT_BYTE_SIZE.toLong() +
+            countElements(doc.elements).toLong() * ESTIMATED_BYTES_PER_ELEMENT.toLong()
+    return estimated.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+}
 
 private fun countElements(elements: List<SvgElement>): Int {
     var count = 0
@@ -234,57 +262,122 @@ private fun countElements(elements: List<SvgElement>): Int {
 }
 
 private fun looksLikeSvgSource(source: BufferedSource): Boolean =
-    try {
-        val peek = source.peek()
-        val probe = ByteArray(SVG_SNIFF_PROBE_BYTES)
-        val probeRead = readUpTo(peek, probe, offset = 0, limit = probe.size)
-        if (probeRead <= 0 || !startsWithXmlTagMarker(probe, probeRead)) {
+    SvgSourceSniffer.looksLikeSvgSource(source)
+
+private object SvgSourceSniffer {
+    fun looksLikeSvgSource(source: BufferedSource): Boolean =
+        try {
+            val peek = source.peek()
+            val tagOffset = findXmlTagOffset(peek)
+            if (tagOffset < 0) {
+                false
+            } else {
+                val directEnd = findDirectRootTagEnd(peek.buffer, tagOffset)
+                val endOffset =
+                    if (directEnd != null) {
+                        directEnd.toLong()
+                    } else {
+                        peek.request(SVG_HEADER_PEEK_BYTES.toLong())
+                        minOf(SVG_HEADER_PEEK_BYTES.toLong(), peek.buffer.size)
+                    }
+                if (tagOffset > 0) {
+                    peek.skip(tagOffset.toLong())
+                }
+                val remaining = endOffset - tagOffset.toLong()
+                remaining > 0L && SvgParser.looksLikeSvg(peek.readUtf8(remaining))
+            }
+        } catch (_: IOException) {
             false
-        } else {
-            val fullHeader = ByteArray(SVG_HEADER_PEEK_BYTES)
-            probe.copyInto(fullHeader, destinationOffset = 0, startIndex = 0, endIndex = probeRead)
-            val totalRead =
-                probeRead +
-                    readUpTo(
-                        source = peek,
-                        dst = fullHeader,
-                        offset = probeRead,
-                        limit = fullHeader.size - probeRead,
-                    )
-            SvgParser.looksLikeSvg(fullHeader.decodeToString(endIndex = totalRead))
         }
-    } catch (_: IOException) {
-        false
-    }
 
-private fun readUpTo(source: BufferedSource, dst: ByteArray, offset: Int, limit: Int): Int {
-    var total = 0
-    while (total < limit) {
-        val read = source.read(dst, offset + total, limit - total)
-        if (read == -1) {
-            break
+    fun looksLikeSvgBytes(source: ByteArray): Boolean {
+        val prefixLen = minOf(source.size, SVG_HEADER_PEEK_BYTES)
+        val tagOffset = findXmlTagOffset(source, prefixLen)
+        if (tagOffset < 0) {
+            return false
         }
-        total += read
+        val endOffset =
+            findDirectRootTagEnd(tagOffset, prefixLen) { idx -> source[idx] } ?: prefixLen
+        return SvgParser.looksLikeSvg(
+            source.decodeToString(startIndex = tagOffset, endIndex = endOffset)
+        )
     }
-    return total
-}
 
-private fun startsWithXmlTagMarker(bytes: ByteArray, length: Int): Boolean {
-    var i = if (hasUtf8Bom(bytes, length)) BOM_LENGTH else 0
-    while (i < length && isXmlWhitespaceByte(bytes[i])) {
-        i++
+    private fun findDirectRootTagEnd(buffer: Buffer, tagOffset: Int): Int? {
+        val limit = minOf(SVG_HEADER_PEEK_BYTES.toLong(), buffer.size).toInt()
+        return findDirectRootTagEnd(tagOffset, limit) { idx -> buffer[idx.toLong()] }
     }
-    return i < length && bytes[i] == '<'.code.toByte()
+
+    private inline fun findDirectRootTagEnd(
+        tagOffset: Int,
+        limit: Int,
+        byteAt: (Int) -> Byte,
+    ): Int? {
+        val nextIndex = tagOffset + 1
+        var end = nextIndex
+        var result: Int? = null
+        if (nextIndex < limit) {
+            val nextByte = byteAt(nextIndex)
+            if (nextByte != BANG_BYTE && nextByte != QUESTION_BYTE) {
+                while (end < limit && !isRootTagEndByte(byteAt(end))) {
+                    end++
+                }
+                if (end < limit) {
+                    result = end + 1
+                }
+            }
+        }
+        return result
+    }
+
+    private fun findXmlTagOffset(peek: BufferedSource): Int {
+        peek.request(SVG_SNIFF_PROBE_BYTES.toLong())
+        val buffer = peek.buffer
+        var available = minOf(SVG_HEADER_PEEK_BYTES.toLong(), buffer.size).toInt()
+        var index = if (hasUtf8Bom(available) { idx -> buffer[idx.toLong()] }) BOM_LENGTH else 0
+        var foundOffset = -1
+        var exhausted = available <= 0
+        while (index < SVG_HEADER_PEEK_BYTES && foundOffset < 0 && !exhausted) {
+            if (index >= available) {
+                peek.request(SVG_HEADER_PEEK_BYTES.toLong())
+                available = minOf(SVG_HEADER_PEEK_BYTES.toLong(), buffer.size).toInt()
+                exhausted = index >= available
+            }
+            if (!exhausted) {
+                val b = buffer[index.toLong()]
+                when {
+                    b == OPEN_ANGLE_BYTE -> foundOffset = index
+                    isXmlWhitespaceByte(b) -> index++
+                    else -> exhausted = true
+                }
+            }
+        }
+        return foundOffset
+    }
+
+    private fun findXmlTagOffset(bytes: ByteArray, length: Int): Int {
+        var result = -1
+        if (length > 0) {
+            var index = if (hasUtf8Bom(length) { idx -> bytes[idx] }) BOM_LENGTH else 0
+            while (index < length && isXmlWhitespaceByte(bytes[index])) {
+                index++
+            }
+            if (index < length && bytes[index] == OPEN_ANGLE_BYTE) {
+                result = index
+            }
+        }
+        return result
+    }
+
+    private inline fun hasUtf8Bom(length: Int, byteAt: (Int) -> Byte): Boolean =
+        length >= BOM_LENGTH &&
+            byteAt(0) == UTF8_BOM_0 &&
+            byteAt(1) == UTF8_BOM_1 &&
+            byteAt(2) == UTF8_BOM_2
+
+    private fun isRootTagEndByte(b: Byte): Boolean =
+        isXmlWhitespaceByte(b) || b == CLOSE_ANGLE_BYTE || b == SLASH_BYTE
+
+    private fun isXmlWhitespaceByte(b: Byte): Boolean =
+        b == SPACE_BYTE || b == TAB_BYTE || b == LF_BYTE || b == CR_BYTE
 }
-
-private fun hasUtf8Bom(bytes: ByteArray, length: Int): Boolean =
-    length >= BOM_LENGTH &&
-        bytes[0] == UTF8_BOM_0 &&
-        bytes[1] == UTF8_BOM_1 &&
-        bytes[2] == UTF8_BOM_2
-
-private fun isXmlWhitespaceByte(b: Byte): Boolean =
-    b == ' '.code.toByte() ||
-        b == '\t'.code.toByte() ||
-        b == '\n'.code.toByte() ||
-        b == '\r'.code.toByte()

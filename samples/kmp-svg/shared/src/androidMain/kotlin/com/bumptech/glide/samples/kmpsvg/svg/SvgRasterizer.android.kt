@@ -20,6 +20,7 @@ actual fun rasterizeSvgToPlatformImage(
     width: Int,
     height: Int,
 ): PlatformImage {
+    SvgSizing.validateRenderDimensions(width, height)
     val viewport = computeViewportTransform(document, width, height)
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)

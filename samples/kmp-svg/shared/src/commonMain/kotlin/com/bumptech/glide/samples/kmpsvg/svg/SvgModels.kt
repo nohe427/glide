@@ -2,7 +2,6 @@ package com.bumptech.glide.samples.kmpsvg.svg
 
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.tan
 
@@ -196,14 +195,16 @@ data class SvgDocument(
     val intrinsicHeight: Float,
     val viewBox: SvgViewBox?,
     val elements: List<SvgElement> = emptyList(),
-    val renderWidth: Int = intrinsicWidth.roundToInt().coerceAtLeast(1),
-    val renderHeight: Int = intrinsicHeight.roundToInt().coerceAtLeast(1),
+    val renderWidth: Int = SvgSizing.defaultRenderWidth(intrinsicWidth, intrinsicHeight),
+    val renderHeight: Int = SvgSizing.defaultRenderHeight(intrinsicWidth, intrinsicHeight),
 ) {
+    init {
+        SvgSizing.validateRenderDimensions(renderWidth, renderHeight)
+    }
+
     /** Returns a copy of this [SvgDocument] configured to rasterize at [width] x [height]. */
     fun withRenderSize(width: Int, height: Int): SvgDocument {
-        require(width > 0 && height > 0) {
-            "SVG render dimensions must be positive, got ${width}x$height"
-        }
+        SvgSizing.validateRenderDimensions(width, height)
         return copy(renderWidth = width, renderHeight = height)
     }
 }
