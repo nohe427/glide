@@ -12,9 +12,11 @@ import com.bumptech.glide.request.target.SizeReadyCallback
 import com.bumptech.glide.request.target.Target
 import com.bumptech.glide.request.transition.Transition
 import com.bumptech.glide.util.Util
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 
@@ -156,6 +158,17 @@ public fun <ResourceT : Any> RequestBuilder<ResourceT>.flowResolvable(
 ): Flow<GlideFlowInstant<ResourceT>> = flow(size)
 
 /**
+ * Variant of [flowResolvable] that invokes [onLoadCleared] synchronously inside
+ * [Target.onLoadCleared] before Glide releases the underlying resource.
+ */
+@OptIn(ExperimentGlideFlows::class)
+@InternalGlideApi
+public fun <ResourceT : Any> RequestBuilder<ResourceT>.flowResolvable(
+    size: ResolvableGlideSize,
+    onLoadCleared: () -> Unit,
+): Flow<GlideFlowInstant<ResourceT>> = flow(size, onLoadCleared)
+
+/**
  * A [Status] and value pair, where the value is either a [Placeholder] or a [Resource] depending on
  * how far the Glide load has progressed and/or how successful it's been.
  */
@@ -222,15 +235,23 @@ public data class Resource<ResourceT>(
 @InternalGlideApi
 @ExperimentGlideFlows
 private fun <ResourceT : Any> RequestBuilder<ResourceT>.flow(
-    size: ResolvableGlideSize
+    size: ResolvableGlideSize,
+    onLoadCleared: (() -> Unit)? = null,
 ): Flow<GlideFlowInstant<ResourceT>> {
     val requestBuilder = this
     val requestManager = RequestBuilderInternalBridge.getRequestManager(requestBuilder)
     return callbackFlow {
-        val target = FlowTarget(this, size)
-        RequestBuilderInternalBridge.intoDirect(requestBuilder, target)
-        awaitClose { requestManager.clear(target) }
-    }
+            val target = FlowTarget(this, size, onLoadCleared)
+            RequestBuilderInternalBridge.intoDirect(requestBuilder, target)
+            awaitClose {
+                target.isFlowClosed = true
+                close()
+                requestManager.clear(target)
+            }
+        }
+        // Preserve synchronous intoDirect startup and multi-restart bursts even if callers apply
+        // .buffer(Channel.RENDEZVOUS) or .buffer(1) downstream.
+        .buffer(Channel.UNLIMITED)
 }
 
 /**
@@ -262,38 +283,42 @@ private fun <ResourceT : Any> RequestBuilder<ResourceT>.flow(
 @InternalGlideApi
 private class FlowTarget<ResourceT : Any>(
     private val scope: ProducerScope<GlideFlowInstant<ResourceT>>,
-    private val size: ResolvableGlideSize,
+    size: ResolvableGlideSize,
+    private val onLoadCleared: (() -> Unit)? = null,
 ) : Target<ResourceT>, RequestListener<ResourceT> {
-    private val sizeLock = Any()
+    @Volatile var isFlowClosed: Boolean = false
+    private val sizeLock = if (size is AsyncGlideSize) Any() else null
 
-    @GuardedBy("sizeLock") @Volatile private var resolvedSize: Size? = null
+    @GuardedBy("sizeLock")
+    @Volatile
+    private var resolvedSize: Size? = (size as? ImmediateGlideSize)?.size
     @Volatile private var currentRequest: Request? = null
     @Volatile private var lastResource: ResourceT? = null
 
-    @GuardedBy("sizeLock") private val sizeReadyCallbacks = mutableListOf<SizeReadyCallback>()
+    @GuardedBy("sizeLock") private var sizeReadyCallbacks: MutableList<SizeReadyCallback>? = null
 
     init {
-        when (size) {
-            // If we have a size, skip the coroutine, we can continue immediately.
-            is ImmediateGlideSize -> synchronized(sizeLock) { resolvedSize = size.size }
-            // Otherwise, we do not want to block the flow while waiting on a size because one or
-            // more
-            // requests in the chain may have a fixed size, even if the primary request does not.
-            // Starting the Glide request right away allows any subrequest that has a fixed size to
-            // begin immediately, shaving off some small amount of time.
-            is AsyncGlideSize ->
-                scope.launch {
-                    val localResolvedSize = size.asyncSize()
-                    val callbacksToNotify: List<SizeReadyCallback>
-                    synchronized(sizeLock) {
-                        resolvedSize = localResolvedSize
-                        callbacksToNotify = ArrayList(sizeReadyCallbacks)
-                        sizeReadyCallbacks.clear()
-                    }
-                    callbacksToNotify.forEach {
-                        it.onSizeReady(localResolvedSize.width, localResolvedSize.height)
+        if (size is AsyncGlideSize) {
+            // Do not block the flow while waiting on a size because one or more subrequests in the
+            // chain may have a fixed size, allowing them to begin immediately.
+            scope.launch {
+                val localResolvedSize = size.asyncSize()
+                val callbacksToNotify: MutableList<SizeReadyCallback>?
+                val lock = checkNotNull(sizeLock)
+                synchronized(lock) {
+                    resolvedSize = localResolvedSize
+                    callbacksToNotify = sizeReadyCallbacks
+                    sizeReadyCallbacks = null
+                }
+                if (callbacksToNotify != null) {
+                    for (i in 0 until callbacksToNotify.size) {
+                        callbacksToNotify[i].onSizeReady(
+                            localResolvedSize.width,
+                            localResolvedSize.height,
+                        )
                     }
                 }
+            }
         }
     }
 
@@ -305,30 +330,38 @@ private class FlowTarget<ResourceT : Any>(
 
     override fun onLoadStarted(placeholder: Drawable?) {
         lastResource = null
-        scope.trySend(Placeholder(Status.RUNNING, placeholder))
+        if (!isFlowClosed) {
+            scope.trySend(Placeholder(Status.RUNNING, placeholder))
+        }
     }
 
     override fun onLoadFailed(errorDrawable: Drawable?) {
-        scope.trySend(Placeholder(Status.FAILED, errorDrawable))
+        if (!isFlowClosed) {
+            scope.trySend(Placeholder(Status.FAILED, errorDrawable))
+        }
     }
 
     override fun onResourceReady(resource: ResourceT, transition: Transition<in ResourceT>?) {
-        lastResource = resource
-        scope.trySend(
-            Resource(
-                // currentRequest is the entire request state, so we can use it to figure out if
-                // this
-                // resource is from a thumbnail request (isComplete is false) or the primary
-                // request.
-                if (currentRequest?.isComplete == true) Status.SUCCEEDED else Status.RUNNING,
-                resource,
-            )
-        )
+        val localRequest = currentRequest
+        val status =
+            when {
+                localRequest == null -> Status.RUNNING
+                localRequest.isComplete -> Status.SUCCEEDED
+                localRequest.isRunning || localRequest.isCleared -> Status.RUNNING
+                else -> Status.FAILED
+            }
+        lastResource = if (status == Status.RUNNING) resource else null
+        if (!isFlowClosed) {
+            scope.trySend(Resource(status, resource))
+        }
     }
 
     override fun onLoadCleared(placeholder: Drawable?) {
         lastResource = null
-        scope.trySend(Placeholder(Status.CLEARED, placeholder))
+        onLoadCleared?.invoke()
+        if (!isFlowClosed) {
+            scope.trySend(Placeholder(Status.CLEARED, placeholder))
+        }
     }
 
     override fun getSize(cb: SizeReadyCallback) {
@@ -338,11 +371,15 @@ private class FlowTarget<ResourceT : Any>(
             return
         }
 
+        val lock = sizeLock ?: return
         val lockedResolvedSize =
-            synchronized(sizeLock) {
+            synchronized(lock) {
                 val currentSize = resolvedSize
                 if (currentSize == null) {
-                    sizeReadyCallbacks.add(cb)
+                    val callbacks =
+                        sizeReadyCallbacks
+                            ?: ArrayList<SizeReadyCallback>(2).also { sizeReadyCallbacks = it }
+                    callbacks.add(cb)
                 }
                 currentSize
             }
@@ -352,7 +389,11 @@ private class FlowTarget<ResourceT : Any>(
     }
 
     override fun removeCallback(cb: SizeReadyCallback) {
-        synchronized(sizeLock) { sizeReadyCallbacks.remove(cb) }
+        if (resolvedSize != null) {
+            return
+        }
+        val lock = sizeLock ?: return
+        synchronized(lock) { sizeReadyCallbacks?.remove(cb) }
     }
 
     override fun setRequest(request: Request?) {
@@ -371,14 +412,18 @@ private class FlowTarget<ResourceT : Any>(
     ): Boolean {
         val localLastResource = lastResource
         val localRequest = currentRequest
-        if (
+        val handled =
             localLastResource != null &&
                 localRequest?.isComplete == false &&
-                !localRequest.isRunning
-        ) {
-            scope.channel.trySend(Resource(Status.FAILED, localLastResource))
+                !localRequest.isRunning &&
+                !localRequest.isCleared
+        if (handled) {
+            lastResource = null
+            if (!isFlowClosed) {
+                scope.trySend(Resource(Status.FAILED, localLastResource))
+            }
         }
-        return false
+        return handled
     }
 
     override fun onResourceReady(

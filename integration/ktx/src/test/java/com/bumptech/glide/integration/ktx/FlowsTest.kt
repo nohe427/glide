@@ -19,27 +19,36 @@ import com.bumptech.glide.RequestManager
 import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.Key
 import com.bumptech.glide.load.Options
+import com.bumptech.glide.load.ResourceDecoder
+import com.bumptech.glide.load.data.DataFetcher
+import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.bumptech.glide.load.engine.GlideException
+import com.bumptech.glide.load.engine.Resource as GlideEngineResource
 import com.bumptech.glide.load.engine.cache.MemoryCache
 import com.bumptech.glide.load.engine.executor.GlideExecutor
 import com.bumptech.glide.load.engine.executor.GlideIdlingResources
 import com.bumptech.glide.load.model.ModelLoader
 import com.bumptech.glide.load.model.ModelLoaderFactory
 import com.bumptech.glide.load.model.MultiModelLoaderFactory
+import com.bumptech.glide.load.resource.drawable.DrawableResource
 import com.bumptech.glide.request.RequestListener
 import com.bumptech.glide.request.target.SizeReadyCallback
 import com.bumptech.glide.request.target.Target
+import com.bumptech.glide.signature.ObjectKey
 import com.google.common.truth.Correspondence
 import com.google.common.truth.IterableSubject
 import com.google.common.truth.Truth.assertThat
 import java.io.File
+import java.io.InputStream
 import java.lang.RuntimeException
+import java.util.Collections
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.reflect.KClass
@@ -52,6 +61,8 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.take
@@ -827,6 +838,364 @@ class FlowsTest {
             assertThat(completedCount.get()).isEqualTo(iterations / 2)
         }
 
+    @Test
+    fun flow_failingPrimaryBeforeThumbFinishes_emitsFailedNotRunningForThumb() = runBlocking {
+        Glide.tearDown()
+        Glide.init(
+            context,
+            GlideBuilder()
+                .setSourceExecutor(GlideExecutor.newSourceBuilder().setThreadCount(4).build()),
+        )
+        registerGatedFakeModelLoader()
+        val requestManager = Glide.with(context)
+        val thumbGate = CountDownLatch(1)
+        val thumbModel = GatedFakeModel(thumbGate, newImageFile())
+        val errorDrawable = ColorDrawable(Color.RED)
+        val missingResourceId = 123
+
+        val emissions = Collections.synchronizedList(mutableListOf<GlideFlowInstant<Drawable>>())
+        val primaryFailed = CompletableDeferred<Unit>()
+        val thumbEmitted = CompletableDeferred<Unit>()
+
+        val job =
+            launch(Dispatchers.Default) {
+                requestManager
+                    .load(missingResourceId)
+                    .error(errorDrawable)
+                    .thumbnail(requestManager.load(thumbModel))
+                    .flow(100)
+                    .collect { instant ->
+                        emissions.add(instant)
+                        if (emissions.size == 2) {
+                            primaryFailed.complete(Unit)
+                        } else if (emissions.size == 3) {
+                            thumbEmitted.complete(Unit)
+                        }
+                    }
+            }
+
+        withTimeout(10_000L) { primaryFailed.await() }
+        assertThat(emissions.toList())
+            .containsExactly(
+                Placeholder<Drawable>(Status.RUNNING, null),
+                Placeholder<Drawable>(Status.FAILED, errorDrawable),
+            )
+            .inOrder()
+
+        thumbGate.countDown()
+        withTimeout(10_000L) { thumbEmitted.await() }
+        job.cancelAndJoin()
+
+        assertThat(emissions.toList())
+            .compareStatusAndType()
+            .containsExactly(
+                placeholder(Status.RUNNING),
+                placeholder(Status.FAILED),
+                resource(Status.FAILED),
+            )
+            .inOrder()
+    }
+
+    @Test
+    fun flow_failingPrimaryWithErrorAndSlowThumb_tracksRunningWhileErrorRunsThenFailed() =
+        runBlocking {
+            Glide.tearDown()
+            Glide.init(
+                context,
+                GlideBuilder()
+                    .setSourceExecutor(GlideExecutor.newSourceBuilder().setThreadCount(4).build()),
+            )
+            registerGatedFakeModelLoader()
+            val requestManager = Glide.with(context)
+            val primaryGate = CountDownLatch(1)
+            val errorGate = CountDownLatch(1)
+            val thumbGate = CountDownLatch(1)
+            val errorStarted = CompletableDeferred<Unit>()
+            val primaryModel = GatedFakeModel(primaryGate, null)
+            val errorModel = GatedFakeModel(errorGate, null, errorStarted)
+            val thumbModel = GatedFakeModel(thumbGate, newImageFile())
+
+            val emissions =
+                Collections.synchronizedList(mutableListOf<GlideFlowInstant<Drawable>>())
+            val runningReceived = CompletableDeferred<Unit>()
+            val thumbReceived = CompletableDeferred<Unit>()
+            val failedReceived = CompletableDeferred<Unit>()
+
+            val job =
+                launch(Dispatchers.Default) {
+                    requestManager
+                        .load(primaryModel)
+                        .thumbnail(requestManager.load(thumbModel))
+                        .error(requestManager.load(errorModel))
+                        .flow(100)
+                        .collect { instant ->
+                            emissions.add(instant)
+                            when (emissions.size) {
+                                1 -> runningReceived.complete(Unit)
+                                2 -> thumbReceived.complete(Unit)
+                                3 -> failedReceived.complete(Unit)
+                            }
+                        }
+                }
+
+            withTimeout(10_000L) { runningReceived.await() }
+            primaryGate.countDown()
+            withTimeout(10_000L) { errorStarted.await() }
+            thumbGate.countDown()
+            withTimeout(10_000L) { thumbReceived.await() }
+            errorGate.countDown()
+            withTimeout(10_000L) { failedReceived.await() }
+            onIdle()
+            job.cancelAndJoin()
+
+            assertThat(emissions.toList())
+                .compareStatusAndType()
+                .containsExactly(
+                    placeholder(Status.RUNNING),
+                    resource(Status.RUNNING),
+                    resource(Status.FAILED),
+                )
+                .inOrder()
+        }
+
+    @Test
+    fun flow_failingPrimaryWithSucceededThumbAndFailingError_omitsPlaceholderFailed() =
+        runBlocking {
+            registerGatedFakeModelLoader()
+            val requestManager = Glide.with(context)
+            val primaryGate = CountDownLatch(1)
+            val primaryModel = GatedFakeModel(primaryGate, null)
+            val thumbImage = newImageFile()
+            val missingResourceId = 123
+            val errorDrawable = ColorDrawable(Color.MAGENTA)
+
+            val emissions =
+                Collections.synchronizedList(mutableListOf<GlideFlowInstant<Drawable>>())
+            val thumbReceived = CompletableDeferred<Unit>()
+            val failedReceived = CompletableDeferred<Unit>()
+
+            val job =
+                launch(Dispatchers.Default) {
+                    requestManager
+                        .load(primaryModel)
+                        .thumbnail(requestManager.load(thumbImage))
+                        .error(requestManager.load(missingResourceId).error(errorDrawable))
+                        .flow(100)
+                        .collect { instant ->
+                            emissions.add(instant)
+                            if (instant is Resource && instant.status == Status.RUNNING) {
+                                thumbReceived.complete(Unit)
+                            } else if (instant.status == Status.FAILED) {
+                                failedReceived.complete(Unit)
+                            }
+                        }
+                }
+
+            withTimeout(10_000L) { thumbReceived.await() }
+            primaryGate.countDown()
+            withTimeout(10_000L) { failedReceived.await() }
+            onIdle()
+            delay(50)
+            job.cancelAndJoin()
+
+            assertThat(emissions.toList())
+                .compareStatusAndType()
+                .containsExactly(
+                    placeholder(Status.RUNNING),
+                    resource(Status.RUNNING),
+                    resource(Status.FAILED),
+                )
+                .inOrder()
+        }
+
+    @Test
+    fun flowResolvable_withOnLoadClearedHook_invokesHookSynchronouslyBeforeResourceRecycle() =
+        runBlocking {
+            val recycled = AtomicBoolean(false)
+            val hookCalled = AtomicBoolean(false)
+            val hookSawUnrecycled = AtomicBoolean(false)
+            val recycleSawHookCalled = AtomicBoolean(false)
+            registerTrackingDrawableLoader(recycled, hookCalled, recycleSawHookCalled)
+
+            val succeeded = CompletableDeferred<Unit>()
+            val job =
+                launch(Dispatchers.Default) {
+                    Glide.with(context)
+                        .load(TrackingResourceModel())
+                        .skipMemoryCache(true)
+                        .diskCacheStrategy(DiskCacheStrategy.NONE)
+                        .flowResolvable(ImmediateGlideSize(Size(100, 100))) {
+                            hookSawUnrecycled.set(!recycled.get())
+                            hookCalled.set(true)
+                        }
+                        .collect { instant ->
+                            if (instant.status == Status.SUCCEEDED) {
+                                succeeded.complete(Unit)
+                            }
+                        }
+                }
+
+            withTimeout(10_000L) { succeeded.await() }
+            job.cancelAndJoin()
+
+            assertThat(hookCalled.get()).isTrue()
+            assertThat(hookSawUnrecycled.get()).isTrue()
+            assertThat(recycled.get()).isTrue()
+            assertThat(recycleSawHookCalled.get()).isTrue()
+        }
+
+    @Test
+    fun flowResolvable_withOnLoadClearedHook_pauseAllRequestsStillEmitsClearedAfterHook() =
+        runBlocking {
+            val recycled = AtomicBoolean(false)
+            val hookCalled = AtomicBoolean(false)
+            val recycleSawHookCalled = AtomicBoolean(false)
+            registerTrackingDrawableLoader(recycled, hookCalled, recycleSawHookCalled)
+
+            val requestManager = Glide.with(context)
+            val succeeded = CompletableDeferred<Unit>()
+            val cleared = CompletableDeferred<Unit>()
+            val placeholderDrawable = ColorDrawable(Color.CYAN)
+
+            val job =
+                launch(Dispatchers.Default) {
+                    requestManager
+                        .load(TrackingResourceModel())
+                        .placeholder(placeholderDrawable)
+                        .skipMemoryCache(true)
+                        .diskCacheStrategy(DiskCacheStrategy.NONE)
+                        .flowResolvable(ImmediateGlideSize(Size(100, 100))) { hookCalled.set(true) }
+                        .collect { instant ->
+                            when (instant.status) {
+                                Status.SUCCEEDED -> succeeded.complete(Unit)
+                                Status.CLEARED -> cleared.complete(Unit)
+                                else -> Unit
+                            }
+                        }
+                }
+
+            withTimeout(10_000L) { succeeded.await() }
+            requestManager.pauseAllRequests()
+            withTimeout(10_000L) { cleared.await() }
+            job.cancelAndJoin()
+
+            assertThat(hookCalled.get()).isTrue()
+            assertThat(recycled.get()).isTrue()
+            assertThat(recycleSawHookCalled.get()).isTrue()
+        }
+
+    @Test
+    fun flow_withRendezvousOrSmallBuffer_doesNotDropStartupEmissions() = runBlocking {
+        val placeholderDrawable = ColorDrawable(Color.RED)
+        val fallbackDrawable = ColorDrawable(Color.BLUE)
+
+        val successEmissions =
+            withTimeout(10_000L) {
+                Glide.with(context)
+                    .load(newImageFile())
+                    .placeholder(placeholderDrawable)
+                    .flow(100)
+                    .buffer(Channel.RENDEZVOUS)
+                    .firstLoad()
+                    .toList()
+            }
+        assertThat(successEmissions)
+            .compareStatusAndType()
+            .containsExactly(placeholder(Status.RUNNING), resource(Status.SUCCEEDED))
+            .inOrder()
+
+        val fallbackEmission =
+            withTimeout(10_000L) {
+                Glide.with(context)
+                    .load(null as Uri?)
+                    .fallback(fallbackDrawable)
+                    .flow(100)
+                    .buffer(Channel.RENDEZVOUS)
+                    .first()
+            }
+        assertThat(fallbackEmission)
+            .isEqualTo(Placeholder<Drawable>(Status.FAILED, fallbackDrawable))
+
+        makeGlideSingleThreadedToOrderThumbnailRequests()
+        val bufferedOneEmissions =
+            withTimeout(10_000L) {
+                Glide.with(context)
+                    .load(newImageFile())
+                    .thumbnail(Glide.with(context).load(newImageFile()))
+                    .flow(100)
+                    .buffer(1)
+                    .firstLoad()
+                    .toList()
+            }
+        assertThat(bufferedOneEmissions)
+            .compareStatusAndType()
+            .containsExactly(
+                placeholder(Status.RUNNING),
+                resource(Status.RUNNING),
+                resource(Status.SUCCEEDED),
+            )
+            .inOrder()
+    }
+
+    @Test
+    fun flow_withSlowCollectorUnderOver64Restarts_doesNotDropEmissions() = runBlocking {
+        val requestManager = Glide.with(context)
+        val imageFile = newImageFile()
+        val firstSucceeded = CompletableDeferred<Unit>()
+        val firstSeen = CompletableDeferred<Unit>()
+        val releaseCollector = CompletableDeferred<Unit>()
+        val emissions = Collections.synchronizedList(mutableListOf<GlideFlowInstant<Drawable>>())
+        val restartCycles = 40
+        val expectedCount = 2 + restartCycles * 2
+        val allReceived = CompletableDeferred<Unit>()
+
+        val job =
+            launch(Dispatchers.Default) {
+                requestManager
+                    .load(imageFile)
+                    .listener(onSuccess(atMostOnce { firstSucceeded.complete(Unit) }))
+                    .flow(100)
+                    .collect { instant ->
+                        emissions.add(instant)
+                        if (emissions.size == 1) {
+                            firstSeen.complete(Unit)
+                            releaseCollector.await()
+                        }
+                        if (emissions.size >= expectedCount) {
+                            allReceived.complete(Unit)
+                        }
+                    }
+            }
+
+        withTimeout(10_000L) {
+            firstSeen.await()
+            firstSucceeded.await()
+        }
+        onIdle()
+        repeat(restartCycles) {
+            requestManager.pauseAllRequests()
+            requestManager.resumeRequests()
+            onIdle()
+        }
+        releaseCollector.complete(Unit)
+        withTimeout(10_000L) { allReceived.await() }
+        job.cancelAndJoin()
+
+        val snapshot = emissions.toList()
+        assertThat(snapshot.size).isAtLeast(expectedCount)
+        assertThat(snapshot.count { it.status == Status.SUCCEEDED }).isEqualTo(1 + restartCycles)
+        assertThat(snapshot.count { it.status == Status.CLEARED }).isEqualTo(restartCycles)
+    }
+
+    @Test
+    fun flow_withConflate_stillDeliversCompletion() = runBlocking {
+        val results =
+            withTimeout(10_000L) {
+                Glide.with(context).load(newImageFile()).flow(100).conflate().firstLoad().toList()
+            }
+        assertThat(results.last().status).isEqualTo(Status.SUCCEEDED)
+    }
+
     private class RecordingSizeCallback(private val latch: CountDownLatch) : SizeReadyCallback {
         val callCount = AtomicInteger(0)
         val lastSize = AtomicReference<Size?>()
@@ -888,6 +1257,207 @@ class FlowsTest {
         canvas.drawColor(Color.GREEN)
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 75, it) }
         return file
+    }
+
+    private fun registerGatedFakeModelLoader() {
+        Glide.get(context)
+            .registry
+            .append(
+                GatedFakeModel::class.java,
+                InputStream::class.java,
+                GatedFakeModelLoader.Factory(),
+            )
+    }
+
+    private fun registerTrackingDrawableLoader(
+        recycled: AtomicBoolean,
+        hookCalled: AtomicBoolean,
+        recycleSawHookCalled: AtomicBoolean,
+    ) {
+        Glide.get(context)
+            .registry
+            .append(
+                TrackingResourceModel::class.java,
+                TrackingResourceModel::class.java,
+                TrackingModelLoader.Factory(),
+            )
+            .append(
+                TrackingResourceModel::class.java,
+                Drawable::class.java,
+                TrackingResourceDecoder(recycled, hookCalled, recycleSawHookCalled),
+            )
+    }
+
+    private class GatedFakeModel(
+        val gate: CountDownLatch,
+        val file: File?,
+        val loadStarted: CompletableDeferred<Unit>? = null,
+    )
+
+    private class GatedFakeModelLoader(private val fileLoader: ModelLoader<File, InputStream>) :
+        ModelLoader<GatedFakeModel, InputStream> {
+        override fun buildLoadData(
+            model: GatedFakeModel,
+            width: Int,
+            height: Int,
+            options: Options,
+        ): ModelLoader.LoadData<InputStream> {
+            val file = model.file
+            if (file != null) {
+                val delegate = checkNotNull(fileLoader.buildLoadData(file, width, height, options))
+                return ModelLoader.LoadData(
+                    delegate.sourceKey,
+                    GatingDataFetcher(model.gate, delegate.fetcher, model.loadStarted),
+                )
+            }
+            return ModelLoader.LoadData(
+                ObjectKey(model),
+                FailingGatedDataFetcher(model.gate, model.loadStarted),
+            )
+        }
+
+        override fun handles(model: GatedFakeModel): Boolean = true
+
+        class Factory : ModelLoaderFactory<GatedFakeModel, InputStream> {
+            override fun build(
+                multiFactory: MultiModelLoaderFactory
+            ): ModelLoader<GatedFakeModel, InputStream> =
+                GatedFakeModelLoader(multiFactory.build(File::class.java, InputStream::class.java))
+
+            override fun teardown() {
+                // No-op.
+            }
+        }
+    }
+
+    private class GatingDataFetcher<T>(
+        private val gate: CountDownLatch,
+        private val delegate: DataFetcher<T>,
+        private val loadStarted: CompletableDeferred<Unit>?,
+    ) : DataFetcher<T> {
+        override fun loadData(
+            priority: com.bumptech.glide.Priority,
+            callback: DataFetcher.DataCallback<in T>,
+        ) {
+            loadStarted?.complete(Unit)
+            if (!gate.await(10, TimeUnit.SECONDS)) {
+                callback.onLoadFailed(RuntimeException("Timed out waiting on test gate"))
+                return
+            }
+            delegate.loadData(priority, callback)
+        }
+
+        override fun cleanup() {
+            delegate.cleanup()
+        }
+
+        override fun cancel() {
+            delegate.cancel()
+        }
+
+        override fun getDataClass(): Class<T> = delegate.dataClass
+
+        override fun getDataSource(): DataSource = delegate.dataSource
+    }
+
+    private class FailingGatedDataFetcher(
+        private val gate: CountDownLatch,
+        private val loadStarted: CompletableDeferred<Unit>?,
+    ) : DataFetcher<InputStream> {
+        override fun loadData(
+            priority: com.bumptech.glide.Priority,
+            callback: DataFetcher.DataCallback<in InputStream>,
+        ) {
+            loadStarted?.complete(Unit)
+            gate.await(10, TimeUnit.SECONDS)
+            callback.onLoadFailed(RuntimeException("Intentional gated failure"))
+        }
+
+        override fun cleanup() {
+            // No-op.
+        }
+
+        override fun cancel() {
+            // No-op.
+        }
+
+        override fun getDataClass(): Class<InputStream> = InputStream::class.java
+
+        override fun getDataSource(): DataSource = DataSource.LOCAL
+    }
+
+    private class TrackingResourceModel
+
+    private class TrackingModelLoader : ModelLoader<TrackingResourceModel, TrackingResourceModel> {
+        override fun buildLoadData(
+            model: TrackingResourceModel,
+            width: Int,
+            height: Int,
+            options: Options,
+        ): ModelLoader.LoadData<TrackingResourceModel> =
+            ModelLoader.LoadData(ObjectKey(model), TrackingDataFetcher(model))
+
+        override fun handles(model: TrackingResourceModel): Boolean = true
+
+        class Factory : ModelLoaderFactory<TrackingResourceModel, TrackingResourceModel> {
+            override fun build(
+                multiFactory: MultiModelLoaderFactory
+            ): ModelLoader<TrackingResourceModel, TrackingResourceModel> = TrackingModelLoader()
+
+            override fun teardown() {
+                // No-op.
+            }
+        }
+    }
+
+    private class TrackingDataFetcher(private val model: TrackingResourceModel) :
+        DataFetcher<TrackingResourceModel> {
+        override fun loadData(
+            priority: com.bumptech.glide.Priority,
+            callback: DataFetcher.DataCallback<in TrackingResourceModel>,
+        ) {
+            callback.onDataReady(model)
+        }
+
+        override fun cleanup() {
+            // No-op.
+        }
+
+        override fun cancel() {
+            // No-op.
+        }
+
+        override fun getDataClass(): Class<TrackingResourceModel> =
+            TrackingResourceModel::class.java
+
+        override fun getDataSource(): DataSource = DataSource.LOCAL
+    }
+
+    private class TrackingResourceDecoder(
+        private val recycled: AtomicBoolean,
+        private val hookCalled: AtomicBoolean,
+        private val recycleSawHookCalled: AtomicBoolean,
+    ) : ResourceDecoder<TrackingResourceModel, Drawable> {
+        override fun handles(source: TrackingResourceModel, options: Options): Boolean = true
+
+        override fun decode(
+            source: TrackingResourceModel,
+            width: Int,
+            height: Int,
+            options: Options,
+        ): GlideEngineResource<Drawable> {
+            val drawable: Drawable = ColorDrawable(Color.GREEN)
+            return object : DrawableResource<Drawable>(drawable) {
+                override fun getResourceClass(): Class<Drawable> = Drawable::class.java
+
+                override fun getSize(): Int = 1
+
+                override fun recycle() {
+                    recycleSawHookCalled.set(hookCalled.get())
+                    recycled.set(true)
+                }
+            }
+        }
     }
 
     class FakeModel
