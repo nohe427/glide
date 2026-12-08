@@ -26,7 +26,6 @@ import com.bumptech.glide.compose.GlideRequestManager
 import com.bumptech.glide.compose.GlideRequestStateKey
 import com.bumptech.glide.compose.RequestState
 import com.bumptech.glide.compose.resources.ProvideGlideResourcesRequestManager
-import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyApi
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyImage
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyPlatformContext
@@ -53,9 +52,6 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 /**
  * Shared offline Compose Multiplatform UI test suite executed across Desktop JVM (`desktopTest`)
@@ -538,17 +534,20 @@ abstract class KmpGiphyUiTest {
         mainClock.advanceTimeBy(FRAME_STEP_ADVANCE_MS)
         waitForIdle()
         assertNotEquals(pausedFrameIndex, painter.currentFrameIndex)
-    }
 
-    private suspend fun ComposeUiTest.awaitManualClockReady(condition: () -> Boolean) {
-        var attempts = 0
-        while (!condition() && attempts < MANUAL_CLOCK_MAX_POLLS) {
-            mainClock.advanceTimeByFrame()
+        if (painter.currentFrameIndex == 0) {
+            mainClock.advanceTimeBy(SINGLE_FRAME_STEP_ADVANCE_MS)
             waitForIdle()
-            withContext(Dispatchers.Default) { delay(MANUAL_CLOCK_POLL_MS) }
-            attempts++
         }
-        assertTrue(condition(), "Timed out waiting for manual-clock condition")
+        assertTrue(painter.currentFrameIndex > 0)
+        onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_RESTART_BUTTON).performClick()
+        mainClock.advanceTimeByFrame()
+        waitForIdle()
+        mainClock.advanceTimeByFrame()
+        waitForIdle()
+        assertEquals(0, painter.currentFrameIndex)
+        onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_FRAME_INDICATOR)
+            .assertTextContains("Frame 1 /", substring = true)
     }
 
     private fun ComposeUiTest.findNodeOrNull(
@@ -567,49 +566,21 @@ abstract class KmpGiphyUiTest {
     private fun GiphyImage.withSlot(slot: Int): GiphyImage = copy(url = "$url?slot=$slot")
 
     private fun firstValidItem(catalog: List<GiphyResult>): GiphyResult =
-        catalog.first { !it.isBroken && it.id != GiphyApi.HTTP_ERROR_GIF_ID }
+        firstValidGiphyItem(catalog)
 
-    private fun createHarness(): GiphyTestHarness {
-        val platformContext = createPlatformContext()
-        val tracker = GiphyRequestTracker()
-        val client = createGiphyOfflineHttpClient(tracker = tracker)
-        val core =
-            createGiphyGlideCore(
-                platformContext = platformContext,
-                httpClient = client,
-                closeClientOnShutdown = true,
-            )
-        val manager = GlideRequestManager(core)
-        return GiphyTestHarness(
-            platformContext = platformContext,
-            tracker = tracker,
-            core = core,
-            manager = manager,
-            onCleanup = { cleanupPlatformContext(platformContext) },
+    private fun createHarness(): GiphyTestHarness =
+        createGiphyTestHarness(
+            createContext = ::createPlatformContext,
+            cleanupContext = ::cleanupPlatformContext,
         )
-    }
-
-    private class GiphyTestHarness(
-        val platformContext: GiphyPlatformContext,
-        val tracker: GiphyRequestTracker,
-        val core: GlideCore,
-        val manager: GlideRequestManager,
-        private val onCleanup: () -> Unit,
-    ) {
-        fun shutdown() {
-            core.shutdown()
-            onCleanup()
-        }
-    }
 
     private companion object {
-        private const val WAIT_TIMEOUT_MS = 10_000L
+        private const val WAIT_TIMEOUT_MS = GIPHY_WAIT_TIMEOUT_MS
         private const val PRELOAD_FEED_SIZE = 14
         private const val SCROLL_TARGET_INDEX = 8
         private const val AHEAD_CHECK_COUNT = 5
         private const val FRAME_STEP_ADVANCE_MS = 500L
+        private const val SINGLE_FRAME_STEP_ADVANCE_MS = 150L
         private const val PAUSED_FREEZE_ADVANCE_MS = 1_000L
-        private const val MANUAL_CLOCK_POLL_MS = 10L
-        private const val MANUAL_CLOCK_MAX_POLLS = 500
     }
 }

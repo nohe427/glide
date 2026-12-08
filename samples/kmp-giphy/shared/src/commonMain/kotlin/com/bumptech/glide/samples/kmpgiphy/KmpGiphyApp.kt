@@ -92,6 +92,7 @@ object KmpGiphyTestTags {
     const val FULLSCREEN_BACK_BUTTON: String = "kmp_giphy_fullscreen_back"
     const val FULLSCREEN_SUBCOMPOSITION: String = "kmp_giphy_fullscreen_subcomposition"
     const val FULLSCREEN_STATE_LOADING: String = "kmp_giphy_fullscreen_state_loading"
+    const val FULLSCREEN_THUMBNAIL_PREVIEW: String = "kmp_giphy_fullscreen_thumbnail_preview"
     const val FULLSCREEN_STATE_SUCCESS: String = "kmp_giphy_fullscreen_state_success"
     const val FULLSCREEN_STATE_FAILURE: String = "kmp_giphy_fullscreen_state_failure"
     const val FULLSCREEN_PAUSE_RESUME_BUTTON: String = "kmp_giphy_fullscreen_pause_resume"
