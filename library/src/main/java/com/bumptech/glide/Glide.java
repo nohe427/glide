@@ -83,6 +83,9 @@ public class Glide implements ComponentCallbacks2 {
   private final List<RequestManager> managers = new ArrayList<>();
 
   private final RequestOptionsFactory defaultRequestOptionsFactory;
+  private final Object memoryCategoryLock = new Object();
+
+  @GuardedBy("memoryCategoryLock")
   private MemoryCategory memoryCategory = MemoryCategory.NORMAL;
 
   @GuardedBy("this")
@@ -450,6 +453,38 @@ public class Glide implements ComponentCallbacks2 {
     return glideCore;
   }
 
+  @Nullable
+  private synchronized GlideCore getGlideCoreIfInitialized() {
+    return glideCore;
+  }
+
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  @VisibleForTesting
+  public synchronized boolean isGlideCoreInitialized() {
+    return glideCore != null;
+  }
+
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  @NonNull
+  public MemoryCache getMemoryCache() {
+    return memoryCache;
+  }
+
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  @NonNull
+  public MemoryCategory getMemoryCategory() {
+    synchronized (memoryCategoryLock) {
+      return memoryCategory;
+    }
+  }
+
+  @RestrictTo(Scope.LIBRARY_GROUP)
+  public void updateMemoryCategoryFromCore(@NonNull MemoryCategory memoryCategory) {
+    synchronized (memoryCategoryLock) {
+      this.memoryCategory = memoryCategory;
+    }
+  }
+
   private synchronized void shutdownGlideCoreIfInitialized() {
     if (glideCore != null) {
       glideCore.shutdown();
@@ -500,8 +535,13 @@ public class Glide implements ComponentCallbacks2 {
     Util.assertMainThread();
     // memory cache needs to be cleared before bitmap pool to clear re-pooled Bitmaps too. See #687.
     memoryCache.clearMemory();
-    bitmapPool.clearMemory();
-    arrayPool.clearMemory();
+    GlideCore initializedCore = getGlideCoreIfInitialized();
+    if (initializedCore != null) {
+      GlideCoreBridge.clearMemoryAfterGlideMemoryCache(initializedCore, arrayPool);
+    } else {
+      bitmapPool.clearMemory();
+      arrayPool.clearMemory();
+    }
   }
 
   /**
@@ -521,8 +561,14 @@ public class Glide implements ComponentCallbacks2 {
     }
     // memory cache needs to be trimmed before bitmap pool to trim re-pooled Bitmaps too. See #687.
     memoryCache.trimMemory(level);
-    bitmapPool.trimMemory(level);
-    arrayPool.trimMemory(level);
+    GlideCore initializedCore = getGlideCoreIfInitialized();
+    if (initializedCore != null) {
+      GlideCoreBridge.trimMemoryAfterGlideMemoryCache(
+          initializedCore, level, bitmapPool, arrayPool);
+    } else {
+      bitmapPool.trimMemory(level);
+      arrayPool.trimMemory(level);
+    }
   }
 
   /**
@@ -535,6 +581,10 @@ public class Glide implements ComponentCallbacks2 {
   public void clearDiskCache() {
     Util.assertBackgroundThread();
     engine.clearDiskCache();
+    GlideCore initializedCore = getGlideCoreIfInitialized();
+    if (initializedCore != null) {
+      GlideCoreBridge.clearDiskCache(initializedCore);
+    }
   }
 
   /** Internal method. */
@@ -562,9 +612,17 @@ public class Glide implements ComponentCallbacks2 {
     Util.assertMainThread();
     // memory cache needs to be trimmed before bitmap pool to trim re-pooled Bitmaps too. See #687.
     memoryCache.setSizeMultiplier(memoryCategory.getMultiplier());
-    bitmapPool.setSizeMultiplier(memoryCategory.getMultiplier());
-    MemoryCategory oldCategory = this.memoryCategory;
-    this.memoryCategory = memoryCategory;
+    MemoryCategory oldCategory;
+    synchronized (memoryCategoryLock) {
+      oldCategory = this.memoryCategory;
+      this.memoryCategory = memoryCategory;
+    }
+    GlideCore initializedCore = getGlideCoreIfInitialized();
+    if (initializedCore != null) {
+      GlideCoreBridge.setMemoryCategoryAfterGlideMemoryCache(initializedCore, memoryCategory);
+    } else {
+      bitmapPool.setSizeMultiplier(memoryCategory.getMultiplier());
+    }
     return oldCategory;
   }
 
