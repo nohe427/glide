@@ -14,4 +14,12 @@ dependencies {
     implementation(project(":library"))
     compileOnly(libs.androidx.recyclerview)
     compileOnly(libs.androidx.fragment)
+
+    testImplementation(libs.androidx.recyclerview)
+    testImplementation(libs.androidx.fragment)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.junit)
+    testImplementation(libs.truth)
+    testImplementation(libs.mockito.core)
+    testImplementation(libs.robolectric)
 }

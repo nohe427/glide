@@ -47,19 +47,47 @@ public final class RecyclerToListViewScrollListener extends RecyclerView.OnScrol
 
   @Override
   public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
-    LinearLayoutManager layoutManager = (LinearLayoutManager) recyclerView.getLayoutManager();
-
+    RecyclerView.LayoutManager rawLayoutManager = recyclerView.getLayoutManager();
+    if (!(rawLayoutManager instanceof LinearLayoutManager)) {
+      return;
+    }
+    RecyclerView.Adapter<?> adapter = recyclerView.getAdapter();
+    if (adapter == null) {
+      return;
+    }
+    LinearLayoutManager layoutManager = (LinearLayoutManager) rawLayoutManager;
     int firstVisible = layoutManager.findFirstVisibleItemPosition();
-    int visibleCount = Math.abs(firstVisible - layoutManager.findLastVisibleItemPosition());
-    int itemCount = recyclerView.getAdapter().getItemCount();
+    int lastVisible = layoutManager.findLastVisibleItemPosition();
+    // Negative positions (including RecyclerView.NO_POSITION) indicate no laid-out items.
+    if ((firstVisible | lastVisible) < 0) {
+      if (lastFirstVisible != -1 && adapter.getItemCount() <= 0) {
+        resetToEmpty();
+      }
+      return;
+    }
+    int visibleCount = Math.abs(lastVisible - firstVisible) + 1;
+    int itemCount = adapter.getItemCount();
 
     if (firstVisible != lastFirstVisible
         || visibleCount != lastVisibleCount
         || itemCount != lastItemCount) {
+      if (itemCount <= 0) {
+        if (lastFirstVisible != -1) {
+          resetToEmpty();
+        }
+        return;
+      }
       scrollListener.onScroll(null, firstVisible, visibleCount, itemCount);
       lastFirstVisible = firstVisible;
       lastVisibleCount = visibleCount;
       lastItemCount = itemCount;
     }
+  }
+
+  private void resetToEmpty() {
+    scrollListener.onScroll(null, 0, 0, 0);
+    lastFirstVisible = -1;
+    lastVisibleCount = -1;
+    lastItemCount = 0;
   }
 }
