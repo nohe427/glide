@@ -1404,9 +1404,12 @@ class RememberGlidePreloadingDataUnitTest {
             )
         }
         drainCompose()
+        harness.awaitStarted(3, 0)
+        harness.awaitStarted(4, 0)
 
         composeRule.runOnIdle { kotlinx.coroutines.runBlocking { listState.scrollToItem(4) } }
         drainCompose()
+        harness.awaitStarted(7, 0)
 
         harness.gateAll = true
         harness.clearCounts()
@@ -1504,9 +1507,11 @@ class RememberGlidePreloadingDataUnitTest {
         }
         drainCompose()
         harness.awaitStarted(1, 0)
+        harness.awaitStarted(2, 0)
         drainCompose()
         assertEquals(TestModel(0, 0), visibleItem)
         assertEquals(1, harness.loadCount(1, 0))
+        assertEquals(1, harness.loadCount(2, 0))
 
         harness.clearCounts()
         composeRule.runOnIdle {
