@@ -52,6 +52,7 @@ jobs:
             :samples:kmp-gallery:androidApp:build \
             :instrumentation:assembleAndroidTest \
             :integration:compose:assembleAndroidTest \
+            :glide-compose:assembleAndroidDeviceTest \
             :benchmark:assembleAndroidTest \
             :samples:gallery:assembleBenchmark \
             :benchmark-macro:assembleBenchmark \
@@ -148,6 +149,7 @@ jobs:
             :library:testDebugUnitTest \
             :library:test:testDebugUnitTest \
             :instrumentation:testDebugUnitTest \
+            :testutil:testDebugUnitTest \
             :compat-java-test:testDebugUnitTest \
             :third_party:disklrucache:testDebugUnitTest \
             :third_party:gif_decoder:testDebugUnitTest \
@@ -176,17 +178,25 @@ jobs:
           mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
           cp .github/gradle/ci-init.gradle.kts "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/ci-init.gradle.kts"
 
-      - name: Run Integration Unit Tests
+      - name: Run Integration, Sample, and Equivalence Unit Tests
         run: |
           ./gradlew \
+            :integration:avif:testDebugUnitTest \
             :integration:compose:testDebugUnitTest \
             :integration:ktx:testDebugUnitTest \
             :integration:cronet:testDebugUnitTest \
             :integration:gifencoder:testDebugUnitTest \
             :integration:concurrent:testDebugUnitTest \
             :integration:okhttp3:testDebugUnitTest \
+            :integration:recyclerview:testDebugUnitTest \
             :integration:volley:testDebugUnitTest \
-            :integration:sqljournaldiskcache:testDebugUnitTest
+            :integration:sqljournaldiskcache:testDebugUnitTest \
+            :samples:flickr:testDebugUnitTest \
+            :samples:giphy:testDebugUnitTest \
+            :samples:imgur:testDebugUnitTest \
+            :samples:svg:testDebugUnitTest \
+            :samples:contacturi:testDebugUnitTest \
+            :samples:kmp-equivalence-tests:testDebugUnitTest
 
   api-abi-check:
     runs-on: ubuntu-latest
@@ -282,7 +292,7 @@ jobs:
             --configuration-cache
           ./gradlew --stop
 
-      - name: Run KMP Gallery Desktop/Android Tests, Classpath Guards, and APK Builds
+      - name: Run KMP Samples Desktop/Android Tests, Classpath Guards, and APK Builds
         run: |
           ./gradlew \
             :samples:kmp-gallery:shared:jvmTest \
@@ -292,6 +302,20 @@ jobs:
             :samples:kmp-gallery:androidApp:assembleDebug \
             :samples:kmp-gallery:androidApp:assembleBenchmark \
             :samples:kmp-gallery:androidApp:assembleRelease \
+            :samples:kmp-flickr:shared:jvmTest \
+            :samples:kmp-flickr:shared:testAndroidHostTest \
+            :samples:kmp-flickr:shared:verifyKmpClasspath \
+            :samples:kmp-flickr:androidApp:verifyKmpClasspath \
+            :samples:kmp-flickr:androidApp:testDebugUnitTest \
+            :samples:kmp-giphy:shared:jvmTest \
+            :samples:kmp-giphy:shared:testAndroidHostTest \
+            :samples:kmp-giphy:shared:verifyKmpClasspath \
+            :samples:kmp-giphy:androidApp:verifyKmpClasspath \
+            :samples:kmp-svg:shared:jvmTest \
+            :samples:kmp-svg:shared:testAndroidHostTest \
+            :samples:kmp-svg:shared:verifyKmpClasspath \
+            :samples:kmp-svg:androidApp:verifyKmpClasspath \
+            :benchmark-kmp:jvmTest \
             --configuration-cache
 
   apple-kmp:
@@ -341,6 +365,7 @@ jobs:
             :glide-compose-resources:macosArm64Test \
             :glide-compose-resources:compileKotlinIosArm64 \
             :glide-compose-resources:checkAbi \
+            :samples:kmp-gallery:shared:iosSimulatorArm64Test \
             --configuration-cache
           ./gradlew --stop
 
