@@ -4,9 +4,11 @@ import com.bumptech.glide.core.load.CoreOption
 import org.jetbrains.compose.resources.ResourceEnvironment
 
 /**
- * [CoreOption] keys propagated by `:glide-compose-resources` request managers so direct
- * `GlideImage(model = Res.drawable.xxx)` calls participate in Compose configuration invalidation
- * across memory and disk caches.
+ * [CoreOption] keys propagated by `:glide-compose-resources` request managers for
+ * `DrawableResource` (and qualifier-less `DrawableResourceModel`) loads so direct `GlideImage(model
+ * = Res.drawable.xxx)` calls participate in Compose configuration invalidation across memory and
+ * disk caches without mutating cache keys for unrelated models (such as HTTP URLs or custom
+ * models).
  */
 public object ComposeResourceOptions {
     /**

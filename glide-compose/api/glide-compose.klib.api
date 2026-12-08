@@ -492,6 +492,7 @@ final class com.bumptech.glide.compose/GlideRequestManager { // com.bumptech.gli
     final fun hashCode(): kotlin/Int // com.bumptech.glide.compose/GlideRequestManager.hashCode|hashCode(){}[0]
     final fun load(kotlin/Any?): com.bumptech.glide.compose/GlideRequestBuilder // com.bumptech.glide.compose/GlideRequestManager.load|load(kotlin.Any?){}[0]
     final fun toString(): kotlin/String // com.bumptech.glide.compose/GlideRequestManager.toString|toString(){}[0]
+    final fun withModelOptions(kotlin/Any, kotlin/Function1<kotlin/Any?, com.bumptech.glide.compose/GlideExtraOptions>): com.bumptech.glide.compose/GlideRequestManager // com.bumptech.glide.compose/GlideRequestManager.withModelOptions|withModelOptions(kotlin.Any;kotlin.Function1<kotlin.Any?,com.bumptech.glide.compose.GlideExtraOptions>){}[0]
 }
 
 final class com.bumptech.glide.compose/GlideRequestOptions { // com.bumptech.glide.compose/GlideRequestOptions|null[0]

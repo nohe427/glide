@@ -70,7 +70,7 @@ internal constructor(
                 ?: if (optionEnvironment == null) {
                     currentSystemDrawableResourceQualifiers()
                 } else {
-                    null
+                    resolveQualifiersFromEnvironment(resolvedEnvironment)
                 }
         val key =
             DrawableResourceKey(
@@ -92,7 +92,9 @@ internal constructor(
         options: CoreOptions,
     ): CoreModelLoader.LoadData<BufferedSource> {
         val resolvedQualifiers =
-            model.qualifiers ?: options.get(ComposeResourceOptions.RESOURCE_QUALIFIERS)
+            model.qualifiers
+                ?: options.get(ComposeResourceOptions.RESOURCE_QUALIFIERS)
+                ?: resolveQualifiersFromEnvironment(model.environment)
         val key =
             DrawableResourceKey(
                 resource = model.resource,
@@ -104,16 +106,20 @@ internal constructor(
 
     private fun buildLoadDataForKey(
         key: DrawableResourceKey
-    ): CoreModelLoader.LoadData<BufferedSource> =
-        CoreModelLoader.LoadData(
+    ): CoreModelLoader.LoadData<BufferedSource> {
+        val resourceLabel =
+            resolveDrawableResourceIdentity(key.resource)?.id
+                ?: "DrawableResource#${key.resource.hashCode()}"
+        return CoreModelLoader.LoadData(
             sourceKey = key,
             fetcher =
                 ComposeBytesFetcher(
-                    resourceLabel = "DrawableResource#${key.resource.hashCode()}",
+                    resourceLabel = resourceLabel,
                     externalLoadScope = externalLoadScope,
                     bytesLoader = { bytesLoader(key.environment, key.resource) },
                 ),
         )
+    }
 
     /** [CoreModelLoaderFactory] producing [DrawableResourceModelLoader] instances. */
     public class Factory : CoreModelLoaderFactory<DrawableResource, BufferedSource> {
@@ -210,13 +216,21 @@ public class ComposeResourceUriModelLoader
 internal constructor(
     private val uriReader: ComposeResourceUriReader,
     private val externalLoadScope: CoroutineScope?,
+    private val allowHttpFallback: Boolean = false,
 ) : CoreModelLoader<String, BufferedSource> {
     /** Creates a [ComposeResourceUriModelLoader] using the platform default URI reader. */
     public constructor(
         loadScope: CoroutineScope? = null
-    ) : this(uriReader = createDefaultComposeResourceUriReader(), externalLoadScope = loadScope)
+    ) : this(
+        uriReader = createDefaultComposeResourceUriReader(),
+        externalLoadScope = loadScope,
+        allowHttpFallback = false,
+    )
 
-    override fun handles(model: String): Boolean = isSupportedResourceUri(model)
+    override fun handles(model: String): Boolean =
+        isSupportedResourceUri(model) ||
+            isPlatformSupportedComposeResourceUri(model) ||
+            (allowHttpFallback && ComposeResourceUriPatterns.isHttpComposeResourceUri(model))
 
     override fun buildLoadData(
         model: String,
@@ -233,6 +247,7 @@ internal constructor(
                 ComposeBytesFetcher(
                     resourceLabel = model,
                     externalLoadScope = externalLoadScope,
+                    dataSource = resolveUriDataSource(model),
                     bytesLoader = { uriReader.readUriBytes(model) },
                 ),
         )
@@ -240,7 +255,8 @@ internal constructor(
 
     /** [CoreModelLoaderFactory] producing [ComposeResourceUriModelLoader] instances. */
     public class Factory : CoreModelLoaderFactory<String, BufferedSource> {
-        private val loader: ComposeResourceUriModelLoader
+        private val uriReader: ComposeResourceUriReader
+        private val externalLoadScope: CoroutineScope?
 
         /** Creates a [Factory] backed by the platform default URI reader. */
         public constructor() :
@@ -255,16 +271,21 @@ internal constructor(
             uriReader: ComposeResourceUriReader,
             externalLoadScope: CoroutineScope?,
         ) {
-            loader =
-                ComposeResourceUriModelLoader(
-                    uriReader = uriReader,
-                    externalLoadScope = externalLoadScope,
-                )
+            this.uriReader = uriReader
+            this.externalLoadScope = externalLoadScope
         }
 
         override fun build(
             multiFactory: CoreMultiModelLoaderFactory
-        ): CoreModelLoader<String, BufferedSource> = loader
+        ): CoreModelLoader<String, BufferedSource> {
+            val allowHttpFallback =
+                supportsHttpComposeResourceFallback() && !hasHttpStringLoader(multiFactory)
+            return ComposeResourceUriModelLoader(
+                uriReader = uriReader,
+                externalLoadScope = externalLoadScope,
+                allowHttpFallback = allowHttpFallback,
+            )
+        }
 
         override fun teardown() {
             // Supervised module scope is owned and cancelled by ComposeResourcesGlideModule.
@@ -272,30 +293,42 @@ internal constructor(
     }
 
     public companion object {
-        private const val ANDROID_ASSET_PREFIX = "file:///android_asset/"
-        private const val FILE_URI_PREFIX = "file:/"
-        private const val JAR_FILE_URI_PREFIX = "jar:file:"
-        private const val HTTP_PREFIX = "http://"
-        private const val HTTPS_PREFIX = "https://"
-        private const val COMPOSE_RESOURCES_PREFIX = "composeResources/"
-        private const val RELATIVE_COMPOSE_RESOURCES_PREFIX = "./composeResources/"
-        private const val COMPOSE_RESOURCES_PATH_SEGMENT = "/composeResources/"
+        private const val HTTP_FALLBACK_PROBE = "http://localhost/composeResources/probe.png"
+        private const val HTTPS_FALLBACK_PROBE = "https://localhost/composeResources/probe.png"
 
-        /** Returns `true` if [uri] matches a Compose Multiplatform local/packaged resource URI. */
+        /**
+         * Returns `true` if [uri] matches a Compose Multiplatform local/packaged resource URI.
+         *
+         * HTTP/HTTPS URLs (even containing `/composeResources/`) and general non-Compose `file:/`
+         * URIs return `false` so they route through `:glide-core` / `:glide-ktor` loaders.
+         */
         public fun isSupportedResourceUri(uri: String): Boolean {
-            val isLocalScheme =
-                uri.startsWith(ANDROID_ASSET_PREFIX, ignoreCase = true) ||
-                    uri.startsWith(FILE_URI_PREFIX, ignoreCase = true) ||
-                    uri.startsWith(JAR_FILE_URI_PREFIX, ignoreCase = true)
-            val isRelativePath =
-                uri.startsWith(COMPOSE_RESOURCES_PREFIX) ||
-                    uri.startsWith(RELATIVE_COMPOSE_RESOURCES_PREFIX)
-            val isServedComposeResource =
-                (uri.startsWith(HTTP_PREFIX, ignoreCase = true) ||
-                    uri.startsWith(HTTPS_PREFIX, ignoreCase = true)) &&
-                    uri.contains(COMPOSE_RESOURCES_PATH_SEGMENT)
-            return isLocalScheme || isRelativePath || isServedComposeResource
+            val trimmed = uri.trim()
+            if (trimmed.isEmpty()) {
+                return false
+            }
+            return ComposeResourceUriPatterns.isAndroidAssetUri(trimmed) ||
+                ComposeResourceUriPatterns.isComposeFileUri(trimmed) ||
+                ComposeResourceUriPatterns.isComposeJarUri(trimmed) ||
+                ComposeResourceUriPatterns.isRelativeComposeResourcePath(trimmed)
         }
+
+        private fun resolveUriDataSource(uri: String): CoreDataSource =
+            if (ComposeResourceUriPatterns.isHttpUri(uri)) {
+                CoreDataSource.REMOTE
+            } else {
+                CoreDataSource.LOCAL
+            }
+
+        @Suppress("SwallowedException")
+        private fun hasHttpStringLoader(multiFactory: CoreMultiModelLoaderFactory): Boolean =
+            try {
+                val otherLoader = multiFactory.build(String::class, BufferedSource::class)
+                otherLoader.handles(HTTP_FALLBACK_PROBE) ||
+                    otherLoader.handles(HTTPS_FALLBACK_PROBE)
+            } catch (_: com.bumptech.glide.core.CoreRegistry.MissingComponentException) {
+                false
+            }
     }
 }
 
@@ -400,6 +433,7 @@ private class ComposeBytesFetcher(
     private val resourceLabel: String,
     private val externalLoadScope: CoroutineScope?,
     private val bytesLoader: suspend () -> ByteArray,
+    override val dataSource: CoreDataSource = CoreDataSource.LOCAL,
 ) : CoreDataFetcher<BufferedSource> {
     private val stateLock = ReentrantLock()
     private val cancelled = AtomicBoolean(false)
@@ -408,8 +442,6 @@ private class ComposeBytesFetcher(
     private var ownedScope: CoroutineScope? = null
 
     override val dataClass: KClass<BufferedSource> = BufferedSource::class
-
-    override val dataSource: CoreDataSource = CoreDataSource.LOCAL
 
     @Suppress("TooGenericExceptionCaught")
     override fun loadData(

@@ -7,23 +7,37 @@ import kotlin.coroutines.resumeWithException
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
 import kotlin.js.js
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 private const val BYTE_MASK = 0xFF
 
 internal suspend fun fetchWasmResourceUriBytes(uri: String): ByteArray {
     val controller = jsCreateAbortControllerOrNull()
-    val response =
-        awaitJsPromise(
-            promise = jsStartFetch(uri, controller),
-            onCancel = { jsAbortController(controller) },
-        )
-    checkNotNull(response) { "Empty fetch response for URI: $uri" }
-    val buffer =
-        checkNotNull(awaitJsPromise(jsReadOkResponseArrayBuffer(response, uri))) {
-            "Empty ArrayBuffer while reading URI: $uri"
-        }
-    return jsArrayBufferToByteArray(buffer)
+    try {
+        val response =
+            awaitJsPromise(
+                promise = jsStartFetch(uri, controller),
+                onCancel = { jsAbortController(controller) },
+            )
+        checkNotNull(response) { "Empty fetch response for URI: $uri" }
+        currentCoroutineContext().ensureActive()
+        val buffer =
+            checkNotNull(
+                awaitJsPromise(
+                    promise = jsReadOkResponseArrayBuffer(response, uri),
+                    onCancel = { jsAbortController(controller) },
+                )
+            ) {
+                "Empty ArrayBuffer while reading URI: $uri"
+            }
+        return jsArrayBufferToByteArray(buffer)
+    } catch (e: CancellationException) {
+        jsAbortController(controller)
+        throw e
+    }
 }
 
 private suspend fun awaitJsPromise(promise: JsAny, onCancel: (() -> Unit)? = null): JsAny? =

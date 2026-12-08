@@ -186,36 +186,68 @@ public class DrawableResourceKey(
     /** Explicit configuration qualifiers used for deterministic disk cache hashing. */
     public val qualifiers: DrawableResourceQualifiers? = null,
 ) : CoreKey {
+    private val resourceIdentity: DrawableResourceIdentity? =
+        resolveDrawableResourceIdentity(resource)
+    private val effectiveQualifiers: DrawableResourceQualifiers? =
+        qualifiers ?: resolveQualifiersFromEnvironment(environment)
+
     override fun updateDiskCacheKey(digest: KeyDigest) {
         digest.updateUtf8(KEY_PREFIX)
-        digest.updateInt(resource.hashCode())
-        if (qualifiers != null) {
-            digest.updateUtf8(qualifiers.canonicalKey())
+        val identity = resourceIdentity
+        if (identity != null) {
+            digest.updateByte(TAG_RESOURCE_IDENTITY)
+            digest.updateLengthPrefixedUtf8(identity.id)
+            digest.updateInt(identity.itemsCanonical.size)
+            for (item in identity.itemsCanonical) {
+                digest.updateLengthPrefixedUtf8(item)
+            }
         } else {
-            digest.updateInt(environment.hashCode())
+            digest.updateByte(TAG_RESOURCE_HASH)
+            digest.updateInt(resource.hashCode())
+        }
+        val resolved = effectiveQualifiers
+        if (resolved != null) {
+            digest.updateByte(TAG_CANONICAL_QUALIFIERS)
+            digest.updateLengthPrefixedUtf8(resolved.canonicalKey())
+        } else {
+            digest.updateByte(TAG_UNRESOLVED_ENVIRONMENT)
         }
     }
 
     override fun equals(other: Any?): Boolean =
         this === other ||
             (other is DrawableResourceKey &&
-                resource == other.resource &&
+                hasSameResource(other) &&
                 environment == other.environment &&
-                qualifiers == other.qualifiers)
+                effectiveQualifiers == other.effectiveQualifiers)
+
+    private fun hasSameResource(other: DrawableResourceKey): Boolean {
+        val left = resourceIdentity
+        val right = other.resourceIdentity
+        return if (left != null && right != null) {
+            left == right
+        } else {
+            resource == other.resource
+        }
+    }
 
     override fun hashCode(): Int {
-        var result = resource.hashCode()
-        result = HASH_MULTIPLIER * result + environment.hashCode()
-        result = HASH_MULTIPLIER * result + (qualifiers?.hashCode() ?: 0)
+        var result = resourceIdentity?.hashCode() ?: resource.hashCode()
+        result = HASH_MULTIPLIER * result + (effectiveQualifiers?.hashCode() ?: 0)
         return result
     }
 
     override fun toString(): String =
-        "DrawableResourceKey(resourceHash=${resource.hashCode()}, qualifiers=$qualifiers)"
+        "DrawableResourceKey(resource=${resourceIdentity?.id ?: resource.hashCode()}, " +
+            "qualifiers=$effectiveQualifiers)"
 
     private companion object {
         private const val HASH_MULTIPLIER = 31
         private const val KEY_PREFIX = "com.bumptech.glide.compose.resources.DrawableResourceKey:"
+        private const val TAG_RESOURCE_IDENTITY: Byte = 1
+        private const val TAG_RESOURCE_HASH: Byte = 2
+        private const val TAG_CANONICAL_QUALIFIERS: Byte = 1
+        private const val TAG_UNRESOLVED_ENVIRONMENT: Byte = 2
     }
 }
 
@@ -235,6 +267,11 @@ public class DrawableResourceModel(
     /** Explicit configuration qualifiers captured for deterministic disk cache invalidation. */
     public val qualifiers: DrawableResourceQualifiers? = null,
 ) {
+    private val resourceIdentity: DrawableResourceIdentity? =
+        resolveDrawableResourceIdentity(resource)
+    private val effectiveQualifiers: DrawableResourceQualifiers? =
+        qualifiers ?: resolveQualifiersFromEnvironment(environment)
+
     /**
      * Wraps [resource] using [getSystemResourceEnvironment] and system configuration qualifiers.
      */
@@ -253,19 +290,29 @@ public class DrawableResourceModel(
     override fun equals(other: Any?): Boolean =
         this === other ||
             (other is DrawableResourceModel &&
-                resource == other.resource &&
+                hasSameResource(other) &&
                 environment == other.environment &&
-                qualifiers == other.qualifiers)
+                effectiveQualifiers == other.effectiveQualifiers)
+
+    private fun hasSameResource(other: DrawableResourceModel): Boolean {
+        val left = resourceIdentity
+        val right = other.resourceIdentity
+        return if (left != null && right != null) {
+            left == right
+        } else {
+            resource == other.resource
+        }
+    }
 
     override fun hashCode(): Int {
-        var result = resource.hashCode()
-        result = HASH_MULTIPLIER * result + environment.hashCode()
-        result = HASH_MULTIPLIER * result + (qualifiers?.hashCode() ?: 0)
+        var result = resourceIdentity?.hashCode() ?: resource.hashCode()
+        result = HASH_MULTIPLIER * result + (effectiveQualifiers?.hashCode() ?: 0)
         return result
     }
 
     override fun toString(): String =
-        "DrawableResourceModel(resourceHash=${resource.hashCode()}, qualifiers=$qualifiers)"
+        "DrawableResourceModel(resource=${resourceIdentity?.id ?: resource.hashCode()}, " +
+            "qualifiers=$effectiveQualifiers)"
 
     private companion object {
         private const val HASH_MULTIPLIER = 31
@@ -282,12 +329,19 @@ public fun rememberDrawableResourceModel(resource: DrawableResource): DrawableRe
     val environment = rememberResourceEnvironment()
     val qualifiers = rememberCurrentDrawableResourceQualifiers()
     return remember(resource, environment, qualifiers) {
+        recordRememberedEnvironmentQualifiers(environment, qualifiers)
         DrawableResourceModel(
             resource = resource,
             environment = environment,
             qualifiers = qualifiers,
         )
     }
+}
+
+private fun KeyDigest.updateLengthPrefixedUtf8(value: String) {
+    val bytes = value.encodeToByteArray()
+    updateInt(bytes.size)
+    update(bytes)
 }
 
 @Composable

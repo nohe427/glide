@@ -29,29 +29,73 @@ public typealias GlideRequestBuilderTransform = (GlideRequestBuilder) -> GlideRe
  * @sample com.bumptech.glide.compose.samples.glideRequestManagerSample
  */
 @Stable
-public class GlideRequestManager(
+public class GlideRequestManager
+internal constructor(
     /** The underlying [GlideCore] pipeline used to execute image requests. */
     public val glideCore: GlideCore,
     /** Default [RequestConfig] applied to requests built by [load]. */
     public val defaultConfig: RequestConfig = RequestConfig.DEFAULT,
+    private val modelOptionsKey: Any? = null,
+    private val modelOptionsProvider: ((model: Any?) -> GlideExtraOptions)? = null,
 ) {
+    /**
+     * Creates a [GlideRequestManager] backed by [glideCore] and an optional [defaultConfig] applied
+     * to all requests created via [load].
+     */
+    public constructor(
+        glideCore: GlideCore,
+        defaultConfig: RequestConfig = RequestConfig.DEFAULT,
+    ) : this(
+        glideCore = glideCore,
+        defaultConfig = defaultConfig,
+        modelOptionsKey = null,
+        modelOptionsProvider = null,
+    )
+
+    /**
+     * Returns a [GlideRequestManager] sharing [glideCore] and [defaultConfig] that supplies
+     * model-specific [GlideExtraOptions] via [optionsProvider] (keyed by [key] for structural
+     * equality in Compose) without mutating [defaultConfig] for unrelated models.
+     */
+    public fun withModelOptions(
+        key: Any,
+        optionsProvider: (model: Any?) -> GlideExtraOptions,
+    ): GlideRequestManager {
+        val existingKey = modelOptionsKey
+        val existingProvider = modelOptionsProvider
+        val combinedKey = if (existingKey == null) key else existingKey to key
+        val combinedProvider: (Any?) -> GlideExtraOptions =
+            if (existingProvider == null) {
+                optionsProvider
+            } else {
+                { model -> mergeExtraOptions(existingProvider(model), optionsProvider(model)) }
+            }
+        return GlideRequestManager(
+            glideCore = glideCore,
+            defaultConfig = defaultConfig,
+            modelOptionsKey = combinedKey,
+            modelOptionsProvider = combinedProvider,
+        )
+    }
+
     /** Starts a new immutable [GlideRequestBuilder] for loading [model]. */
     public fun load(model: Any?): GlideRequestBuilder {
         val hasExplicitDiskCache =
             defaultConfig.diskCacheStrategy != RequestConfig.DEFAULT.diskCacheStrategy
         val hasExplicitMemoryCache =
             defaultConfig.isMemoryCacheable != RequestConfig.DEFAULT.isMemoryCacheable
+        val resolvedBase =
+            resolveModelCacheDefaults(
+                config = defaultConfig,
+                defaultConfig = defaultConfig,
+                model = model,
+                hasExplicitDiskCacheStrategy = hasExplicitDiskCache,
+                hasExplicitMemoryCacheable = hasExplicitMemoryCache,
+            )
         return GlideRequestBuilder(
             glideCore = glideCore,
             model = model,
-            config =
-                resolveModelCacheDefaults(
-                    config = defaultConfig,
-                    defaultConfig = defaultConfig,
-                    model = model,
-                    hasExplicitDiskCacheStrategy = hasExplicitDiskCache,
-                    hasExplicitMemoryCacheable = hasExplicitMemoryCache,
-                ),
+            config = applyModelOptions(resolvedBase, model, modelOptionsProvider),
             clearOnStop = false,
             hasExplicitOverride =
                 defaultConfig.overrideWidth != CoreTarget.SIZE_ORIGINAL ||
@@ -60,6 +104,8 @@ public class GlideRequestManager(
             defaultConfig = defaultConfig,
             hasExplicitDiskCacheStrategy = hasExplicitDiskCache,
             hasExplicitMemoryCacheable = hasExplicitMemoryCache,
+            baseConfig = resolvedBase,
+            modelOptionsProvider = modelOptionsProvider,
         )
     }
 
@@ -67,16 +113,23 @@ public class GlideRequestManager(
         this === other ||
             (other is GlideRequestManager &&
                 glideCore === other.glideCore &&
-                defaultConfig == other.defaultConfig)
+                defaultConfig == other.defaultConfig &&
+                modelOptionsKey == other.modelOptionsKey)
 
     override fun hashCode(): Int {
         var result = glideCore.hashCode()
         result = HASH_MULTIPLIER * result + defaultConfig.hashCode()
+        result = HASH_MULTIPLIER * result + (modelOptionsKey?.hashCode() ?: 0)
         return result
     }
 
     override fun toString(): String =
-        "GlideRequestManager(glideCore=$glideCore, defaultConfig=$defaultConfig)"
+        if (modelOptionsKey == null) {
+            "GlideRequestManager(glideCore=$glideCore, defaultConfig=$defaultConfig)"
+        } else {
+            "GlideRequestManager(glideCore=$glideCore, defaultConfig=$defaultConfig, " +
+                "modelOptionsKey=$modelOptionsKey)"
+        }
 
     private companion object {
         private const val HASH_MULTIPLIER = 31
@@ -124,27 +177,46 @@ internal constructor(
     internal val defaultConfig: RequestConfig = RequestConfig.DEFAULT,
     internal val hasExplicitDiskCacheStrategy: Boolean = false,
     internal val hasExplicitMemoryCacheable: Boolean = false,
+    internal val baseConfig: RequestConfig = config,
+    internal val modelOptionsProvider: ((model: Any?) -> GlideExtraOptions)? = null,
 ) {
     /** Returns a copy of this builder targeting [model]. */
-    public fun load(model: Any?): GlideRequestBuilder =
-        copyWith(
+    public fun load(model: Any?): GlideRequestBuilder {
+        val resolvedBase =
+            resolveModelCacheDefaults(
+                config = baseConfig,
+                defaultConfig = defaultConfig,
+                model = model,
+                hasExplicitDiskCacheStrategy = hasExplicitDiskCacheStrategy,
+                hasExplicitMemoryCacheable = hasExplicitMemoryCacheable,
+            )
+        return copyWith(
             model = model,
-            config =
-                resolveModelCacheDefaults(
-                    config = config,
-                    defaultConfig = defaultConfig,
-                    model = model,
-                    hasExplicitDiskCacheStrategy = hasExplicitDiskCacheStrategy,
-                    hasExplicitMemoryCacheable = hasExplicitMemoryCacheable,
-                ),
+            config = applyModelOptions(resolvedBase, model, modelOptionsProvider),
+            baseConfig = resolvedBase,
         )
+    }
 
     /** Applies all settings from [options] on top of this builder. */
-    public fun apply(options: GlideRequestOptions): GlideRequestBuilder = options.applyTo(this)
+    public fun apply(options: GlideRequestOptions): GlideRequestBuilder =
+        if (options == GlideRequestOptions.DEFAULT) {
+            this
+        } else {
+            val appliedToBase = options.applyTo(copyWith(config = baseConfig))
+            appliedToBase.copyWith(
+                config =
+                    applyModelOptions(
+                        config = appliedToBase.config,
+                        model = model,
+                        modelOptionsProvider = modelOptionsProvider,
+                    ),
+                baseConfig = appliedToBase.config,
+            )
+        }
 
     /** Overrides the target load dimensions to [width] x [height] pixels. */
     public fun override(width: Int, height: Int): GlideRequestBuilder =
-        copyWith(config = config.copy { override(width, height) }, hasExplicitOverride = true)
+        updateConfig(hasExplicitOverride = true) { override(width, height) }
 
     /** Overrides the target load dimensions to [size] x [size] pixels. */
     public fun override(size: Int): GlideRequestBuilder = override(size, size)
@@ -165,30 +237,30 @@ internal constructor(
 
     /** Sets the [CoreDiskCacheStrategy] for this request. */
     public fun diskCacheStrategy(strategy: CoreDiskCacheStrategy): GlideRequestBuilder =
-        copyWith(
-            config = config.copy { diskCacheStrategy(strategy) },
-            hasExplicitDiskCacheStrategy = true,
-        )
+        updateConfig(hasExplicitDiskCacheStrategy = true) { diskCacheStrategy(strategy) }
 
     /** Sets the scheduling [CorePriority] for this request. */
     public fun priority(priority: CorePriority): GlideRequestBuilder =
-        copyWith(config = config.copy { priority(priority) }, hasExplicitPriority = true)
+        updateConfig(hasExplicitPriority = true) { priority(priority) }
 
     /** Sets a cache invalidation [signature] mixed into engine and disk cache keys. */
-    public fun signature(signature: CoreKey): GlideRequestBuilder =
-        copyWith(config = config.copy { signature(signature) })
+    public fun signature(signature: CoreKey): GlideRequestBuilder = updateConfig {
+        signature(signature)
+    }
 
     /** Controls whether memory caching is skipped for this request. */
     public fun skipMemoryCache(skip: Boolean): GlideRequestBuilder =
-        copyWith(config = config.copy { skipMemoryCache(skip) }, hasExplicitMemoryCacheable = true)
+        updateConfig(hasExplicitMemoryCacheable = true) { skipMemoryCache(skip) }
 
     /** When `true`, skips source fetches and only loads from memory or disk caches. */
-    public fun onlyRetrieveFromCache(flag: Boolean): GlideRequestBuilder =
-        copyWith(config = config.copy { onlyRetrieveFromCache(flag) })
+    public fun onlyRetrieveFromCache(flag: Boolean): GlideRequestBuilder = updateConfig {
+        onlyRetrieveFromCache(flag)
+    }
 
     /** Sets the dimension [multiplier] in `[0f, 1f]` applied to target dimensions. */
-    public fun sizeMultiplier(multiplier: Float): GlideRequestBuilder =
-        copyWith(config = config.copy { sizeMultiplier(multiplier) })
+    public fun sizeMultiplier(multiplier: Float): GlideRequestBuilder = updateConfig {
+        sizeMultiplier(multiplier)
+    }
 
     /** Sets the HTTP/fetch timeout in milliseconds (`>= 0`). */
     public fun timeout(timeoutMillis: Int): GlideRequestBuilder {
@@ -209,68 +281,62 @@ internal constructor(
         resourceClass: KClass<T>,
         transformation: CoreTransformation<T>,
         isScaleOnly: Boolean = false,
-    ): GlideRequestBuilder =
-        copyWith(config = config.copy { transform(resourceClass, transformation, isScaleOnly) })
+    ): GlideRequestBuilder = updateConfig { transform(resourceClass, transformation, isScaleOnly) }
 
     /** Registers an optional [transformation] for [resourceClass]. */
     public fun <T : Any> optionalTransform(
         resourceClass: KClass<T>,
         transformation: CoreTransformation<T>,
         isScaleOnly: Boolean = false,
-    ): GlideRequestBuilder =
-        copyWith(
-            config = config.copy { optionalTransform(resourceClass, transformation, isScaleOnly) }
-        )
+    ): GlideRequestBuilder = updateConfig {
+        optionalTransform(resourceClass, transformation, isScaleOnly)
+    }
 
     /** Applies all transformation entries and policy flags from [transformations]. */
     public fun transformations(transformations: GlideTransformations): GlideRequestBuilder =
-        copyWith(
-            config =
-                config.copy {
-                    if (!transformations.isAllowed) {
-                        dontTransform()
-                        option(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.NONE)
-                    } else {
-                        transformations(
-                            transformations = transformations.asMap(),
-                            isRequired = transformations.isRequired,
-                            isScaleOnly = transformations.isScaleOnlyOrNoTransform,
-                        )
-                    }
-                }
-        )
+        updateConfig {
+            if (!transformations.isAllowed) {
+                dontTransform()
+                option(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.NONE)
+            } else {
+                transformations(
+                    transformations = transformations.asMap(),
+                    isRequired = transformations.isRequired,
+                    isScaleOnly = transformations.isScaleOnlyOrNoTransform,
+                )
+            }
+        }
 
     /** Disables transformations and resets downsampling to [CoreDownsampleStrategy.NONE]. */
-    public fun dontTransform(): GlideRequestBuilder =
-        copyWith(
-            config =
-                config.copy {
-                    dontTransform()
-                    option(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.NONE)
-                }
-        )
+    public fun dontTransform(): GlideRequestBuilder = updateConfig {
+        dontTransform()
+        option(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.NONE)
+    }
 
     /** Sets a custom [CoreOption] value on the underlying [RequestConfig]. */
     public fun <T : Any> option(option: CoreOption<T>, value: T): GlideRequestBuilder =
-        copyWith(config = config.copy { option(option, value) })
+        updateConfig {
+            option(option, value)
+        }
 
     /** Customizes the underlying [RequestConfig] using a [RequestConfig.Builder] DSL block. */
     public fun requestConfig(block: RequestConfig.Builder.() -> Unit): GlideRequestBuilder {
-        val updated = config.copy(block)
+        val updatedBase = baseConfig.copy(block)
         val overrideChanged =
-            updated.overrideWidth != config.overrideWidth ||
-                updated.overrideHeight != config.overrideHeight ||
-                updated.overrideWidth > 0 ||
-                updated.overrideHeight > 0
-        val priorityChanged = updated.priority != config.priority
-        val diskCacheChanged = updated.diskCacheStrategy != config.diskCacheStrategy
-        val memoryCacheChanged = updated.isMemoryCacheable != config.isMemoryCacheable
+            updatedBase.overrideWidth != baseConfig.overrideWidth ||
+                updatedBase.overrideHeight != baseConfig.overrideHeight ||
+                updatedBase.overrideWidth > 0 ||
+                updatedBase.overrideHeight > 0
+        val priorityChanged = updatedBase.priority != baseConfig.priority
+        val diskCacheChanged = updatedBase.diskCacheStrategy != baseConfig.diskCacheStrategy
+        val memoryCacheChanged = updatedBase.isMemoryCacheable != baseConfig.isMemoryCacheable
         return copyWith(
-            config = updated,
+            config = applyModelOptions(updatedBase, model, modelOptionsProvider),
             hasExplicitOverride = hasExplicitOverride || overrideChanged,
             hasExplicitPriority = hasExplicitPriority || priorityChanged,
             hasExplicitDiskCacheStrategy = hasExplicitDiskCacheStrategy || diskCacheChanged,
             hasExplicitMemoryCacheable = hasExplicitMemoryCacheable || memoryCacheChanged,
+            baseConfig = updatedBase,
         )
     }
 
@@ -408,7 +474,7 @@ internal constructor(
         childOptions: GlideRequestOptions?,
     ): GlideRequestBuilder {
         val base = copyWithoutErrorThumbnailFallback().load(childModel)
-        return if (childOptions != null) childOptions.applyTo(base) else base
+        return if (childOptions != null) base.apply(childOptions) else base
     }
 
     internal fun applyThumbnailSpec(spec: GlideThumbnail): GlideRequestBuilder =
@@ -453,6 +519,7 @@ internal constructor(
             hasExplicitPriority = hasExplicitPriority,
             hasExplicitDiskCacheStrategy = hasExplicitDiskCacheStrategy,
             hasExplicitMemoryCacheable = hasExplicitMemoryCacheable,
+            baseConfig = config,
         )
 
     private fun buildThumbnailChainBuilder(chain: GlideThumbnail.Chain): GlideRequestBuilder? {
@@ -482,6 +549,24 @@ internal constructor(
             fallbackBuilder = null,
         )
 
+    private fun updateConfig(
+        hasExplicitOverride: Boolean = this.hasExplicitOverride,
+        hasExplicitPriority: Boolean = this.hasExplicitPriority,
+        hasExplicitDiskCacheStrategy: Boolean = this.hasExplicitDiskCacheStrategy,
+        hasExplicitMemoryCacheable: Boolean = this.hasExplicitMemoryCacheable,
+        block: RequestConfig.Builder.() -> Unit,
+    ): GlideRequestBuilder {
+        val updatedBase = baseConfig.copy(block)
+        return copyWith(
+            config = applyModelOptions(updatedBase, model, modelOptionsProvider),
+            hasExplicitOverride = hasExplicitOverride,
+            hasExplicitPriority = hasExplicitPriority,
+            hasExplicitDiskCacheStrategy = hasExplicitDiskCacheStrategy,
+            hasExplicitMemoryCacheable = hasExplicitMemoryCacheable,
+            baseConfig = updatedBase,
+        )
+    }
+
     private fun copyWith(
         model: Any? = this.model,
         config: RequestConfig = this.config,
@@ -494,6 +579,7 @@ internal constructor(
         hasExplicitPriority: Boolean = this.hasExplicitPriority,
         hasExplicitDiskCacheStrategy: Boolean = this.hasExplicitDiskCacheStrategy,
         hasExplicitMemoryCacheable: Boolean = this.hasExplicitMemoryCacheable,
+        baseConfig: RequestConfig = this.baseConfig,
     ): GlideRequestBuilder =
         GlideRequestBuilder(
             glideCore = glideCore,
@@ -509,6 +595,8 @@ internal constructor(
             defaultConfig = defaultConfig,
             hasExplicitDiskCacheStrategy = hasExplicitDiskCacheStrategy,
             hasExplicitMemoryCacheable = hasExplicitMemoryCacheable,
+            baseConfig = baseConfig,
+            modelOptionsProvider = modelOptionsProvider,
         )
 
     private fun hasSamePrimaryEquivalence(other: GlideRequestBuilder): Boolean =
@@ -565,6 +653,47 @@ internal constructor(
             a: GlideRequestBuilder?,
             b: GlideRequestBuilder?,
         ): Boolean = if (a == null) b == null else a.isEquivalentTo(b)
+    }
+}
+
+private fun mergeExtraOptions(
+    first: GlideExtraOptions,
+    second: GlideExtraOptions,
+): GlideExtraOptions =
+    when {
+        first.isEmpty -> second
+        second.isEmpty -> first
+        else -> GlideExtraOptions.of(LinkedHashMap(first.asMap()).apply { putAll(second.asMap()) })
+    }
+
+private fun applyModelOptions(
+    config: RequestConfig,
+    model: Any?,
+    modelOptionsProvider: ((model: Any?) -> GlideExtraOptions)?,
+): RequestConfig {
+    val candidateOptions = modelOptionsProvider?.invoke(model)
+    return if (candidateOptions == null || candidateOptions.isEmpty) {
+        config
+    } else {
+        val existingOptions = config.options
+        var needsCopy = false
+        for ((option, _) in candidateOptions.asMap()) {
+            if (existingOptions.get(option) == option.defaultValue) {
+                needsCopy = true
+                break
+            }
+        }
+        if (!needsCopy) {
+            config
+        } else {
+            config.copy {
+                for ((option, value) in candidateOptions.asMap()) {
+                    if (existingOptions.get(option) == option.defaultValue) {
+                        @Suppress("UNCHECKED_CAST") option(option as CoreOption<Any>, value)
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -311,6 +311,7 @@ public final class com/bumptech/glide/compose/GlideRequestManager {
 	public fun hashCode ()I
 	public final fun load (Ljava/lang/Object;)Lcom/bumptech/glide/compose/GlideRequestBuilder;
 	public fun toString ()Ljava/lang/String;
+	public final fun withModelOptions (Ljava/lang/Object;Lkotlin/jvm/functions/Function1;)Lcom/bumptech/glide/compose/GlideRequestManager;
 }
 
 public final class com/bumptech/glide/compose/GlideRequestOptions {

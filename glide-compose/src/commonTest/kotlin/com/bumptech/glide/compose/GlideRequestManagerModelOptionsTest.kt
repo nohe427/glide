@@ -1,0 +1,468 @@
+@file:OptIn(ExperimentalCoroutinesApi::class)
+@file:Suppress("MagicNumber")
+
+package com.bumptech.glide.compose
+
+import com.bumptech.glide.core.GlideCore
+import com.bumptech.glide.core.GlideResult
+import com.bumptech.glide.core.PlatformImage
+import com.bumptech.glide.core.load.CoreDataSource
+import com.bumptech.glide.core.load.CoreEncoder
+import com.bumptech.glide.core.load.CoreOption
+import com.bumptech.glide.core.load.CoreOptions
+import com.bumptech.glide.core.load.CoreResourceDecoder
+import com.bumptech.glide.core.load.data.CoreDataFetcher
+import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
+import com.bumptech.glide.core.load.engine.CoreEngineKey
+import com.bumptech.glide.core.load.engine.CoreResource
+import com.bumptech.glide.core.load.engine.cache.LruCoreMemoryCache
+import com.bumptech.glide.core.load.engine.executor.GlideDispatchers
+import com.bumptech.glide.core.load.model.CoreModelLoader
+import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
+import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
+import com.bumptech.glide.core.registry.MutableTypeHierarchy
+import com.bumptech.glide.core.request.RequestConfig
+import com.bumptech.glide.core.signature.CoreObjectKey
+import kotlin.reflect.KClass
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.runTest
+import okio.BufferedSink
+
+class GlideRequestManagerModelOptionsTest {
+    private val markerOption: CoreOption<String> =
+        CoreOption.memory("com.bumptech.glide.compose.test.Marker")
+    private val secondaryOption: CoreOption<Int> =
+        CoreOption.memory("com.bumptech.glide.compose.test.Secondary", 0)
+
+    private data class TaggedModel(val id: String)
+
+    @Test
+    fun withModelOptions_appliesOnlyToTargetedModelsAndLeavesDefaultConfigClean() {
+        val core = GlideCore.Builder().build()
+        try {
+            val plainManager = GlideRequestManager(core)
+            val scopedManager =
+                plainManager.withModelOptions(key = "env-1") { model ->
+                    if (model is TaggedModel) {
+                        GlideExtraOptions.EMPTY.withOption(markerOption, "tag:${model.id}")
+                    } else {
+                        GlideExtraOptions.EMPTY
+                    }
+                }
+
+            assertEquals(plainManager.defaultConfig, scopedManager.defaultConfig)
+
+            val url = "https://example.com/photo.jpg"
+            val plainUrlRequest = plainManager.load(url).override(64, 64).buildImageRequest()
+            val scopedUrlRequest = scopedManager.load(url).override(64, 64).buildImageRequest()
+            assertEquals(plainUrlRequest.config, scopedUrlRequest.config)
+            assertEquals(plainUrlRequest.config.options, scopedUrlRequest.config.options)
+            assertEquals(
+                engineKeyFor(url, 64, 64, plainUrlRequest.config),
+                engineKeyFor(url, 64, 64, scopedUrlRequest.config),
+            )
+
+            val custom = Any()
+            assertEquals(
+                plainManager.load(custom).buildImageRequest().config,
+                scopedManager.load(custom).buildImageRequest().config,
+            )
+
+            val tagged = TaggedModel("hero")
+            val taggedRequest = scopedManager.load(tagged).override(64, 64).buildImageRequest()
+            assertEquals("tag:hero", taggedRequest.config.options.get(markerOption))
+            assertNull(
+                plainManager.load(tagged).buildImageRequest().config.options.get(markerOption)
+            )
+            assertNotEquals(
+                engineKeyFor(tagged, 64, 64, plainManager.load(tagged).config),
+                engineKeyFor(tagged, 64, 64, taggedRequest.config),
+            )
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun withModelOptions_equalsHashCodeAndChainingTrackModelOptionsKey() {
+        val core = GlideCore.Builder().build()
+        try {
+            val plain = GlideRequestManager(core)
+            val scopedA1 = plain.withModelOptions(key = "k1") { GlideExtraOptions.EMPTY }
+            val scopedA2 = plain.withModelOptions(key = "k1") { GlideExtraOptions.EMPTY }
+            val scopedB = plain.withModelOptions(key = "k2") { GlideExtraOptions.EMPTY }
+
+            assertEquals(scopedA1, scopedA2)
+            assertEquals(scopedA1.hashCode(), scopedA2.hashCode())
+            assertNotEquals(plain, scopedA1)
+            assertNotEquals(scopedA1, scopedB)
+
+            val chained =
+                plain
+                    .withModelOptions(key = "k1") { model ->
+                        if (model is TaggedModel) {
+                            GlideExtraOptions.EMPTY.withOption(markerOption, "v1")
+                        } else {
+                            GlideExtraOptions.EMPTY
+                        }
+                    }
+                    .withModelOptions(key = "k2") { model ->
+                        if (model is TaggedModel) {
+                            GlideExtraOptions.EMPTY.withOption(secondaryOption, 42)
+                        } else {
+                            GlideExtraOptions.EMPTY
+                        }
+                    }
+
+            assertNotEquals(scopedA1, chained)
+            val taggedOptions = chained.load(TaggedModel("x")).config.options
+            assertEquals("v1", taggedOptions.get(markerOption))
+            assertEquals(42, taggedOptions.get(secondaryOption))
+
+            val urlOptions = chained.load("https://example.com/a.jpg").config.options
+            assertNull(urlOptions.get(markerOption))
+            assertEquals(0, urlOptions.get(secondaryOption))
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun builderRetargeting_loadSwitchesModelOptionsCleanly() {
+        val core = GlideCore.Builder().build()
+        try {
+            val scoped = createTaggedScopedManager(core)
+            val url = "https://example.com/main.jpg"
+            val tagged = TaggedModel("one")
+
+            // PreloadWindowTracker pattern: load(null) -> override -> load(item)
+            val preloadTagged = scoped.load(null).override(64, 64).load(tagged)
+            assertEquals(64, preloadTagged.config.overrideWidth)
+            assertEquals("injected", preloadTagged.config.options.get(markerOption))
+
+            val preloadUrl = scoped.load(null).override(64, 64).load(url)
+            assertEquals(64, preloadUrl.config.overrideWidth)
+            assertNull(preloadUrl.config.options.get(markerOption))
+
+            // Tagged -> URL retargeting strips auto-injected option while keeping explicit
+            // settings.
+            val retargetedToUrl =
+                scoped
+                    .load(tagged)
+                    .override(80, 80)
+                    .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                    .load(url)
+            assertEquals(80, retargetedToUrl.config.overrideWidth)
+            assertEquals(CoreDiskCacheStrategy.DATA, retargetedToUrl.config.diskCacheStrategy)
+            assertNull(retargetedToUrl.config.options.get(markerOption))
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun childBuilders_doNotInheritStaleModelOptionsAcrossModelTypes() {
+        val core = GlideCore.Builder().build()
+        try {
+            val scoped = createTaggedScopedManager(core)
+            val url = "https://example.com/main.jpg"
+            val tagged = TaggedModel("one")
+
+            val withUrlChildren =
+                scoped
+                    .load(tagged)
+                    .override(72, 72)
+                    .thumbnail("https://example.com/thumb.jpg")
+                    .error("https://example.com/err.jpg")
+                    .fallback("https://example.com/fallback.jpg")
+            assertEquals("injected", withUrlChildren.config.options.get(markerOption))
+            val thumbBuilder = assertNotNull(withUrlChildren.thumbnailBuilder)
+            val errorBuilder = assertNotNull(withUrlChildren.errorBuilder)
+            val fallbackBuilder = assertNotNull(withUrlChildren.fallbackBuilder)
+            assertEquals(72, thumbBuilder.config.overrideWidth)
+            assertNull(thumbBuilder.config.options.get(markerOption))
+            assertEquals(72, errorBuilder.config.overrideWidth)
+            assertNull(errorBuilder.config.options.get(markerOption))
+            assertEquals(72, fallbackBuilder.config.overrideWidth)
+            assertNull(fallbackBuilder.config.options.get(markerOption))
+
+            val applied =
+                scoped
+                    .load(tagged)
+                    .apply(
+                        glideRequestOptions {
+                            override(48, 48)
+                            error("https://example.com/err2.jpg")
+                        }
+                    )
+            assertEquals("injected", applied.config.options.get(markerOption))
+            val appliedError = assertNotNull(applied.errorBuilder)
+            assertEquals(48, appliedError.config.overrideWidth)
+            assertNull(appliedError.config.options.get(markerOption))
+
+            val urlWithTaggedError = scoped.load(url).override(50, 50).error(tagged)
+            assertNull(urlWithTaggedError.config.options.get(markerOption))
+            val taggedError = assertNotNull(urlWithTaggedError.errorBuilder)
+            assertEquals(50, taggedError.config.overrideWidth)
+            assertEquals("injected", taggedError.config.options.get(markerOption))
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    private fun createTaggedScopedManager(core: GlideCore): GlideRequestManager =
+        GlideRequestManager(core).withModelOptions(key = "k1") { model ->
+            if (model is TaggedModel) {
+                GlideExtraOptions.EMPTY.withOption(markerOption, "injected")
+            } else {
+                GlideExtraOptions.EMPTY
+            }
+        }
+
+    @Test
+    fun explicitOptionsAndRequestConfigTakePrecedenceOverModelOptionsProvider() {
+        val core = GlideCore.Builder().build()
+        try {
+            val defaultExplicitConfig =
+                RequestConfig.builder().option(markerOption, "from-default-config").build()
+            val managerWithDefault =
+                GlideRequestManager(core, defaultExplicitConfig).withModelOptions(key = "k") {
+                    GlideExtraOptions.EMPTY.withOption(markerOption, "from-provider")
+                }
+            assertEquals(
+                "from-default-config",
+                managerWithDefault.load(TaggedModel("x")).config.options.get(markerOption),
+            )
+
+            val scoped =
+                GlideRequestManager(core).withModelOptions(key = "k") { model ->
+                    if (model is TaggedModel) {
+                        GlideExtraOptions.EMPTY.withOption(markerOption, "from-provider")
+                    } else {
+                        GlideExtraOptions.EMPTY
+                    }
+                }
+
+            val explicitViaOption =
+                scoped.load(TaggedModel("a")).option(markerOption, "explicit-option")
+            assertEquals("explicit-option", explicitViaOption.config.options.get(markerOption))
+            assertEquals(
+                "explicit-option",
+                explicitViaOption.load(TaggedModel("b")).config.options.get(markerOption),
+            )
+
+            val explicitViaRequestConfig =
+                scoped.load(TaggedModel("a")).requestConfig { option(markerOption, "explicit-rc") }
+            assertEquals("explicit-rc", explicitViaRequestConfig.config.options.get(markerOption))
+            assertEquals(
+                "explicit-rc",
+                explicitViaRequestConfig.load(TaggedModel("b")).config.options.get(markerOption),
+            )
+
+            val explicitViaApply =
+                scoped
+                    .load(TaggedModel("a"))
+                    .apply(
+                        glideRequestOptions {
+                            extraOptions =
+                                GlideExtraOptions.EMPTY.withOption(markerOption, "explicit-apply")
+                        }
+                    )
+            assertEquals("explicit-apply", explicitViaApply.config.options.get(markerOption))
+            assertEquals(
+                "explicit-apply",
+                explicitViaApply.load(TaggedModel("b")).config.options.get(markerOption),
+            )
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun sharedMemoryCacheHitsBetweenPlainAndScopedManagersForNonTargetedModels() = runTest {
+        val memoryCache = LruCoreMemoryCache(64 * 1024L)
+        var decodeCount = 0
+        val core = createUrlTestCore(memoryCache, testScheduler) { decodeCount++ }
+        try {
+            val plainManager = GlideRequestManager(core)
+            val scopedManager =
+                plainManager.withModelOptions(key = "compose-env") { model ->
+                    if (model is TaggedModel) {
+                        GlideExtraOptions.EMPTY.withOption(markerOption, "tag:${model.id}")
+                    } else {
+                        GlideExtraOptions.EMPTY
+                    }
+                }
+
+            val url = "https://example.com/shared.png"
+            val first =
+                assertIs<GlideResult.Success<PlatformImage>>(
+                    core.execute(plainManager.load(url).override(32, 32).buildImageRequest())
+                )
+            assertEquals(CoreDataSource.REMOTE, first.dataSource)
+            first.release()
+            testScheduler.advanceUntilIdle()
+            assertEquals(1, decodeCount)
+
+            val hitFromScoped =
+                assertIs<GlideResult.Success<PlatformImage>>(
+                    core.execute(scopedManager.load(url).override(32, 32).buildImageRequest())
+                )
+            assertEquals(CoreDataSource.MEMORY_CACHE, hitFromScoped.dataSource)
+            hitFromScoped.release()
+            testScheduler.advanceUntilIdle()
+            assertEquals(1, decodeCount)
+
+            val url2 = "https://example.com/shared2.png"
+            val preloadFromScoped =
+                assertIs<GlideResult.Success<PlatformImage>>(
+                    core.execute(scopedManager.load(url2).override(32, 32).buildImageRequest())
+                )
+            assertEquals(CoreDataSource.REMOTE, preloadFromScoped.dataSource)
+            preloadFromScoped.release()
+            testScheduler.advanceUntilIdle()
+            assertEquals(2, decodeCount)
+
+            val hitFromPlain =
+                assertIs<GlideResult.Success<PlatformImage>>(
+                    core.execute(plainManager.load(url2).override(32, 32).buildImageRequest())
+                )
+            assertEquals(CoreDataSource.MEMORY_CACHE, hitFromPlain.dataSource)
+            hitFromPlain.release()
+            testScheduler.advanceUntilIdle()
+            assertEquals(2, decodeCount)
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    private fun engineKeyFor(
+        model: Any,
+        width: Int,
+        height: Int,
+        config: RequestConfig,
+    ): CoreEngineKey =
+        CoreEngineKey(
+            model = model,
+            signature = config.signature,
+            width = width,
+            height = height,
+            resourceClass = Any::class,
+            transcodeClass = PlatformImage::class,
+            transformations = config.transformations,
+            options = config.options,
+        )
+
+    private fun createUrlTestCore(
+        memoryCache: LruCoreMemoryCache,
+        scheduler: TestCoroutineScheduler,
+        onDecode: () -> Unit,
+    ): GlideCore {
+        val dispatcher = StandardTestDispatcher(scheduler)
+        return GlideCore.Builder()
+            .memoryCache(memoryCache)
+            .dispatchers(
+                GlideDispatchers(
+                    diskDispatcher = dispatcher,
+                    sourceDispatcher = dispatcher,
+                    sourceUnlimitedDispatcher = dispatcher,
+                    animationDispatcher = dispatcher,
+                )
+            )
+            .mainFrameScheduler { action -> action() }
+            .components {
+                (typeHierarchy as? MutableTypeHierarchy)?.registerSubtype(
+                    FakeUrlImage::class,
+                    PlatformImage::class,
+                )
+                append(String::class, String::class, FakeUrlLoaderFactory)
+                append(
+                    String::class,
+                    object : CoreEncoder<String> {
+                        override fun encode(
+                            data: String,
+                            sink: BufferedSink,
+                            options: CoreOptions,
+                        ): Boolean {
+                            sink.writeUtf8(data)
+                            return true
+                        }
+                    },
+                )
+                append(
+                    String::class,
+                    FakeUrlImage::class,
+                    object : CoreResourceDecoder<String, FakeUrlImage> {
+                        override fun handles(source: String, options: CoreOptions): Boolean = true
+
+                        override fun decode(
+                            source: String,
+                            width: Int,
+                            height: Int,
+                            options: CoreOptions,
+                        ): CoreResource<FakeUrlImage> {
+                            onDecode()
+                            return FakeUrlResource(FakeUrlImage(width, height))
+                        }
+                    },
+                )
+            }
+            .build()
+    }
+}
+
+private class FakeUrlImage(override val width: Int, override val height: Int) : PlatformImage {
+    override val byteSize: Int = width * height * 4
+}
+
+private class FakeUrlResource(private val image: FakeUrlImage) : CoreResource<FakeUrlImage> {
+    override val resourceClass: KClass<FakeUrlImage> = FakeUrlImage::class
+    override val size: Int = image.byteSize
+
+    override fun get(): FakeUrlImage = image
+
+    override fun recycle() = Unit
+}
+
+private object FakeUrlLoaderFactory : CoreModelLoaderFactory<String, String> {
+    override fun build(multiFactory: CoreMultiModelLoaderFactory): CoreModelLoader<String, String> =
+        object : CoreModelLoader<String, String> {
+            override fun handles(model: String): Boolean = model.startsWith("https://")
+
+            override fun buildLoadData(
+                model: String,
+                width: Int,
+                height: Int,
+                options: CoreOptions,
+            ): CoreModelLoader.LoadData<String> =
+                CoreModelLoader.LoadData(
+                    sourceKey = CoreObjectKey(model),
+                    fetcher =
+                        object : CoreDataFetcher<String> {
+                            override val dataClass: KClass<String> = String::class
+                            override val dataSource: CoreDataSource = CoreDataSource.REMOTE
+
+                            override fun loadData(
+                                priority: com.bumptech.glide.core.CorePriority,
+                                callback: CoreDataFetcher.DataCallback<in String>,
+                            ) {
+                                callback.onDataReady(model)
+                            }
+
+                            override fun cleanup() = Unit
+
+                            override fun cancel() = Unit
+                        },
+                )
+        }
+
+    override fun teardown() = Unit
+}

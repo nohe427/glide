@@ -51,7 +51,7 @@ public class ComposeResourcesGlideModule : GlideCoreModule {
             BufferedSource::class,
             DrawableResourceWrapperModelLoader.Factory(loadScope),
         )
-        registry.prepend(
+        registry.append(
             String::class,
             BufferedSource::class,
             ComposeResourceUriModelLoader.Factory(loadScope = loadScope, uriReader = uriReader),
@@ -61,6 +61,7 @@ public class ComposeResourcesGlideModule : GlideCoreModule {
             BufferedSource::class,
             ComposeResourceByteArrayModelLoader.Factory(),
         )
+        registerXmlVectorSourceDecoder(registry)
     }
 }
 

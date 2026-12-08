@@ -3,10 +3,13 @@
 package com.bumptech.glide.compose.resources
 
 import androidx.compose.runtime.Composable
+import com.bumptech.glide.core.CoreRegistry
 import com.bumptech.glide.core.GlideCore
+import com.bumptech.glide.core.WasmPlatformImage
 import com.bumptech.glide.core.withWasmDefaults
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.js
+import okio.BufferedSource
 
 private const val DEFAULT_WASM_DENSITY = 1.0f
 
@@ -33,29 +36,19 @@ private class WasmComposeResourceUriReader : ComposeResourceUriReader {
     override suspend fun readUriBytes(uri: String): ByteArray {
         val trimmed = uri.trim()
         return when {
-            isComposePathUri(trimmed) -> readComposeResourcePathBytes(trimmed.removePrefix("./"))
-            isFetchableUri(trimmed) -> fetchWasmResourceUriBytes(trimmed)
+            ComposeResourceUriPatterns.isRelativeComposeResourcePath(trimmed) ->
+                readComposeResourcePathBytes(
+                    ComposeResourceUriPatterns.stripQueryAndFragment(trimmed).removePrefix("./")
+                )
+            isFetchableComposeUri(trimmed) -> fetchWasmResourceUriBytes(trimmed)
             else ->
                 throw IllegalArgumentException("Unsupported Compose resource URI on WasmJs: $uri")
         }
     }
 
-    private fun isComposePathUri(uri: String): Boolean =
-        uri.startsWith(COMPOSE_RESOURCES_PREFIX) ||
-            uri.startsWith(RELATIVE_COMPOSE_RESOURCES_PREFIX)
-
-    private fun isFetchableUri(uri: String): Boolean =
-        uri.startsWith(HTTP_PREFIX, ignoreCase = true) ||
-            uri.startsWith(HTTPS_PREFIX, ignoreCase = true) ||
-            uri.startsWith("/") ||
-            uri.startsWith("./")
-
-    private companion object {
-        private const val COMPOSE_RESOURCES_PREFIX = "composeResources/"
-        private const val RELATIVE_COMPOSE_RESOURCES_PREFIX = "./composeResources/"
-        private const val HTTP_PREFIX = "http://"
-        private const val HTTPS_PREFIX = "https://"
-    }
+    private fun isFetchableComposeUri(uri: String): Boolean =
+        isPlatformSupportedComposeResourceUri(uri) ||
+            ComposeResourceUriPatterns.isHttpComposeResourceUri(uri)
 }
 
 private fun jsWindowDevicePixelRatio(): Double =
@@ -78,5 +71,19 @@ private fun jsWindowLanguageTag(): String =
 
 internal actual fun createDefaultComposeResourceUriReader(): ComposeResourceUriReader =
     WasmComposeResourceUriReader()
+
+internal actual fun supportsHttpComposeResourceFallback(): Boolean = true
+
+internal actual fun isPlatformSupportedComposeResourceUri(uri: String): Boolean =
+    ComposeResourceUriPatterns.stripQueryAndFragment(uri.trim())
+        .startsWith(ComposeResourceUriPatterns.ROOT_COMPOSE_RESOURCES_PREFIX)
+
+internal actual fun registerXmlVectorSourceDecoder(registry: CoreRegistry) {
+    registry.append(
+        BufferedSource::class,
+        WasmPlatformImage::class,
+        XmlVectorBufferedSourceDecoder(),
+    )
+}
 
 @Composable internal actual fun rememberDefaultGlideResourcesCore(): GlideCore = defaultWasmCore

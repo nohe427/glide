@@ -1,14 +1,27 @@
+@file:OptIn(ExperimentalTestApi::class)
+
 package com.bumptech.glide.compose.resources
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.unit.Density
+import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.engine.cache.Sha256Digest
+import com.bumptech.glide.core.request.target.CoreTarget
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
+import org.jetbrains.compose.resources.ResourceEnvironment
 import org.jetbrains.compose.resources.getSystemResourceEnvironment
+import org.jetbrains.compose.resources.rememberResourceEnvironment
 
 abstract class DrawableResourceKeyAndFormatTest {
     @Test
@@ -112,7 +125,7 @@ abstract class DrawableResourceKeyAndFormatTest {
                 "file:///android_asset/composeResources/sample/drawable/icon.png"
             )
         )
-        assertTrue(
+        assertFalse(
             ComposeResourceUriModelLoader.isSupportedResourceUri("file:/tmp/compose/icon.png")
         )
         assertTrue(
@@ -130,7 +143,7 @@ abstract class DrawableResourceKeyAndFormatTest {
                 "./composeResources/sample/drawable/icon.png"
             )
         )
-        assertTrue(
+        assertFalse(
             ComposeResourceUriModelLoader.isSupportedResourceUri(
                 "http://localhost/composeResources/sample/drawable/icon.png"
             )
@@ -138,6 +151,172 @@ abstract class DrawableResourceKeyAndFormatTest {
         assertFalse(
             ComposeResourceUriModelLoader.isSupportedResourceUri("https://example.com/icon.png")
         )
+    }
+
+    @Test
+    fun nullQualifiersKeyAndModelDeriveCanonicalDigestWithoutEnumHashCode() = runTest {
+        withTestComposeResourcesEnvironment {
+            val env = getSystemResourceEnvironment()
+            val resolvedQualifiers = assertNotNull(resolveQualifiersFromEnvironment(env))
+            val keyNullA = DrawableResourceKey(TestRes.drawable.test_raster, env, qualifiers = null)
+            val keyNullB = DrawableResourceKey(TestRes.drawable.test_raster, env, qualifiers = null)
+            val keyExplicit =
+                DrawableResourceKey(TestRes.drawable.test_raster, env, resolvedQualifiers)
+            val modelNull = DrawableResourceModel(TestRes.drawable.test_raster, env)
+
+            assertEquals(keyNullA, keyNullB)
+            assertEquals(keyNullA.hashCode(), keyNullB.hashCode())
+            assertContentEquals(digestBytes(keyNullA), digestBytes(keyNullB))
+
+            assertEquals(keyExplicit, keyNullA)
+            assertEquals(keyExplicit.hashCode(), keyNullA.hashCode())
+            assertContentEquals(digestBytes(keyExplicit), digestBytes(keyNullA))
+            assertContentEquals(digestBytes(modelNull.toKey()), digestBytes(keyNullA))
+
+            val flippedTheme =
+                DrawableResourceQualifiers(
+                    densityDpi = resolvedQualifiers.densityDpi,
+                    isDarkTheme = !resolvedQualifiers.isDarkTheme,
+                    language = resolvedQualifiers.language,
+                    script = resolvedQualifiers.script,
+                    region = resolvedQualifiers.region,
+                )
+            val differentKey = DrawableResourceKey(TestRes.drawable.test_raster, env, flippedTheme)
+            assertNotEquals(keyNullA, differentKey)
+            assertFalse(digestBytes(keyNullA).contentEquals(digestBytes(differentKey)))
+        }
+    }
+
+    @Test
+    fun modelLoaderWithResourceEnvironmentOptionAndNullQualifiersDerivesCanonicalKey() = runTest {
+        withTestComposeResourcesEnvironment {
+            val env = getSystemResourceEnvironment()
+            val expectedQualifiers = assertNotNull(resolveQualifiersFromEnvironment(env))
+            val loader = DrawableResourceModelLoader()
+
+            val envOnlyOptions = CoreOptions().set(ComposeResourceOptions.RESOURCE_ENVIRONMENT, env)
+            val directLoadData =
+                loader.buildLoadData(
+                    model = TestRes.drawable.test_raster,
+                    width = CoreTarget.SIZE_ORIGINAL,
+                    height = CoreTarget.SIZE_ORIGINAL,
+                    options = envOnlyOptions,
+                )
+            val directKey = assertIs<DrawableResourceKey>(directLoadData.sourceKey)
+            assertEquals(expectedQualifiers, directKey.qualifiers)
+            assertContentEquals(
+                digestBytes(DrawableResourceKey(TestRes.drawable.test_raster, env, null)),
+                digestBytes(directKey),
+            )
+
+            val modelLoadData =
+                loader.buildLoadData(
+                    model = DrawableResourceModel(TestRes.drawable.test_raster, env),
+                    width = CoreTarget.SIZE_ORIGINAL,
+                    height = CoreTarget.SIZE_ORIGINAL,
+                    options = CoreOptions(),
+                )
+            val modelKey = assertIs<DrawableResourceKey>(modelLoadData.sourceKey)
+            assertEquals(expectedQualifiers, modelKey.qualifiers)
+            assertContentEquals(digestBytes(directKey), digestBytes(modelKey))
+        }
+    }
+
+    @Test
+    fun rememberedEnvironmentQualifiersSupportNullQualifierKeysAcrossComposeDensityChanges() {
+        val syncToken = installSyncTestEnvironment()
+        try {
+            runComposeUiTest {
+                withTestComposeResourcesEnvironment {
+                    var mdpiModel: DrawableResourceModel? = null
+                    var xxhdpiModel: DrawableResourceModel? = null
+                    setContent {
+                        CompositionLocalProvider(LocalDensity provides Density(DENSITY_MDPI)) {
+                            mdpiModel =
+                                rememberDrawableResourceModel(TestRes.drawable.test_density_raster)
+                        }
+                        CompositionLocalProvider(LocalDensity provides Density(DENSITY_XXHDPI)) {
+                            xxhdpiModel =
+                                rememberDrawableResourceModel(TestRes.drawable.test_density_raster)
+                        }
+                    }
+                    waitForIdle()
+                    val firstModel = assertNotNull(mdpiModel)
+                    val secondModel = assertNotNull(xxhdpiModel)
+                    val firstNullKey =
+                        DrawableResourceKey(
+                            resource = firstModel.resource,
+                            environment = firstModel.environment,
+                            qualifiers = null,
+                        )
+                    val secondNullKey =
+                        DrawableResourceKey(
+                            resource = secondModel.resource,
+                            environment = secondModel.environment,
+                            qualifiers = null,
+                        )
+
+                    assertEquals(firstModel.toKey(), firstNullKey)
+                    assertEquals(firstModel.toKey().hashCode(), firstNullKey.hashCode())
+                    assertContentEquals(digestBytes(firstModel.toKey()), digestBytes(firstNullKey))
+
+                    assertEquals(secondModel.toKey(), secondNullKey)
+                    assertEquals(secondModel.toKey().hashCode(), secondNullKey.hashCode())
+                    assertContentEquals(
+                        digestBytes(secondModel.toKey()),
+                        digestBytes(secondNullKey),
+                    )
+
+                    assertNotEquals(firstNullKey, secondNullKey)
+                    assertFalse(digestBytes(firstNullKey).contentEquals(digestBytes(secondNullKey)))
+                }
+            }
+        } finally {
+            teardownSyncTestEnvironment(syncToken)
+        }
+    }
+
+    @Test
+    fun explicitQualifiersKeyAndModelHashCodesRemainInvariantWhenEnvironmentIsCachedLater() {
+        val syncToken = installSyncTestEnvironment()
+        try {
+            runComposeUiTest {
+                withTestComposeResourcesEnvironment {
+                    var uncachedEnv: ResourceEnvironment? = null
+                    var explicitQualifiers: DrawableResourceQualifiers? = null
+                    setContent {
+                        CompositionLocalProvider(LocalDensity provides Density(DENSITY_LDPI)) {
+                            uncachedEnv = rememberResourceEnvironment()
+                            explicitQualifiers = rememberCurrentDrawableResourceQualifiers()
+                        }
+                    }
+                    waitForIdle()
+                    val env = assertNotNull(uncachedEnv)
+                    val qualifiers = assertNotNull(explicitQualifiers)
+
+                    val keyBeforeCache =
+                        DrawableResourceKey(TestRes.drawable.test_raster, env, qualifiers)
+                    val modelBeforeCache =
+                        DrawableResourceModel(TestRes.drawable.test_raster, env, qualifiers)
+
+                    recordRememberedEnvironmentQualifiers(env, qualifiers)
+
+                    val keyAfterCache =
+                        DrawableResourceKey(TestRes.drawable.test_raster, env, qualifiers)
+                    val modelAfterCache =
+                        DrawableResourceModel(TestRes.drawable.test_raster, env, qualifiers)
+
+                    assertEquals(keyBeforeCache, keyAfterCache)
+                    assertEquals(keyBeforeCache.hashCode(), keyAfterCache.hashCode())
+                    assertContentEquals(digestBytes(keyBeforeCache), digestBytes(keyAfterCache))
+
+                    assertEquals(modelBeforeCache, modelAfterCache)
+                    assertEquals(modelBeforeCache.hashCode(), modelAfterCache.hashCode())
+                }
+            }
+        } finally {
+            teardownSyncTestEnvironment(syncToken)
+        }
     }
 
     private fun digestBytes(key: DrawableResourceKey): ByteArray =
