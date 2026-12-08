@@ -898,8 +898,8 @@ private class CountingDrawPainter(color: Color) : Painter() {
     }
 }
 
-private fun findSizeObservingElement(modifier: Modifier): SizeObservingModifierElement? =
-    modifier.foldIn<SizeObservingModifierElement?>(null) { found, element ->
+private fun findSizeObservingElement(modifier: Modifier): Any? =
+    modifier.foldIn<Any?>(null) { found, element ->
         found ?: (element as? SizeObservingModifierElement)
     }
 

@@ -78,38 +78,20 @@ internal class SizeObserver {
 
 internal data class SizeAndModifier(val size: ResolvableGlideSize, val modifier: Modifier)
 
-private data class RememberedSizeState(
-    val size: ResolvableGlideSize,
-    val sizeObserver: SizeObserver?,
-)
-
 @Composable
 internal fun rememberSizeAndModifier(
     overrideSize: GlideSize?,
     modifier: Modifier,
-): SizeAndModifier {
-    val remembered =
-        remember(overrideSize) {
-            if (overrideSize != null) {
-                RememberedSizeState(size = ImmediateGlideSize(overrideSize), sizeObserver = null)
-            } else {
-                val sizeObserver = SizeObserver()
-                RememberedSizeState(
-                    size = AsyncGlideSize(sizeObserver::getSize),
-                    sizeObserver = sizeObserver,
-                )
-            }
-        }
-    // Attach sizeObservingModifier outside remember so modifier updates never allocate a new
-    // SizeObserver/AsyncGlideSize and restart GlidePainter loads.
-    val finalModifier =
-        if (remembered.sizeObserver != null) {
-            modifier.sizeObservingModifier(remembered.sizeObserver)
-        } else {
-            modifier
-        }
-    return SizeAndModifier(remembered.size, finalModifier)
-}
+): SizeAndModifier =
+    if (overrideSize != null) {
+        SizeAndModifier(remember(overrideSize) { ImmediateGlideSize(overrideSize) }, modifier)
+    } else {
+        // Attach sizeObservingModifier outside remember so modifier updates never allocate a new
+        // SizeObserver/AsyncGlideSize and restart GlidePainter loads.
+        val sizeObserver = remember { SizeObserver() }
+        val asyncSize = remember(sizeObserver) { AsyncGlideSize(sizeObserver::getSize) }
+        SizeAndModifier(asyncSize, modifier.sizeObservingModifier(sizeObserver))
+    }
 
 internal fun GlideRequestBuilder.overrideSize(): GlideSize? {
     if (!hasExplicitOverride) {

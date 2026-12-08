@@ -377,7 +377,7 @@ abstract class PreloadWindowTrackerBehaviorTest {
             val thumbImage = TestPlatformImageFactory.createSolid(THUMB_W, THUMB_H, COLOR_GRAY)
             val fullImage = TestPlatformImageFactory.createSolid(PRELOAD_W, PRELOAD_H, COLOR_BLUE)
 
-            setContent { coordinatedThumbnailListHost(data) }
+            setContent { CoordinatedThumbnailListHost(data) }
             settleFrames()
 
             val item4 = "${PREFIX_COORD}4"
@@ -404,7 +404,7 @@ abstract class PreloadWindowTrackerBehaviorTest {
             val data = List(ITEM_COUNT) { index -> "$PREFIX_ERR_GRID$index" }
             seedGridBranchBehaviors(data)
 
-            setContent { coordinatedGridBranchHost(data) }
+            setContent { CoordinatedGridBranchHost(data) }
             settleFrames()
 
             assertTrue(
@@ -436,7 +436,7 @@ abstract class PreloadWindowTrackerBehaviorTest {
         }
 
     @Composable
-    private fun coordinatedThumbnailListHost(data: List<String>) {
+    private fun CoordinatedThumbnailListHost(data: List<String>) {
         val listState = rememberLazyListState()
         rememberGlideLazyListPreloader(
             state = listState,
@@ -461,7 +461,7 @@ abstract class PreloadWindowTrackerBehaviorTest {
     }
 
     @Composable
-    private fun coordinatedGridBranchHost(data: List<String>) {
+    private fun CoordinatedGridBranchHost(data: List<String>) {
         val gridState = rememberLazyGridState()
         rememberGlideLazyGridPreloader(
             state = gridState,

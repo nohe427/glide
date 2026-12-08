@@ -39,23 +39,24 @@
     "kmpGallery": {
       "module": ":samples:kmp-gallery:androidApp",
       "apkFile": "samples/kmp-gallery/androidApp/build/outputs/apk/release/androidApp-release.apk",
-      "apkSizeBytes": 1219418,
-      "totalDexSizeBytes": 1984892,
-      "dexMethodCount": 13987,
-      "glideDexSizeBytes": 178942,
-      "glideComposeDexSizeBytes": 33129,
+      "apkSizeBytes": 1252185,
+      "totalDexSizeBytes": 2032536,
+      "dexMethodCount": 14271,
+      "glideDexSizeBytes": 203597,
+      "glideComposeDexSizeBytes": 38717,
       "glidePackageBreakdown": {
-        "compose": 33129,
-        "composeResources": 9456,
-        "core": 109244,
-        "ktor": 16897
+        "compose": 38717,
+        "composeResources": 10365,
+        "core": 135959,
+        "ktor": 11720
       },
-      "kotlinKmpRuntimeDexSizeBytes": 284659,
+      "kotlinKmpRuntimeDexSizeBytes": 305516,
       "kotlinKmpRuntimeBreakdown": {
-        "kotlin": 118147,
-        "kotlinx": 132267,
-        "okio": 34245
-      }
+        "kotlin": 133231,
+        "kotlinx": 138277,
+        "okio": 34008
+      },
+      "note": "Calibrated for #142 default CoreGifDecoder, #145 CoreByteArrayComponents, and #114/#137/#140 Compose fixes."
     }
   },
   "glideComposeAar": {

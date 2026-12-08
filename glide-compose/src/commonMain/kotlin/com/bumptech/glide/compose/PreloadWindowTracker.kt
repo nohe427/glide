@@ -11,17 +11,9 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Size
-import com.bumptech.glide.core.CorePriority
 import com.bumptech.glide.core.PlatformImage
-import com.bumptech.glide.core.concurrent.ReentrantLock
-import com.bumptech.glide.core.load.engine.CoreCallbackExecutor
 import com.bumptech.glide.core.load.engine.MainFrameScheduler
-import com.bumptech.glide.core.request.CoreErrorRequestCoordinator
 import com.bumptech.glide.core.request.CoreRequest
-import com.bumptech.glide.core.request.CoreRequestCoordinator
-import com.bumptech.glide.core.request.CoreSingleRequest
-import com.bumptech.glide.core.request.CoreThumbnailRequestCoordinator
-import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.core.request.target.CoreSizeReadyCallback
 import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.core.request.transition.CoreTransition
@@ -468,16 +460,42 @@ internal constructor(
     private companion object {
         private val DEFAULT_PRELOAD_LAUNCHER: (GlideRequestBuilder, GlideSize) -> CoreRequest =
             { builder, size ->
-                CoordinatedPreloadFactory.enqueue(builder = builder, resolvedSize = size)
+                enqueuePreloadRequest(builder = builder, resolvedSize = size)
             }
     }
 }
 
-private class PreloadBuildContext(
-    val requestLock: ReentrantLock,
-    val target: CoreTarget<PlatformImage, Any?>,
-    val loadScope: CoroutineScope,
-)
+private fun enqueuePreloadRequest(
+    builder: GlideRequestBuilder,
+    resolvedSize: GlideSize,
+): CoreRequest {
+    val hasCoordinatedBranches =
+        builder.thumbnailBuilder != null ||
+            builder.thumbnailSizeMultiplier != null ||
+            builder.errorBuilder != null ||
+            builder.fallbackBuilder != null
+    if (!hasCoordinatedBranches) {
+        return builder.glideCore.enqueuePreload(builder.buildImageRequest(resolvedSize))
+    }
+    val loadScope = CoroutineScope(SupervisorJob() + builder.glideCore.dispatchers.sourceDispatcher)
+    val target =
+        CoordinatedPreloadTarget(
+            width = resolvedSize.width,
+            height = resolvedSize.height,
+            mainFrameScheduler = builder.glideCore.mainFrameScheduler,
+        )
+    val rootRequest =
+        CoordinatedRequestFactory.build(
+            builder = builder,
+            resolvedSize = resolvedSize,
+            target = target,
+            loadScope = loadScope,
+            events = null,
+        )
+    target.request = rootRequest
+    rootRequest.begin()
+    return rootRequest
+}
 
 private class CoordinatedPreloadTarget(
     private val width: Int,
@@ -507,238 +525,6 @@ private class CoordinatedPreloadTarget(
     }
 
     override fun removeCallback(cb: CoreSizeReadyCallback) = Unit
-}
-
-private object CoordinatedPreloadFactory {
-    fun enqueue(builder: GlideRequestBuilder, resolvedSize: GlideSize): CoreRequest {
-        if (!hasCoordinatedBranches(builder)) {
-            return builder.glideCore.enqueuePreload(builder.buildImageRequest(resolvedSize))
-        }
-        val requestLock = ReentrantLock()
-        val loadScope =
-            CoroutineScope(SupervisorJob() + builder.glideCore.dispatchers.sourceDispatcher)
-        val target =
-            CoordinatedPreloadTarget(
-                width = resolvedSize.width,
-                height = resolvedSize.height,
-                mainFrameScheduler = builder.glideCore.mainFrameScheduler,
-            )
-        val context =
-            PreloadBuildContext(requestLock = requestLock, target = target, loadScope = loadScope)
-        val rootRequest =
-            buildNodeRequest(
-                context = context,
-                builder = builder,
-                parentCoordinator = null,
-                parentSize = resolvedSize,
-                priorityOverride = null,
-            )
-        target.request = rootRequest
-        rootRequest.begin()
-        return rootRequest
-    }
-
-    private fun hasCoordinatedBranches(builder: GlideRequestBuilder): Boolean =
-        builder.thumbnailBuilder != null ||
-            builder.thumbnailSizeMultiplier != null ||
-            builder.errorBuilder != null ||
-            builder.fallbackBuilder != null
-
-    private fun buildNodeRequest(
-        context: PreloadBuildContext,
-        builder: GlideRequestBuilder,
-        parentCoordinator: CoreRequestCoordinator?,
-        parentSize: GlideSize,
-        priorityOverride: CorePriority?,
-    ): CoreRequest {
-        val effectiveErrorBranch = resolveEffectiveErrorBranch(builder)
-        val errorCoordinator =
-            if (effectiveErrorBranch != null) {
-                CoreErrorRequestCoordinator(
-                    requestLock = context.requestLock,
-                    parent = parentCoordinator,
-                )
-            } else {
-                null
-            }
-        val nextParentCoordinator = errorCoordinator ?: parentCoordinator
-        val effectiveSize = builder.overrideSize() ?: parentSize
-        val effectivePriority = priorityOverride ?: resolveEffectiveConfig(builder).priority
-
-        val primaryRequest =
-            buildThumbnailOrSingleRequest(
-                context = context,
-                builder = builder,
-                parentCoordinator = nextParentCoordinator,
-                effectiveSize = effectiveSize,
-                effectivePriority = effectivePriority,
-            )
-
-        if (errorCoordinator == null || effectiveErrorBranch == null) {
-            return primaryRequest
-        }
-
-        val errorRequest =
-            buildNodeRequest(
-                context = context,
-                builder = effectiveErrorBranch,
-                parentCoordinator = errorCoordinator,
-                parentSize = effectiveSize,
-                priorityOverride = null,
-            )
-        errorCoordinator.setRequests(primary = primaryRequest, error = errorRequest)
-        return errorCoordinator
-    }
-
-    private fun resolveEffectiveErrorBranch(builder: GlideRequestBuilder): GlideRequestBuilder? =
-        if (builder.model == null && builder.fallbackBuilder != null) {
-            val fallback = builder.fallbackBuilder
-            if (fallback.errorBuilder == null && builder.errorBuilder != null) {
-                fallback.error(builder.errorBuilder)
-            } else {
-                fallback
-            }
-        } else {
-            builder.errorBuilder
-        }
-
-    private fun buildThumbnailOrSingleRequest(
-        context: PreloadBuildContext,
-        builder: GlideRequestBuilder,
-        parentCoordinator: CoreRequestCoordinator?,
-        effectiveSize: GlideSize,
-        effectivePriority: CorePriority,
-    ): CoreRequest {
-        // Do not start thumbnail work when primary model is null; primary fails immediately.
-        val hasThumbBuilder = builder.model != null && builder.thumbnailBuilder != null
-        val hasThumbMultiplier = builder.model != null && builder.thumbnailSizeMultiplier != null
-        if (!hasThumbBuilder && !hasThumbMultiplier) {
-            return createSingleRequest(
-                context = context,
-                builder = builder,
-                requestCoordinator = parentCoordinator,
-                effectiveSize = effectiveSize,
-                effectivePriority = effectivePriority,
-                configOverride = null,
-            )
-        }
-
-        val thumbCoordinator =
-            CoreThumbnailRequestCoordinator(
-                requestLock = context.requestLock,
-                parent = parentCoordinator,
-            )
-        val fullRequest =
-            createSingleRequest(
-                context = context,
-                builder = builder,
-                requestCoordinator = thumbCoordinator,
-                effectiveSize = effectiveSize,
-                effectivePriority = effectivePriority,
-                configOverride = null,
-            )
-        val thumbRequest =
-            createThumbnailChildRequest(
-                context = context,
-                builder = builder,
-                hasThumbBuilder = hasThumbBuilder,
-                thumbCoordinator = thumbCoordinator,
-                effectiveSize = effectiveSize,
-                effectivePriority = effectivePriority,
-            )
-        thumbCoordinator.setRequests(full = fullRequest, thumb = thumbRequest)
-        return thumbCoordinator
-    }
-
-    @Suppress("LongParameterList")
-    private fun createThumbnailChildRequest(
-        context: PreloadBuildContext,
-        builder: GlideRequestBuilder,
-        hasThumbBuilder: Boolean,
-        thumbCoordinator: CoreThumbnailRequestCoordinator,
-        effectiveSize: GlideSize,
-        effectivePriority: CorePriority,
-    ): CoreRequest =
-        if (hasThumbBuilder) {
-            val thumbBuilder = checkNotNull(builder.thumbnailBuilder)
-            val thumbPriority =
-                if (thumbBuilder.hasExplicitPriority) {
-                    resolveEffectiveConfig(thumbBuilder).priority
-                } else {
-                    getThumbnailPriority(effectivePriority)
-                }
-            buildNodeRequest(
-                context = context,
-                builder = thumbBuilder,
-                parentCoordinator = thumbCoordinator,
-                parentSize = effectiveSize,
-                priorityOverride = thumbPriority,
-            )
-        } else {
-            val multiplier = checkNotNull(builder.thumbnailSizeMultiplier)
-            val thumbPriority = getThumbnailPriority(effectivePriority)
-            val thumbConfig =
-                resolveEffectiveConfig(builder).copy {
-                    override(effectiveSize.width, effectiveSize.height)
-                    sizeMultiplier(multiplier)
-                    priority(thumbPriority)
-                }
-            createSingleRequest(
-                context = context,
-                builder = builder,
-                requestCoordinator = thumbCoordinator,
-                effectiveSize = effectiveSize,
-                effectivePriority = thumbPriority,
-                configOverride = thumbConfig,
-            )
-        }
-
-    @Suppress("LongParameterList")
-    private fun createSingleRequest(
-        context: PreloadBuildContext,
-        builder: GlideRequestBuilder,
-        requestCoordinator: CoreRequestCoordinator?,
-        effectiveSize: GlideSize,
-        effectivePriority: CorePriority,
-        configOverride: RequestConfig?,
-    ): CoreSingleRequest<PlatformImage, Any?> {
-        val baseConfig = configOverride ?: resolveEffectiveConfig(builder)
-        val finalConfig =
-            baseConfig.copy {
-                override(effectiveSize.width, effectiveSize.height)
-                priority(effectivePriority)
-            }
-        return CoreSingleRequest(
-            registry = builder.glideCore.registry,
-            engine = builder.glideCore.engine,
-            requestLock = context.requestLock,
-            model = builder.model,
-            transcodeClass = PlatformImage::class,
-            requestConfig = finalConfig,
-            target = context.target,
-            scope = context.loadScope,
-            overrideWidth = effectiveSize.width,
-            overrideHeight = effectiveSize.height,
-            priority = effectivePriority,
-            requestCoordinator = requestCoordinator,
-            callbackExecutor = CoreCallbackExecutor.DIRECT,
-        )
-    }
-
-    private fun resolveEffectiveConfig(builder: GlideRequestBuilder): RequestConfig =
-        if (builder.config === RequestConfig.DEFAULT) {
-            builder.glideCore.defaultRequestConfig
-        } else {
-            builder.config
-        }
-
-    private fun getThumbnailPriority(current: CorePriority): CorePriority =
-        when (current) {
-            CorePriority.LOW -> CorePriority.NORMAL
-            CorePriority.NORMAL -> CorePriority.HIGH
-            CorePriority.HIGH,
-            CorePriority.IMMEDIATE -> CorePriority.IMMEDIATE
-        }
 }
 
 /**

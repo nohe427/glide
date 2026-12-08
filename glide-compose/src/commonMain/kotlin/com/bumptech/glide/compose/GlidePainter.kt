@@ -784,7 +784,7 @@ private class RefCountedAnimatableObserverPainter(
         get() = !isDisposed && animatable.isAnimationRunning
 }
 
-private sealed interface PainterLoadEvent {
+internal sealed interface PainterLoadEvent {
     data class Ready(
         val image: PlatformImage,
         val dataSource: CoreDataSource,
@@ -853,13 +853,13 @@ private class NodeRequestListener(
     }
 }
 
-private object CoordinatedRequestFactory {
-    fun build(
+internal object CoordinatedRequestFactory {
+    fun <T> build(
         builder: GlideRequestBuilder,
         resolvedSize: GlideSize,
-        target: CoreTarget<PlatformImage, Painter?>,
+        target: CoreTarget<PlatformImage, T>,
         loadScope: CoroutineScope,
-        events: Channel<PainterLoadEvent>,
+        events: Channel<PainterLoadEvent>?,
     ): CoreRequest {
         val requestLock = ReentrantLock()
         return buildNodeRequest(
@@ -877,7 +877,7 @@ private object CoordinatedRequestFactory {
     }
 
     @Suppress("LongParameterList")
-    private fun buildNodeRequest(
+    private fun <T> buildNodeRequest(
         builder: GlideRequestBuilder,
         requestLock: ReentrantLock,
         parentCoordinator: CoreRequestCoordinator?,
@@ -885,9 +885,9 @@ private object CoordinatedRequestFactory {
         parentHeight: Int,
         priorityOverride: CorePriority?,
         isThumbnailNode: Boolean,
-        target: CoreTarget<PlatformImage, Painter?>,
+        target: CoreTarget<PlatformImage, T>,
         loadScope: CoroutineScope,
-        events: Channel<PainterLoadEvent>,
+        events: Channel<PainterLoadEvent>?,
     ): CoreRequest {
         val effectiveErrorBranch = resolveEffectiveErrorBranch(builder)
         val errorCoordinator =
@@ -950,7 +950,7 @@ private object CoordinatedRequestFactory {
         }
 
     @Suppress("LongParameterList")
-    private fun buildThumbnailOrSingleRequest(
+    private fun <T> buildThumbnailOrSingleRequest(
         builder: GlideRequestBuilder,
         requestLock: ReentrantLock,
         parentCoordinator: CoreRequestCoordinator?,
@@ -958,9 +958,9 @@ private object CoordinatedRequestFactory {
         effectivePriority: CorePriority,
         isThumbnailNode: Boolean,
         hasErrorBranch: Boolean,
-        target: CoreTarget<PlatformImage, Painter?>,
+        target: CoreTarget<PlatformImage, T>,
         loadScope: CoroutineScope,
-        events: Channel<PainterLoadEvent>,
+        events: Channel<PainterLoadEvent>?,
     ): CoreRequest {
         // Do not start thumbnail work when primary model is null; primary fails immediately.
         val hasThumbBuilder = builder.model != null && builder.thumbnailBuilder != null
@@ -1014,16 +1014,16 @@ private object CoordinatedRequestFactory {
     }
 
     @Suppress("LongParameterList")
-    private fun createThumbnailChildRequest(
+    private fun <T> createThumbnailChildRequest(
         builder: GlideRequestBuilder,
         hasThumbBuilder: Boolean,
         requestLock: ReentrantLock,
         thumbCoordinator: CoreThumbnailRequestCoordinator,
         effectiveSize: GlideSize,
         effectivePriority: CorePriority,
-        target: CoreTarget<PlatformImage, Painter?>,
+        target: CoreTarget<PlatformImage, T>,
         loadScope: CoroutineScope,
-        events: Channel<PainterLoadEvent>,
+        events: Channel<PainterLoadEvent>?,
     ): CoreRequest =
         if (hasThumbBuilder) {
             val thumbBuilder = checkNotNull(builder.thumbnailBuilder)
@@ -1070,7 +1070,7 @@ private object CoordinatedRequestFactory {
         }
 
     @Suppress("LongParameterList")
-    private fun createSingleRequest(
+    private fun <T> createSingleRequest(
         builder: GlideRequestBuilder,
         requestLock: ReentrantLock,
         requestCoordinator: CoreRequestCoordinator?,
@@ -1079,10 +1079,10 @@ private object CoordinatedRequestFactory {
         configOverride: RequestConfig?,
         isThumbnailNode: Boolean,
         hasErrorBranch: Boolean,
-        target: CoreTarget<PlatformImage, Painter?>,
+        target: CoreTarget<PlatformImage, T>,
         loadScope: CoroutineScope,
-        events: Channel<PainterLoadEvent>,
-    ): CoreSingleRequest<PlatformImage, Painter?> {
+        events: Channel<PainterLoadEvent>?,
+    ): CoreSingleRequest<PlatformImage, T> {
         val baseConfig = configOverride ?: resolveEffectiveConfig(builder)
         val finalConfig =
             baseConfig.copy {
@@ -1102,12 +1102,16 @@ private object CoordinatedRequestFactory {
             overrideHeight = effectiveSize.height,
             priority = effectivePriority,
             targetListener =
-                NodeRequestListener(
-                    model = builder.model,
-                    isThumbnailNode = isThumbnailNode,
-                    hasErrorBranch = hasErrorBranch,
-                    events = events,
-                ),
+                if (events != null) {
+                    NodeRequestListener(
+                        model = builder.model,
+                        isThumbnailNode = isThumbnailNode,
+                        hasErrorBranch = hasErrorBranch,
+                        events = events,
+                    )
+                } else {
+                    null
+                },
             requestCoordinator = requestCoordinator,
             callbackExecutor = CoreCallbackExecutor.DIRECT,
         )
