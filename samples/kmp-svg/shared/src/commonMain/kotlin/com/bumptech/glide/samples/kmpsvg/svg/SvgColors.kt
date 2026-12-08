@@ -7,7 +7,7 @@ private const val HEX_SHORT_RGB_LEN = 3
 private const val HEX_SHORT_RGBA_LEN = 4
 private const val HEX_RGB_LEN = 6
 private const val HEX_RGBA_LEN = 8
-private const val HEX_RADIX = 16
+private const val HEX_ALPHA_OFFSET = 10
 private const val NIBBLE_SHIFT = 4
 private const val BYTE_MASK = 0xFF
 private const val ALPHA_SHIFT = 24
@@ -15,12 +15,17 @@ private const val RED_SHIFT = 16
 private const val GREEN_SHIFT = 8
 private const val PERCENT_MAX = 100f
 private const val RGB_COMPONENT_COUNT = 3
-private const val RGBA_COMPONENT_COUNT = 4
 private const val INDEX_BLUE = 2
 private const val INDEX_ALPHA = 3
 private const val NIBBLE_MASK = 0xF
 private const val RGB_MASK = 0x00FFFFFF
 private const val OPAQUE_ALPHA_CHANNEL = 0xFF000000.toInt()
+private const val NONE_LEN = 4
+private const val CURRENT_COLOR_LEN = 12
+private const val RGB_PREFIX_LEN = 4
+private const val RGBA_PREFIX_LEN = 5
+private val VALID_HEX_LENGTHS =
+    intArrayOf(HEX_SHORT_RGB_LEN, HEX_SHORT_RGBA_LEN, HEX_RGB_LEN, HEX_RGBA_LEN)
 
 /**
  * Parses an SVG/CSS color value (`none`, `transparent`, `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`,
@@ -28,91 +33,194 @@ private const val OPAQUE_ALPHA_CHANNEL = 0xFF000000.toInt()
  * `"none"`.
  */
 internal fun parseSvgColor(raw: String): Int? {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) {
+    val start = skipWhitespaceForward(raw, 0, raw.length)
+    val end = skipWhitespaceBackward(raw, start, raw.length)
+    if (start >= end) {
         throw SvgParseException("Empty SVG color value")
     }
-    val lower = trimmed.lowercase()
+    val len = end - start
     return when {
-        lower == "none" -> null
-        lower == "currentcolor" -> OPAQUE_ALPHA_CHANNEL
-        lower.startsWith("#") -> parseHexColor(lower.substring(1))
-        lower.startsWith("rgba(") && lower.endsWith(")") ->
-            parseRgbFunction(lower.substring("rgba(".length, lower.length - 1), hasAlpha = true)
-        lower.startsWith("rgb(") && lower.endsWith(")") ->
-            parseRgbFunction(lower.substring("rgb(".length, lower.length - 1), hasAlpha = false)
-        else ->
-            NAMED_SVG_COLORS[lower] ?: throw SvgParseException("Unsupported SVG color: '$trimmed'")
+        len == NONE_LEN && raw.regionMatches(start, "none", 0, NONE_LEN, ignoreCase = true) -> null
+        len == CURRENT_COLOR_LEN &&
+            raw.regionMatches(start, "currentcolor", 0, CURRENT_COLOR_LEN, ignoreCase = true) ->
+            OPAQUE_ALPHA_CHANNEL
+        raw[start] == '#' -> parseHexColor(raw, start + 1, end)
+        else -> parseNamedOrRgbColor(raw, start, end)
     }
 }
 
-private fun parseHexColor(hex: String): Int {
-    val value = hex.toLongOrNull(HEX_RADIX) ?: throw SvgParseException("Invalid hex color: '#$hex'")
-    return when (hex.length) {
-        HEX_SHORT_RGB_LEN -> expandShortRgb(value.toInt(), alpha = MAX_CHANNEL)
-        HEX_SHORT_RGBA_LEN -> {
-            val raw = value.toInt()
-            val rgb = raw ushr NIBBLE_SHIFT
-            val a = expandNibble(raw and NIBBLE_MASK)
-            expandShortRgb(rgb, alpha = a)
+private fun parseNamedOrRgbColor(raw: String, start: Int, end: Int): Int {
+    val len = end - start
+    val endsWithParen = raw[end - 1] == ')'
+    return when {
+        endsWithParen &&
+            len > RGB_PREFIX_LEN &&
+            raw.regionMatches(start, "rgb(", 0, RGB_PREFIX_LEN, ignoreCase = true) ->
+            parseRgbFunction(raw, start + RGB_PREFIX_LEN, end - 1)
+        endsWithParen &&
+            len > RGBA_PREFIX_LEN &&
+            raw.regionMatches(start, "rgba(", 0, RGBA_PREFIX_LEN, ignoreCase = true) ->
+            parseRgbFunction(raw, start + RGBA_PREFIX_LEN, end - 1)
+        else -> {
+            val token = raw.substring(start, end)
+            NAMED_SVG_COLORS[token.lowercase()]
+                ?: throw SvgParseException("Unsupported SVG color: '$token'")
         }
-        HEX_RGB_LEN -> OPAQUE_ALPHA_CHANNEL or value.toInt()
-        HEX_RGBA_LEN -> {
-            val raw = value.toInt()
-            val rrggbb = (raw ushr GREEN_SHIFT) and RGB_MASK
-            val aa = raw and BYTE_MASK
+    }
+}
+
+private fun parseHexColor(src: String, start: Int, end: Int): Int {
+    val len = end - start
+    if (len !in VALID_HEX_LENGTHS) {
+        throw SvgParseException("Invalid hex color length: '#${src.substring(start, end)}'")
+    }
+    var acc = 0
+    for (i in start until end) {
+        val ch = src[i]
+        val digit =
+            when (ch) {
+                in '0'..'9' -> ch - '0'
+                in 'a'..'f' -> ch - 'a' + HEX_ALPHA_OFFSET
+                in 'A'..'F' -> ch - 'A' + HEX_ALPHA_OFFSET
+                else -> -1
+            }
+        if (digit < 0) {
+            throw SvgParseException("Invalid hex color: '#${src.substring(start, end)}'")
+        }
+        acc = (acc shl NIBBLE_SHIFT) or digit
+    }
+    return when (len) {
+        HEX_SHORT_RGB_LEN -> expandShortRgb(acc, alpha = MAX_CHANNEL)
+        HEX_SHORT_RGBA_LEN -> {
+            val alpha = (acc and NIBBLE_MASK).let { (it shl NIBBLE_SHIFT) or it }
+            expandShortRgb(acc ushr NIBBLE_SHIFT, alpha = alpha)
+        }
+        HEX_RGB_LEN -> OPAQUE_ALPHA_CHANNEL or acc
+        else -> {
+            val rrggbb = (acc ushr GREEN_SHIFT) and RGB_MASK
+            val aa = acc and BYTE_MASK
             (aa shl ALPHA_SHIFT) or rrggbb
         }
-        else -> throw SvgParseException("Invalid hex color length: '#$hex'")
     }
 }
 
 private fun expandShortRgb(rgb12: Int, alpha: Int): Int {
-    val r = expandNibble((rgb12 ushr GREEN_SHIFT) and NIBBLE_MASK)
-    val g = expandNibble((rgb12 ushr NIBBLE_SHIFT) and NIBBLE_MASK)
-    val b = expandNibble(rgb12 and NIBBLE_MASK)
+    val r = ((rgb12 ushr GREEN_SHIFT) and NIBBLE_MASK).let { (it shl NIBBLE_SHIFT) or it }
+    val g = ((rgb12 ushr NIBBLE_SHIFT) and NIBBLE_MASK).let { (it shl NIBBLE_SHIFT) or it }
+    val b = (rgb12 and NIBBLE_MASK).let { (it shl NIBBLE_SHIFT) or it }
     return (alpha shl ALPHA_SHIFT) or (r shl RED_SHIFT) or (g shl GREEN_SHIFT) or b
 }
 
-private fun expandNibble(nibble: Int): Int = (nibble shl NIBBLE_SHIFT) or nibble
-
-private fun parseRgbFunction(body: String, hasAlpha: Boolean): Int {
-    val parts = splitRgbArgs(body)
-    val expected = if (hasAlpha) RGBA_COMPONENT_COUNT else RGB_COMPONENT_COUNT
-    if (parts.size != expected) {
-        throw SvgParseException("Invalid rgb/rgba argument count in '$body'")
+private fun parseRgbFunction(src: String, start: Int, end: Int): Int {
+    val commaIdx = src.indexOf(',', start)
+    val hasComma = commaIdx in start until end
+    val slashIdx = src.indexOf('/', start)
+    val hasSlash = slashIdx in start until end
+    if (hasComma && hasSlash) {
+        failRgb("Invalid mixed comma and slash rgb/rgba syntax in", src, start, end)
     }
-    val r = parseRgbChannel(parts[0])
-    val g = parseRgbChannel(parts[1])
-    val b = parseRgbChannel(parts[INDEX_BLUE])
-    val a = if (hasAlpha) parseRgbAlpha(parts[INDEX_ALPHA]) else MAX_CHANNEL
+    return if (hasComma) {
+        parseCommaRgb(src, start, end)
+    } else {
+        parseSpaceRgb(src, start, end, if (hasSlash) slashIdx else -1)
+    }
+}
+
+private fun parseCommaRgb(src: String, start: Int, end: Int): Int {
+    var count = 0
+    var r = 0
+    var g = 0
+    var b = 0
+    var a = MAX_CHANNEL
+    var tokenStart = start
+    while (true) {
+        val nextComma = src.indexOf(',', tokenStart)
+        val tokenEnd = if (nextComma in tokenStart until end) nextComma else end
+        val tStart = skipWhitespaceForward(src, tokenStart, tokenEnd)
+        val tEnd = skipWhitespaceBackward(src, tStart, tokenEnd)
+        if (tStart >= tEnd) {
+            failRgb("Empty rgb/rgba argument in", src, start, end)
+        }
+        when (count) {
+            0 -> r = parseRgbChannel(src, tStart, tEnd)
+            1 -> g = parseRgbChannel(src, tStart, tEnd)
+            INDEX_BLUE -> b = parseRgbChannel(src, tStart, tEnd)
+            INDEX_ALPHA -> a = parseRgbAlpha(src, tStart, tEnd)
+            else -> failRgb("Invalid rgb/rgba argument count in", src, start, end)
+        }
+        count++
+        if (tokenEnd == end) {
+            break
+        }
+        tokenStart = tokenEnd + 1
+    }
+    if (count < RGB_COMPONENT_COUNT) {
+        failRgb("Invalid rgb/rgba argument count in", src, start, end)
+    }
     return (a shl ALPHA_SHIFT) or (r shl RED_SHIFT) or (g shl GREEN_SHIFT) or b
 }
 
-private fun splitRgbArgs(body: String): List<String> {
-    val normalized = body.replace('/', ',')
-    return if (normalized.contains(',')) {
-        normalized.split(',').map { it.trim() }
-    } else {
-        normalized.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+private fun parseSpaceRgb(src: String, start: Int, end: Int, slashIdx: Int): Int {
+    val channelsEnd = if (slashIdx >= 0) slashIdx else end
+    var pos = skipWhitespaceForward(src, start, channelsEnd)
+    var count = 0
+    var r = 0
+    var g = 0
+    var b = 0
+    while (pos < channelsEnd) {
+        var tokenEnd = pos
+        while (tokenEnd < channelsEnd && !src[tokenEnd].isWhitespace()) {
+            tokenEnd++
+        }
+        when (count) {
+            0 -> r = parseRgbChannel(src, pos, tokenEnd)
+            1 -> g = parseRgbChannel(src, pos, tokenEnd)
+            INDEX_BLUE -> b = parseRgbChannel(src, pos, tokenEnd)
+            else -> failRgb("Invalid rgb/rgba argument count in", src, start, end)
+        }
+        count++
+        pos = skipWhitespaceForward(src, tokenEnd, channelsEnd)
     }
+    if (count != RGB_COMPONENT_COUNT) {
+        failRgb("Invalid rgb/rgba argument count in", src, start, end)
+    }
+    val a =
+        if (slashIdx >= 0) {
+            val secondSlash = src.indexOf('/', slashIdx + 1)
+            if (secondSlash in (slashIdx + 1) until end) {
+                failRgb("Multiple '/' separators in", src, start, end)
+            }
+            val aStart = skipWhitespaceForward(src, slashIdx + 1, end)
+            val aEnd = skipWhitespaceBackward(src, aStart, end)
+            if (aStart >= aEnd) {
+                failRgb("Missing alpha after '/' in", src, start, end)
+            }
+            parseRgbAlpha(src, aStart, aEnd)
+        } else {
+            MAX_CHANNEL
+        }
+    return (a shl ALPHA_SHIFT) or (r shl RED_SHIFT) or (g shl GREEN_SHIFT) or b
 }
 
-private fun parseRgbChannel(token: String): Int {
-    if (token.endsWith("%")) {
-        val pct = parseStrictFloat(token.dropLast(1), "rgb channel")
+private fun failRgb(reason: String, src: String, start: Int, end: Int): Nothing {
+    throw SvgParseException("$reason '${src.substring(start, end)}'")
+}
+
+private fun parseRgbChannel(src: String, start: Int, end: Int): Int {
+    if (end > start && src[end - 1] == '%') {
+        val pct = parseStrictFloatToken(src, start, end - 1, "rgb channel")
         return ((pct / PERCENT_MAX) * MAX_CHANNEL).roundToInt().coerceIn(0, MAX_CHANNEL)
     }
-    val value = parseStrictFloat(token, "rgb channel")
+    val value = parseStrictFloatToken(src, start, end, "rgb channel")
     return value.roundToInt().coerceIn(0, MAX_CHANNEL)
 }
 
-private fun parseRgbAlpha(token: String): Int {
+private fun parseRgbAlpha(src: String, start: Int, end: Int): Int {
     val normalized =
-        if (token.endsWith("%")) {
-            parseStrictFloat(token.dropLast(1), "rgba alpha") / PERCENT_MAX
+        if (end > start && src[end - 1] == '%') {
+            parseStrictFloatToken(src, start, end - 1, "rgba alpha") / PERCENT_MAX
         } else {
-            parseStrictFloat(token, "rgba alpha")
+            parseStrictFloatToken(src, start, end, "rgba alpha")
         }
     return (normalized.coerceIn(0f, 1f) * MAX_CHANNEL).roundToInt().coerceIn(0, MAX_CHANNEL)
 }

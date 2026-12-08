@@ -1,9 +1,13 @@
 package com.bumptech.glide.samples.kmpsvg.svg
 
+import kotlin.math.hypot
+import kotlin.math.sqrt
+
 private const val VIEWBOX_COMPONENT_COUNT = 4
 private const val VIEWBOX_IDX_WIDTH = 2
 private const val VIEWBOX_IDX_HEIGHT = 3
 private const val MAX_NESTING_DEPTH = 256
+private const val DIAGONAL_VARIANCE_DIVISOR = 2.0
 
 private val SKIPPED_SUBTREE_TAGS =
     setOf(
@@ -39,7 +43,13 @@ object SvgParser {
             throw SvgParseException("Expected <svg> root element, found <${rootTag.name}>")
         }
         val viewport = resolveRootViewport(rootTag.attributes)
-        val rootStyle = resolveElementStyle(SvgStyle(), rootTag.attributes)
+        val rootStyle =
+            resolveElementStyle(
+                parentInherited = SvgStyle(),
+                attributes = rootTag.attributes,
+                parentDisplayVisible = true,
+                percentDiagonal = viewport.lengthBasis.diagonal,
+            )
         val elements =
             if (rootTag.selfClosing) {
                 emptyList()
@@ -47,7 +57,8 @@ object SvgParser {
                 parseChildElements(
                     reader = reader,
                     parentTagName = rootTag.name,
-                    inheritedStyle = rootStyle.style,
+                    parentStyle = rootStyle,
+                    lengthBasis = viewport.lengthBasis,
                     depth = 1,
                 )
             }
@@ -68,7 +79,12 @@ object SvgParser {
     fun looksLikeSvg(prefix: String): Boolean = checkLooksLikeSvgPrefix(prefix)
 }
 
-private class RootViewport(val width: Float, val height: Float, val viewBox: SvgViewBox?)
+private class RootViewport(
+    val width: Float,
+    val height: Float,
+    val viewBox: SvgViewBox?,
+    val lengthBasis: SvgLengthBasis,
+)
 
 private fun resolveRootViewport(attrs: Map<String, String>): RootViewport {
     val viewBox = attrs["viewBox"]?.let(::parseViewBox)
@@ -97,10 +113,21 @@ private fun resolveRootViewport(attrs: Map<String, String>): RootViewport {
             "SVG root must have positive effective viewport, got ${width}x$height"
         )
     }
+    val resolvedWidth = checkNotNull(width)
+    val resolvedHeight = checkNotNull(height)
+    val basisWidth = viewBox?.width ?: resolvedWidth
+    val basisHeight = viewBox?.height ?: resolvedHeight
+    val diagonal =
+        (hypot(basisWidth.toDouble(), basisHeight.toDouble()) / sqrt(DIAGONAL_VARIANCE_DIVISOR))
+            .toFloat()
+    if (!diagonal.isFinite()) {
+        throw SvgParseException("Non-finite SVG viewport diagonal for ${basisWidth}x$basisHeight")
+    }
     return RootViewport(
-        width = checkNotNull(width),
-        height = checkNotNull(height),
+        width = resolvedWidth,
+        height = resolvedHeight,
         viewBox = viewBox,
+        lengthBasis = SvgLengthBasis(width = basisWidth, height = basisHeight, diagonal = diagonal),
     )
 }
 
@@ -110,7 +137,8 @@ private fun isPositiveFinite(value: Float?): Boolean =
 private fun resolveMissingDimension(otherDim: Float?, vbTarget: Float?, vbOther: Float?): Float? =
     when {
         vbTarget == null || vbOther == null -> null
-        otherDim != null -> otherDim * (vbTarget / vbOther)
+        otherDim != null ->
+            (otherDim.toDouble() * (vbTarget.toDouble() / vbOther.toDouble())).toFloat()
         else -> vbTarget
     }
 
@@ -135,7 +163,8 @@ private fun parseViewBox(raw: String): SvgViewBox {
 private fun parseChildElements(
     reader: SvgXmlReader,
     parentTagName: String,
-    inheritedStyle: SvgStyle,
+    parentStyle: ResolvedStyleResult,
+    lengthBasis: SvgLengthBasis,
     depth: Int,
 ): List<SvgElement> {
     if (depth > MAX_NESTING_DEPTH) {
@@ -149,7 +178,7 @@ private fun parseChildElements(
             return elements
         }
         val tag = reader.readOpenTag()
-        val parsed = parseElementNode(reader, tag, inheritedStyle, depth)
+        val parsed = parseElementNode(reader, tag, parentStyle, lengthBasis, depth)
         if (parsed != null) {
             elements.add(parsed)
         }
@@ -159,7 +188,8 @@ private fun parseChildElements(
 private fun parseElementNode(
     reader: SvgXmlReader,
     tag: XmlOpenTag,
-    inheritedStyle: SvgStyle,
+    parentStyle: ResolvedStyleResult,
+    lengthBasis: SvgLengthBasis,
     depth: Int,
 ): SvgElement? {
     val local = localXmlName(tag.name)
@@ -169,14 +199,20 @@ private fun parseElementNode(
         }
         return null
     }
-    val resolved = resolveElementStyle(inheritedStyle, tag.attributes)
+    val resolved =
+        resolveElementStyle(
+            parentInherited = parentStyle.style,
+            attributes = tag.attributes,
+            parentDisplayVisible = parentStyle.displayVisible,
+            percentDiagonal = lengthBasis.diagonal,
+        )
     val transform = tag.attributes["transform"]?.let(::parseSvgTransform) ?: SvgMatrix.IDENTITY
     return if (local == "g") {
         val children =
             if (tag.selfClosing) {
                 emptyList()
             } else {
-                parseChildElements(reader, tag.name, resolved.style, depth + 1)
+                parseChildElements(reader, tag.name, resolved, lengthBasis, depth + 1)
             }
         SvgElement.Group(
             transform = transform,
@@ -191,7 +227,7 @@ private fun parseElementNode(
         if (!resolved.displayVisible) {
             null
         } else {
-            buildSvgShapeElement(local, tag.attributes, resolved.style, transform)
+            buildSvgShapeElement(local, tag.attributes, resolved.style, transform, lengthBasis)
         }
     }
 }
