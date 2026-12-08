@@ -3,17 +3,12 @@
 package com.bumptech.glide.samples.equivalence.giphy
 
 import android.content.Context
-import android.content.ContextWrapper
 import android.graphics.drawable.Drawable
-import android.os.Looper
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -24,10 +19,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import androidx.vectordrawable.graphics.drawable.Animatable2Compat
 import com.bumptech.glide.Glide
@@ -45,7 +36,6 @@ import com.bumptech.glide.samples.kmpgiphy.KmpGiphyTestTags
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyApi
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyGifBytes
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyResult
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -57,7 +47,6 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 /**
@@ -426,64 +415,6 @@ class GiphyLifecycleEquivalenceTest {
         }
     }
 
-    private fun advanceLegacyAnimation(
-        frameDelayMs: Long,
-        maxSteps: Int = DEFAULT_ANIM_MAX_STEPS,
-        condition: () -> Boolean,
-    ) {
-        val mainShadow = Shadows.shadowOf(Looper.getMainLooper())
-        repeat(maxSteps) {
-            EquivalenceGlide.drainMainLooper()
-            if (condition()) {
-                return
-            }
-            mainShadow.idleFor(frameDelayMs, TimeUnit.MILLISECONDS)
-            Thread.sleep(ANIM_STEP_SLEEP_MS)
-        }
-        EquivalenceGlide.drainMainLooper()
-        assertTrue(condition(), "Timed out advancing legacy GifDrawable animation")
-    }
-
-    private fun pumpLegacyLooperSteps(steps: Int, stepMs: Long) {
-        val mainShadow = Shadows.shadowOf(Looper.getMainLooper())
-        repeat(steps) {
-            mainShadow.idleFor(stepMs, TimeUnit.MILLISECONDS)
-            EquivalenceGlide.drainMainLooper()
-        }
-    }
-
-    private class RobolectricLifecycleDriver : LifecycleOwner {
-        private val registry =
-            LifecycleRegistry.createUnsafe(this).apply { currentState = Lifecycle.State.STARTED }
-
-        override val lifecycle: Lifecycle
-            get() = registry
-
-        fun stop() {
-            registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
-        }
-
-        fun start() {
-            registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        }
-
-        @Composable
-        fun Provide(content: @Composable () -> Unit) {
-            val baseContext = LocalContext.current
-            val wrapper =
-                remember(baseContext, this) {
-                    object :
-                        ContextWrapper(baseContext),
-                        LifecycleOwner by this@RobolectricLifecycleDriver {}
-                }
-            CompositionLocalProvider(
-                LocalLifecycleOwner provides this,
-                LocalContext provides wrapper,
-                content = content,
-            )
-        }
-    }
-
     private companion object {
         private const val VIEW_SIZE_PX = 96
         private const val NEON_DELAY_MS = 120L
@@ -491,8 +422,6 @@ class GiphyLifecycleEquivalenceTest {
         private const val STEP_ADVANCE_MS = 500L
         private const val PAUSED_FREEZE_MS = 1_000L
         private const val MAX_LOOP_PUMP_STEPS = 40
-        private const val DEFAULT_ANIM_MAX_STEPS = 25
-        private const val ANIM_STEP_SLEEP_MS = 5L
         private const val EXPECTED_FINITE_ITERATIONS = 2
         private const val FINITE_COMPLETION_ADVANCE_MS = 1_000L
         private const val DEFAULT_LOOP_PUMP_STEPS = 12
