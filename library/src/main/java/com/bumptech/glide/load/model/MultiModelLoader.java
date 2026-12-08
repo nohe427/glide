@@ -13,6 +13,7 @@ import com.bumptech.glide.util.Preconditions;
 import com.bumptech.glide.util.pool.GlidePool;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -60,8 +61,9 @@ class MultiModelLoader<Model, Data> implements ModelLoader<Model, Data> {
 
   @Override
   public boolean handles(@NonNull Model model) {
-    for (ModelLoader<Model, Data> modelLoader : modelLoaders) {
-      if (modelLoader.handles(model)) {
+    //noinspection ForLoopReplaceableByForEach to improve perf
+    for (int i = 0, size = modelLoaders.size(); i < size; i++) {
+      if (modelLoaders.get(i).handles(model)) {
         return true;
       }
     }
@@ -81,7 +83,7 @@ class MultiModelLoader<Model, Data> implements ModelLoader<Model, Data> {
     private Priority priority;
     private DataCallback<? super Data> callback;
     @Nullable private List<Throwable> exceptions;
-    private boolean isCancelled;
+    private volatile boolean isCancelled;
 
     MultiFetcher(
         @NonNull List<DataFetcher<Data>> fetchers,
@@ -96,7 +98,10 @@ class MultiModelLoader<Model, Data> implements ModelLoader<Model, Data> {
     public void loadData(@NonNull Priority priority, @NonNull DataCallback<? super Data> callback) {
       this.priority = priority;
       this.callback = callback;
-      exceptions = throwableListPool.acquire();
+      startCurrentFetcher();
+    }
+
+    private void startCurrentFetcher() {
       fetchers.get(currentIndex).loadData(priority, this);
 
       // If a race occurred where we cancelled the fetcher in cancel() and then called loadData here
@@ -112,18 +117,20 @@ class MultiModelLoader<Model, Data> implements ModelLoader<Model, Data> {
     public void cleanup() {
       if (exceptions != null) {
         throwableListPool.release(exceptions);
+        exceptions = null;
       }
-      exceptions = null;
-      for (DataFetcher<Data> fetcher : fetchers) {
-        fetcher.cleanup();
+      //noinspection ForLoopReplaceableByForEach to improve perf
+      for (int i = 0, size = fetchers.size(); i < size; i++) {
+        fetchers.get(i).cleanup();
       }
     }
 
     @Override
     public void cancel() {
       isCancelled = true;
-      for (DataFetcher<Data> fetcher : fetchers) {
-        fetcher.cancel();
+      //noinspection ForLoopReplaceableByForEach to improve perf
+      for (int i = 0, size = fetchers.size(); i < size; i++) {
+        fetchers.get(i).cancel();
       }
     }
 
@@ -150,7 +157,10 @@ class MultiModelLoader<Model, Data> implements ModelLoader<Model, Data> {
 
     @Override
     public void onLoadFailed(@NonNull Exception e) {
-      Preconditions.checkNotNull(exceptions).add(e);
+      if (exceptions == null) {
+        exceptions = throwableListPool.acquire();
+      }
+      exceptions.add(e);
       startNextOrFail();
     }
 
@@ -161,10 +171,17 @@ class MultiModelLoader<Model, Data> implements ModelLoader<Model, Data> {
 
       if (currentIndex < fetchers.size() - 1) {
         currentIndex++;
-        loadData(priority, callback);
+        startCurrentFetcher();
       } else {
-        Preconditions.checkNotNull(exceptions);
-        callback.onLoadFailed(new GlideException("Fetch failed", new ArrayList<>(exceptions)));
+        List<Throwable> causes;
+        if (exceptions == null || exceptions.isEmpty()) {
+          causes = Collections.emptyList();
+        } else if (exceptions.size() == 1) {
+          causes = Collections.singletonList(exceptions.get(0));
+        } else {
+          causes = new ArrayList<>(exceptions);
+        }
+        callback.onLoadFailed(new GlideException("Fetch failed", causes));
       }
     }
   }

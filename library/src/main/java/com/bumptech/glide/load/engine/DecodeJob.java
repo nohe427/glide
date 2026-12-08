@@ -92,8 +92,8 @@ class DecodeJob<R>
   private int creationOrder; // for tie-breaking with priority.
 
   // GlideContext and Options contain the canonical versions; these should not be here.
-  private GlideExperiments experiments;
   @Nullable private Supplier<Integer> glideThreadPriorityOverride;
+  private boolean isThreadPriorityOverridden;
 
   // Internal bookkeeping.
   private Stage stage;
@@ -161,8 +161,12 @@ class DecodeJob<R>
     this.callback = callback;
     this.priority = priority;
     this.creationOrder = creationOrder;
-    this.experiments = glideContext.getExperiments();
-    this.glideThreadPriorityOverride = options.get(GLIDE_THREAD_PRIORITY_OVERRIDE);
+    GlideExperiments experiments = glideContext.getExperiments();
+    this.glideThreadPriorityOverride =
+        experiments != null && experiments.isEnabled(OverrideGlideThreadPriority.class)
+            ? options.get(GLIDE_THREAD_PRIORITY_OVERRIDE)
+            : null;
+    this.isThreadPriorityOverridden = false;
     this.runReason = RunReason.INITIALIZE;
     return this;
   }
@@ -225,6 +229,8 @@ class DecodeJob<R>
     currentFetcher = null;
     startFetchTime = 0L;
     isCancelled = false;
+    glideThreadPriorityOverride = null;
+    isThreadPriorityOverridden = false;
     model = null;
     throwables.clear();
     pool.release(this);
@@ -258,8 +264,10 @@ class DecodeJob<R>
     // Methods in the try statement can invalidate currentFetcher, so set a local variable here to
     // ensure that the fetcher is cleaned up either way.
     DataFetcher<?> localFetcher = currentFetcher;
+    DataFetcherGenerator localGenerator = currentGenerator;
     try {
       if (isCancelled) {
+        cleanupPendingGeneratorData(localGenerator);
         notifyFailed();
         return;
       }
@@ -283,6 +291,7 @@ class DecodeJob<R>
       }
       // When we're encoding we've already notified our callback and it isn't safe to do so again.
       if (stage != Stage.ENCODE) {
+        cleanupPendingGeneratorData(localGenerator);
         throwables.add(t);
         notifyFailed();
       }
@@ -350,6 +359,7 @@ class DecodeJob<R>
     }
     // We've run out of stages and generators, give up.
     if ((stage == Stage.FINISHED || isCancelled) && !isStarted) {
+      cleanupPendingGeneratorData(currentGenerator);
       notifyFailed();
     }
 
@@ -357,33 +367,60 @@ class DecodeJob<R>
     // onDataFetcherReady.
   }
 
+  private static void cleanupPendingGeneratorData(@Nullable DataFetcherGenerator generator) {
+    if (generator instanceof SourceGenerator) {
+      ((SourceGenerator) generator).cleanupPendingData();
+    }
+  }
+
+  private void applyThreadPriorityOverride() {
+    if (glideThreadPriorityOverride == null) {
+      return;
+    }
+    Integer overridePriority = glideThreadPriorityOverride.get();
+    if (overridePriority == null) {
+      return;
+    }
+    int targetPriority = overridePriority.intValue();
+    if (targetPriority == GlideExecutor.DEFAULT_PRIORITY) {
+      return;
+    }
+    try {
+      ThreadPriorityController.setCurrentThreadPriority(targetPriority);
+      isThreadPriorityOverridden = true;
+    } catch (IllegalArgumentException | SecurityException e) {
+      handleThreadPriorityFailure(e);
+    }
+  }
+
   /**
    * Restores the OS priority of the Glide thread to the default thread priority of {@link
-   * com.bumptech.glide.load.engine.executor.GlideExecutor}.
+   * com.bumptech.glide.load.engine.executor.GlideExecutor} if it was overridden.
    */
   private void restoreThreadPriority() {
-    if (!experiments.isEnabled(OverrideGlideThreadPriority.class)) {
-      throw new IllegalStateException("OverrideGlideThreadPriority experiment is not enabled.");
+    if (!isThreadPriorityOverridden) {
+      return;
     }
-    if (glideThreadPriorityOverride != null && glideThreadPriorityOverride.get() != null) {
-      try {
-        ThreadPriorityController.setCurrentThreadPriority(GlideExecutor.DEFAULT_PRIORITY);
-      } catch (IllegalArgumentException | SecurityException e) {
-        glideThreadPriorityOverride = null;
-        if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
-          GlideLogger.v(
-              TAG,
-              "Failed to set thread priority; using default priority for any subsequent jobs.",
-              e);
-        }
-      }
+    isThreadPriorityOverridden = false;
+    try {
+      ThreadPriorityController.setCurrentThreadPriority(GlideExecutor.DEFAULT_PRIORITY);
+    } catch (IllegalArgumentException | SecurityException e) {
+      handleThreadPriorityFailure(e);
+    }
+  }
+
+  private void handleThreadPriorityFailure(RuntimeException e) {
+    glideThreadPriorityOverride = null;
+    if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
+      GlideLogger.v(
+          TAG,
+          "Failed to set thread priority; using default priority for any subsequent jobs.",
+          e);
     }
   }
 
   private void notifyFailed() {
-    if (experiments.isEnabled(OverrideGlideThreadPriority.class)) {
-      restoreThreadPriority();
-    }
+    restoreThreadPriority();
     setNotifiedOrThrow();
     GlideException e = new GlideException("Failed to load resource", new ArrayList<>(throwables));
     callback.onLoadFailed(e);
@@ -392,9 +429,7 @@ class DecodeJob<R>
 
   private void notifyComplete(
       Resource<R> resource, DataSource dataSource, boolean isLoadedFromAlternateCacheKey) {
-    if (experiments.isEnabled(OverrideGlideThreadPriority.class)) {
-      restoreThreadPriority();
-    }
+    restoreThreadPriority();
     setNotifiedOrThrow();
     callback.onResourceReady(resource, dataSource, isLoadedFromAlternateCacheKey);
   }
@@ -489,33 +524,25 @@ class DecodeJob<R>
               + ", fetcher: "
               + currentFetcher);
     }
-    if (experiments.isEnabled(OverrideGlideThreadPriority.class)
-        && glideThreadPriorityOverride != null
-        && glideThreadPriorityOverride.get() != null) {
-      try {
-        ThreadPriorityController.setCurrentThreadPriority(
-            glideThreadPriorityOverride.get().intValue());
-      } catch (IllegalArgumentException | SecurityException e) {
-        glideThreadPriorityOverride = null;
-        if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
-          GlideLogger.v(
-              TAG,
-              "Failed to set thread priority; using default priority for any subsequent jobs.",
-              e);
-        }
-      }
-    }
+    applyThreadPriorityOverride();
     Resource<R> resource = null;
     try {
-      resource = decodeFromData(currentFetcher, currentData, currentDataSource);
-    } catch (GlideException e) {
-      e.setLoggingDetails(currentAttemptingKey, currentDataSource);
-      throwables.add(e);
-    }
-    if (resource != null) {
-      notifyEncodeAndRelease(resource, currentDataSource, isLoadingFromAlternateCacheKey);
-    } else {
-      runGenerators();
+      try {
+        resource = decodeFromData(currentFetcher, currentData, currentDataSource);
+      } catch (GlideException e) {
+        e.setLoggingDetails(currentAttemptingKey, currentDataSource);
+        throwables.add(e);
+      }
+      if (resource != null) {
+        notifyEncodeAndRelease(resource, currentDataSource, isLoadingFromAlternateCacheKey);
+      } else {
+        // Restore before runGenerators() so rescheduling to Stage.SOURCE or starting an async
+        // fetcher cannot race or leak the overridden OS thread priority.
+        restoreThreadPriority();
+        runGenerators();
+      }
+    } finally {
+      restoreThreadPriority();
     }
   }
 

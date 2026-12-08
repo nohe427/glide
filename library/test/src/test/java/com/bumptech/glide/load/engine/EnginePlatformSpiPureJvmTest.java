@@ -14,9 +14,12 @@ import com.bumptech.glide.Priority;
 import com.bumptech.glide.Registry;
 import com.bumptech.glide.load.ContextFreeTransformation;
 import com.bumptech.glide.load.DataSource;
+import com.bumptech.glide.load.EncodeStrategy;
 import com.bumptech.glide.load.Key;
 import com.bumptech.glide.load.MultiTransformation;
 import com.bumptech.glide.load.Options;
+import com.bumptech.glide.load.ResourceDecoder;
+import com.bumptech.glide.load.ResourceEncoder;
 import com.bumptech.glide.load.TransformServices;
 import com.bumptech.glide.load.Transformation;
 import com.bumptech.glide.load.data.DataFetcher;
@@ -32,6 +35,7 @@ import com.bumptech.glide.load.engine.executor.GlideExecutor;
 import com.bumptech.glide.load.model.ModelLoader;
 import com.bumptech.glide.load.model.ModelLoaderFactory;
 import com.bumptech.glide.load.model.MultiModelLoaderFactory;
+import com.bumptech.glide.load.model.StreamEncoder;
 import com.bumptech.glide.load.resource.SimpleResource;
 import com.bumptech.glide.load.resource.UnitTransformation;
 import com.bumptech.glide.platform.android.AndroidEngineCacheHitLogger;
@@ -43,6 +47,12 @@ import com.bumptech.glide.util.NetworkPolicyEnforcer;
 import com.bumptech.glide.util.ThreadPriorityController;
 import com.bumptech.glide.util.pool.FactoryPools;
 import com.bumptech.glide.util.pool.GlidePool;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -739,6 +749,790 @@ public final class EnginePlatformSpiPureJvmTest {
     assertThat(legacyCalled.get()).isTrue();
   }
 
+  @Test
+  public void sourceGenerator_cacheData_cleansUpRewinderOnDiskCacheSuccess() throws IOException {
+    final File tempDir = Files.createTempDirectory("sg-cache-success").toFile();
+    try {
+      final File cachedFile = new File(tempDir, "cached.bin");
+      final AtomicInteger poolGets = new AtomicInteger();
+      final AtomicInteger poolPuts = new AtomicInteger();
+      final ArrayPool arrayPool = newTrackingArrayPool(poolGets, poolPuts);
+      final AtomicInteger rewinderCleanups = new AtomicInteger();
+      final AtomicInteger fetcherCleanups = new AtomicInteger();
+
+      Registry registry = new Registry();
+      registry.append(InputStream.class, new StreamEncoder(arrayPool));
+      final com.bumptech.glide.load.data.InputStreamRewinder.Factory delegate =
+          new com.bumptech.glide.load.data.InputStreamRewinder.Factory(arrayPool);
+      registry.register(
+          new DataRewinder.Factory<InputStream>() {
+            @NonNull
+            @Override
+            public DataRewinder<InputStream> build(@NonNull InputStream data) {
+              final DataRewinder<InputStream> inner = delegate.build(data);
+              return new DataRewinder<InputStream>() {
+                @NonNull
+                @Override
+                public InputStream rewindAndGet() throws IOException {
+                  return inner.rewindAndGet();
+                }
+
+                @Override
+                public void cleanup() {
+                  rewinderCleanups.incrementAndGet();
+                  inner.cleanup();
+                }
+              };
+            }
+
+            @NonNull
+            @Override
+            public Class<InputStream> getDataClass() {
+              return InputStream.class;
+            }
+          });
+      registerConstantModelLoader(
+          registry, File.class, String.class, "from-cache-file", DataSource.DATA_DISK_CACHE);
+      registerStringDecoder(registry, /* rejectCorrupt= */ false);
+      registerModelLoader(
+          registry,
+          String.class,
+          InputStream.class,
+          new SimpleDataFetcher<>(
+              InputStream.class,
+              DataSource.REMOTE,
+              () -> new ByteArrayInputStream("payload-bytes".getBytes(StandardCharsets.UTF_8)),
+              fetcherCleanups,
+              null));
+
+      final AtomicBoolean hasCachedFile = new AtomicBoolean(false);
+      DiskCache diskCache =
+          new DiskCache() {
+            @Nullable
+            @Override
+            public File get(Key key) {
+              return hasCachedFile.get() ? cachedFile : null;
+            }
+
+            @Override
+            public void put(Key key, Writer writer) {
+              if (writer.write(cachedFile)) {
+                hasCachedFile.set(true);
+              }
+            }
+
+            @Override
+            public void delete(Key key) {}
+
+            @Override
+            public void clear() {}
+          };
+
+      DecodeHelper<String> helper = newDecodeHelper(registry, diskCache, DiskCacheStrategy.DATA);
+      final AtomicReference<Object> readyData = new AtomicReference<>();
+      final AtomicInteger reschedules = new AtomicInteger();
+      SourceGenerator generator =
+          new SourceGenerator(
+              helper,
+              new DataFetcherGenerator.FetcherReadyCallback() {
+                @Override
+                public void reschedule() {
+                  reschedules.incrementAndGet();
+                }
+
+                @Override
+                public void onDataFetcherReady(
+                    Key sourceKey,
+                    @Nullable Object data,
+                    DataFetcher<?> fetcher,
+                    DataSource dataSource,
+                    Key attemptedKey) {
+                  readyData.set(data);
+                }
+
+                @Override
+                public void onDataFetcherFailed(
+                    Key attemptedKey, Exception e, DataFetcher<?> fetcher, DataSource dataSource) {}
+              });
+
+      assertThat(generator.startNext()).isTrue();
+      assertThat(reschedules.get()).isEqualTo(1);
+      assertThat(generator.startNext()).isTrue();
+      assertThat(rewinderCleanups.get()).isEqualTo(1);
+      assertThat(fetcherCleanups.get()).isEqualTo(1);
+      assertThat(readyData.get()).isEqualTo("from-cache-file");
+      assertThat(poolGets.get()).isGreaterThan(0);
+      assertThat(poolPuts.get()).isEqualTo(poolGets.get());
+    } finally {
+      deleteRecursively(tempDir);
+    }
+  }
+
+  @Test
+  public void sourceGenerator_cacheData_cleansUpRewinderAndFetcherWhenSecondRewindFails() {
+    verifySourceGeneratorFallbackRewinder(
+        /* failSecondRewind= */ true,
+        /* expectedStartResult= */ false,
+        /* expectedReadyData= */ null,
+        /* expectedFetcherCleanups= */ 1);
+  }
+
+  @Test
+  public void sourceGenerator_cacheData_cleansUpRewinderOnFallbackDirectDecodeSuccess() {
+    verifySourceGeneratorFallbackRewinder(
+        /* failSecondRewind= */ false,
+        /* expectedStartResult= */ true,
+        /* expectedReadyData= */ "fallback-data",
+        /* expectedFetcherCleanups= */ 0);
+  }
+
+  private static void verifySourceGeneratorFallbackRewinder(
+      boolean failSecondRewind,
+      boolean expectedStartResult,
+      @Nullable String expectedReadyData,
+      int expectedFetcherCleanups) {
+    final AtomicInteger rewinderCleanups = new AtomicInteger();
+    final AtomicInteger fetcherCleanups = new AtomicInteger();
+    final AtomicInteger rewindCalls = new AtomicInteger();
+    final AtomicReference<Object> readyData = new AtomicReference<>();
+
+    Registry registry = new Registry();
+    registry.append(String.class, (data, file, options) -> false);
+    registry.register(
+        new DataRewinder.Factory<String>() {
+          @NonNull
+          @Override
+          public DataRewinder<String> build(@NonNull final String data) {
+            return new DataRewinder<String>() {
+              @NonNull
+              @Override
+              public String rewindAndGet() throws IOException {
+                if (failSecondRewind && rewindCalls.incrementAndGet() > 1) {
+                  throw new IOException("mark invalidated");
+                }
+                return data;
+              }
+
+              @Override
+              public void cleanup() {
+                rewinderCleanups.incrementAndGet();
+              }
+            };
+          }
+
+          @NonNull
+          @Override
+          public Class<String> getDataClass() {
+            return String.class;
+          }
+        });
+    registerModelLoader(
+        registry,
+        String.class,
+        String.class,
+        new SimpleDataFetcher<>(
+            String.class, DataSource.REMOTE, () -> "fallback-data", fetcherCleanups, null));
+
+    DecodeHelper<String> helper =
+        newDecodeHelper(registry, new DiskCacheAdapter(), DiskCacheStrategy.DATA);
+    SourceGenerator generator =
+        new SourceGenerator(
+            helper,
+            new DataFetcherGenerator.FetcherReadyCallback() {
+              @Override
+              public void reschedule() {}
+
+              @Override
+              public void onDataFetcherReady(
+                  Key sourceKey,
+                  @Nullable Object data,
+                  DataFetcher<?> fetcher,
+                  DataSource dataSource,
+                  Key attemptedKey) {
+                readyData.set(data);
+              }
+
+              @Override
+              public void onDataFetcherFailed(
+                  Key attemptedKey, Exception e, DataFetcher<?> fetcher, DataSource dataSource) {}
+            });
+
+    assertThat(generator.startNext()).isTrue();
+    assertThat(generator.startNext()).isEqualTo(expectedStartResult);
+    assertThat(readyData.get()).isEqualTo(expectedReadyData);
+    assertThat(rewinderCleanups.get()).isEqualTo(1);
+    assertThat(fetcherCleanups.get()).isEqualTo(expectedFetcherCleanups);
+  }
+
+  @Test
+  public void decodeJob_cancelBetweenSourceRescheduleAndRun_cleansUpFetcher() {
+    verifyDecodeJobSourceCancelCleanup(/* cancelBeforeDataReady= */ false);
+  }
+
+  @Test
+  public void decodeJob_cancelBeforeAsyncDataReady_cleansUpFetcherAfterReschedule() {
+    verifyDecodeJobSourceCancelCleanup(/* cancelBeforeDataReady= */ true);
+  }
+
+  private static void verifyDecodeJobSourceCancelCleanup(boolean cancelBeforeDataReady) {
+    final AtomicInteger cancelCalls = new AtomicInteger();
+    final AtomicInteger cleanupCalls = new AtomicInteger();
+    final AtomicInteger encoderCalls = new AtomicInteger();
+    final AtomicReference<DataFetcher.DataCallback<? super String>> pendingCallback =
+        new AtomicReference<>();
+
+    Registry registry = new Registry();
+    registry.append(
+        String.class,
+        (data, file, options) -> {
+          encoderCalls.incrementAndGet();
+          return true;
+        });
+    registerModelLoader(
+        registry,
+        String.class,
+        String.class,
+        new DataFetcher<String>() {
+          @Override
+          public void loadData(
+              @NonNull Priority priority, @NonNull DataCallback<? super String> callback) {
+            pendingCallback.set(callback);
+          }
+
+          @Override
+          public void cleanup() {
+            cleanupCalls.incrementAndGet();
+          }
+
+          @Override
+          public void cancel() {
+            cancelCalls.incrementAndGet();
+          }
+
+          @NonNull
+          @Override
+          public Class<String> getDataClass() {
+            return String.class;
+          }
+
+          @NonNull
+          @Override
+          public DataSource getDataSource() {
+            return DataSource.REMOTE;
+          }
+        });
+    registerStringDecoder(registry, /* rejectCorrupt= */ false);
+
+    final DecodeJobRunResult runResult = new DecodeJobRunResult();
+    final List<DecodeJob<?>> rescheduledJobs = new ArrayList<>();
+    DecodeJob<String> job =
+        acquireAndInitDecodeJob(
+            registry,
+            GlideExperimentsTestUtil.empty(),
+            new DiskCacheAdapter(),
+            "async-source",
+            new Options(),
+            DiskCacheStrategy.DATA,
+            /* onlyRetrieveFromCache= */ false,
+            runResult,
+            rescheduledJobs,
+            null);
+
+    // Initial run schedules Stage.SOURCE -> SourceGenerator starts async fetcher.
+    job.run();
+    assertThat(rescheduledJobs).hasSize(1);
+    rescheduledJobs.remove(0).run();
+    assertThat(pendingCallback.get()).isNotNull();
+    assertThat(cleanupCalls.get()).isEqualTo(0);
+
+    if (cancelBeforeDataReady) {
+      job.cancel();
+      assertThat(cancelCalls.get()).isEqualTo(1);
+      // cancel() runs on main thread and must not invoke blocking cleanup() directly.
+      assertThat(cleanupCalls.get()).isEqualTo(0);
+      pendingCallback.get().onDataReady("open-stream");
+    } else {
+      pendingCallback.get().onDataReady("open-stream");
+      assertThat(rescheduledJobs).hasSize(1);
+      job.cancel();
+      assertThat(cancelCalls.get()).isEqualTo(1);
+      assertThat(cleanupCalls.get()).isEqualTo(0);
+    }
+
+    assertThat(rescheduledJobs).hasSize(1);
+    rescheduledJobs.remove(0).run();
+
+    assertThat(cleanupCalls.get()).isEqualTo(1);
+    assertThat(encoderCalls.get()).isEqualTo(0);
+    assertThat(runResult.readyResource).isNull();
+    assertThat(runResult.failedException).isNotNull();
+  }
+
+  @Test
+  public void decodeJob_reschedulingFromDataCacheToSource_restoresThreadPriorityBeforeReschedule()
+      throws IOException {
+    final File tempDir = Files.createTempDirectory("dj-priority-reschedule").toFile();
+    try {
+      final File cachedFile = new File(tempDir, "cached.bin");
+      assertThat(cachedFile.createNewFile()).isTrue();
+      final List<Integer> priorities = recordThreadPriorities();
+      final List<Integer> observedPrioritiesAtReschedule = new ArrayList<>();
+
+      Registry registry = new Registry();
+      registerConstantModelLoader(
+          registry, File.class, String.class, "corrupt-cached-payload", DataSource.DATA_DISK_CACHE);
+      registerConstantModelLoader(
+          registry, String.class, String.class, "fresh-source-payload", DataSource.LOCAL);
+      registerStringRewinder(registry);
+      registerStringDecoder(registry, /* rejectCorrupt= */ true);
+      registry.append(
+          String.class,
+          new ResourceEncoder<String>() {
+            @NonNull
+            @Override
+            public EncodeStrategy getEncodeStrategy(@NonNull Options options) {
+              return EncodeStrategy.TRANSFORMED;
+            }
+
+            @Override
+            public boolean encode(
+                @NonNull Resource<String> data, @NonNull File file, @NonNull Options options) {
+              return true;
+            }
+          });
+
+      DiskCache diskCache =
+          new DiskCache() {
+            @Override
+            public File get(Key key) {
+              return key instanceof DataCacheKey ? cachedFile : null;
+            }
+
+            @Override
+            public void put(Key key, Writer writer) {}
+
+            @Override
+            public void delete(Key key) {}
+
+            @Override
+            public void clear() {}
+          };
+
+      final DecodeJobRunResult runResult = new DecodeJobRunResult();
+      final List<DecodeJob<?>> rescheduledJobs = new ArrayList<>();
+      Options options = new Options();
+      options.set(DecodeJob.GLIDE_THREAD_PRIORITY_OVERRIDE, () -> 5);
+
+      DecodeJob<String> job =
+          acquireAndInitDecodeJob(
+              registry,
+              GlideExperimentsTestUtil.withExperiment(new OverrideGlideThreadPriority()),
+              diskCache,
+              "cache-then-source",
+              options,
+              DiskCacheStrategy.ALL,
+              /* onlyRetrieveFromCache= */ false,
+              runResult,
+              rescheduledJobs,
+              () -> observedPrioritiesAtReschedule.addAll(priorities));
+
+      job.run();
+      assertThat(observedPrioritiesAtReschedule)
+          .containsExactly(5, GlideExecutor.DEFAULT_PRIORITY)
+          .inOrder();
+      assertThat(rescheduledJobs).hasSize(1);
+      rescheduledJobs.remove(0).run();
+      assertThat(runResult.readyResource).isNotNull();
+      assertThat(runResult.readyResource.get()).isEqualTo("decoded:fresh-source-payload");
+      assertThat(priorities)
+          .containsExactly(5, GlideExecutor.DEFAULT_PRIORITY, 5, GlideExecutor.DEFAULT_PRIORITY)
+          .inOrder();
+    } finally {
+      deleteRecursively(tempDir);
+    }
+  }
+
+  @Test
+  public void decodeJob_throwingInEncodeStage_restoresThreadPriorityOnce() {
+    final List<Integer> priorities = recordThreadPriorities();
+
+    Options options = new Options();
+    options.set(DecodeJob.GLIDE_THREAD_PRIORITY_OVERRIDE, () -> 5);
+
+    ResourceEncoder<String> throwingEncoder =
+        new ResourceEncoder<String>() {
+          @NonNull
+          @Override
+          public EncodeStrategy getEncodeStrategy(@NonNull Options opts) {
+            return EncodeStrategy.TRANSFORMED;
+          }
+
+          @Override
+          public boolean encode(
+              @NonNull Resource<String> data, @NonNull File file, @NonNull Options opts) {
+            throw new IllegalStateException("encode boom");
+          }
+        };
+
+    Throwable thrown = null;
+    try {
+      runDecodeJobOnPureJvm(
+          GlideExperimentsTestUtil.withExperiment(new OverrideGlideThreadPriority()),
+          options,
+          UnitTransformation.<String>get(),
+          /* customTransformServices= */ null,
+          DiskCacheStrategy.RESOURCE,
+          /* onlyRetrieveFromCache= */ false,
+          throwingEncoder);
+    } catch (IllegalStateException expected) {
+      thrown = expected;
+    }
+
+    assertThat(thrown).hasMessageThat().isEqualTo("encode boom");
+    assertThat(priorities).containsExactly(5, GlideExecutor.DEFAULT_PRIORITY).inOrder();
+  }
+
+  @Test
+  public void decodeJob_unchangedOrUnusedThreadPriority_skipsRedundantSetPriorityCalls() {
+    final List<Integer> priorities = recordThreadPriorities();
+
+    Options sameAsDefaultOptions = new Options();
+    sameAsDefaultOptions.set(
+        DecodeJob.GLIDE_THREAD_PRIORITY_OVERRIDE, () -> GlideExecutor.DEFAULT_PRIORITY);
+    DecodeJobRunResult samePriorityResult =
+        runDecodeJobOnPureJvm(
+            GlideExperimentsTestUtil.withExperiment(new OverrideGlideThreadPriority()),
+            sameAsDefaultOptions,
+            UnitTransformation.<String>get());
+    assertThat(samePriorityResult.readyResource).isNotNull();
+    assertThat(priorities).isEmpty();
+
+    final AtomicInteger supplierCalls = new AtomicInteger();
+    Options neverDecodedOptions = new Options();
+    neverDecodedOptions.set(
+        DecodeJob.GLIDE_THREAD_PRIORITY_OVERRIDE,
+        () -> {
+          supplierCalls.incrementAndGet();
+          return 5;
+        });
+    DecodeJobRunResult cacheMissResult =
+        runDecodeJobOnPureJvm(
+            GlideExperimentsTestUtil.withExperiment(new OverrideGlideThreadPriority()),
+            neverDecodedOptions,
+            UnitTransformation.<String>get(),
+            /* customTransformServices= */ null,
+            DiskCacheStrategy.NONE,
+            /* onlyRetrieveFromCache= */ true,
+            /* resourceEncoder= */ null);
+    assertThat(cacheMissResult.failedException).isNotNull();
+    assertThat(supplierCalls.get()).isEqualTo(0);
+    assertThat(priorities).isEmpty();
+  }
+
+  private static List<Integer> recordThreadPriorities() {
+    final List<Integer> priorities = new ArrayList<>();
+    ThreadPriorityController.setBackend(
+        new ThreadPriorityController.Backend() {
+          @Override
+          public void setThreadPriority(int priority) {
+            priorities.add(priority);
+          }
+
+          @Override
+          public void setCurrentThreadPriority(int priority) {
+            priorities.add(priority);
+          }
+        });
+    return priorities;
+  }
+
+  private static ArrayPool newTrackingArrayPool(
+      final AtomicInteger gets, final AtomicInteger puts) {
+    final LruArrayPool delegate = new LruArrayPool();
+    return new ArrayPool() {
+      @Override
+      public <T> void put(T array, Class<T> arrayClass) {
+        puts.incrementAndGet();
+        delegate.put(array);
+      }
+
+      @Override
+      public <T> void put(T array) {
+        puts.incrementAndGet();
+        delegate.put(array);
+      }
+
+      @Override
+      public <T> T get(int size, Class<T> arrayClass) {
+        gets.incrementAndGet();
+        return delegate.get(size, arrayClass);
+      }
+
+      @Override
+      public <T> T getExact(int size, Class<T> arrayClass) {
+        gets.incrementAndGet();
+        return delegate.getExact(size, arrayClass);
+      }
+
+      @Override
+      public void clearMemory() {
+        delegate.clearMemory();
+      }
+
+      @Override
+      public void trimMemory(int level) {
+        delegate.trimMemory(level);
+      }
+    };
+  }
+
+  private static <M, D> void registerConstantModelLoader(
+      Registry registry,
+      Class<M> modelClass,
+      Class<D> dataClass,
+      final D result,
+      DataSource dataSource) {
+    registerModelLoader(
+        registry,
+        modelClass,
+        dataClass,
+        new SimpleDataFetcher<>(dataClass, dataSource, () -> result, null, null));
+  }
+
+  private static <M, D> void registerModelLoader(
+      Registry registry, Class<M> modelClass, Class<D> dataClass, final DataFetcher<D> fetcher) {
+    registry.append(
+        modelClass,
+        dataClass,
+        new ModelLoaderFactory<M, D>() {
+          @NonNull
+          @Override
+          public ModelLoader<M, D> build(@NonNull MultiModelLoaderFactory multiFactory) {
+            return new ModelLoader<M, D>() {
+              @Override
+              public LoadData<D> buildLoadData(
+                  @NonNull M model, int width, int height, @NonNull Options options) {
+                return new LoadData<>(new ObjectKey(model), fetcher);
+              }
+
+              @Override
+              public boolean handles(@NonNull M model) {
+                return true;
+              }
+            };
+          }
+
+          @Override
+          public void teardown() {}
+        });
+  }
+
+  private static void registerStringRewinder(Registry registry) {
+    registry.register(
+        new DataRewinder.Factory<String>() {
+          @NonNull
+          @Override
+          public DataRewinder<String> build(@NonNull final String data) {
+            return new DataRewinder<String>() {
+              @NonNull
+              @Override
+              public String rewindAndGet() {
+                return data;
+              }
+
+              @Override
+              public void cleanup() {}
+            };
+          }
+
+          @NonNull
+          @Override
+          public Class<String> getDataClass() {
+            return String.class;
+          }
+        });
+  }
+
+  private static void registerStringDecoder(Registry registry, final boolean rejectCorrupt) {
+    registry.append(
+        String.class,
+        String.class,
+        new ResourceDecoder<String, String>() {
+          @Override
+          public boolean handles(@NonNull String source, @NonNull Options options) {
+            return true;
+          }
+
+          @Nullable
+          @Override
+          public Resource<String> decode(
+              @NonNull String source, int width, int height, @NonNull Options options) {
+            if (rejectCorrupt && "corrupt-cached-payload".equals(source)) {
+              return null;
+            }
+            return new SimpleResource<>("decoded:" + source);
+          }
+        });
+  }
+
+  private static DecodeJob<String> acquireAndInitDecodeJob(
+      Registry registry,
+      GlideExperiments experiments,
+      final DiskCache diskCache,
+      String model,
+      Options options,
+      DiskCacheStrategy diskCacheStrategy,
+      boolean onlyRetrieveFromCache,
+      final DecodeJobRunResult runResult,
+      final List<DecodeJob<?>> rescheduledJobs,
+      @Nullable final Runnable onReschedule) {
+    GlideContext glideContext = mock(GlideContext.class);
+    when(glideContext.getRegistry()).thenReturn(registry);
+    when(glideContext.getArrayPool()).thenReturn(new LruArrayPool());
+    when(glideContext.getExperiments()).thenReturn(experiments);
+
+    DecodeJob.DiskCacheProvider diskCacheProvider = () -> diskCache;
+    final AtomicReference<GlidePool<DecodeJob<?>>> poolRef = new AtomicReference<>();
+    GlidePool<DecodeJob<?>> pool =
+        FactoryPools.threadSafeGlidePool(
+            1, () -> new DecodeJob<>(diskCacheProvider, poolRef.get()));
+    poolRef.set(pool);
+
+    @SuppressWarnings("unchecked")
+    DecodeJob<String> job = (DecodeJob<String>) pool.acquire();
+    assertThat(job).isNotNull();
+    job.init(
+        glideContext,
+        newEngineKey(model),
+        model,
+        new ObjectKey("sig"),
+        10,
+        10,
+        String.class,
+        String.class,
+        Collections.<Class<?>, Transformation<?>>singletonMap(
+            String.class, UnitTransformation.<String>get()),
+        options,
+        diskCacheStrategy,
+        /* isTransformationRequired= */ false,
+        /* isScaleOnlyOrNoTransform= */ false,
+        onlyRetrieveFromCache,
+        new DecodeJob.Callback<String>() {
+          @Override
+          public void onResourceReady(
+              Resource<String> resource,
+              DataSource dataSource,
+              boolean isLoadedFromAlternateCacheKey) {
+            runResult.readyResource = resource;
+          }
+
+          @Override
+          public void onLoadFailed(GlideException e) {
+            runResult.failedException = e;
+          }
+
+          @Override
+          public void reschedule(DecodeJob<?> rescheduled) {
+            if (onReschedule != null) {
+              onReschedule.run();
+            }
+            rescheduledJobs.add(rescheduled);
+          }
+        },
+        Priority.NORMAL,
+        /* creationOrder= */ 0);
+    return job;
+  }
+
+  private static DecodeHelper<String> newDecodeHelper(
+      Registry registry, final DiskCache diskCache, DiskCacheStrategy diskCacheStrategy) {
+    GlideContext glideContext = mock(GlideContext.class);
+    when(glideContext.getRegistry()).thenReturn(registry);
+    when(glideContext.getArrayPool()).thenReturn(new LruArrayPool());
+    when(glideContext.getExperiments()).thenReturn(GlideExperimentsTestUtil.empty());
+
+    DecodeHelper<String> helper = new DecodeHelper<>();
+    helper.init(
+        glideContext,
+        "pure-jvm",
+        new ObjectKey("sig"),
+        10,
+        10,
+        String.class,
+        String.class,
+        Collections.<Class<?>, Transformation<?>>singletonMap(
+            String.class, UnitTransformation.<String>get()),
+        new Options(),
+        diskCacheStrategy,
+        () -> diskCache,
+        /* isTransformationRequired= */ false,
+        /* isScaleOnlyOrNoTransform= */ false,
+        Priority.NORMAL);
+    return helper;
+  }
+
+  private static void deleteRecursively(File file) {
+    File[] children = file.listFiles();
+    if (children != null) {
+      for (File child : children) {
+        deleteRecursively(child);
+      }
+    }
+    file.delete();
+  }
+
+  private static final class SimpleDataFetcher<T> implements DataFetcher<T> {
+    private final Class<T> dataClass;
+    private final DataSource dataSource;
+    private final Supplier<T> supplier;
+    @Nullable private final AtomicInteger cleanupCalls;
+    @Nullable private final AtomicInteger cancelCalls;
+
+    SimpleDataFetcher(
+        Class<T> dataClass,
+        DataSource dataSource,
+        Supplier<T> supplier,
+        @Nullable AtomicInteger cleanupCalls,
+        @Nullable AtomicInteger cancelCalls) {
+      this.dataClass = dataClass;
+      this.dataSource = dataSource;
+      this.supplier = supplier;
+      this.cleanupCalls = cleanupCalls;
+      this.cancelCalls = cancelCalls;
+    }
+
+    @Override
+    public void loadData(@NonNull Priority priority, @NonNull DataCallback<? super T> callback) {
+      callback.onDataReady(supplier.get());
+    }
+
+    @Override
+    public void cleanup() {
+      if (cleanupCalls != null) {
+        cleanupCalls.incrementAndGet();
+      }
+    }
+
+    @Override
+    public void cancel() {
+      if (cancelCalls != null) {
+        cancelCalls.incrementAndGet();
+      }
+    }
+
+    @NonNull
+    @Override
+    public Class<T> getDataClass() {
+      return dataClass;
+    }
+
+    @NonNull
+    @Override
+    public DataSource getDataSource() {
+      return dataSource;
+    }
+  }
+
   private void verifyDecodeJobPriorityFailureFallback(final RuntimeException failureToThrow) {
     RecordingLogger logger = new RecordingLogger(/* loggable= */ true);
     GlideLogger.setBackend(logger);
@@ -805,7 +1599,28 @@ public final class EnginePlatformSpiPureJvmTest {
       Options options,
       Transformation<String> transformation,
       @Nullable TransformServices customTransformServices) {
+    return runDecodeJobOnPureJvm(
+        experiments,
+        options,
+        transformation,
+        customTransformServices,
+        DiskCacheStrategy.NONE,
+        /* onlyRetrieveFromCache= */ false,
+        /* resourceEncoder= */ null);
+  }
+
+  private static DecodeJobRunResult runDecodeJobOnPureJvm(
+      GlideExperiments experiments,
+      Options options,
+      Transformation<String> transformation,
+      @Nullable TransformServices customTransformServices,
+      DiskCacheStrategy diskCacheStrategy,
+      boolean onlyRetrieveFromCache,
+      @Nullable ResourceEncoder<String> resourceEncoder) {
     Registry registry = new Registry();
+    if (resourceEncoder != null) {
+      registry.append(String.class, resourceEncoder);
+    }
     registry.append(
         String.class,
         String.class,
@@ -908,7 +1723,27 @@ public final class EnginePlatformSpiPureJvmTest {
 
     DecodeJob.DiskCacheProvider diskCacheProvider =
         new DecodeJob.DiskCacheProvider() {
-          private final DiskCache adapter = new DiskCacheAdapter();
+          private final DiskCache adapter =
+              resourceEncoder == null
+                  ? new DiskCacheAdapter()
+                  : new DiskCache() {
+                    @Nullable
+                    @Override
+                    public File get(Key key) {
+                      return null;
+                    }
+
+                    @Override
+                    public void put(Key key, Writer writer) {
+                      writer.write(new File("ignored"));
+                    }
+
+                    @Override
+                    public void delete(Key key) {}
+
+                    @Override
+                    public void clear() {}
+                  };
 
           @Override
           public DiskCache getDiskCache() {
@@ -966,10 +1801,10 @@ public final class EnginePlatformSpiPureJvmTest {
         String.class,
         transformations,
         options,
-        DiskCacheStrategy.NONE,
+        diskCacheStrategy,
         /* isTransformationRequired= */ false,
         /* isScaleOnlyOrNoTransform= */ false,
-        /* onlyRetrieveFromCache= */ false,
+        onlyRetrieveFromCache,
         callback,
         Priority.NORMAL,
         /* creationOrder= */ 0);

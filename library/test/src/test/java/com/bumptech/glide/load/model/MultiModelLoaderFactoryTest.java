@@ -7,12 +7,28 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import com.bumptech.glide.Priority;
 import com.bumptech.glide.Registry.NoModelLoaderAvailableException;
+import com.bumptech.glide.load.DataSource;
+import com.bumptech.glide.load.Key;
+import com.bumptech.glide.load.Options;
+import com.bumptech.glide.load.data.DataFetcher;
+import com.bumptech.glide.load.engine.GlideException;
+import com.bumptech.glide.signature.ObjectKey;
 import com.bumptech.glide.tests.Util;
 import com.bumptech.glide.util.pool.FactoryPools;
 import com.bumptech.glide.util.pool.GlidePool;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.function.ThrowingRunnable;
@@ -286,6 +302,258 @@ public class MultiModelLoaderFactoryTest {
     ModelLoader<String, String> third = prependFactoryFor(String.class, String.class);
     List<ModelLoader<String, String>> modelLoaders = buildModelLoaders(String.class, String.class);
     assertThat(modelLoaders).containsExactly(third, second, first).inOrder();
+  }
+
+  @Test
+  public void multiFetcher_onFallbackRetries_reusesSinglePooledListAndPreservesAllExceptions() {
+    TrackingThrowableListPool trackingPool = new TrackingThrowableListPool();
+    IOException firstError = new IOException("first failed");
+    IllegalStateException secondError = new IllegalStateException("second failed");
+    RuntimeException thirdError = new RuntimeException("third failed");
+
+    MultiModelLoader<String, String> multiLoader =
+        new MultiModelLoader<>(
+            Arrays.asList(
+                failingModelLoader(firstError),
+                failingModelLoader(secondError),
+                failingModelLoader(thirdError)),
+            trackingPool);
+
+    ModelLoader.LoadData<String> loadData =
+        multiLoader.buildLoadData("model", 10, 10, new Options());
+    assertThat(loadData).isNotNull();
+
+    final AtomicReference<Exception> failedException = new AtomicReference<>();
+    loadData.fetcher.loadData(
+        Priority.NORMAL,
+        new DataFetcher.DataCallback<String>() {
+          @Override
+          public void onDataReady(@Nullable String data) {
+            throw new AssertionError("Expected failure");
+          }
+
+          @Override
+          public void onLoadFailed(@NonNull Exception e) {
+            failedException.set(e);
+          }
+        });
+
+    assertThat(failedException.get()).isInstanceOf(GlideException.class);
+    GlideException glideException = (GlideException) failedException.get();
+    assertThat(glideException.getCauses())
+        .<Throwable>containsExactly(firstError, secondError, thirdError)
+        .inOrder();
+    assertThat(trackingPool.acquireCount.get()).isEqualTo(1);
+    assertThat(trackingPool.releaseCount.get()).isEqualTo(0);
+
+    loadData.fetcher.cleanup();
+    assertThat(trackingPool.acquireCount.get()).isEqualTo(1);
+    assertThat(trackingPool.releaseCount.get()).isEqualTo(1);
+    assertThat(trackingPool.outstandingLists).isEmpty();
+  }
+
+  @Test
+  public void multiFetcher_whenEarlierFailsAndLastReturnsNull_preservesEarlierExceptions() {
+    TrackingThrowableListPool trackingPool = new TrackingThrowableListPool();
+    IOException firstError = new IOException("first failed");
+
+    MultiModelLoader<String, String> multiLoader =
+        new MultiModelLoader<>(
+            Arrays.asList(failingModelLoader(firstError), readyModelLoader(/* result= */ null)),
+            trackingPool);
+
+    ModelLoader.LoadData<String> loadData =
+        multiLoader.buildLoadData("model", 10, 10, new Options());
+    assertThat(loadData).isNotNull();
+
+    final AtomicReference<Exception> failedException = new AtomicReference<>();
+    loadData.fetcher.loadData(
+        Priority.NORMAL,
+        new DataFetcher.DataCallback<String>() {
+          @Override
+          public void onDataReady(@Nullable String data) {
+            throw new AssertionError("Expected failure");
+          }
+
+          @Override
+          public void onLoadFailed(@NonNull Exception e) {
+            failedException.set(e);
+          }
+        });
+
+    assertThat(failedException.get()).isInstanceOf(GlideException.class);
+    GlideException glideException = (GlideException) failedException.get();
+    assertThat(glideException.getCauses()).<Throwable>containsExactly(firstError);
+    loadData.fetcher.cleanup();
+    assertThat(trackingPool.acquireCount.get()).isEqualTo(1);
+    assertThat(trackingPool.releaseCount.get()).isEqualTo(1);
+    assertThat(trackingPool.outstandingLists).isEmpty();
+  }
+
+  @Test
+  public void multiFetcher_whenFirstSucceedsOrAllReturnNull_avoidsPoolAcquireAndRelease() {
+    TrackingThrowableListPool trackingPool = new TrackingThrowableListPool();
+
+    MultiModelLoader<String, String> successLoader =
+        new MultiModelLoader<>(
+            Arrays.asList(readyModelLoader("ok"), failingModelLoader(new IOException("unused"))),
+            trackingPool);
+    ModelLoader.LoadData<String> successLoadData =
+        successLoader.buildLoadData("model", 10, 10, new Options());
+    assertThat(successLoadData).isNotNull();
+    final AtomicReference<String> readyValue = new AtomicReference<>();
+    successLoadData.fetcher.loadData(
+        Priority.NORMAL,
+        new DataFetcher.DataCallback<String>() {
+          @Override
+          public void onDataReady(@Nullable String data) {
+            readyValue.set(data);
+          }
+
+          @Override
+          public void onLoadFailed(@NonNull Exception e) {
+            throw new AssertionError("Unexpected failure", e);
+          }
+        });
+    successLoadData.fetcher.cleanup();
+    assertThat(readyValue.get()).isEqualTo("ok");
+    assertThat(trackingPool.acquireCount.get()).isEqualTo(0);
+    assertThat(trackingPool.releaseCount.get()).isEqualTo(0);
+
+    MultiModelLoader<String, String> nullLoader =
+        new MultiModelLoader<>(
+            Arrays.asList(
+                readyModelLoader(/* result= */ null), readyModelLoader(/* result= */ null)),
+            trackingPool);
+    ModelLoader.LoadData<String> nullLoadData =
+        nullLoader.buildLoadData("model", 10, 10, new Options());
+    assertThat(nullLoadData).isNotNull();
+    final AtomicReference<Exception> failedException = new AtomicReference<>();
+    nullLoadData.fetcher.loadData(
+        Priority.NORMAL,
+        new DataFetcher.DataCallback<String>() {
+          @Override
+          public void onDataReady(@Nullable String data) {
+            throw new AssertionError("Expected failure");
+          }
+
+          @Override
+          public void onLoadFailed(@NonNull Exception e) {
+            failedException.set(e);
+          }
+        });
+    nullLoadData.fetcher.cleanup();
+    assertThat(failedException.get()).isInstanceOf(GlideException.class);
+    assertThat(((GlideException) failedException.get()).getCauses()).isEmpty();
+    assertThat(trackingPool.acquireCount.get()).isEqualTo(0);
+    assertThat(trackingPool.releaseCount.get()).isEqualTo(0);
+  }
+
+  private static ModelLoader<String, String> failingModelLoader(final Exception error) {
+    return new ModelLoader<String, String>() {
+      @Override
+      public LoadData<String> buildLoadData(
+          @NonNull String model, int width, int height, @NonNull Options options) {
+        Key key = new ObjectKey(model);
+        return new LoadData<>(
+            key,
+            new DataFetcher<String>() {
+              @Override
+              public void loadData(
+                  @NonNull Priority priority, @NonNull DataCallback<? super String> callback) {
+                callback.onLoadFailed(error);
+              }
+
+              @Override
+              public void cleanup() {}
+
+              @Override
+              public void cancel() {}
+
+              @NonNull
+              @Override
+              public Class<String> getDataClass() {
+                return String.class;
+              }
+
+              @NonNull
+              @Override
+              public DataSource getDataSource() {
+                return DataSource.LOCAL;
+              }
+            });
+      }
+
+      @Override
+      public boolean handles(@NonNull String model) {
+        return true;
+      }
+    };
+  }
+
+  private static ModelLoader<String, String> readyModelLoader(@Nullable final String result) {
+    return new ModelLoader<String, String>() {
+      @Override
+      public LoadData<String> buildLoadData(
+          @NonNull String model, int width, int height, @NonNull Options options) {
+        Key key = new ObjectKey(model);
+        return new LoadData<>(
+            key,
+            new DataFetcher<String>() {
+              @Override
+              public void loadData(
+                  @NonNull Priority priority, @NonNull DataCallback<? super String> callback) {
+                callback.onDataReady(result);
+              }
+
+              @Override
+              public void cleanup() {}
+
+              @Override
+              public void cancel() {}
+
+              @NonNull
+              @Override
+              public Class<String> getDataClass() {
+                return String.class;
+              }
+
+              @NonNull
+              @Override
+              public DataSource getDataSource() {
+                return DataSource.LOCAL;
+              }
+            });
+      }
+
+      @Override
+      public boolean handles(@NonNull String model) {
+        return true;
+      }
+    };
+  }
+
+  private static final class TrackingThrowableListPool implements GlidePool<List<Throwable>> {
+    private final GlidePool<List<Throwable>> delegate = FactoryPools.threadSafeGlideList();
+    final AtomicInteger acquireCount = new AtomicInteger();
+    final AtomicInteger releaseCount = new AtomicInteger();
+    final Set<List<Throwable>> outstandingLists =
+        Collections.newSetFromMap(new IdentityHashMap<List<Throwable>, Boolean>());
+
+    @Override
+    public List<Throwable> acquire() {
+      acquireCount.incrementAndGet();
+      List<Throwable> list = delegate.acquire();
+      outstandingLists.add(list);
+      return list;
+    }
+
+    @Override
+    public boolean release(@NonNull List<Throwable> instance) {
+      releaseCount.incrementAndGet();
+      outstandingLists.remove(instance);
+      return delegate.release(instance);
+    }
   }
 
   private <X, Y> List<ModelLoader<X, Y>> buildModelLoaders(

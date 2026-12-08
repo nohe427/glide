@@ -39,6 +39,7 @@ class SourceGenerator implements DataFetcherGenerator, DataFetcherGenerator.Fetc
   private volatile Object dataToCache;
   private volatile ModelLoader.LoadData<?> loadData;
   private volatile DataCacheKey originalKey;
+  private volatile boolean isCancelled;
 
   SourceGenerator(DecodeHelper<?> helper, FetcherReadyCallback cb) {
     this.helper = helper;
@@ -49,6 +50,10 @@ class SourceGenerator implements DataFetcherGenerator, DataFetcherGenerator.Fetc
   @SuppressWarnings({"NonAtomicOperationOnVolatileField", "NonAtomicVolatileUpdate"})
   @Override
   public boolean startNext() {
+    if (isCancelled) {
+      cleanupPendingData();
+      return false;
+    }
     if (dataToCache != null) {
       Object data = dataToCache;
       dataToCache = null;
@@ -72,6 +77,10 @@ class SourceGenerator implements DataFetcherGenerator, DataFetcherGenerator.Fetc
       }
     }
 
+    if (isCancelled) {
+      return false;
+    }
+
     if (sourceCacheGenerator != null && sourceCacheGenerator.startNext()) {
       return true;
     }
@@ -79,7 +88,7 @@ class SourceGenerator implements DataFetcherGenerator, DataFetcherGenerator.Fetc
 
     loadData = null;
     boolean started = false;
-    while (!started && hasNextModelLoader()) {
+    while (!started && !isCancelled && hasNextModelLoader()) {
       loadData = helper.getLoadData().get(loadDataListIndex++);
       if (loadData != null
           && (helper.getDiskCacheStrategy().isDataCacheable(loadData.fetcher.getDataSource())
@@ -131,8 +140,9 @@ class SourceGenerator implements DataFetcherGenerator, DataFetcherGenerator.Fetc
   private boolean cacheData(Object dataToCache) throws IOException {
     long startTime = LogTime.getLogTime();
     boolean isLoadingFromSourceData = false;
+    DataRewinder<Object> rewinder = null;
     try {
-      DataRewinder<Object> rewinder = helper.getRewinder(dataToCache);
+      rewinder = helper.getRewinder(dataToCache);
       Object data = rewinder.rewindAndGet();
       Encoder<Object> encoder = helper.getSourceEncoder(data);
       DataCacheWriter<Object> writer = new DataCacheWriter<>(encoder, data, helper.getOptions());
@@ -164,7 +174,7 @@ class SourceGenerator implements DataFetcherGenerator, DataFetcherGenerator.Fetc
           GlideLogger.d(
               TAG,
               "Attempt to write: "
-                  + originalKey
+                  + newOriginalKey
                   + ", data: "
                   + dataToCache
                   + " to the disk"
@@ -172,10 +182,11 @@ class SourceGenerator implements DataFetcherGenerator, DataFetcherGenerator.Fetc
                   + " Trying to decode the data directly...");
         }
 
+        Object rewoundData = rewinder.rewindAndGet();
         isLoadingFromSourceData = true;
         cb.onDataFetcherReady(
             loadData.sourceKey,
-            rewinder.rewindAndGet(),
+            rewoundData,
             loadData.fetcher,
             loadData.fetcher.getDataSource(),
             loadData.sourceKey);
@@ -183,6 +194,9 @@ class SourceGenerator implements DataFetcherGenerator, DataFetcherGenerator.Fetc
       // We failed to write the data to cache.
       return false;
     } finally {
+      if (rewinder != null) {
+        rewinder.cleanup();
+      }
       if (!isLoadingFromSourceData) {
         loadData.fetcher.cleanup();
       }
@@ -191,9 +205,27 @@ class SourceGenerator implements DataFetcherGenerator, DataFetcherGenerator.Fetc
 
   @Override
   public void cancel() {
+    isCancelled = true;
     LoadData<?> local = loadData;
     if (local != null) {
       local.fetcher.cancel();
+    }
+    DataCacheGenerator localCacheGenerator = sourceCacheGenerator;
+    if (localCacheGenerator != null) {
+      localCacheGenerator.cancel();
+    }
+  }
+
+  /**
+   * Cleans up a pending {@link DataFetcher} when cancelled between {@link #onDataReadyInternal}
+   * rescheduling and {@link #cacheData}. Must run on a background thread.
+   */
+  void cleanupPendingData() {
+    Object data = dataToCache;
+    dataToCache = null;
+    LoadData<?> local = loadData;
+    if (data != null && local != null) {
+      local.fetcher.cleanup();
     }
   }
 
