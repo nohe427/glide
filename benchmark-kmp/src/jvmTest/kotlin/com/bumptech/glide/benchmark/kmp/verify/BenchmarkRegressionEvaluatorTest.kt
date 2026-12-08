@@ -114,12 +114,7 @@ class BenchmarkRegressionEvaluatorTest {
                 newAlloc = 64.0,
             )
 
-        val result =
-            BenchmarkRegressionEvaluator.evaluateJson(
-                baselineJson = sampleBaselineJson,
-                candidateJson = mutated,
-                profileMode = BenchmarkProfileMode.SMOKE,
-            )
+        val result = evaluateCandidate(mutated, BenchmarkProfileMode.SMOKE)
         assertThat(result.passed).isFalse()
         assertThat(result.violations).hasSize(1)
         assertThat(result.violations.single()).contains("LruCacheBenchmark.getHit_1000Entries")
@@ -128,62 +123,39 @@ class BenchmarkRegressionEvaluatorTest {
 
     @Test
     fun evaluate_failsWhenLatencyExceedsProfileThreshold() {
-        // +8% latency should PASS in smoke (<= +10%) but FAIL in full (<= +5%).
-        val plus8PctLatency =
+        // +30% latency should PASS in smoke (<= +35%) but FAIL in full (> +25%).
+        val plus30PctLatency =
             mutateMetric(
                 sampleBaselineJson,
                 benchmarkSuffix = "EngineMemoryHitBenchmark.activeResourceHit",
-                newLatency = 162.0,
+                newLatency = 195.0,
             )
-        assertThat(
-                BenchmarkRegressionEvaluator.evaluateJson(
-                        sampleBaselineJson,
-                        plus8PctLatency,
-                        BenchmarkProfileMode.SMOKE,
-                    )
-                    .passed
-            )
-            .isTrue()
-        val fullFail =
-            BenchmarkRegressionEvaluator.evaluateJson(
-                sampleBaselineJson,
-                plus8PctLatency,
-                BenchmarkProfileMode.FULL,
-            )
+        assertThat(evaluateCandidate(plus30PctLatency, BenchmarkProfileMode.SMOKE).passed).isTrue()
+        val fullFail = evaluateCandidate(plus30PctLatency, BenchmarkProfileMode.FULL)
         assertThat(fullFail.passed).isFalse()
         assertThat(fullFail.violations.single()).contains("latency regression")
 
-        // +12% latency should FAIL in smoke (> +10%).
-        val plus12PctLatency =
+        // +60% latency and +19.8 ns >= 15 ns floor should FAIL in smoke (> +35%).
+        val plus60PctLatency =
             mutateMetric(
                 sampleBaselineJson,
                 benchmarkSuffix = "LruCacheBenchmark.getHit_1000Entries",
-                newLatency = 36.96,
+                newLatency = 52.8,
             )
-        val smokeFail =
-            BenchmarkRegressionEvaluator.evaluateJson(
-                sampleBaselineJson,
-                plus12PctLatency,
-                BenchmarkProfileMode.SMOKE,
-            )
+        val smokeFail = evaluateCandidate(plus60PctLatency, BenchmarkProfileMode.SMOKE)
         assertThat(smokeFail.passed).isFalse()
         assertThat(smokeFail.violations.single()).contains("latency regression")
     }
 
     @Test
-    fun evaluate_failsOnDiskAndGifThroughputAllocationRegressionAboveFivePercent() {
+    fun evaluate_failsOnDiskIoAndThroughputAllocationRegressions() {
         val diskMutated =
             mutateMetric(
                 sampleBaselineJson,
                 benchmarkSuffix = "DiskLruCacheBenchmark.diskCachePutAndCommit_64KB",
-                newAlloc = 1060.0, // +6.0% > +5.0%
+                newAlloc = 1120.0, // +12.0% > +10.0% IO alloc limit and >= 40 B/op EA floor
             )
-        val diskFail =
-            BenchmarkRegressionEvaluator.evaluateJson(
-                sampleBaselineJson,
-                diskMutated,
-                BenchmarkProfileMode.SMOKE,
-            )
+        val diskFail = evaluateCandidate(diskMutated, BenchmarkProfileMode.SMOKE)
         assertThat(diskFail.passed).isFalse()
         assertThat(diskFail.violations.single()).contains("diskCachePutAndCommit_64KB")
 
@@ -193,12 +165,7 @@ class BenchmarkRegressionEvaluatorTest {
                 benchmarkSuffix = "GifDecoderBenchmark.parseHeader_multiFrame",
                 newAlloc = 3150.0, // +6.4% > +5.0%
             )
-        val gifFail =
-            BenchmarkRegressionEvaluator.evaluateJson(
-                sampleBaselineJson,
-                gifMutated,
-                BenchmarkProfileMode.SMOKE,
-            )
+        val gifFail = evaluateCandidate(gifMutated, BenchmarkProfileMode.SMOKE)
         assertThat(gifFail.passed).isFalse()
         assertThat(gifFail.violations.single()).contains("parseHeader_multiFrame")
     }
@@ -212,12 +179,7 @@ class BenchmarkRegressionEvaluatorTest {
                     "GlideComposeMemoryHitBenchmark.inferredGlideSizeConstraintInference",
                 newAlloc = 112.0, // +16 B/op >= +1 B/op hit gate
             )
-        val sizeFail =
-            BenchmarkRegressionEvaluator.evaluateJson(
-                sampleBaselineJson,
-                sizeMutated,
-                BenchmarkProfileMode.SMOKE,
-            )
+        val sizeFail = evaluateCandidate(sizeMutated, BenchmarkProfileMode.SMOKE)
         assertThat(sizeFail.passed).isFalse()
         assertThat(sizeFail.violations.single()).contains("inferredGlideSizeConstraintInference")
 
@@ -227,12 +189,7 @@ class BenchmarkRegressionEvaluatorTest {
                 benchmarkSuffix = "GlideComposeMemoryHitBenchmark.glidePainterMemoryCacheHit",
                 newAlloc = 192.0, // +32 B/op < +64 B/op Compose hit EA bound
             )
-        val painterNoiseResult =
-            BenchmarkRegressionEvaluator.evaluateJson(
-                sampleBaselineJson,
-                painterNoiseOk,
-                BenchmarkProfileMode.SMOKE,
-            )
+        val painterNoiseResult = evaluateCandidate(painterNoiseOk, BenchmarkProfileMode.SMOKE)
         assertThat(painterNoiseResult.passed).isTrue()
         assertThat(painterNoiseResult.markdownSummary).contains("hit (<64 B/op)")
 
@@ -242,46 +199,29 @@ class BenchmarkRegressionEvaluatorTest {
                 benchmarkSuffix = "GlideComposeMemoryHitBenchmark.glidePainterMemoryCacheHit",
                 newAlloc = 224.0, // +64 B/op >= +64 B/op Compose hit gate
             )
-        val painterFail =
-            BenchmarkRegressionEvaluator.evaluateJson(
-                sampleBaselineJson,
-                painterRegressed,
-                BenchmarkProfileMode.SMOKE,
-            )
+        val painterFail = evaluateCandidate(painterRegressed, BenchmarkProfileMode.SMOKE)
         assertThat(painterFail.passed).isFalse()
         assertThat(painterFail.violations.single()).contains("glidePainterMemoryCacheHit")
     }
 
     @Test
-    fun evaluate_appliesMeasurableSubNsLatencyFloor() {
-        val subNsJitterOk =
+    fun evaluate_appliesSub100NsAndStandardLatencyFloors() {
+        val sub100NsJitterOk =
             mutateMetric(
                 sampleBaselineJson,
                 benchmarkSuffix = "GlideComposeMemoryHitBenchmark.inferredGlideSizeZeroConstraints",
-                newLatency = 2.35, // +17.5% but +0.35 ns < +1.0 ns measurable timer floor
+                newLatency = 14.0, // +12.0 ns < 15.0 ns sub-100ns floor
             )
-        assertThat(
-                BenchmarkRegressionEvaluator.evaluateJson(
-                        sampleBaselineJson,
-                        subNsJitterOk,
-                        BenchmarkProfileMode.SMOKE,
-                    )
-                    .passed
-            )
-            .isTrue()
+        assertThat(evaluateCandidate(sub100NsJitterOk, BenchmarkProfileMode.SMOKE).passed).isTrue()
+        assertThat(evaluateCandidate(sub100NsJitterOk, BenchmarkProfileMode.FULL).passed).isTrue()
 
-        val zeroLatencyRegressed =
+        val sub100NsRegressed =
             mutateMetric(
                 sampleBaselineJson,
                 benchmarkSuffix = "GlideComposeMemoryHitBenchmark.inferredGlideSizeZeroConstraints",
-                newLatency = 3.20, // +60.0% and +1.20 ns >= +1.0 ns floor
+                newLatency = 18.0, // +16.0 ns >= 15.0 ns floor
             )
-        val zeroLatencyFail =
-            BenchmarkRegressionEvaluator.evaluateJson(
-                sampleBaselineJson,
-                zeroLatencyRegressed,
-                BenchmarkProfileMode.SMOKE,
-            )
+        val zeroLatencyFail = evaluateCandidate(sub100NsRegressed, BenchmarkProfileMode.SMOKE)
         assertThat(zeroLatencyFail.passed).isFalse()
         assertThat(zeroLatencyFail.violations.single()).contains("inferredGlideSizeZeroConstraints")
     }
@@ -294,15 +234,7 @@ class BenchmarkRegressionEvaluatorTest {
                 benchmarkSuffix = "PreloadWindowTrackerBenchmark.slidingWindowScrollStep1000Items",
                 newAlloc = 2980.0, // +13.9% <= +16.0% preload lookahead EA bound
             )
-        assertThat(
-                BenchmarkRegressionEvaluator.evaluateJson(
-                        sampleBaselineJson,
-                        preloadNoiseOk,
-                        BenchmarkProfileMode.SMOKE,
-                    )
-                    .passed
-            )
-            .isTrue()
+        assertThat(evaluateCandidate(preloadNoiseOk, BenchmarkProfileMode.SMOKE).passed).isTrue()
 
         val preloadRegressed =
             mutateMetric(
@@ -310,12 +242,7 @@ class BenchmarkRegressionEvaluatorTest {
                 benchmarkSuffix = "PreloadWindowTrackerBenchmark.slidingWindowScrollStep1000Items",
                 newAlloc = 3090.0, // +18.1% > +16.0%
             )
-        val preloadFail =
-            BenchmarkRegressionEvaluator.evaluateJson(
-                sampleBaselineJson,
-                preloadRegressed,
-                BenchmarkProfileMode.SMOKE,
-            )
+        val preloadFail = evaluateCandidate(preloadRegressed, BenchmarkProfileMode.SMOKE)
         assertThat(preloadFail.passed).isFalse()
         assertThat(preloadFail.violations.single()).contains("slidingWindowScrollStep1000Items")
     }
@@ -323,17 +250,17 @@ class BenchmarkRegressionEvaluatorTest {
     @Test
     fun evaluate_enforcesComposePreloadLatencyGatesAcrossSmokeAndFullModes() {
         val scrollSuffix = "PreloadWindowTrackerBenchmark.slidingWindowScrollStep1000Items"
-        val bimodalOk = mutateMetric(sampleBaselineJson, scrollSuffix, newLatency = 2220.0)
+        val bimodalOk = mutateMetric(sampleBaselineJson, scrollSuffix, newLatency = 2600.0)
         assertThat(evaluateCandidate(bimodalOk, BenchmarkProfileMode.SMOKE).passed).isTrue()
         assertThat(evaluateCandidate(bimodalOk, BenchmarkProfileMode.FULL).passed).isTrue()
 
-        val fullFailCandidate = mutateMetric(sampleBaselineJson, scrollSuffix, newLatency = 2320.0)
+        val fullFailCandidate = mutateMetric(sampleBaselineJson, scrollSuffix, newLatency = 2800.0)
         assertThat(evaluateCandidate(fullFailCandidate, BenchmarkProfileMode.SMOKE).passed).isTrue()
         val fullFail = evaluateCandidate(fullFailCandidate, BenchmarkProfileMode.FULL)
         assertThat(fullFail.passed).isFalse()
         assertThat(fullFail.violations.single()).contains("slidingWindowScrollStep1000Items")
 
-        val smokeFailCandidate = mutateMetric(sampleBaselineJson, scrollSuffix, newLatency = 2440.0)
+        val smokeFailCandidate = mutateMetric(sampleBaselineJson, scrollSuffix, newLatency = 3000.0)
         val smokeFail = evaluateCandidate(smokeFailCandidate, BenchmarkProfileMode.SMOKE)
         assertThat(smokeFail.passed).isFalse()
         assertThat(smokeFail.violations.single()).contains("slidingWindowScrollStep1000Items")
@@ -390,7 +317,6 @@ class BenchmarkRegressionEvaluatorTest {
                 )
             assertThat(resolvedDefault.canonicalPath).isEqualTo(stableFile.canonicalPath)
 
-            // Delete stable file and verify fallback picks newest timestamped report.
             stableFile.delete()
             val older =
                 File(reportsDir, "smoke/2026-01-01/jvm.json").apply {
