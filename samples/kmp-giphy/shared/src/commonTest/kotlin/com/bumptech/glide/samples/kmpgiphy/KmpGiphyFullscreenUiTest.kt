@@ -4,12 +4,17 @@
 package com.bumptech.glide.samples.kmpgiphy
 
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
 import com.bumptech.glide.compose.AnimatedImagePainter
+import com.bumptech.glide.compose.DisplayedImageKey
+import com.bumptech.glide.compose.GlideLifecycleStatus
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
 import com.bumptech.glide.core.PlatformImage
@@ -26,9 +31,12 @@ import com.bumptech.glide.samples.kmpgiphy.data.GiphyUrlSet
 import io.ktor.client.HttpClient
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
@@ -244,6 +252,7 @@ abstract class KmpGiphyFullscreenUiTest {
                 observedPainter?.isAnimationRunning == true &&
                     nodesWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS).isNotEmpty()
             }
+            assertNotNull(displayedFullscreenImage())
 
             lifecycleDriver.stop()
             awaitManualClockReady {
@@ -259,6 +268,7 @@ abstract class KmpGiphyFullscreenUiTest {
                     nodesWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS).isNotEmpty()
             }
             assertFullscreenSuccessViewsDisplayed()
+            assertNotNull(displayedFullscreenImage())
         } finally {
             lifecycleDriver.tearDown()
             harness.shutdown()
@@ -286,25 +296,181 @@ abstract class KmpGiphyFullscreenUiTest {
                 observedPainter?.isAnimationRunning == true &&
                     nodesWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS).isNotEmpty()
             }
+            val painterBeforeStop = assertNotNull(observedPainter)
+            assertNotNull(displayedFullscreenImage())
 
             lifecycleDriver.stop()
             awaitManualClockReady {
                 observedPainter?.isAnimationRunning == false &&
                     nodesWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS).isNotEmpty()
             }
-            assertNotNull(observedPainter)
+            assertSame(painterBeforeStop, observedPainter)
+            assertNotNull(displayedFullscreenImage())
             assertTrue(nodesWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_LOADING).isEmpty())
             onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS)
                 .assertTextContains("Paused", substring = true)
 
+            val pausedFrameIndex = painterBeforeStop.currentFrameIndex
+            mainClock.advanceTimeBy(PAUSED_IDLE_ADVANCE_MS)
+            waitForIdle()
+            assertEquals(pausedFrameIndex, painterBeforeStop.currentFrameIndex)
+
             lifecycleDriver.start()
             awaitManualClockReady { observedPainter?.isAnimationRunning == true }
+            assertSame(painterBeforeStop, observedPainter)
             onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS)
                 .assertTextContains("Playing", substring = true)
+            mainClock.advanceTimeBy(SINGLE_FRAME_STEP_ADVANCE_MS)
+            waitForIdle()
+            assertNotEquals(pausedFrameIndex, painterBeforeStop.currentFrameIndex)
         } finally {
             lifecycleDriver.tearDown()
             harness.shutdown()
         }
+    }
+
+    @Test
+    fun fullscreenInitializesPlaybackPausedWhenHostStartsStopped() = runComposeUiTest {
+        mainClock.autoAdvance = false
+        val harness = createHarness()
+        val lifecycleDriver = GiphyLifecycleTestDriver(initialStatus = GlideLifecycleStatus.STOPPED)
+        val item = firstValidGiphyItem(GiphyApi.defaultTrendingCatalog())
+        var observedPainter: AnimatedImagePainter? = null
+        try {
+            setFullscreenContent(
+                harness = harness,
+                item = item,
+                clearOnStopEnabled = false,
+                lifecycleDriver = lifecycleDriver,
+            ) {
+                observedPainter = it
+            }
+
+            awaitManualClockReady {
+                observedPainter != null &&
+                    nodesWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS).isNotEmpty()
+            }
+            val painter = assertNotNull(observedPainter)
+            assertFalse(painter.isAnimationRunning)
+            assertEquals(0, painter.currentFrameIndex)
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS)
+                .assertTextContains("Paused", substring = true)
+
+            mainClock.advanceTimeBy(PAUSED_IDLE_ADVANCE_MS)
+            waitForIdle()
+            assertFalse(painter.isAnimationRunning)
+            assertEquals(0, painter.currentFrameIndex)
+
+            lifecycleDriver.start()
+            awaitManualClockReady { painter.isAnimationRunning }
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS)
+                .assertTextContains("Playing", substring = true)
+            mainClock.advanceTimeBy(SINGLE_FRAME_STEP_ADVANCE_MS)
+            waitForIdle()
+            assertTrue(painter.currentFrameIndex > 0)
+        } finally {
+            lifecycleDriver.tearDown()
+            harness.shutdown()
+        }
+    }
+
+    @Test
+    fun fullscreenFiniteLoopCompletionShowsCompletedAndReplayRestartsPlayback() = runComposeUiTest {
+        mainClock.autoAdvance = false
+        val harness = createHarness()
+        val lifecycleDriver = GiphyLifecycleTestDriver()
+        val finiteItem = GiphyApi.defaultTrendingCatalog().first { it.id == FINITE_LOOP_ITEM_ID }
+        var observedPainter: AnimatedImagePainter? = null
+        try {
+            setFullscreenContent(
+                harness = harness,
+                item = finiteItem,
+                clearOnStopEnabled = false,
+                lifecycleDriver = lifecycleDriver,
+            ) {
+                observedPainter = it
+            }
+
+            awaitManualClockReady {
+                observedPainter?.isAnimationRunning == true &&
+                    nodesWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS).isNotEmpty()
+            }
+            val painter = assertNotNull(observedPainter)
+            advanceFiniteLoopToCompletion(painter)
+
+            assertCompletedFiniteLoopState(painter)
+
+            // Retaining while stopped/restarted must keep completed state rather than auto-playing.
+            lifecycleDriver.stop()
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+            lifecycleDriver.start()
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+            assertCompletedFiniteLoopState(painter)
+
+            // Tapping Replay resets loop/frame state and restarts animation cleanly.
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_PAUSE_RESUME_BUTTON).performClick()
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+            assertReplayRestarted(painter)
+
+            // Complete a second time and verify Restart button also recovers from completion.
+            advanceFiniteLoopToCompletion(painter)
+            assertCompletedFiniteLoopState(painter)
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_RESTART_BUTTON).performClick()
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+            assertReplayRestarted(painter)
+        } finally {
+            lifecycleDriver.tearDown()
+            harness.shutdown()
+        }
+    }
+
+    private fun ComposeUiTest.displayedFullscreenImage(): PlatformImage? =
+        nodesWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATED_IMAGE)
+            .firstOrNull()
+            ?.config
+            ?.getOrNull(DisplayedImageKey)
+            ?.value
+
+    private fun ComposeUiTest.advanceFiniteLoopToCompletion(painter: AnimatedImagePainter) {
+        var steps = 0
+        while (
+            (painter.isAnimationRunning || painter.completedLoops < FINITE_EXPECTED_LOOPS) &&
+                steps < MAX_FINITE_CLOCK_STEPS
+        ) {
+            mainClock.advanceTimeBy(FINITE_CLOCK_STEP_MS)
+            waitForIdle()
+            steps++
+        }
+        assertFalse(painter.isAnimationRunning)
+        assertEquals(FINITE_EXPECTED_LOOPS, painter.completedLoops)
+    }
+
+    private fun ComposeUiTest.assertCompletedFiniteLoopState(painter: AnimatedImagePainter) {
+        assertFalse(painter.isAnimationRunning)
+        onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS)
+            .assertTextContains("Completed", substring = true)
+            .assertTextContains("Loops: $FINITE_EXPECTED_LOOPS", substring = true)
+        onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_PAUSE_RESUME_BUTTON)
+            .assertTextContains("Replay", substring = true)
+        onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_RESTART_BUTTON).assertIsDisplayed()
+    }
+
+    private fun ComposeUiTest.assertReplayRestarted(painter: AnimatedImagePainter) {
+        assertTrue(painter.isAnimationRunning)
+        assertEquals(0, painter.currentFrameIndex)
+        assertEquals(0, painter.completedLoops)
+        onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS)
+            .assertTextContains("Playing", substring = true)
+            .assertTextContains("Loops: 0", substring = true)
+        onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_PAUSE_RESUME_BUTTON)
+            .assertTextContains("Pause", substring = true)
+        mainClock.advanceTimeBy(SINGLE_FRAME_STEP_ADVANCE_MS)
+        waitForIdle()
+        assertTrue(painter.currentFrameIndex > 0)
     }
 
     private fun createHarness(httpClient: HttpClient? = null): GiphyTestHarness =
@@ -434,6 +600,11 @@ abstract class KmpGiphyFullscreenUiTest {
 
     private companion object {
         private const val SINGLE_FRAME_STEP_ADVANCE_MS = 150L
+        private const val PAUSED_IDLE_ADVANCE_MS = 500L
+        private const val FINITE_LOOP_ITEM_ID = "amber-orbit"
+        private const val FINITE_EXPECTED_LOOPS = 2
+        private const val FINITE_CLOCK_STEP_MS = 120L
+        private const val MAX_FINITE_CLOCK_STEPS = 20
         private const val FULLSCREEN_TARGET_PX = 360
         private const val LARGE_GIF_PX = 720
         private const val THUMB_WIDE_PX = 180

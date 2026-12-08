@@ -3,10 +3,18 @@
 
 package com.bumptech.glide.samples.kmpgiphy
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -20,12 +28,19 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.unit.dp
 import com.bumptech.glide.compose.AnimatedImagePainter
 import com.bumptech.glide.compose.DisplayedImageKey
 import com.bumptech.glide.compose.GlideRequestManager
 import com.bumptech.glide.compose.GlideRequestStateKey
+import com.bumptech.glide.compose.LocalGlideRequestManager
 import com.bumptech.glide.compose.RequestState
 import com.bumptech.glide.compose.resources.ProvideGlideResourcesRequestManager
+import com.bumptech.glide.core.GlideResult
+import com.bumptech.glide.core.ImageRequest
+import com.bumptech.glide.core.PlatformImage
+import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
+import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyApi
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyImage
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyPlatformContext
@@ -52,6 +67,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 
 /**
  * Shared offline Compose Multiplatform UI test suite executed across Desktop JVM (`desktopTest`)
@@ -439,6 +455,127 @@ abstract class KmpGiphyUiTest {
         onNodeWithTag(KmpGiphyTestTags.FEED_LIST).assertIsDisplayed()
     }
 
+    @Test
+    fun rememberActiveFeedPreloadCountForwardsExplicitRequestManagerOverLocal() = runComposeUiTest {
+        val localHarness = createHarness()
+        val explicitHarness = createHarness()
+        val feed = buildPreloadFeed(firstValidItem(GiphyApi.defaultTrendingCatalog()))
+        try {
+            setContent {
+                CompositionLocalProvider(LocalGlideRequestManager provides localHarness.manager) {
+                    val listState = rememberLazyListState()
+                    val activeCount =
+                        rememberActiveFeedPreloadCount(
+                            requestManager = explicitHarness.manager,
+                            listState = listState,
+                            items = feed,
+                            clearOnStopEnabled = true,
+                        )
+                    Box(
+                        modifier =
+                            Modifier.size(PRELOAD_TEST_WIDTH_DP.dp, PRELOAD_TEST_HEIGHT_DP.dp)
+                    ) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.testTag(TEST_PRELOAD_LIST_TAG),
+                        ) {
+                            items(items = feed, key = { it.id }) {
+                                Box(modifier = Modifier.size(PRELOAD_TEST_ROW_DP.dp))
+                            }
+                        }
+                        BasicText(
+                            text = "Preload: $activeCount",
+                            modifier = Modifier.testTag(TEST_PRELOAD_COUNT_TAG),
+                        )
+                    }
+                }
+            }
+
+            awaitGiphyUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) {
+                explicitHarness.tracker.totalRequests > 0 &&
+                    nodeTextContains(TEST_PRELOAD_COUNT_TAG, "Preload: 4")
+            }
+            assertEquals(0, localHarness.tracker.totalRequests)
+            onNodeWithTag(TEST_PRELOAD_COUNT_TAG).assertTextContains("Preload: 4")
+        } finally {
+            localHarness.shutdown()
+            explicitHarness.shutdown()
+        }
+    }
+
+    @Test
+    fun preloadCountStatsBarUpdatesReactivelyOnCachedScrollAndDatasetClear() = runComposeUiTest {
+        val harness = createHarness()
+        val feed = buildPreloadFeed(firstValidItem(GiphyApi.defaultTrendingCatalog()))
+        try {
+            warmFeedThumbnailsInMemory(harness, feed)
+            harness.tracker.reset()
+
+            setContent {
+                Box(modifier = Modifier.size(PRELOAD_TEST_WIDTH_DP.dp, PRELOAD_TEST_HEIGHT_DP.dp)) {
+                    KmpGiphyApp(
+                        requestManager = harness.manager,
+                        tracker = harness.tracker,
+                        initialFeed = feed,
+                    )
+                }
+            }
+
+            awaitGiphyUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) {
+                nodeTextContains(KmpGiphyTestTags.STATS_BAR, "Preload: 4")
+            }
+            assertEquals(0, harness.tracker.totalRequests)
+
+            onNodeWithTag(KmpGiphyTestTags.FEED_LIST).performScrollToIndex(CACHED_SCROLL_END_INDEX)
+            awaitGiphyUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) {
+                nodeTextContains(KmpGiphyTestTags.STATS_BAR, "Preload: 0")
+            }
+            assertEquals(0, harness.tracker.totalRequests)
+
+            onNodeWithTag(KmpGiphyTestTags.FEED_LIST).performScrollToIndex(CACHED_SCROLL_MID_INDEX)
+            awaitGiphyUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) {
+                nodeTextContains(KmpGiphyTestTags.STATS_BAR, "Preload: 4")
+            }
+            assertEquals(0, harness.tracker.totalRequests)
+
+            onNodeWithTag(KmpGiphyTestTags.SEARCH_INPUT).performTextReplacement("zzz-no-match")
+            awaitGiphyUiCondition(timeoutMillis = WAIT_TIMEOUT_MS) {
+                nodeTextContains(KmpGiphyTestTags.STATS_BAR, "Preload: 0")
+            }
+        } finally {
+            harness.shutdown()
+        }
+    }
+
+    private fun warmFeedThumbnailsInMemory(harness: GiphyTestHarness, feed: List<GiphyResult>) {
+        runBlocking {
+            val preloadConfig =
+                RequestConfig.DEFAULT.copy {
+                    override(FEED_PRELOAD_W_PX, FEED_PRELOAD_H_PX)
+                    option(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.CENTER_OUTSIDE)
+                }
+            for (item in feed) {
+                val result =
+                    harness.core.execute(
+                        ImageRequest(
+                            model = item,
+                            transcodeClass = PlatformImage::class,
+                            config = preloadConfig,
+                        )
+                    )
+                if (result is GlideResult.Success) {
+                    result.release()
+                }
+            }
+        }
+    }
+
+    private fun ComposeUiTest.nodeTextContains(tag: String, substring: String): Boolean =
+        onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().any { node ->
+            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text.contains(substring) } ==
+                true
+        }
+
     private fun buildPreloadFeed(template: GiphyResult): List<GiphyResult> =
         List(PRELOAD_FEED_SIZE) { index ->
             GiphyResult(
@@ -582,5 +719,14 @@ abstract class KmpGiphyUiTest {
         private const val FRAME_STEP_ADVANCE_MS = 500L
         private const val SINGLE_FRAME_STEP_ADVANCE_MS = 150L
         private const val PAUSED_FREEZE_ADVANCE_MS = 1_000L
+        private const val PRELOAD_TEST_WIDTH_DP = 480
+        private const val PRELOAD_TEST_HEIGHT_DP = 640
+        private const val PRELOAD_TEST_ROW_DP = 160
+        private const val FEED_PRELOAD_W_PX = 200
+        private const val FEED_PRELOAD_H_PX = 140
+        private const val CACHED_SCROLL_MID_INDEX = 5
+        private const val CACHED_SCROLL_END_INDEX = 13
+        private const val TEST_PRELOAD_LIST_TAG = "test_preload_list"
+        private const val TEST_PRELOAD_COUNT_TAG = "test_preload_count"
     }
 }

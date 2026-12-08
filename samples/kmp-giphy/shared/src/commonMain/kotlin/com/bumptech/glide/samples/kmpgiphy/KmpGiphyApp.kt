@@ -29,11 +29,14 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bumptech.glide.compose.CrossFade
 import com.bumptech.glide.compose.GlideImage
+import com.bumptech.glide.compose.GlideRequestBuilder
 import com.bumptech.glide.compose.GlideRequestManager
 import com.bumptech.glide.compose.GlideSize
 import com.bumptech.glide.compose.LocalGlideRequestManager
@@ -75,6 +79,8 @@ import com.bumptech.glide.samples.kmpgiphy.ui.GiphyPalette
 import com.bumptech.glide.samples.kmpgiphy.ui.GiphyStatsAndCachePanel
 import com.bumptech.glide.samples.kmpgiphy.ui.applyRootTestTagSemantics
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.yield
 
 /** Stable `Modifier.testTag` constants for Compose UI testing of [KmpGiphyApp]. */
 object KmpGiphyTestTags {
@@ -138,6 +144,7 @@ private const val TITLE_SIZE_SP = 18
 private const val SUBTITLE_SIZE_SP = 12
 private const val CARD_TITLE_SIZE_SP = 14
 private const val CARD_META_SIZE_SP = 11
+private const val VISIBLE_INDEX_LOW_MASK = 0xFFFF_FFFFL
 private val FEED_PRELOAD_SIZE = GlideSize(FEED_THUMB_WIDTH_PX, FEED_THUMB_HEIGHT_PX)
 
 /**
@@ -356,26 +363,67 @@ private fun RefreshMemoryStatsEffect(
 }
 
 @Composable
-private fun rememberActiveFeedPreloadCount(
+internal fun rememberActiveFeedPreloadCount(
     requestManager: GlideRequestManager?,
     listState: LazyListState,
     items: List<GiphyResult>,
     clearOnStopEnabled: Boolean,
-): Int =
-    if (requestManager != null && !LocalInspectionMode.current) {
-        rememberGlideLazyListPreloader(
-                state = listState,
-                data = items,
-                preloadSize = FEED_PRELOAD_SIZE,
-                maxPreload = PRELOAD_AHEAD_COUNT,
-                keyProvider = { item, _ -> item.id },
-            ) { item, builder ->
+): Int {
+    if (requestManager == null || LocalInspectionMode.current) {
+        return 0
+    }
+    val keyProvider = remember { { item: GiphyResult, _: Int -> item.id } }
+    val requestBuilderTransform =
+        remember(clearOnStopEnabled) {
+            { item: GiphyResult, builder: GlideRequestBuilder ->
                 builder.load(item).centerCrop().clearOnStop(clearOnStopEnabled)
             }
-            .activePreloadCount
-    } else {
-        0
+        }
+    val tracker =
+        rememberGlideLazyListPreloader(
+            state = listState,
+            data = items,
+            preloadSize = FEED_PRELOAD_SIZE,
+            maxPreload = PRELOAD_AHEAD_COUNT,
+            keyProvider = keyProvider,
+            requestManager = requestManager,
+            requestBuilderTransform = requestBuilderTransform,
+        )
+    var activePreloadCount by remember(tracker) { mutableIntStateOf(tracker.activePreloadCount) }
+    SideEffect {
+        val current = tracker.activePreloadCount
+        if (activePreloadCount != current) {
+            activePreloadCount = current
+        }
     }
+    LaunchedEffect(tracker, listState) {
+        snapshotFlow { visibleIndexBoundsKey(listState) }
+            .distinctUntilChanged()
+            .collect {
+                yield()
+                val current = tracker.activePreloadCount
+                if (activePreloadCount != current) {
+                    activePreloadCount = current
+                }
+            }
+    }
+    return activePreloadCount
+}
+
+private fun visibleIndexBoundsKey(listState: LazyListState): Long {
+    val visibleItems = listState.layoutInfo.visibleItemsInfo
+    if (visibleItems.isEmpty()) {
+        return -1L
+    }
+    var minIndex = Int.MAX_VALUE
+    var maxIndex = Int.MIN_VALUE
+    for (i in visibleItems.indices) {
+        val index = visibleItems[i].index
+        if (index < minIndex) minIndex = index
+        if (index > maxIndex) maxIndex = index
+    }
+    return (minIndex.toLong() shl Int.SIZE_BITS) or (maxIndex.toLong() and VISIBLE_INDEX_LOW_MASK)
+}
 
 @Composable
 @Suppress("LongParameterList")
