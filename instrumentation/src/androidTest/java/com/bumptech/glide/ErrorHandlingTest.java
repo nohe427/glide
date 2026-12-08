@@ -84,10 +84,7 @@ public class ErrorHandlingTest {
     concurrency.get(
         Glide.with(context).load(ResourceIds.raw.canonical).listener(requestListener).submit());
 
-    // Writing to the disk cache and therefore the exception caused by our FailEncoder may happen
-    // after the request completes, so we should wait for the expected error explicitly.
-    ConcurrencyHelper.waitOnLatch(strategy.latch);
-    assertThat(strategy.error).isEqualTo(FailEncoder.TO_THROW);
+    awaitAndVerifyEncoderFailure(strategy);
 
     verify(requestListener, never())
         .onLoadFailed(
@@ -104,6 +101,8 @@ public class ErrorHandlingTest {
     concurrency.get(
         Glide.with(context).load(ResourceIds.raw.canonical).listener(requestListener).submit());
 
+    awaitAndVerifyEncoderFailure(strategy);
+
     verify(requestListener)
         .onResourceReady(
             ArgumentMatchers.<Drawable>any(),
@@ -117,6 +116,13 @@ public class ErrorHandlingTest {
             any(),
             ArgumentMatchers.<Target<Drawable>>any(),
             anyBoolean());
+  }
+
+  private static void awaitAndVerifyEncoderFailure(WaitForErrorStrategy strategy) {
+    // Writing to the disk cache and therefore the exception caused by our FailEncoder may happen
+    // after the request completes, so we should wait for the expected error explicitly.
+    ConcurrencyHelper.waitOnLatch(strategy.latch);
+    assertThat(strategy.error).isEqualTo(FailEncoder.TO_THROW);
   }
 
   @Test

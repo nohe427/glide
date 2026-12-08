@@ -112,22 +112,25 @@ public class RequestTest {
   @Test
   public void onStop_withSingleRequestInProgress_nullsOutDrawableInView() {
     final WaitModel<Integer> model = WaitModelLoader.waitOn(ResourceIds.raw.canonical);
-    concurrency.runOnMainThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            GlideApp.with(context).load(ResourceIds.raw.canonical).into(imageView);
-          }
-        });
-    concurrency.runOnMainThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            GlideApp.with(context).onStop();
-          }
-        });
-    assertThat(imageView.getDrawable()).isNull();
-    model.countDown();
+    try {
+      concurrency.runOnMainThread(
+          new Runnable() {
+            @Override
+            public void run() {
+              GlideApp.with(context).load(model).into(imageView);
+            }
+          });
+      concurrency.runOnMainThread(
+          new Runnable() {
+            @Override
+            public void run() {
+              GlideApp.with(context).onStop();
+            }
+          });
+      assertThat(imageView.getDrawable()).isNull();
+    } finally {
+      model.countDown();
+    }
   }
 
   @Test
