@@ -1,3 +1,5 @@
+@file:Suppress("WildcardImport")
+
 package com.bumptech.glide.integration.compose
 
 import android.app.Activity
@@ -7,21 +9,14 @@ import android.graphics.drawable.Drawable
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.DefaultAlpha
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalInspectionMode
-import androidx.compose.ui.semantics.SemanticsPropertyKey
-import androidx.compose.ui.semantics.SemanticsPropertyReceiver
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.*
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bumptech.glide.Glide
@@ -108,29 +103,33 @@ public fun GlideImage(
     // TODO(judds): Consider defaulting to load the model here instead of always doing so below.
     requestBuilderTransform: RequestBuilderTransform<Drawable> = { it },
 ) {
+    if (LocalInspectionMode.current && loading?.isResourceOrDrawable() == true) {
+        PreviewResourceOrDrawable(
+            loading = loading,
+            contentDescription = contentDescription,
+            modifier = modifier,
+            alignment = alignment,
+            contentScale = contentScale,
+            alpha = alpha,
+            colorFilter = colorFilter,
+        )
+        return
+    }
+
     val requestManager: RequestManager =
         LocalContext.current.let { remember(it) { Glide.with(it) } }
     val requestBuilder =
         rememberRequestBuilderWithDefaults(
-                model,
-                requestManager,
-                requestBuilderTransform,
-                contentScale,
-            )
-            .let { loading?.apply(it::placeholder, it::placeholder) ?: it }
-            .let { failure?.apply(it::error, it::error) ?: it }
+            model = model,
+            requestManager = requestManager,
+            requestBuilderTransform = requestBuilderTransform,
+            contentScale = contentScale,
+            loading = loading,
+            failure = failure,
+        )
 
     val overrideSize: Size? = requestBuilder.overrideSize()
     val (size, finalModifier) = rememberSizeAndModifier(overrideSize, modifier)
-
-    // TODO(judds): It seems like we should be able to use the production paths for
-    // resource / drawables as well as Composables. It's not totally clear what part of the prod
-    // code
-    // isn't supported.
-    if (LocalInspectionMode.current && loading?.isResourceOrDrawable() == true) {
-        PreviewResourceOrDrawable(loading, contentDescription, modifier)
-        return
-    }
 
     SizedGlideImage(
         requestBuilder = requestBuilder,
@@ -153,11 +152,20 @@ private fun PreviewResourceOrDrawable(
     loading: Placeholder,
     contentDescription: String?,
     modifier: Modifier,
+    alignment: Alignment,
+    contentScale: ContentScale,
+    alpha: Float,
+    colorFilter: ColorFilter?,
 ) {
     val drawable =
         when (loading) {
             is Placeholder.OfDrawable -> loading.drawable
-            is Placeholder.OfResourceId -> LocalContext.current.getDrawable(loading.resourceId)
+            is Placeholder.OfResourceId ->
+                if (loading.resourceId > 0) {
+                    LocalContext.current.getDrawable(loading.resourceId)
+                } else {
+                    null
+                }
             is Placeholder.OfComposable ->
                 throw IllegalArgumentException(
                     "Composables should go through the production codepath"
@@ -167,6 +175,10 @@ private fun PreviewResourceOrDrawable(
         painter = rememberGlideDrawablePainter(drawable),
         modifier = modifier,
         contentDescription = contentDescription,
+        alignment = alignment,
+        contentScale = contentScale,
+        alpha = alpha,
+        colorFilter = colorFilter,
     )
 }
 
@@ -218,11 +230,26 @@ public fun placeholder(composable: @Composable () -> Unit): Placeholder =
  */
 @ExperimentalGlideComposeApi
 public sealed class Placeholder {
-    internal class OfDrawable(internal val drawable: Drawable?) : Placeholder()
+    internal class OfDrawable(internal val drawable: Drawable?) : Placeholder() {
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is OfDrawable && drawable == other.drawable)
 
-    internal class OfResourceId(@DrawableRes internal val resourceId: Int) : Placeholder()
+        override fun hashCode(): Int = drawable?.hashCode() ?: 0
+    }
 
-    internal class OfComposable(internal val composable: @Composable () -> Unit) : Placeholder()
+    internal class OfResourceId(@DrawableRes internal val resourceId: Int) : Placeholder() {
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is OfResourceId && resourceId == other.resourceId)
+
+        override fun hashCode(): Int = resourceId
+    }
+
+    internal class OfComposable(internal val composable: @Composable () -> Unit) : Placeholder() {
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is OfComposable && composable == other.composable)
+
+        override fun hashCode(): Int = composable.hashCode()
+    }
 
     internal fun isResourceOrDrawable() =
         when (this) {
@@ -237,6 +264,13 @@ public sealed class Placeholder {
             else -> null
         }
 
+    internal fun requestKey(): Any =
+        when (this) {
+            is OfDrawable,
+            is OfResourceId -> this
+            is OfComposable -> ClearRequestPlaceholder
+        }
+
     internal fun <T> apply(
         resource: (Int) -> RequestBuilder<T>,
         drawable: (Drawable?) -> RequestBuilder<T>,
@@ -247,6 +281,24 @@ public sealed class Placeholder {
             // Clear out any previously set placeholder.
             else -> drawable(null)
         }
+
+    internal fun <T> applyPlaceholder(requestBuilder: RequestBuilder<T>): RequestBuilder<T> =
+        when (this) {
+            is OfDrawable -> requestBuilder.placeholder(this.drawable)
+            is OfResourceId -> requestBuilder.placeholder(this.resourceId)
+            // Clear out any previously set placeholder.
+            is OfComposable -> requestBuilder.placeholder(null as Drawable?)
+        }
+
+    internal fun <T> applyError(requestBuilder: RequestBuilder<T>): RequestBuilder<T> =
+        when (this) {
+            is OfDrawable -> requestBuilder.error(this.drawable)
+            is OfResourceId -> requestBuilder.error(this.resourceId)
+            // Clear out any previously set error placeholder.
+            is OfComposable -> requestBuilder.error(null as Drawable?)
+        }
+
+    private object ClearRequestPlaceholder
 }
 
 @OptIn(InternalGlideApi::class)
@@ -254,29 +306,53 @@ private data class SizeAndModifier(val size: ResolvableGlideSize, val modifier: 
 
 @OptIn(InternalGlideApi::class)
 @Composable
-private fun rememberSizeAndModifier(overrideSize: Size?, modifier: Modifier) =
-    remember(overrideSize, modifier) {
-        if (overrideSize != null) {
-            SizeAndModifier(ImmediateGlideSize(overrideSize), modifier)
-        } else {
+private fun rememberSizeAndModifier(overrideSize: Size?, modifier: Modifier): SizeAndModifier =
+    if (overrideSize != null) {
+        SizeAndModifier(remember(overrideSize) { ImmediateGlideSize(overrideSize) }, modifier)
+    } else {
+        // Attach sizeObservingModifier outside remember so modifier updates never allocate a new
+        // SizeObserver/AsyncGlideSize and restart GlidePainter loads.
+        val observed = remember {
             val sizeObserver = SizeObserver()
             SizeAndModifier(
                 AsyncGlideSize(sizeObserver::getSize),
-                modifier.sizeObservingModifier(sizeObserver),
+                Modifier.sizeObservingModifier(sizeObserver),
             )
+        }
+        if (modifier === Modifier) {
+            observed
+        } else {
+            SizeAndModifier(observed.size, modifier.then(observed.modifier))
         }
     }
 
+@OptIn(ExperimentalGlideComposeApi::class)
 @Composable
 private fun rememberRequestBuilderWithDefaults(
     model: Any?,
     requestManager: RequestManager,
     requestBuilderTransform: RequestBuilderTransform<Drawable>,
     contentScale: ContentScale,
-) =
-    remember(model, requestManager, requestBuilderTransform, contentScale) {
-        requestBuilderTransform(requestManager.load(model).contentScaleTransform(contentScale))
+    loading: Placeholder?,
+    failure: Placeholder?,
+): RequestBuilder<Drawable> {
+    val baseRequestBuilder =
+        remember(model, requestManager, requestBuilderTransform, contentScale) {
+            requestBuilderTransform(requestManager.load(model).contentScaleTransform(contentScale))
+        }
+    val loadingKey = loading?.requestKey()
+    val failureKey = failure?.requestKey()
+    return if (loadingKey == null && failureKey == null) {
+        baseRequestBuilder
+    } else {
+        remember(baseRequestBuilder, loadingKey, failureKey) {
+            baseRequestBuilder
+                .clone()
+                .let { loading?.applyPlaceholder(it) ?: it }
+                .let { failure?.applyError(it) ?: it }
+        }
     }
+}
 
 private fun RequestBuilder<Drawable>.contentScaleTransform(
     contentScale: ContentScale
@@ -379,17 +455,6 @@ private tailrec fun Context?.findActivityLifecycleOwner(): LifecycleOwner? =
         is Activity -> this as? LifecycleOwner
         is ContextWrapper -> baseContext.takeIf { it !== this }.findActivityLifecycleOwner()
         else -> null
-    }
-
-@OptIn(InternalGlideApi::class)
-private fun Modifier.sizeObservingModifier(sizeObserver: SizeObserver): Modifier =
-    this.layout { measurable, constraints ->
-        val inferredSize = constraints.inferredGlideSize()
-        if (inferredSize != null) {
-            sizeObserver.setSize(inferredSize)
-        }
-        val placeable = measurable.measure(constraints)
-        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
     }
 
 internal val DisplayedDrawableKey =
