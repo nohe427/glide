@@ -17,25 +17,33 @@ import static org.mockito.Mockito.when;
 import android.app.Application;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Color;
+import androidx.annotation.NonNull;
 import androidx.test.core.app.ApplicationProvider;
 import com.bumptech.glide.gifdecoder.GifDecoder;
 import com.bumptech.glide.gifdecoder.GifHeader;
 import com.bumptech.glide.gifdecoder.GifHeaderParser;
+import com.bumptech.glide.gifdecoder.StandardGifDecoder;
 import com.bumptech.glide.gifencoder.AnimatedGifEncoder;
 import com.bumptech.glide.load.EncodeStrategy;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.Transformation;
 import com.bumptech.glide.load.engine.Resource;
 import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
+import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPoolAdapter;
 import com.bumptech.glide.load.resource.UnitTransformation;
+import com.bumptech.glide.load.resource.bitmap.BitmapResource;
+import com.bumptech.glide.load.resource.gif.GifBitmapProvider;
 import com.bumptech.glide.load.resource.gif.GifDrawable;
 import com.bumptech.glide.util.ByteBufferUtil;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.security.MessageDigest;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -72,6 +80,10 @@ public class ReEncodingGifResourceEncoderTest {
     Application context = ApplicationProvider.getApplicationContext();
 
     factory = mock(ReEncodingGifResourceEncoder.Factory.class);
+    GifHeader defaultHeader = mock(GifHeader.class);
+    when(defaultHeader.getStatus()).thenReturn(GifDecoder.STATUS_OK);
+    when(defaultHeader.getNumFrames()).thenReturn(1);
+    when(parser.parseHeader()).thenReturn(defaultHeader);
     when(decoder.getNextFrame()).thenReturn(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888));
     when(factory.buildDecoder(any(GifDecoder.BitmapProvider.class))).thenReturn(decoder);
     when(factory.buildParser()).thenReturn(parser);
@@ -149,6 +161,7 @@ public class ReEncodingGifResourceEncoderTest {
 
   @Test
   public void returnsFalseIfEncoderFailsToStart() {
+    when(decoder.getFrameCount()).thenReturn(1);
     when(gifEncoder.start(any(OutputStream.class))).thenReturn(false);
     assertFalse(encoder.encode(resource, file, options));
   }
@@ -159,6 +172,8 @@ public class ReEncodingGifResourceEncoderTest {
     when(gifDrawable.getBuffer()).thenReturn(data);
 
     GifHeader header = mock(GifHeader.class);
+    when(header.getStatus()).thenReturn(GifDecoder.STATUS_OK);
+    when(header.getNumFrames()).thenReturn(1);
     when(parser.parseHeader()).thenReturn(header);
 
     encoder.encode(resource, file, options);
@@ -232,6 +247,7 @@ public class ReEncodingGifResourceEncoderTest {
 
   @Test
   public void returnsFalseIfFinishingFails() {
+    when(decoder.getFrameCount()).thenReturn(1);
     when(gifEncoder.start(any(OutputStream.class))).thenReturn(true);
     when(gifEncoder.finish()).thenReturn(false);
 
@@ -387,6 +403,7 @@ public class ReEncodingGifResourceEncoderTest {
   public void clearsDecoderWhenEncoderFailsToStart() throws IOException {
     OutputStream os = mock(OutputStream.class);
     when(factory.buildOutputStream(file)).thenReturn(os);
+    when(decoder.getFrameCount()).thenReturn(1);
     when(gifEncoder.start(os)).thenReturn(false);
 
     assertFalse(encoder.encode(resource, file, options));
@@ -409,6 +426,7 @@ public class ReEncodingGifResourceEncoderTest {
 
   @Test
   public void clearsDecoderWhenFinishingFails() {
+    when(decoder.getFrameCount()).thenReturn(1);
     when(gifEncoder.start(any(OutputStream.class))).thenReturn(true);
     when(gifEncoder.finish()).thenReturn(false);
 
@@ -468,6 +486,186 @@ public class ReEncodingGifResourceEncoderTest {
     verify(frameResource).recycle();
     verify(gifEncoder, never()).finish();
     verify(decoder).clear();
+  }
+
+  @Test
+  public void setsRepeatOnEncoderBeforeAddingFirstFrameWhenLoopCountNonNegative() {
+    when(decoder.getFrameCount()).thenReturn(1);
+    when(decoder.getNetscapeLoopCount()).thenReturn(3);
+    when(gifEncoder.start(any(OutputStream.class))).thenReturn(true);
+    when(gifEncoder.addFrame(anyBitmapOrNull())).thenReturn(true);
+    when(gifEncoder.finish()).thenReturn(true);
+
+    assertTrue(encoder.encode(resource, file, options));
+
+    InOrder order = inOrder(gifEncoder);
+    order.verify(gifEncoder).start(any(OutputStream.class));
+    order.verify(gifEncoder).setRepeat(3);
+    order.verify(gifEncoder).addFrame(anyBitmapOrNull());
+    order.verify(gifEncoder).finish();
+  }
+
+  @Test
+  public void doesNotSetRepeatOnEncoderWhenLoopCountIsNegative() {
+    when(decoder.getFrameCount()).thenReturn(1);
+    when(decoder.getNetscapeLoopCount()).thenReturn(GifHeader.NETSCAPE_LOOP_COUNT_DOES_NOT_EXIST);
+    when(gifEncoder.start(any(OutputStream.class))).thenReturn(true);
+    when(gifEncoder.addFrame(anyBitmapOrNull())).thenReturn(true);
+    when(gifEncoder.finish()).thenReturn(true);
+
+    assertTrue(encoder.encode(resource, file, options));
+
+    verify(gifEncoder, never()).setRepeat(anyInt());
+  }
+
+  @Test
+  public void returnsFalseWhenHeaderStatusIsNotOk() {
+    GifHeader badHeader = mock(GifHeader.class);
+    when(badHeader.getStatus()).thenReturn(GifDecoder.STATUS_FORMAT_ERROR);
+    when(badHeader.getNumFrames()).thenReturn(1);
+    when(parser.parseHeader()).thenReturn(badHeader);
+
+    assertFalse(encoder.encode(resource, file, options));
+    assertFalse(file.exists());
+    verify(decoder, never()).setData(any(GifHeader.class), any(ByteBuffer.class));
+    verify(gifEncoder, never()).start(any(OutputStream.class));
+  }
+
+  @Test
+  public void returnsFalseWhenHeaderHasZeroFrames() {
+    GifHeader emptyHeader = mock(GifHeader.class);
+    when(emptyHeader.getStatus()).thenReturn(GifDecoder.STATUS_OK);
+    when(emptyHeader.getNumFrames()).thenReturn(0);
+    when(parser.parseHeader()).thenReturn(emptyHeader);
+
+    assertFalse(encoder.encode(resource, file, options));
+    assertFalse(file.exists());
+    verify(decoder, never()).setData(any(GifHeader.class), any(ByteBuffer.class));
+    verify(gifEncoder, never()).start(any(OutputStream.class));
+  }
+
+  @Test
+  public void returnsFalseAndClearsDecoderWhenDecoderFrameCountIsZero() {
+    when(decoder.getFrameCount()).thenReturn(0);
+
+    assertFalse(encoder.encode(resource, file, options));
+    assertFalse(file.exists());
+    verify(decoder).clear();
+    verify(gifEncoder, never()).start(any(OutputStream.class));
+  }
+
+  @Test
+  public void encode_withNullEncodeTransformationAndNonUnitTransform_writesSourceWithoutThrowing() {
+    options.set(ReEncodingGifResourceEncoder.ENCODE_TRANSFORMATION, null);
+    String expected = "rawGifBytes";
+    when(gifDrawable.getBuffer()).thenReturn(ByteBuffer.wrap(expected.getBytes()));
+
+    assertTrue(encoder.encode(resource, file, options));
+    assertThat(getEncodedData()).isEqualTo(expected);
+    verify(gifEncoder, never()).start(any(OutputStream.class));
+  }
+
+  @Test
+  public void encode_transformedLoopingGif_preservesLoopCountAndFrameDelays() throws IOException {
+    ByteArrayOutputStream sourceOut = new ByteArrayOutputStream();
+    AnimatedGifEncoder sourceEncoder = new AnimatedGifEncoder();
+    assertTrue(sourceEncoder.start(sourceOut));
+    sourceEncoder.setRepeat(4);
+    sourceEncoder.addFrame(createSolidBitmap(8, 8, Color.RED));
+    sourceEncoder.setDelay(80);
+    sourceEncoder.addFrame(createSolidBitmap(8, 8, Color.GREEN));
+    sourceEncoder.setDelay(150);
+    sourceEncoder.addFrame(createSolidBitmap(8, 8, Color.BLUE));
+    sourceEncoder.setDelay(240);
+    assertTrue(sourceEncoder.finish());
+
+    byte[] sourceBytes = sourceOut.toByteArray();
+    when(gifDrawable.getBuffer()).thenReturn(ByteBuffer.wrap(sourceBytes));
+    when(gifDrawable.getIntrinsicWidth()).thenReturn(8);
+    when(gifDrawable.getIntrinsicHeight()).thenReturn(8);
+    Transformation<Bitmap> colorInvertOrTint =
+        new Transformation<Bitmap>() {
+          @NonNull
+          @Override
+          public Resource<Bitmap> transform(
+              @NonNull Context context,
+              @NonNull Resource<Bitmap> toTransform,
+              int outWidth,
+              int outHeight) {
+            Bitmap src = toTransform.get();
+            Bitmap out = Bitmap.createBitmap(src.getWidth(), src.getHeight(), Bitmap.Config.ARGB_8888);
+            out.eraseColor(src.getPixel(0, 0) == Color.RED ? Color.YELLOW : src.getPixel(0, 0));
+            return BitmapResource.obtain(out, new BitmapPoolAdapter());
+          }
+
+          @Override
+          public void updateDiskCacheKey(@NonNull MessageDigest messageDigest) {
+            messageDigest.update("test-transform".getBytes());
+          }
+        };
+    when(gifDrawable.getFrameTransformation()).thenReturn(colorInvertOrTint);
+
+    ReEncodingGifResourceEncoder realEncoder =
+        new ReEncodingGifResourceEncoder(
+            ApplicationProvider.getApplicationContext(), new BitmapPoolAdapter());
+    assertTrue(realEncoder.encode(resource, file, options));
+
+    byte[] encoded = ByteBufferUtil.toBytes(ByteBufferUtil.fromFile(file));
+    GifHeaderParser headerParser = new GifHeaderParser();
+    headerParser.setData(encoded);
+    GifHeader header = headerParser.parseHeader();
+    assertThat(header.getStatus()).isEqualTo(GifDecoder.STATUS_OK);
+    assertThat(header.getNumFrames()).isEqualTo(3);
+
+    StandardGifDecoder verifyDecoder =
+        new StandardGifDecoder(new GifBitmapProvider(new BitmapPoolAdapter()));
+    try {
+      verifyDecoder.setData(header, encoded);
+      assertThat(verifyDecoder.getNetscapeLoopCount()).isEqualTo(4);
+      assertThat(verifyDecoder.getDelay(0)).isEqualTo(80);
+      assertThat(verifyDecoder.getDelay(1)).isEqualTo(150);
+      assertThat(verifyDecoder.getDelay(2)).isEqualTo(240);
+
+      verifyDecoder.advance();
+      Bitmap frame0 = verifyDecoder.getNextFrame();
+      assertThat(frame0).isNotNull();
+      assertThat(frame0.getPixel(0, 0)).isEqualTo(Color.YELLOW);
+
+      verifyDecoder.advance();
+      Bitmap frame1 = verifyDecoder.getNextFrame();
+      assertThat(frame1).isNotNull();
+      assertThat(frame1.getPixel(0, 0)).isEqualTo(Color.GREEN);
+
+      verifyDecoder.advance();
+      Bitmap frame2 = verifyDecoder.getNextFrame();
+      assertThat(frame2).isNotNull();
+      assertThat(frame2.getPixel(0, 0)).isEqualTo(Color.BLUE);
+    } finally {
+      verifyDecoder.clear();
+    }
+  }
+
+  @Test
+  public void encode_withCorruptOrZeroFrameBytes_returnsFalseWithoutWritingFile() {
+    ReEncodingGifResourceEncoder realEncoder =
+        new ReEncodingGifResourceEncoder(
+            ApplicationProvider.getApplicationContext(), new BitmapPoolAdapter());
+
+    when(gifDrawable.getBuffer()).thenReturn(ByteBuffer.wrap("not-a-gif".getBytes()));
+    assertFalse(realEncoder.encode(resource, file, options));
+    assertFalse(file.exists());
+
+    byte[] zeroFrameGif =
+        new byte[] {'G', 'I', 'F', '8', '9', 'a', 2, 0, 2, 0, 0, 0, 0, 0x3b};
+    when(gifDrawable.getBuffer()).thenReturn(ByteBuffer.wrap(zeroFrameGif));
+    assertFalse(realEncoder.encode(resource, file, options));
+    assertFalse(file.exists());
+  }
+
+  private static Bitmap createSolidBitmap(int width, int height, int color) {
+    Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+    bitmap.eraseColor(color);
+    return bitmap;
   }
 
   private String getEncodedData() {

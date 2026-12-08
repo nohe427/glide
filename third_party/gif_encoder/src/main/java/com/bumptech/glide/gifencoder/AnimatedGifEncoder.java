@@ -2,15 +2,16 @@ package com.bumptech.glide.gifencoder;
 
 
 import android.graphics.Bitmap;
-import android.graphics.Canvas;
 import android.graphics.Color;
 import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import java.io.BufferedOutputStream;
+import java.io.Closeable;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.Arrays;
 
 /**
  * Class AnimatedGifEncoder - Encodes a GIF file consisting of one or more
@@ -44,11 +45,17 @@ public class AnimatedGifEncoder {
     // automatically.
     private static final double MIN_TRANSPARENT_PERCENTAGE = 4d;
 
+    private static final byte[] GIF89A_HEADER = {'G', 'I', 'F', '8', '9', 'a'};
+
+    private static final byte[] NETSCAPE_APP_ID = {
+            'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0'
+    };
+
     private int width; // image size
 
     private int height;
 
-    private int fixedWidth;   // set by setSize()
+    private int fixedWidth; // set by setSize()
 
     private int fixedHeight;
 
@@ -64,9 +71,11 @@ public class AnimatedGifEncoder {
 
     private OutputStream out;
 
+    private FileOutputStream fileOut;
+
     private Bitmap image; // current frame
 
-    private byte[] pixels; // BGR byte array from frame
+    private int[] pixelsInt; // ARGB pixels from frame
 
     private byte[] indexedPixels; // converted frame indexed to palette
 
@@ -74,7 +83,7 @@ public class AnimatedGifEncoder {
 
     private byte[] colorTab; // RGB palette
 
-    private boolean[] usedEntry = new boolean[256]; // active palette entries
+    private final boolean[] usedEntry = new boolean[256]; // active palette entries
 
     private int palSize = 7; // color table size (bits-1)
 
@@ -89,6 +98,18 @@ public class AnimatedGifEncoder {
     private int sample = 10; // default sample interval for quantizer
 
     private boolean hasTransparentPixels;
+
+    private boolean hasPendingFrame = false;
+
+    private int pendingX;
+
+    private int pendingY;
+
+    private NeuQuant neuQuant;
+
+    private LZWEncoder lzwEncoder;
+
+    private final byte[] scratch = new byte[19];
 
     /**
      * Sets the delay time between each frame, or changes it for subsequent frames
@@ -183,29 +204,21 @@ public class AnimatedGifEncoder {
         }
         boolean ok = true;
         try {
+            if (hasPendingFrame) {
+                flushPendingFrame();
+            }
             if (sizeSet) {
                 setFrameSize(fixedWidth, fixedHeight);
             } else {
                 setFrameSize(im.getWidth(), im.getHeight());
             }
+            pendingX = x;
+            pendingY = y;
             image = im;
-            getImagePixels(); // convert to correct format if necessary
+            getImagePixels(); // extract pixels directly into reusable buffer
+            image = null;
             analyzePixels(); // build color table & map pixels
-            if (firstFrame) {
-                writeLSD(); // logical screen descriptor
-                writePalette(); // global color table
-                if (repeat >= 0) {
-                    // use NS app extension to indicate reps
-                    writeNetscapeExt();
-                }
-            }
-            writeGraphicCtrlExt(); // write graphic control extension
-            writeImageDesc(x, y); // image descriptor
-            if (!firstFrame) {
-                writePalette(); // local color table
-            }
-            writePixels(); // encode and write pixel data
-            firstFrame = false;
+            hasPendingFrame = true;
         } catch (IOException e) {
             ok = false;
         }
@@ -218,29 +231,32 @@ public class AnimatedGifEncoder {
      * OutputStream, the stream is not closed.
      */
     public boolean finish() {
-        if (!started)
+        if (!started) {
             return false;
+        }
         boolean ok = true;
         started = false;
         try {
+            if (hasPendingFrame) {
+                flushPendingFrame();
+            }
             out.write(0x3b); // GIF trailer
             out.flush();
-            if (closeStream) {
-                out.close();
-            }
         } catch (IOException e) {
             ok = false;
+        } finally {
+            if (closeStream && out != null) {
+                try {
+                    out.close();
+                } catch (IOException e) {
+                    ok = false;
+                }
+            }
+            if (fileOut != null) {
+                closeQuietly(fileOut);
+            }
+            resetState();
         }
-
-        // reset for subsequent use
-        transIndex = 0;
-        out = null;
-        image = null;
-        pixels = null;
-        indexedPixels = null;
-        colorTab = null;
-        closeStream = false;
-        firstFrame = true;
 
         return ok;
     }
@@ -268,8 +284,9 @@ public class AnimatedGifEncoder {
      * @param quality int greater than 0.
      */
     public void setQuality(int quality) {
-        if (quality < 1)
+        if (quality < 1) {
             quality = 1;
+        }
         sample = quality;
     }
 
@@ -321,15 +338,29 @@ public class AnimatedGifEncoder {
      * @return false if initial write failed.
      */
     public boolean start(@Nullable OutputStream os) {
-        if (os == null)
+        if (os == null) {
             return false;
+        }
+        if (started && closeStream) {
+            closeQuietly(out);
+            closeQuietly(fileOut);
+        }
         boolean ok = true;
         closeStream = false;
+        fileOut = null;
+        hasPendingFrame = false;
+        firstFrame = true;
+        transIndex = 0;
+        hasTransparentPixels = false;
+        image = null;
+        pendingX = 0;
+        pendingY = 0;
         out = os;
         try {
-            writeString("GIF89a"); // header
+            out.write(GIF89A_HEADER); // header
         } catch (IOException e) {
             ok = false;
+            out = null;
         }
         return started = ok;
     }
@@ -342,113 +373,165 @@ public class AnimatedGifEncoder {
      * @return false if open or initial write failed.
      */
     public boolean start(@NonNull String file) {
+        if (started && closeStream) {
+            closeQuietly(out);
+            closeQuietly(fileOut);
+        }
         boolean ok;
+        FileOutputStream fos = null;
+        BufferedOutputStream bos = null;
         try {
-            out = new BufferedOutputStream(new FileOutputStream(file));
-            ok = start(out);
-            closeStream = true;
+            fos = new FileOutputStream(file);
+            bos = new BufferedOutputStream(fos);
+            ok = start(bos);
+            if (ok) {
+                closeStream = true;
+                fileOut = fos;
+            } else {
+                closeQuietly(bos);
+                closeQuietly(fos);
+            }
         } catch (IOException e) {
             ok = false;
+            out = null;
+            closeStream = false;
+            fileOut = null;
+            closeQuietly(bos);
+            closeQuietly(fos);
         }
         return started = ok;
+    }
+
+    /**
+     * Flushes the pending deferred frame using the latest GCE settings (delay, dispose,
+     * transparent).
+     */
+    private void flushPendingFrame() throws IOException {
+        hasPendingFrame = false;
+        if (transparent != null) {
+            transIndex = findClosest(transparent);
+        } else if (hasTransparentPixels) {
+            transIndex = findClosest(Color.TRANSPARENT);
+        } else {
+            transIndex = 0;
+        }
+        if (firstFrame) {
+            writeLSD(); // logical screen descriptor
+            writePalette(); // global color table
+            if (repeat >= 0) {
+                // use NS app extension to indicate reps
+                writeNetscapeExt();
+            }
+        }
+        writeGraphicCtrlExt(); // write graphic control extension
+        writeImageDesc(pendingX, pendingY); // image descriptor
+        if (!firstFrame) {
+            writePalette(); // local color table
+        }
+        writePixels(); // encode and write pixel data
+        firstFrame = false;
+    }
+
+    private void resetState() {
+        width = 0;
+        height = 0;
+        fixedWidth = 0;
+        fixedHeight = 0;
+        sizeSet = false;
+        transparent = null;
+        transIndex = 0;
+        repeat = -1;
+        delay = 0;
+        dispose = -1;
+        sample = 10;
+        out = null;
+        fileOut = null;
+        image = null;
+        pixelsInt = null;
+        indexedPixels = null;
+        colorDepth = 0;
+        colorTab = null;
+        Arrays.fill(usedEntry, false);
+        palSize = 7;
+        closeStream = false;
+        firstFrame = true;
+        hasTransparentPixels = false;
+        hasPendingFrame = false;
+        pendingX = 0;
+        pendingY = 0;
+        neuQuant = null;
+        lzwEncoder = null;
+    }
+
+    private static void closeQuietly(@Nullable Closeable closeable) {
+        if (closeable != null) {
+            try {
+                closeable.close();
+            } catch (IOException e) {
+                // Ignored.
+            }
+        }
     }
 
     /**
      * Analyzes image colors and creates color map.
      */
     private void analyzePixels() {
-        int len = pixels.length;
-        int nPix = len / 3;
-        indexedPixels = new byte[nPix];
-        NeuQuant nq = new NeuQuant(pixels, len, sample);
-        // initialize quantizer
-        colorTab = nq.process(); // create reduced palette
-        // convert map from BGR to RGB
-        for (int i = 0; i < colorTab.length; i += 3) {
-            byte temp = colorTab[i];
-            colorTab[i] = colorTab[i + 2];
-            colorTab[i + 2] = temp;
-            usedEntry[i / 3] = false;
+        int nPix = width * height;
+        if (indexedPixels == null || indexedPixels.length < nPix) {
+            indexedPixels = new byte[nPix];
         }
-        // map image pixels to new palette
-        int k = 0;
-        for (int i = 0; i < nPix; i++) {
-            int index = nq.map(pixels[k++] & 0xff, pixels[k++] & 0xff, pixels[k++] & 0xff);
-            usedEntry[index] = true;
-            indexedPixels[i] = (byte) index;
+        if (colorTab == null) {
+            colorTab = new byte[3 * 256];
         }
-        pixels = null;
-        colorDepth = 8;
-        palSize = 7;
-        // get closest match to transparent color if specified
-        if (transparent != null) {
-            transIndex = findClosest(transparent);
-        } else if (hasTransparentPixels) {
-            transIndex = findClosest(Color.TRANSPARENT);
+        if (neuQuant == null) {
+            neuQuant = new NeuQuant();
         }
-    }
+        neuQuant.processPixels(pixelsInt, nPix, sample, colorTab);
+        Arrays.fill(usedEntry, false);
 
-    /**
-     * Returns index of palette color closest to c
-     *
-     */
-    private int findClosest(int color) {
-        if (colorTab == null)
-            return -1;
-        int r = Color.red(color);
-        int g = Color.green(color);
-        int b = Color.blue(color);
-        int minpos = 0;
-        int dmin = 256 * 256 * 256;
-        int len = colorTab.length;
-        for (int i = 0; i < len;) {
-            int dr = r - (colorTab[i++] & 0xff);
-            int dg = g - (colorTab[i++] & 0xff);
-            int db = b - (colorTab[i] & 0xff);
-            int d = dr * dr + dg * dg + db * db;
-            int index = i / 3;
-            if (usedEntry[index] && (d < dmin)) {
-                dmin = d;
-                minpos = index;
-            }
-            i++;
-        }
-        return minpos;
-    }
-
-    /**
-     * Extracts image pixels into byte array "pixels"
-     */
-    private void getImagePixels() {
-        int w = image.getWidth();
-        int h = image.getHeight();
-
-        if ((w != width) || (h != height)) {
-            // create new image with right size/format
-            Bitmap temp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(temp);
-            canvas.drawBitmap(temp, 0, 0, null);
-            image = temp;
-        }
-        int[] pixelsInt = new int[w * h];
-        image.getPixels(pixelsInt, 0, w, 0, 0, w, h);
-
-        // The algorithm requires 3 bytes per pixel as RGB.
-        pixels = new byte[pixelsInt.length * 3];
-
-        int pixelsIndex = 0;
-        hasTransparentPixels = false;
         int totalTransparentPixels = 0;
-        for (final int pixel : pixelsInt) {
-            if (pixel == Color.TRANSPARENT) {
+        if (nPix > 0) {
+            final int[] pix = pixelsInt;
+            final byte[] indexed = indexedPixels;
+            final boolean[] used = usedEntry;
+            final NeuQuant nq = neuQuant;
+
+            int firstPixel = pix[0];
+            if (firstPixel == Color.TRANSPARENT) {
                 totalTransparentPixels++;
             }
-            pixels[pixelsIndex++] = (byte) (pixel & 0xFF);
-            pixels[pixelsIndex++] = (byte) ((pixel >> 8) & 0xFF);
-            pixels[pixelsIndex++] = (byte) ((pixel >> 16) & 0xFF);
+            int prevRgb = firstPixel & 0x00ffffff;
+            int prevIndex = nq.map(
+                    firstPixel & 0xff, (firstPixel >> 8) & 0xff, (firstPixel >> 16) & 0xff);
+            used[prevIndex] = true;
+            indexed[0] = (byte) prevIndex;
+
+            for (int i = 1; i < nPix; i++) {
+                int pixel = pix[i];
+                if (pixel == Color.TRANSPARENT) {
+                    totalTransparentPixels++;
+                }
+                int rgb = pixel & 0x00ffffff;
+                int index;
+                if (rgb == prevRgb) {
+                    index = prevIndex;
+                } else {
+                    prevRgb = rgb;
+                    index = nq.map(pixel & 0xff, (pixel >> 8) & 0xff, (pixel >> 16) & 0xff);
+                    prevIndex = index;
+                    used[index] = true;
+                }
+                indexed[i] = (byte) index;
+            }
         }
 
-        double transparentPercentage = 100 * totalTransparentPixels / (double) pixelsInt.length;
+        colorDepth = 8;
+        palSize = 7;
+
+        double transparentPercentage = nPix > 0
+                ? 100 * totalTransparentPixels / (double) nPix
+                : 0d;
         // Assume images with greater where more than n% of the pixels are transparent actually have
         // transparency. See issue #214.
         hasTransparentPixels = transparentPercentage > MIN_TRANSPARENT_PERCENTAGE;
@@ -459,13 +542,69 @@ public class AnimatedGifEncoder {
     }
 
     /**
+     * Returns index of palette color closest to c
+     *
+     */
+    private int findClosest(int color) {
+        if (colorTab == null) {
+            return -1;
+        }
+        int r = Color.red(color);
+        int g = Color.green(color);
+        int b = Color.blue(color);
+        int minpos = 0;
+        int dmin = 256 * 256 * 256;
+        int len = colorTab.length;
+        final byte[] tab = colorTab;
+        final boolean[] used = usedEntry;
+        for (int index = 0, i = 0; i < len; index++, i += 3) {
+            if (!used[index]) {
+                continue;
+            }
+            int dr = r - (tab[i] & 0xff);
+            int dg = g - (tab[i + 1] & 0xff);
+            int db = b - (tab[i + 2] & 0xff);
+            int d = dr * dr + dg * dg + db * db;
+            if (d < dmin) {
+                dmin = d;
+                minpos = index;
+            }
+        }
+        return minpos;
+    }
+
+    /**
+     * Extracts image pixels directly into reusable int array "pixelsInt" without extra Bitmap
+     * copies.
+     */
+    private void getImagePixels() {
+        int w = image.getWidth();
+        int h = image.getHeight();
+        int nPix = width * height;
+        boolean needZeroFill = (w < width) || (h < height);
+        if (pixelsInt == null || pixelsInt.length < nPix) {
+            pixelsInt = new int[nPix];
+        } else if (needZeroFill) {
+            Arrays.fill(pixelsInt, 0, nPix, 0);
+        }
+
+        if (nPix == 0) {
+            return;
+        }
+
+        int copyW = Math.min(w, width);
+        int copyH = Math.min(h, height);
+        if (copyW > 0 && copyH > 0) {
+            image.getPixels(pixelsInt, 0, width, 0, 0, copyW, copyH);
+        }
+    }
+
+    /**
      * Writes Graphic Control Extension
      */
     private void writeGraphicCtrlExt() throws IOException {
-        out.write(0x21); // extension introducer
-        out.write(0xf9); // GCE label
-        out.write(4); // data block size
-        int transp, disp;
+        int transp;
+        int disp;
         if (transparent == null && !hasTransparentPixels) {
             transp = 0;
             disp = 0; // dispose = no action
@@ -478,69 +617,75 @@ public class AnimatedGifEncoder {
         }
         disp <<= 2;
 
-        // packed fields
-        out.write(0 | // 1:3 reserved
-                disp | // 4:6 disposal
-                0 | // 7 user input - 0 = none
-                transp); // 8 transparency flag
-
-        writeShort(delay); // delay x 1/100 sec
-        out.write(transIndex); // transparent color index
-        out.write(0); // block terminator
+        byte[] buf = scratch;
+        buf[0] = 0x21; // extension introducer
+        buf[1] = (byte) 0xf9; // GCE label
+        buf[2] = 4; // data block size
+        buf[3] = (byte) (disp | transp); // packed fields
+        buf[4] = (byte) (delay & 0xff); // delay x 1/100 sec
+        buf[5] = (byte) ((delay >> 8) & 0xff);
+        buf[6] = (byte) transIndex; // transparent color index
+        buf[7] = 0; // block terminator
+        out.write(buf, 0, 8);
     }
 
     /**
      * Writes Image Descriptor
      */
     private void writeImageDesc(int x, int y) throws IOException {
-        out.write(0x2c); // image separator
-        writeShort(x); // image position
-        writeShort(y);
-        writeShort(width); // image size
-        writeShort(height);
+        byte[] buf = scratch;
+        buf[0] = 0x2c; // image separator
+        buf[1] = (byte) (x & 0xff); // image position
+        buf[2] = (byte) ((x >> 8) & 0xff);
+        buf[3] = (byte) (y & 0xff);
+        buf[4] = (byte) ((y >> 8) & 0xff);
+        buf[5] = (byte) (width & 0xff); // image size
+        buf[6] = (byte) ((width >> 8) & 0xff);
+        buf[7] = (byte) (height & 0xff);
+        buf[8] = (byte) ((height >> 8) & 0xff);
         // packed fields
         if (firstFrame) {
             // no LCT - GCT is used for first (or only) frame
-            out.write(0);
+            buf[9] = 0;
         } else {
             // specify normal LCT
-            out.write(0x80 | // 1 local color table 1=yes
-                    0 | // 2 interlace - 0=no
-                    0 | // 3 sorted - 0=no
-                    0 | // 4-5 reserved
-                    palSize); // 6-8 size of color table
+            buf[9] = (byte) (0x80 | palSize);
         }
+        out.write(buf, 0, 10);
     }
 
     /**
      * Writes Logical Screen Descriptor
      */
     private void writeLSD() throws IOException {
+        byte[] buf = scratch;
         // logical screen size
-        writeShort(width);
-        writeShort(height);
-        // packed fields
-        out.write((0x80 | // 1 : global color table flag = 1 (gct used)
-                0x70 | // 2-4 : color resolution = 7
-                0x00 | // 5 : gct sort flag = 0
-                palSize)); // 6-8 : gct size
-
-        out.write(0); // background color index
-        out.write(0); // pixel aspect ratio - assume 1:1
+        buf[0] = (byte) (width & 0xff);
+        buf[1] = (byte) ((width >> 8) & 0xff);
+        buf[2] = (byte) (height & 0xff);
+        buf[3] = (byte) ((height >> 8) & 0xff);
+        // packed fields: GCT flag=1, color resolution=7, sort=0, gct size
+        buf[4] = (byte) (0x80 | 0x70 | palSize);
+        buf[5] = 0; // background color index
+        buf[6] = 0; // pixel aspect ratio - assume 1:1
+        out.write(buf, 0, 7);
     }
 
     /**
      * Writes Netscape application extension to define repeat count.
      */
     private void writeNetscapeExt() throws IOException {
-        out.write(0x21); // extension introducer
-        out.write(0xff); // app extension label
-        out.write(11); // block size
-        writeString("NETSCAPE" + "2.0"); // app id + auth code
-        out.write(3); // sub-block size
-        out.write(1); // loop sub-block id
-        writeShort(repeat); // loop count (extra iterations, 0=repeat forever)
-        out.write(0); // block terminator
+        byte[] buf = scratch;
+        buf[0] = 0x21; // extension introducer
+        buf[1] = (byte) 0xff; // app extension label
+        buf[2] = 11; // block size
+        System.arraycopy(NETSCAPE_APP_ID, 0, buf, 3, NETSCAPE_APP_ID.length);
+        buf[14] = 3; // sub-block size
+        buf[15] = 1; // loop sub-block id
+        buf[16] = (byte) (repeat & 0xff); // loop count (extra iterations, 0=repeat forever)
+        buf[17] = (byte) ((repeat >> 8) & 0xff);
+        buf[18] = 0; // block terminator
+        out.write(buf, 0, 19);
     }
 
     /**
@@ -558,24 +703,9 @@ public class AnimatedGifEncoder {
      * Encodes and writes pixel data
      */
     private void writePixels() throws IOException {
-        LZWEncoder encoder = new LZWEncoder(width, height, indexedPixels, colorDepth);
-        encoder.encode(out);
-    }
-
-    /**
-     * Write 16-bit value to output stream, LSB first
-     */
-    private void writeShort(int value) throws IOException {
-        out.write(value & 0xff);
-        out.write((value >> 8) & 0xff);
-    }
-
-    /**
-     * Writes string to output stream
-     */
-    private void writeString(String s) throws IOException {
-        for (int i = 0; i < s.length(); i++) {
-            out.write((byte) s.charAt(i));
+        if (lzwEncoder == null) {
+            lzwEncoder = new LZWEncoder();
         }
+        lzwEncoder.encode(width, height, indexedPixels, colorDepth, out);
     }
 }

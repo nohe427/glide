@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.util.Log;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import com.bumptech.glide.gifdecoder.GifDecoder;
 import com.bumptech.glide.gifdecoder.GifHeader;
@@ -108,7 +109,7 @@ public class ReEncodingGifResourceEncoder implements ResourceEncoder<GifDrawable
     GifDrawable drawable = resource.get();
     Transformation<Bitmap> transformation = drawable.getFrameTransformation();
     boolean isTransformed = !(transformation instanceof UnitTransformation);
-    if (isTransformed && options.get(ENCODE_TRANSFORMATION)) {
+    if (isTransformed && Boolean.TRUE.equals(options.get(ENCODE_TRANSFORMATION))) {
       return encodeTransformedToFile(drawable, file);
     } else {
       return writeDataDirect(drawable.getBuffer(), file);
@@ -117,11 +118,15 @@ public class ReEncodingGifResourceEncoder implements ResourceEncoder<GifDrawable
 
   private boolean encodeTransformedToFile(GifDrawable drawable, File file) {
     long startTime = LogTime.getLogTime();
+    GifDecoder decoder = decodeHeaders(drawable.getBuffer());
+    if (decoder == null) {
+      return false;
+    }
     OutputStream os = null;
     boolean success = false;
     try {
       os = factory.buildOutputStream(file);
-      if (encodeTransformedToStream(drawable, os)) {
+      if (encodeTransformedToStream(drawable, decoder, os)) {
         OutputStream streamToClose = os;
         os = null;
         streamToClose.close();
@@ -133,6 +138,7 @@ public class ReEncodingGifResourceEncoder implements ResourceEncoder<GifDrawable
         Log.d(TAG, "Failed to encode GIF", e);
       }
     } finally {
+      decoder.clear();
       if (os != null) {
         try {
           os.close();
@@ -156,43 +162,45 @@ public class ReEncodingGifResourceEncoder implements ResourceEncoder<GifDrawable
     return success;
   }
 
-  private boolean encodeTransformedToStream(GifDrawable drawable, OutputStream os) {
+  private boolean encodeTransformedToStream(
+      GifDrawable drawable, GifDecoder decoder, OutputStream os) {
     Transformation<Bitmap> transformation = drawable.getFrameTransformation();
-    GifDecoder decoder = decodeHeaders(drawable.getBuffer());
-    try {
-      AnimatedGifEncoder encoder = factory.buildEncoder();
-      if (!encoder.start(os)) {
+    AnimatedGifEncoder encoder = factory.buildEncoder();
+    if (!encoder.start(os)) {
+      return false;
+    }
+
+    int loopCount = decoder.getNetscapeLoopCount();
+    if (loopCount >= 0) {
+      encoder.setRepeat(loopCount);
+    }
+
+    int frameCount = decoder.getFrameCount();
+    for (int i = 0; i < frameCount; i++) {
+      Bitmap currentFrame = decoder.getNextFrame();
+      if (currentFrame == null) {
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+          Log.d(TAG, "Failed to decode frame " + i + " for GIF");
+        }
         return false;
       }
-
-      for (int i = 0; i < decoder.getFrameCount(); i++) {
-        Bitmap currentFrame = decoder.getNextFrame();
-        if (currentFrame == null) {
-          if (Log.isLoggable(TAG, Log.DEBUG)) {
-            Log.d(TAG, "Failed to decode frame " + i + " for GIF");
-          }
+      Resource<Bitmap> transformedResource =
+          getTransformedFrame(currentFrame, transformation, drawable);
+      try {
+        if (!encoder.addFrame(transformedResource.get())) {
           return false;
         }
-        Resource<Bitmap> transformedResource =
-            getTransformedFrame(currentFrame, transformation, drawable);
-        try {
-          if (!encoder.addFrame(transformedResource.get())) {
-            return false;
-          }
-          int currentFrameIndex = decoder.getCurrentFrameIndex();
-          int delay = decoder.getDelay(currentFrameIndex);
-          encoder.setDelay(delay);
+        int currentFrameIndex = decoder.getCurrentFrameIndex();
+        int delay = decoder.getDelay(currentFrameIndex);
+        encoder.setDelay(delay);
 
-          decoder.advance();
-        } finally {
-          transformedResource.recycle();
-        }
+        decoder.advance();
+      } finally {
+        transformedResource.recycle();
       }
-
-      return encoder.finish();
-    } finally {
-      decoder.clear();
     }
+
+    return encoder.finish();
   }
 
   private boolean writeDataDirect(ByteBuffer data, File file) {
@@ -207,15 +215,25 @@ public class ReEncodingGifResourceEncoder implements ResourceEncoder<GifDrawable
     return true;
   }
 
+  @Nullable
   private GifDecoder decodeHeaders(ByteBuffer data) {
     GifHeaderParser parser = factory.buildParser();
     parser.setData(data);
     GifHeader header = parser.parseHeader();
+    if (header == null
+        || header.getStatus() != GifDecoder.STATUS_OK
+        || header.getNumFrames() <= 0) {
+      return null;
+    }
 
     GifDecoder decoder = factory.buildDecoder(provider);
     try {
       decoder.setData(header, data);
       decoder.advance();
+      if (decoder.getFrameCount() <= 0) {
+        decoder.clear();
+        return null;
+      }
     } catch (RuntimeException | Error e) {
       decoder.clear();
       throw e;
