@@ -85,7 +85,18 @@ internal fun formatCanonicalResourceItem(
     offset: Long,
     size: Long,
 ): String {
-    val sortedQualifiers =
-        qualifiers.map(::canonicalizeQualifier).sorted().joinToString(separator = ",")
-    return "path=$path;offset=$offset;size=$size;qualifiers=[$sortedQualifiers]"
+    val parts = ArrayList<String>(qualifiers.size)
+    for (qualifier in qualifiers) {
+        parts.add(canonicalizeQualifier(qualifier))
+    }
+    parts.sort()
+    return buildString {
+        append("path=").append(path).append(";offset=").append(offset)
+        append(";size=").append(size).append(";qualifiers=[")
+        for (i in parts.indices) {
+            if (i > 0) append(',')
+            append(parts[i])
+        }
+        append(']')
+    }
 }

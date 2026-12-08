@@ -12,7 +12,6 @@ import com.bumptech.glide.compose.Placeholder
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.request.RequestConfig
 import org.jetbrains.compose.resources.DrawableResource
-import org.jetbrains.compose.resources.ResourceEnvironment
 import org.jetbrains.compose.resources.painterResource
 
 /**
@@ -48,24 +47,19 @@ public fun rememberGlideResourcesRequestManager(
     val resolvedCore = glideCore ?: rememberDefaultGlideResourcesCore()
     val environment = org.jetbrains.compose.resources.rememberResourceEnvironment()
     val qualifiers = rememberCurrentDrawableResourceQualifiers()
-    val modelOptionsKey =
-        remember(environment, qualifiers) {
-            ComposeResourcesModelOptionsKey(environment = environment, qualifiers = qualifiers)
-        }
-    val drawableResourceOptions =
-        remember(modelOptionsKey) {
-            GlideExtraOptions.of(
-                mapOf(
-                    ComposeResourceOptions.RESOURCE_ENVIRONMENT to environment,
-                    ComposeResourceOptions.RESOURCE_QUALIFIERS to qualifiers,
-                )
-            )
-        }
+    val modelOptionsKey = remember(environment, qualifiers) { environment to qualifiers }
     val qualifierOnlyOptions =
         remember(qualifiers) {
             GlideExtraOptions.EMPTY.withOption(
                 ComposeResourceOptions.RESOURCE_QUALIFIERS,
                 qualifiers,
+            )
+        }
+    val drawableResourceOptions =
+        remember(modelOptionsKey) {
+            qualifierOnlyOptions.withOption(
+                ComposeResourceOptions.RESOURCE_ENVIRONMENT,
+                environment,
             )
         }
     return remember(resolvedCore, defaultConfig, modelOptionsKey) {
@@ -144,10 +138,5 @@ public fun ProvideGlideResourcesRequestManager(
         rememberGlideResourcesRequestManager(glideCore = glideCore, defaultConfig = defaultConfig)
     CompositionLocalProvider(LocalGlideRequestManager provides manager, content = content)
 }
-
-private data class ComposeResourcesModelOptionsKey(
-    val environment: ResourceEnvironment,
-    val qualifiers: DrawableResourceQualifiers,
-)
 
 @Composable internal expect fun rememberDefaultGlideResourcesCore(): GlideCore

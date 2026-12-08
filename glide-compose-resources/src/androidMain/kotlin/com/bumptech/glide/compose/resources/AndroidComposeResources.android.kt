@@ -13,11 +13,9 @@ import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.withAndroidDefaults
-import java.io.File
 import java.io.IOException
 import java.lang.ref.WeakReference
 import java.net.URI
-import java.net.URISyntaxException
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -55,85 +53,49 @@ private fun resolveSystemLocale(config: Configuration): Locale {
 internal class AndroidComposeResourceUriReader(private val context: Context? = null) :
     ComposeResourceUriReader {
     override suspend fun readUriBytes(uri: String): ByteArray {
-        val trimmed = uri.trim()
-        return when {
-            ComposeResourceUriPatterns.isAndroidAssetUri(trimmed) -> {
-                val assetPath =
-                    ComposeResourceUriPatterns.stripQueryAndFragment(trimmed)
-                        .substring(ComposeResourceUriPatterns.ANDROID_ASSET_PREFIX.length)
-                readAssetOrResourceBytes(assetPath)
+        val clean = ComposeResourceUriPatterns.stripQueryAndFragment(uri.trim())
+        val relativePath =
+            when {
+                ComposeResourceUriPatterns.isAndroidAssetUri(clean) ->
+                    clean.substring(ComposeResourceUriPatterns.ANDROID_ASSET_PREFIX.length)
+                ComposeResourceUriPatterns.isRelativeComposeResourcePath(clean) ->
+                    clean.removePrefix("./")
+                else -> null
             }
-            ComposeResourceUriPatterns.isRelativeComposeResourcePath(trimmed) ->
-                readAssetOrResourceBytes(
-                    ComposeResourceUriPatterns.stripQueryAndFragment(trimmed).removePrefix("./")
-                )
-            ComposeResourceUriPatterns.isComposeFileUri(trimmed) ->
-                withContext(Dispatchers.IO) { readLocalFileUriBytes(trimmed) }
-            ComposeResourceUriPatterns.isComposeJarUri(trimmed) ->
-                withContext(Dispatchers.IO) {
-                    parseLenientUri(trimmed).toURL().openStream().use { it.readBytes() }
-                }
-            else -> throw IllegalArgumentException("Unsupported Compose resource URI: $uri")
+        val isStreamUri =
+            relativePath == null &&
+                (ComposeResourceUriPatterns.isComposeFileUri(clean) ||
+                    ComposeResourceUriPatterns.isComposeJarUri(clean))
+        if (relativePath == null && !isStreamUri) {
+            throw IllegalArgumentException("Unsupported Compose resource URI: $uri")
         }
-    }
-
-    private fun readLocalFileUriBytes(trimmed: String): ByteArray {
-        val localFile = resolveLocalFile(trimmed)
-        return if (localFile != null) {
-            localFile.readBytes()
-        } else {
-            parseLenientUri(trimmed).toURL().openStream().use { it.readBytes() }
+        if (relativePath != null && context == null) {
+            return readComposeResourcePathBytes(relativePath)
         }
-    }
-
-    private fun resolveLocalFile(trimmed: String): File? {
-        val clean = ComposeResourceUriPatterns.stripQueryAndFragment(trimmed)
-        val parsed = tryParseUri(clean) ?: tryParseUri(clean.replace(" ", "%20"))
-        val resolvedFromUri =
-            if (parsed != null && !parsed.isOpaque) {
-                when {
-                    parsed.authority.isNullOrEmpty() -> File(parsed)
-                    parsed.authority.equals("localhost", ignoreCase = true) &&
-                        !parsed.path.isNullOrEmpty() -> File(URI("file", null, parsed.path, null))
-                    else -> null
-                }
-            } else {
-                null
+        val ioBytes =
+            withContext(Dispatchers.IO) {
+                readBlockingUriBytes(cleanUri = clean, relativePath = relativePath)
             }
-        return resolvedFromUri
-            ?: ComposeResourceUriPatterns.extractLocalPathFromFileUri(clean)?.let(::File)
-    }
-
-    private fun parseLenientUri(trimmed: String): URI {
-        val clean = ComposeResourceUriPatterns.stripQueryAndFragment(trimmed)
-        return tryParseUri(clean) ?: URI(clean.replace(" ", "%20"))
+        return ioBytes ?: readComposeResourcePathBytes(checkNotNull(relativePath))
     }
 
     @Suppress("SwallowedException")
-    private fun tryParseUri(raw: String): URI? =
-        try {
-            URI(raw)
-        } catch (_: URISyntaxException) {
-            null
-        }
-
-    private suspend fun readAssetOrResourceBytes(relativePath: String): ByteArray {
-        val appContext = context
-        if (appContext != null) {
-            val assetBytes =
-                withContext(Dispatchers.IO) {
-                    try {
-                        appContext.assets.open(relativePath).use { it.readBytes() }
-                    } catch (_: IOException) {
-                        null
-                    }
-                }
-            if (assetBytes != null) {
-                return assetBytes
+    private fun readBlockingUriBytes(cleanUri: String, relativePath: String?): ByteArray? =
+        if (relativePath != null) {
+            try {
+                context?.assets?.open(relativePath)?.use { it.readBytes() }
+            } catch (_: IOException) {
+                null
             }
+        } else {
+            val parsed =
+                try {
+                    URI.create(cleanUri)
+                } catch (_: IllegalArgumentException) {
+                    URI.create(cleanUri.replace(" ", "%20"))
+                }
+            parsed.toURL().openStream().use { it.readBytes() }
         }
-        return readComposeResourcePathBytes(relativePath)
-    }
 }
 
 internal actual fun createDefaultComposeResourceUriReader(): ComposeResourceUriReader =
