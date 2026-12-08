@@ -3,11 +3,14 @@ package com.bumptech.glide.samples.imgur;
 import static com.google.common.truth.Truth.assertThat;
 
 import android.app.Application;
+import android.content.res.XmlResourceParser;
+import android.view.View;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.test.core.app.ApplicationProvider;
 import com.bumptech.glide.samples.imgur.api.Image;
 import dagger.android.AndroidInjector;
 import dagger.android.HasAndroidInjector;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -21,13 +24,15 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowToast;
+import org.xmlpull.v1.XmlPullParser;
 import rx.Observable;
 import rx.Subscription;
 import rx.plugins.RxJavaHooks;
 import rx.schedulers.Schedulers;
 import rx.subjects.PublishSubject;
 
-/** Robolectric unit tests for {@link MainActivity} RxJava subscription lifecycle. */
+/** Robolectric unit tests for {@link MainActivity} lifecycle, error/retry UI, and security. */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, application = MainActivityTest.TestImgurApplication.class)
 public final class MainActivityTest {
@@ -148,6 +153,132 @@ public final class MainActivityTest {
     controller.destroy();
 
     assertThat(activity.subscription).isNull();
+  }
+
+  @Test
+  public void onError_whenAdapterEmpty_showsErrorAndRetriesOnClick() {
+    AtomicInteger attempts = new AtomicInteger();
+    Observable<List<Image>> retryableObservable =
+        Observable.defer(
+            () -> {
+              if (attempts.incrementAndGet() == 1) {
+                return Observable.error(new IOException("network unavailable"));
+              }
+              return Observable.just(Collections.singletonList(createImage("recovered")));
+            });
+    ApplicationProvider.<TestImgurApplication>getApplicationContext()
+        .setFetchImagesObservable(retryableObservable);
+
+    ActivityController<MainActivity> controller =
+        Robolectric.buildActivity(MainActivity.class).create();
+    MainActivity activity = controller.get();
+    ShadowLooper.idleMainLooper();
+
+    RecyclerView recyclerView = activity.findViewById(R.id.recycler_view);
+    View errorView = activity.findViewById(R.id.error_view);
+    View retryButton = activity.findViewById(R.id.retry_button);
+
+    assertThat(attempts.get()).isEqualTo(1);
+    assertThat(errorView.getVisibility()).isEqualTo(View.VISIBLE);
+    assertThat(recyclerView.getVisibility()).isEqualTo(View.GONE);
+    assertThat(recyclerView.getAdapter().getItemCount()).isEqualTo(0);
+
+    retryButton.performClick();
+    ShadowLooper.idleMainLooper();
+
+    assertThat(attempts.get()).isEqualTo(2);
+    assertThat(errorView.getVisibility()).isEqualTo(View.GONE);
+    assertThat(recyclerView.getVisibility()).isEqualTo(View.VISIBLE);
+    assertThat(recyclerView.getAdapter().getItemCount()).isEqualTo(1);
+    controller.destroy();
+  }
+
+  @Test
+  public void onError_afterPartialDataLoaded_preservesLoadedItemsAndShowsToast() {
+    PublishSubject<List<Image>> subject = PublishSubject.create();
+    ApplicationProvider.<TestImgurApplication>getApplicationContext()
+        .setFetchImagesObservable(subject);
+
+    ActivityController<MainActivity> controller =
+        Robolectric.buildActivity(MainActivity.class).create();
+    MainActivity activity = controller.get();
+
+    subject.onNext(Collections.singletonList(createImage("page0")));
+    ShadowLooper.idleMainLooper();
+    subject.onError(new IOException("page1 timeout"));
+    ShadowLooper.idleMainLooper();
+
+    RecyclerView recyclerView = activity.findViewById(R.id.recycler_view);
+    View errorView = activity.findViewById(R.id.error_view);
+
+    assertThat(recyclerView.getVisibility()).isEqualTo(View.VISIBLE);
+    assertThat(errorView.getVisibility()).isEqualTo(View.GONE);
+    assertThat(recyclerView.getAdapter().getItemCount()).isEqualTo(1);
+    assertThat(ShadowToast.getTextOfLatestToast())
+        .isEqualTo(activity.getString(R.string.error_loading_images));
+    controller.destroy();
+  }
+
+  @Test
+  public void setData_whenNullOrNullEmission_normalizesToEmptyListWithoutNpe() {
+    PublishSubject<List<Image>> subject = PublishSubject.create();
+    ApplicationProvider.<TestImgurApplication>getApplicationContext()
+        .setFetchImagesObservable(subject);
+
+    ActivityController<MainActivity> controller =
+        Robolectric.buildActivity(MainActivity.class).create();
+    MainActivity activity = controller.get();
+
+    subject.onNext(Collections.singletonList(createImage("initial")));
+    ShadowLooper.idleMainLooper();
+    assertThat(activity.adapter.getItemCount()).isEqualTo(1);
+
+    subject.onNext(null);
+    ShadowLooper.idleMainLooper();
+    assertThat(activity.adapter.getItemCount()).isEqualTo(0);
+
+    activity.adapter.setData(Collections.singletonList(createImage("again")));
+    assertThat(activity.adapter.getItemCount()).isEqualTo(1);
+    activity.adapter.setData(null);
+    assertThat(activity.adapter.getItemCount()).isEqualTo(0);
+    controller.destroy();
+  }
+
+  @Test
+  public void networkSecurityConfig_disallowsCleartextTrafficForImgur() throws Exception {
+    Application app = ApplicationProvider.getApplicationContext();
+    try (XmlResourceParser parser = app.getResources().getXml(R.xml.network_security_config)) {
+      int eventType = parser.getEventType();
+      boolean sawBaseConfig = false;
+      while (eventType != XmlPullParser.END_DOCUMENT) {
+        if (eventType == XmlPullParser.START_TAG) {
+          String tagName = parser.getName();
+          String cleartextAttr = parser.getAttributeValue(null, "cleartextTrafficPermitted");
+          assertThat(cleartextAttr).isNotEqualTo("true");
+          if ("base-config".equals(tagName)) {
+            sawBaseConfig = true;
+            assertThat(cleartextAttr).isEqualTo("false");
+          }
+        }
+        eventType = parser.next();
+      }
+      assertThat(sawBaseConfig).isTrue();
+    }
+  }
+
+  @Test
+  public void sanitizeImageUrl_upgradesImgurHttpLinksAndPreservesOthers() {
+    assertThat(MainActivity.sanitizeImageUrl(null)).isNull();
+    assertThat(MainActivity.sanitizeImageUrl("https://i.imgur.com/abc.jpg"))
+        .isEqualTo("https://i.imgur.com/abc.jpg");
+    assertThat(MainActivity.sanitizeImageUrl("http://i.imgur.com/abc.jpg"))
+        .isEqualTo("https://i.imgur.com/abc.jpg");
+    assertThat(MainActivity.sanitizeImageUrl("HTTP://imgur.com/abc.png"))
+        .isEqualTo("https://imgur.com/abc.png");
+    assertThat(MainActivity.sanitizeImageUrl("http://localhost:8080/test.jpg"))
+        .isEqualTo("http://localhost:8080/test.jpg");
+    assertThat(MainActivity.sanitizeImageUrl("http://notimgur.com/abc.jpg"))
+        .isEqualTo("http://notimgur.com/abc.jpg");
   }
 
   private static Image createImage(String title) {

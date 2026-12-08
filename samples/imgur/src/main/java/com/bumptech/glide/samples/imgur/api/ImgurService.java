@@ -4,9 +4,8 @@ import retrofit2.http.GET;
 import retrofit2.http.Path;
 import rx.Observable;
 
-/** Define's Imgur's API for Retrofit. */
+/** Defines Imgur's API for Retrofit. */
 public interface ImgurService {
-  String CLIENT_ID = "36d1f6bef16370c";
 
   @GET("gallery/hot/viral/{page}")
   Observable<Gallery> getHotViral(@Path("page") int page);
