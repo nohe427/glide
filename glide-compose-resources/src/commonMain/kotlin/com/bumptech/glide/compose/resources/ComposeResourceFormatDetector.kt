@@ -1,7 +1,19 @@
 package com.bumptech.glide.compose.resources
 
+import com.bumptech.glide.core.CoreRegistry
 import com.bumptech.glide.core.load.CoreImageType
+import com.bumptech.glide.core.load.CoreOptions
+import com.bumptech.glide.core.load.CoreResourceDecoder
+import com.bumptech.glide.core.load.engine.CoreResource
 import com.bumptech.glide.core.load.resource.bitmap.CoreDefaultImageHeaderParser
+import kotlin.reflect.KClass
+import okio.BufferedSource
+import okio.FileSystem
+import okio.IOException
+import okio.Path
+import okio.buffer
+
+private const val MAX_VECTOR_PROBE_BYTES = 2048L
 
 /**
  * Exception reported inside [com.bumptech.glide.core.load.engine.CoreGlideException] when an XML
@@ -27,18 +39,22 @@ internal object ComposeResourceFormatDetector {
     private const val VECTOR_TAG = "<vector"
     private const val ANIMATED_VECTOR_TAG = "<animated-vector"
 
-    private val headerParser = CoreDefaultImageHeaderParser()
-
     fun isXmlVector(bytes: ByteArray): Boolean {
         val startOffset = utf8BomOffset(bytes)
         val endOffset = minOf(bytes.size, MAX_PROBE_BYTES)
         val isUnknownFormat =
-            bytes.isNotEmpty() && headerParser.getType(bytes) == CoreImageType.UNKNOWN
+            bytes.isNotEmpty() &&
+                CoreDefaultImageHeaderParser().getType(bytes) == CoreImageType.UNKNOWN
         val result: Boolean
         if (!isUnknownFormat || startOffset >= endOffset) {
             result = false
         } else {
-            val prefix = bytes.decodeToString(startIndex = startOffset, endIndex = endOffset)
+            val prefix =
+                bytes.decodeToString(
+                    startIndex = startOffset,
+                    endIndex = endOffset,
+                    throwOnInvalidSequence = false,
+                )
             val rootTagOffset = skipXmlPrologue(prefix)
             result =
                 rootTagOffset < prefix.length &&
@@ -64,11 +80,7 @@ internal object ComposeResourceFormatDetector {
             )
         }
         if (isXmlVector(bytes)) {
-            throw XmlVectorResourceException(
-                "Compose XML vector DrawableResource ($resourceLabel) cannot be decoded as a " +
-                    "raster image by GlideCore. Render it with painterResource(resource) or " +
-                    "placeholder(resource) instead."
-            )
+            throwXmlVectorException(resourceLabel)
         }
     }
 
@@ -78,28 +90,41 @@ internal object ComposeResourceFormatDetector {
             while (index < text.length && text[index].isWhitespace()) {
                 index++
             }
-            val next = advancePastPrologueToken(text, index) ?: break
+            val next = advancePastPrologueToken(text, index)
+            if (next < 0) {
+                break
+            }
             index = next
         }
         return index
     }
 
-    private fun advancePastPrologueToken(text: String, index: Int): Int? =
+    private fun advancePastPrologueToken(text: String, index: Int): Int =
         when {
             text.startsWith(XML_DECL_START, startIndex = index, ignoreCase = true) -> {
                 val closeIdx =
-                    text.indexOf(XML_DECL_END, startIndex = index + XML_DECL_START.length)
-                if (closeIdx < 0) null else closeIdx + XML_DECL_END.length
+                    text.indexOf(
+                        XML_DECL_END,
+                        startIndex = index + XML_DECL_START.length,
+                        ignoreCase = false,
+                    )
+                if (closeIdx < 0) -1 else closeIdx + XML_DECL_END.length
             }
-            text.startsWith(COMMENT_START, startIndex = index) -> {
-                val closeIdx = text.indexOf(COMMENT_END, startIndex = index + COMMENT_START.length)
-                if (closeIdx < 0) null else closeIdx + COMMENT_END.length
+            text.startsWith(COMMENT_START, startIndex = index, ignoreCase = false) -> {
+                val closeIdx =
+                    text.indexOf(
+                        COMMENT_END,
+                        startIndex = index + COMMENT_START.length,
+                        ignoreCase = false,
+                    )
+                if (closeIdx < 0) -1 else closeIdx + COMMENT_END.length
             }
             text.startsWith(DOCTYPE_START, startIndex = index, ignoreCase = true) -> {
-                val closeIdx = text.indexOf('>', startIndex = index + DOCTYPE_START.length)
-                if (closeIdx < 0) null else closeIdx + 1
+                val closeIdx =
+                    text.indexOf('>', startIndex = index + DOCTYPE_START.length, ignoreCase = false)
+                if (closeIdx < 0) -1 else closeIdx + 1
             }
-            else -> null
+            else -> -1
         }
 
     private fun matchesXmlTag(text: String, startIndex: Int, tag: String): Boolean {
@@ -110,4 +135,70 @@ internal object ComposeResourceFormatDetector {
 
     private fun isXmlTagBoundary(ch: Char): Boolean =
         ch.isWhitespace() || ch == '>' || ch == '/' || ch == ':'
+
+    fun looksLikeXmlVectorSource(source: BufferedSource): Boolean =
+        try {
+            val peeked = source.peek()
+            if (peeked.exhausted()) {
+                false
+            } else {
+                peeked.request(MAX_VECTOR_PROBE_BYTES)
+                val available = minOf(MAX_VECTOR_PROBE_BYTES, peeked.buffer.size)
+                isXmlVector(peeked.readByteArray(available))
+            }
+        } catch (_: IOException) {
+            false
+        }
+}
+
+internal fun <R : Any> registerXmlVectorDecoders(
+    registry: CoreRegistry,
+    resourceClass: KClass<R>,
+    fileSystem: FileSystem,
+) {
+    registry.append(BufferedSource::class, resourceClass, XmlVectorBufferedSourceDecoder())
+    registry.append(Path::class, resourceClass, XmlVectorPathDecoder(fileSystem))
+}
+
+internal class XmlVectorBufferedSourceDecoder<R : Any> : CoreResourceDecoder<BufferedSource, R> {
+    override fun handles(source: BufferedSource, options: CoreOptions): Boolean =
+        ComposeResourceFormatDetector.looksLikeXmlVectorSource(source)
+
+    override fun decode(
+        source: BufferedSource,
+        width: Int,
+        height: Int,
+        options: CoreOptions,
+    ): CoreResource<R>? = throwXmlVectorException(null)
+}
+
+internal class XmlVectorPathDecoder<R : Any>(private val fileSystem: FileSystem) :
+    CoreResourceDecoder<Path, R> {
+    override fun handles(source: Path, options: CoreOptions): Boolean =
+        try {
+            val buffered = fileSystem.source(source).buffer()
+            try {
+                ComposeResourceFormatDetector.looksLikeXmlVectorSource(buffered)
+            } finally {
+                buffered.close()
+            }
+        } catch (_: IOException) {
+            false
+        }
+
+    override fun decode(
+        source: Path,
+        width: Int,
+        height: Int,
+        options: CoreOptions,
+    ): CoreResource<R>? = throwXmlVectorException(null)
+}
+
+private fun throwXmlVectorException(resourceLabel: String?): Nothing {
+    val detail = if (resourceLabel != null) " ($resourceLabel)" else ""
+    throw XmlVectorResourceException(
+        "Compose XML vector DrawableResource$detail cannot be decoded as a raster image by " +
+            "GlideCore. Render it with painterResource(resource) or placeholder(resource) " +
+            "instead."
+    )
 }

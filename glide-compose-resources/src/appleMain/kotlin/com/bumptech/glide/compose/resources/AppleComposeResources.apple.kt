@@ -10,7 +10,7 @@ import com.bumptech.glide.core.withAppleDefaults
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
-import okio.BufferedSource
+import okio.FileSystem
 import platform.Foundation.NSData
 import platform.Foundation.NSLocale
 import platform.Foundation.NSURL
@@ -39,24 +39,30 @@ internal fun resolveAppleQualifiers(
 
 private class AppleComposeResourceUriReader : ComposeResourceUriReader {
     override suspend fun readUriBytes(uri: String): ByteArray {
-        val trimmed = uri.trim()
+        val clean = ComposeResourceUriPatterns.stripQueryAndFragment(uri.trim())
+        val relativePath =
+            if (ComposeResourceUriPatterns.isRelativeComposeResourcePath(clean)) {
+                clean.removePrefix("./")
+            } else {
+                null
+            }
+        val localFilePath =
+            if (relativePath == null) {
+                ComposeResourceUriPatterns.extractLocalPathFromFileUri(clean)?.takeIf {
+                    it.contains(ComposeResourceUriPatterns.COMPOSE_RESOURCES_PATH_SEGMENT)
+                }
+            } else {
+                null
+            }
         return when {
-            ComposeResourceUriPatterns.isRelativeComposeResourcePath(trimmed) ->
-                readComposeResourcePathBytes(
-                    ComposeResourceUriPatterns.stripQueryAndFragment(trimmed).removePrefix("./")
-                )
-            ComposeResourceUriPatterns.isComposeFileUri(trimmed) -> readFileUriBytes(trimmed, uri)
+            relativePath != null -> readComposeResourcePathBytes(relativePath)
+            localFilePath != null -> readFilePathBytes(localFilePath, uri)
             else -> throw IllegalArgumentException("Unsupported Compose resource URI: $uri")
         }
     }
 
-    private fun readFileUriBytes(trimmed: String, originalUri: String): ByteArray {
-        val url =
-            NSURL.URLWithString(trimmed)
-                ?: ComposeResourceUriPatterns.extractLocalPathFromFileUri(trimmed)?.let { path ->
-                    NSURL.fileURLWithPath(path)
-                }
-                ?: throw IllegalArgumentException("Invalid file URL: $originalUri")
+    private fun readFilePathBytes(localPath: String, originalUri: String): ByteArray {
+        val url = NSURL.fileURLWithPath(localPath)
         val data =
             NSData.dataWithContentsOfURL(url)
                 ?: throw IllegalArgumentException("Failed to read Compose resource at $originalUri")
@@ -84,11 +90,7 @@ internal actual fun supportsHttpComposeResourceFallback(): Boolean = false
 internal actual fun isPlatformSupportedComposeResourceUri(uri: String): Boolean = false
 
 internal actual fun registerXmlVectorSourceDecoder(registry: CoreRegistry) {
-    registry.append(
-        BufferedSource::class,
-        ApplePlatformImage::class,
-        XmlVectorBufferedSourceDecoder(),
-    )
+    registerXmlVectorDecoders(registry, ApplePlatformImage::class, FileSystem.SYSTEM)
 }
 
 @Composable internal actual fun rememberDefaultGlideResourcesCore(): GlideCore = defaultAppleCore

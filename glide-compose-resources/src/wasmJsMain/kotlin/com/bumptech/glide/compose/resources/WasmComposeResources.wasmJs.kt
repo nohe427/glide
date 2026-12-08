@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalWasmJsInterop::class)
-
 package com.bumptech.glide.compose.resources
 
 import androidx.compose.runtime.Composable
@@ -7,30 +5,14 @@ import com.bumptech.glide.core.CoreRegistry
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.WasmPlatformImage
 import com.bumptech.glide.core.withWasmDefaults
-import kotlin.js.ExperimentalWasmJsInterop
-import kotlin.js.js
 import okio.BufferedSource
-
-private const val DEFAULT_WASM_DENSITY = 1.0f
 
 private val defaultWasmCore: GlideCore by lazy {
     GlideCore.builder().withWasmDefaults().installComposeResources().build()
 }
 
-internal actual fun currentSystemDrawableResourceQualifiers(): DrawableResourceQualifiers {
-    val rawDensity = jsWindowDevicePixelRatio()
-    val density =
-        if (rawDensity > 0.0 && rawDensity.isFinite()) {
-            rawDensity.toFloat()
-        } else {
-            DEFAULT_WASM_DENSITY
-        }
-    return DrawableResourceQualifiers.fromBcp47Tag(
-        tag = jsWindowLanguageTag(),
-        density = density,
-        isDarkTheme = jsWindowPrefersDarkTheme(),
-    )
-}
+internal actual fun currentSystemDrawableResourceQualifiers(): DrawableResourceQualifiers =
+    resolveWasmSystemEnvironmentQualifiers()
 
 private class WasmComposeResourceUriReader : ComposeResourceUriReader {
     override suspend fun readUriBytes(uri: String): ByteArray {
@@ -51,32 +33,24 @@ private class WasmComposeResourceUriReader : ComposeResourceUriReader {
             ComposeResourceUriPatterns.isHttpComposeResourceUri(uri)
 }
 
-private fun jsWindowDevicePixelRatio(): Double =
-    js(
-        "typeof window !== 'undefined' && typeof window.devicePixelRatio === 'number' ? " +
-            "window.devicePixelRatio : 1.0"
-    )
-
-private fun jsWindowPrefersDarkTheme(): Boolean =
-    js(
-        "typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? " +
-            "Boolean(window.matchMedia('(prefers-color-scheme: dark)').matches) : false"
-    )
-
-private fun jsWindowLanguageTag(): String =
-    js(
-        "typeof window !== 'undefined' && window.navigator && " +
-            "typeof window.navigator.language === 'string' ? window.navigator.language : 'en'"
-    )
-
 internal actual fun createDefaultComposeResourceUriReader(): ComposeResourceUriReader =
     WasmComposeResourceUriReader()
 
 internal actual fun supportsHttpComposeResourceFallback(): Boolean = true
 
-internal actual fun isPlatformSupportedComposeResourceUri(uri: String): Boolean =
-    ComposeResourceUriPatterns.stripQueryAndFragment(uri.trim())
-        .startsWith(ComposeResourceUriPatterns.ROOT_COMPOSE_RESOURCES_PREFIX)
+private const val INT_BITS = 32
+
+internal actual fun isPlatformSupportedComposeResourceUri(uri: String): Boolean {
+    val bounds = ComposeResourceUriPatterns.cleanUriBounds(uri)
+    val start = (bounds ushr INT_BITS).toInt()
+    val end = bounds.toInt()
+    return end - start >= ComposeResourceUriPatterns.ROOT_COMPOSE_RESOURCES_PREFIX.length &&
+        uri.startsWith(
+            ComposeResourceUriPatterns.ROOT_COMPOSE_RESOURCES_PREFIX,
+            startIndex = start,
+        ) &&
+        isSafeEncodedSlice(uri, start, end, maxLeadingSlashes = 1) >= 0
+}
 
 internal actual fun registerXmlVectorSourceDecoder(registry: CoreRegistry) {
     registry.append(

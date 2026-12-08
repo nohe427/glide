@@ -46,7 +46,7 @@ public fun rememberGlideResourcesRequestManager(
 ): GlideRequestManager {
     val resolvedCore = glideCore ?: rememberDefaultGlideResourcesCore()
     val environment = org.jetbrains.compose.resources.rememberResourceEnvironment()
-    val qualifiers = rememberCurrentDrawableResourceQualifiers()
+    val qualifiers = rememberDrawableResourceQualifiers(environment)
     val modelOptionsKey = remember(environment, qualifiers) { environment to qualifiers }
     val qualifierOnlyOptions =
         remember(qualifiers) {
@@ -67,8 +67,9 @@ public fun rememberGlideResourcesRequestManager(
             .withModelOptions(key = modelOptionsKey) { model ->
                 when {
                     model is DrawableResource -> drawableResourceOptions
-                    model is DrawableResourceModel && model.qualifiers == null ->
-                        qualifierOnlyOptions
+                    model is DrawableResourceModel &&
+                        model.qualifiers == null &&
+                        model.environment == environment -> qualifierOnlyOptions
                     else -> GlideExtraOptions.EMPTY
                 }
             }

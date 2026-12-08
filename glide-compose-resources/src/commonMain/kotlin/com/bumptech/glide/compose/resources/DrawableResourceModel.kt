@@ -136,38 +136,145 @@ public class DrawableResourceQualifiers(
             tag: String,
             density: Float,
             isDarkTheme: Boolean,
-        ): DrawableResourceQualifiers {
-            val cleaned = tag.substringBefore('@').replace('_', '-').trim()
-            val parts = if (cleaned.isEmpty()) emptyList() else cleaned.split('-')
-            val language = parts.firstOrNull().orEmpty().lowercase()
-            var script = ""
-            var region = ""
-            for (index in 1 until parts.size) {
-                val subtag = parts[index]
-                when {
-                    script.isEmpty() && subtag.length == SCRIPT_SUBTAG_LENGTH ->
-                        script =
-                            subtag.replaceFirstChar { ch ->
-                                if (ch.isLowerCase()) ch.titlecase() else ch.toString()
-                            }
-                    region.isEmpty() &&
-                        (subtag.length == REGION_ISO_LENGTH ||
-                            (subtag.length == REGION_UN_LENGTH && subtag.all(Char::isDigit))) ->
-                        region = subtag.uppercase()
-                }
-            }
-            return fromDensity(
-                density = density,
+        ): DrawableResourceQualifiers =
+            fromBcp47TagWithDpi(
+                tag = tag,
+                dpi = bucketDpiFromDensity(density),
                 isDarkTheme = isDarkTheme,
-                language = language,
-                script = script,
-                region = region,
             )
-        }
 
-        private const val SCRIPT_SUBTAG_LENGTH = 4
-        private const val REGION_ISO_LENGTH = 2
-        private const val REGION_UN_LENGTH = 3
+        internal fun fromBcp47TagWithDpi(
+            tag: String,
+            dpi: Int,
+            isDarkTheme: Boolean,
+        ): DrawableResourceQualifiers =
+            Bcp47TagParser.parse(tag = tag, dpi = dpi, isDarkTheme = isDarkTheme)
+    }
+}
+
+private object Bcp47TagParser {
+    private const val SCRIPT_SUBTAG_LENGTH = 4
+    private const val SCRIPT_LAST_OFFSET = 3
+    private const val REGION_ISO_LENGTH = 2
+    private const val REGION_UN_LENGTH = 3
+    private const val ASCII_CASE_DELTA = 32
+    private const val MAX_ASCII = '\u007F'
+
+    fun parse(tag: String, dpi: Int, isDarkTheme: Boolean): DrawableResourceQualifiers {
+        val end = findTrimmedTagEnd(tag)
+        var cursor = skipLeadingWhitespace(tag, end)
+        var language = ""
+        var script = ""
+        var region = ""
+        var subtagIndex = 0
+        while (cursor < end && (script.isEmpty() || region.isEmpty())) {
+            val tokenEnd = findSubtagEnd(tag, cursor, end)
+            val tokenLen = tokenEnd - cursor
+            if (subtagIndex == 0) {
+                if (tokenLen > 0) {
+                    language = subtagLowercase(tag, cursor, tokenEnd)
+                }
+            } else if (tokenLen == 1) {
+                break
+            } else if (
+                script.isEmpty() &&
+                    tokenLen == SCRIPT_SUBTAG_LENGTH &&
+                    isAsciiLetters(tag, cursor, tokenEnd)
+            ) {
+                script = asciiTitlecase4(tag, cursor)
+            } else if (region.isEmpty() && isRegionToken(tag, cursor, tokenEnd, tokenLen)) {
+                region = subtagUppercase(tag, cursor, tokenEnd)
+            }
+            subtagIndex++
+            cursor = tokenEnd + 1
+        }
+        return DrawableResourceQualifiers.fromDpi(
+            dpi = dpi,
+            isDarkTheme = isDarkTheme,
+            language = language,
+            script = script,
+            region = region,
+        )
+    }
+
+    private fun findTrimmedTagEnd(tag: String): Int {
+        val atIndex = tag.indexOf('@')
+        var end = if (atIndex >= 0) atIndex else tag.length
+        while (end > 0 && tag[end - 1].isWhitespace()) {
+            end--
+        }
+        return end
+    }
+
+    private fun skipLeadingWhitespace(tag: String, end: Int): Int {
+        var start = 0
+        while (start < end && tag[start].isWhitespace()) {
+            start++
+        }
+        return start
+    }
+
+    private fun findSubtagEnd(tag: String, cursor: Int, end: Int): Int {
+        var tokenEnd = cursor
+        while (tokenEnd < end && tag[tokenEnd] != '-' && tag[tokenEnd] != '_') {
+            tokenEnd++
+        }
+        return tokenEnd
+    }
+
+    private fun isRegionToken(tag: String, start: Int, end: Int, len: Int): Boolean =
+        (len == REGION_ISO_LENGTH && isAsciiLetters(tag, start, end)) ||
+            (len == REGION_UN_LENGTH && isAsciiDigits(tag, start, end))
+
+    private fun isAsciiLetters(tag: String, start: Int, end: Int): Boolean {
+        for (i in start until end) {
+            val ch = tag[i]
+            if (ch !in 'A'..'Z' && ch !in 'a'..'z') {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun isAsciiDigits(tag: String, start: Int, end: Int): Boolean {
+        for (i in start until end) {
+            if (tag[i] !in '0'..'9') {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun subtagLowercase(tag: String, start: Int, end: Int): String {
+        for (i in start until end) {
+            if (tag[i] in 'A'..'Z' || tag[i] > MAX_ASCII) {
+                return tag.substring(start, end).lowercase()
+            }
+        }
+        return tag.substring(start, end)
+    }
+
+    private fun subtagUppercase(tag: String, start: Int, end: Int): String {
+        for (i in start until end) {
+            if (tag[i] in 'a'..'z' || tag[i] > MAX_ASCII) {
+                return tag.substring(start, end).uppercase()
+            }
+        }
+        return tag.substring(start, end)
+    }
+
+    private fun asciiTitlecase4(tag: String, start: Int): String {
+        val c0 = tag[start]
+        val c1 = tag[start + 1]
+        val c2 = tag[start + 2]
+        val c3 = tag[start + SCRIPT_LAST_OFFSET]
+        return charArrayOf(
+                if (c0 in 'a'..'z') (c0.code - ASCII_CASE_DELTA).toChar() else c0,
+                if (c1 in 'A'..'Z') (c1.code + ASCII_CASE_DELTA).toChar() else c1,
+                if (c2 in 'A'..'Z') (c2.code + ASCII_CASE_DELTA).toChar() else c2,
+                if (c3 in 'A'..'Z') (c3.code + ASCII_CASE_DELTA).toChar() else c3,
+            )
+            .concatToString()
     }
 }
 
@@ -186,7 +293,7 @@ public class DrawableResourceKey(
     /** Explicit configuration qualifiers used for deterministic disk cache hashing. */
     public val qualifiers: DrawableResourceQualifiers? = null,
 ) : CoreKey {
-    private val resourceIdentity: DrawableResourceIdentity? =
+    internal val resourceIdentity: DrawableResourceIdentity? =
         resolveDrawableResourceIdentity(resource)
     private val effectiveQualifiers: DrawableResourceQualifiers? =
         qualifiers ?: resolveQualifiersFromEnvironment(environment)
@@ -217,19 +324,14 @@ public class DrawableResourceKey(
     override fun equals(other: Any?): Boolean =
         this === other ||
             (other is DrawableResourceKey &&
-                hasSameResource(other) &&
+                hasSameDrawableResource(
+                    resourceIdentity,
+                    resource,
+                    other.resourceIdentity,
+                    other.resource,
+                ) &&
                 environment == other.environment &&
                 effectiveQualifiers == other.effectiveQualifiers)
-
-    private fun hasSameResource(other: DrawableResourceKey): Boolean {
-        val left = resourceIdentity
-        val right = other.resourceIdentity
-        return if (left != null && right != null) {
-            left == right
-        } else {
-            resource == other.resource
-        }
-    }
 
     override fun hashCode(): Int {
         var result = resourceIdentity?.hashCode() ?: resource.hashCode()
@@ -264,13 +366,20 @@ public class DrawableResourceModel(
     public val resource: DrawableResource,
     /** The [ResourceEnvironment] used to resolve qualifier-matched variants. */
     public val environment: ResourceEnvironment,
-    /** Explicit configuration qualifiers captured for deterministic disk cache invalidation. */
-    public val qualifiers: DrawableResourceQualifiers? = null,
+    qualifiers: DrawableResourceQualifiers? = null,
 ) {
+    /** Explicit configuration qualifiers captured for deterministic disk cache invalidation. */
+    public val qualifiers: DrawableResourceQualifiers? =
+        if (qualifiers === UNSPECIFIED_QUALIFIERS) {
+            resolveQualifiersFromEnvironment(environment)
+                ?: currentSystemDrawableResourceQualifiers()
+        } else {
+            qualifiers
+        }
     private val resourceIdentity: DrawableResourceIdentity? =
         resolveDrawableResourceIdentity(resource)
     private val effectiveQualifiers: DrawableResourceQualifiers? =
-        qualifiers ?: resolveQualifiersFromEnvironment(environment)
+        this.qualifiers ?: resolveQualifiersFromEnvironment(environment)
 
     /**
      * Wraps [resource] using [getSystemResourceEnvironment] and system configuration qualifiers.
@@ -280,7 +389,7 @@ public class DrawableResourceModel(
     ) : this(
         resource = resource,
         environment = getSystemResourceEnvironment(),
-        qualifiers = currentSystemDrawableResourceQualifiers(),
+        qualifiers = UNSPECIFIED_QUALIFIERS,
     )
 
     /** Builds the corresponding [DrawableResourceKey] for Glide caching. */
@@ -290,19 +399,14 @@ public class DrawableResourceModel(
     override fun equals(other: Any?): Boolean =
         this === other ||
             (other is DrawableResourceModel &&
-                hasSameResource(other) &&
+                hasSameDrawableResource(
+                    resourceIdentity,
+                    resource,
+                    other.resourceIdentity,
+                    other.resource,
+                ) &&
                 environment == other.environment &&
                 effectiveQualifiers == other.effectiveQualifiers)
-
-    private fun hasSameResource(other: DrawableResourceModel): Boolean {
-        val left = resourceIdentity
-        val right = other.resourceIdentity
-        return if (left != null && right != null) {
-            left == right
-        } else {
-            resource == other.resource
-        }
-    }
 
     override fun hashCode(): Int {
         var result = resourceIdentity?.hashCode() ?: resource.hashCode()
@@ -316,6 +420,7 @@ public class DrawableResourceModel(
 
     private companion object {
         private const val HASH_MULTIPLIER = 31
+        private val UNSPECIFIED_QUALIFIERS = DrawableResourceQualifiers(0, false, "")
     }
 }
 
@@ -327,9 +432,8 @@ public class DrawableResourceModel(
 @Composable
 public fun rememberDrawableResourceModel(resource: DrawableResource): DrawableResourceModel {
     val environment = rememberResourceEnvironment()
-    val qualifiers = rememberCurrentDrawableResourceQualifiers()
+    val qualifiers = rememberDrawableResourceQualifiers(environment)
     return remember(resource, environment, qualifiers) {
-        recordRememberedEnvironmentQualifiers(environment, qualifiers)
         DrawableResourceModel(
             resource = resource,
             environment = environment,
@@ -338,10 +442,44 @@ public fun rememberDrawableResourceModel(resource: DrawableResource): DrawableRe
     }
 }
 
+private fun hasSameDrawableResource(
+    leftIdentity: DrawableResourceIdentity?,
+    leftResource: DrawableResource,
+    rightIdentity: DrawableResourceIdentity?,
+    rightResource: DrawableResource,
+): Boolean =
+    if (leftIdentity != null && rightIdentity != null) {
+        leftIdentity == rightIdentity
+    } else {
+        leftResource == rightResource
+    }
+
 private fun KeyDigest.updateLengthPrefixedUtf8(value: String) {
     val bytes = value.encodeToByteArray()
     updateInt(bytes.size)
     update(bytes)
+}
+
+@Composable
+internal fun rememberDrawableResourceQualifiers(
+    environment: ResourceEnvironment
+): DrawableResourceQualifiers {
+    val density = LocalDensity.current.density
+    val isDarkTheme = isSystemInDarkTheme()
+    val locale = Locale.current
+    return remember(environment, density, isDarkTheme, locale) {
+        val resolved =
+            resolveQualifiersFromEnvironment(environment)
+                ?: DrawableResourceQualifiers.fromDensity(
+                    density = density,
+                    isDarkTheme = isDarkTheme,
+                    language = locale.language,
+                    script = locale.script,
+                    region = locale.region,
+                )
+        recordRememberedEnvironmentQualifiers(environment, resolved)
+        resolved
+    }
 }
 
 @Composable

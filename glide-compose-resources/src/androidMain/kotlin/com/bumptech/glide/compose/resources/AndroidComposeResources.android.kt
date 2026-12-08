@@ -13,13 +13,15 @@ import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.withAndroidDefaults
+import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.lang.ref.WeakReference
-import java.net.URI
+import java.net.URL
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okio.BufferedSource
+import okio.FileSystem
 
 private val defaultCoreLock = ReentrantLock()
 private var cachedContextRef: WeakReference<Context>? = null
@@ -55,13 +57,12 @@ internal class AndroidComposeResourceUriReader(private val context: Context? = n
     override suspend fun readUriBytes(uri: String): ByteArray {
         val clean = ComposeResourceUriPatterns.stripQueryAndFragment(uri.trim())
         val relativePath =
-            when {
-                ComposeResourceUriPatterns.isAndroidAssetUri(clean) ->
-                    clean.substring(ComposeResourceUriPatterns.ANDROID_ASSET_PREFIX.length)
-                ComposeResourceUriPatterns.isRelativeComposeResourcePath(clean) ->
+            ComposeResourceUriPatterns.extractAndroidAssetPath(clean)
+                ?: if (ComposeResourceUriPatterns.isRelativeComposeResourcePath(clean)) {
                     clean.removePrefix("./")
-                else -> null
-            }
+                } else {
+                    null
+                }
         val isStreamUri =
             relativePath == null &&
                 (ComposeResourceUriPatterns.isComposeFileUri(clean) ||
@@ -83,19 +84,22 @@ internal class AndroidComposeResourceUriReader(private val context: Context? = n
     private fun readBlockingUriBytes(cleanUri: String, relativePath: String?): ByteArray? =
         if (relativePath != null) {
             try {
-                context?.assets?.open(relativePath)?.use { it.readBytes() }
+                context?.assets?.open(relativePath)?.let(::readAndCloseStream)
             } catch (_: IOException) {
                 null
             }
         } else {
-            val parsed =
-                try {
-                    URI.create(cleanUri)
-                } catch (_: IllegalArgumentException) {
-                    URI.create(cleanUri.replace(" ", "%20"))
+            val localFilePath = ComposeResourceUriPatterns.extractLocalPathFromFileUri(cleanUri)
+            readAndCloseStream(
+                if (localFilePath != null) {
+                    FileInputStream(localFilePath)
+                } else {
+                    URL(cleanUri).openStream()
                 }
-            parsed.toURL().openStream().use { it.readBytes() }
+            )
         }
+
+    private fun readAndCloseStream(stream: InputStream): ByteArray = stream.use { it.readBytes() }
 }
 
 internal actual fun createDefaultComposeResourceUriReader(): ComposeResourceUriReader =
@@ -106,11 +110,7 @@ internal actual fun supportsHttpComposeResourceFallback(): Boolean = false
 internal actual fun isPlatformSupportedComposeResourceUri(uri: String): Boolean = false
 
 internal actual fun registerXmlVectorSourceDecoder(registry: CoreRegistry) {
-    registry.append(
-        BufferedSource::class,
-        AndroidPlatformImage::class,
-        XmlVectorBufferedSourceDecoder(),
-    )
+    registerXmlVectorDecoders(registry, AndroidPlatformImage::class, FileSystem.SYSTEM)
 }
 
 /**

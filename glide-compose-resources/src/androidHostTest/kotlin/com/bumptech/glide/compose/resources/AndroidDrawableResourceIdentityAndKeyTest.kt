@@ -23,11 +23,16 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlinx.coroutines.test.runTest
 import okio.BufferedSource
+import org.jetbrains.compose.resources.DensityQualifier
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.ExperimentalResourceApi
 import org.jetbrains.compose.resources.InternalResourceApi
+import org.jetbrains.compose.resources.LanguageQualifier
+import org.jetbrains.compose.resources.Qualifier
+import org.jetbrains.compose.resources.RegionQualifier
 import org.jetbrains.compose.resources.ResourceEnvironment
 import org.jetbrains.compose.resources.ResourceItem
+import org.jetbrains.compose.resources.ScriptQualifier
 import org.jetbrains.compose.resources.ThemeQualifier
 import org.jetbrains.compose.resources.getSystemResourceEnvironment
 import org.junit.runner.RunWith
@@ -167,90 +172,201 @@ class AndroidDrawableResourceIdentityAndKeyTest {
         }
     }
 
-    private fun collidingResource(id: String, relativePath: String): DrawableResource =
-        DrawableResource(
-            id = id,
-            items =
-                setOf(
-                    ResourceItem(
-                        qualifiers = emptySet(),
-                        path = "composeResources/glide_test_resources/$relativePath",
-                        offset = -1L,
-                        size = -1L,
-                    )
-                ),
+    @Test
+    fun resolveDrawableResourceIdentityPreservesDefaultEmptySetAndMinusOneMetadata() {
+        val defaultRes =
+            DrawableResource(
+                id = "drawable:default_item",
+                items =
+                    setOf(
+                        ResourceItem(
+                            qualifiers = emptySet(),
+                            path = "composeResources/app/drawable/default.png",
+                            offset = -1L,
+                            size = -1L,
+                        )
+                    ),
+            )
+        val defaultIdentity = assertNotNull(resolveDrawableResourceIdentity(defaultRes))
+        assertEquals("drawable:default_item", defaultIdentity.id)
+        assertEquals(
+            listOf(
+                "path=composeResources/app/drawable/default.png;offset=-1;size=-1;qualifiers=[]"
+            ),
+            defaultIdentity.itemsCanonical,
+        )
+    }
+
+    @Test
+    fun resolveDrawableResourceIdentityDistinguishesSwappedOffsetAndSize() {
+        val qualifiers =
+            setOf(
+                LanguageQualifier("zh"),
+                ScriptQualifier("Hans"),
+                RegionQualifier("TW"),
+                ThemeQualifier.DARK,
+                DensityQualifier.XXHDPI,
+            )
+        val offsetFirstRes = packedResource(qualifiers, TEST_ITEM_OFFSET, TEST_ITEM_SIZE)
+        val swappedRes = packedResource(qualifiers, TEST_ITEM_SIZE, TEST_ITEM_OFFSET)
+
+        val identityA = assertNotNull(resolveDrawableResourceIdentity(offsetFirstRes))
+        val identityB = assertNotNull(resolveDrawableResourceIdentity(swappedRes))
+        assertNotEquals(identityA, identityB)
+        assertEquals(
+            listOf(
+                "path=composeResources/app/drawable/packed.bin;offset=10;size=20;" +
+                    "qualifiers=[dpi=480,lang=zh,region=TW,script=Hans,theme=dark]"
+            ),
+            identityA.itemsCanonical,
+        )
+        assertEquals(
+            listOf(
+                "path=composeResources/app/drawable/packed.bin;offset=20;size=10;" +
+                    "qualifiers=[dpi=480,lang=zh,region=TW,script=Hans,theme=dark]"
+            ),
+            identityB.itemsCanonical,
         )
 
-    private fun captureConfiguredEnv(
-        systemResources: Resources,
-        baseConfig: Configuration,
-        isDark: Boolean,
-        targetDpi: Int,
-        locale: Locale,
-    ): ResourceEnvironment {
-        val nightFlag =
-            if (isDark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
-        val updatedConfig =
-            Configuration(baseConfig).apply {
-                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or nightFlag
-                densityDpi = targetDpi
-            }
-        systemResources.configuration.setTo(updatedConfig)
-        Locale.setDefault(locale)
-        return getSystemResourceEnvironment()
+        val env = getSystemResourceEnvironment()
+        val keyA = DrawableResourceKey(offsetFirstRes, env, null)
+        val keyB = DrawableResourceKey(swappedRes, env, null)
+        assertNotEquals(keyA, keyB)
+        assertFalse(digestBytes(keyA).contentEquals(digestBytes(keyB)))
     }
 
-    private fun loadKeyWithEnvironmentOnly(
-        resource: DrawableResource,
-        environment: ResourceEnvironment,
-    ): DrawableResourceKey {
-        val options = CoreOptions().set(ComposeResourceOptions.RESOURCE_ENVIRONMENT, environment)
-        val loadData =
-            DrawableResourceModelLoader()
-                .buildLoadData(
-                    model = resource,
-                    width = CoreTarget.SIZE_ORIGINAL,
-                    height = CoreTarget.SIZE_ORIGINAL,
-                    options = options,
-                )
-        return assertIs(loadData.sourceKey)
-    }
-
-    private suspend fun assertLoadResult(
-        core: GlideCore,
-        resource: DrawableResource,
-        expectedWidth: Int,
-        expectedSource: CoreDataSource,
-    ) {
-        val result =
-            core.execute(
-                ImageRequest.builder(resource, PlatformImage::class)
-                    .config {
-                        override(CoreTarget.SIZE_ORIGINAL)
-                        diskCacheStrategy(CoreDiskCacheStrategy.DATA)
-                    }
-                    .build()
-            )
-        val success = assertIs<GlideResult.Success<PlatformImage>>(result)
+    @Test
+    fun resolveQualifiersFromEnvironmentReadsExplicitLocaleScriptRegionThemeAndDensity() {
+        val systemResources = Resources.getSystem()
+        val originalConfig = Configuration(systemResources.configuration)
+        val originalLocale = Locale.getDefault()
         try {
-            assertEquals(expectedWidth, success.value.width)
-            assertEquals(expectedSource, success.dataSource)
+            val zhHansTw =
+                Locale.Builder().setLanguage("zh").setScript("Hans").setRegion("TW").build()
+            val enLatnUs =
+                Locale.Builder().setLanguage("en").setScript("Latn").setRegion("US").build()
+            val lightMdpiEnv =
+                captureConfiguredEnv(systemResources, originalConfig, false, DPI_MDPI, zhHansTw)
+            val darkXxhdpiEnv =
+                captureConfiguredEnv(systemResources, originalConfig, true, DPI_XXXHDPI, enLatnUs)
+
+            assertEquals(
+                DrawableResourceQualifiers(DPI_MDPI, false, "zh", "Hans", "TW"),
+                resolveQualifiersFromEnvironment(lightMdpiEnv),
+            )
+            val expectedDark = DrawableResourceQualifiers(DPI_XXXHDPI, true, "en", "Latn", "US")
+            assertEquals(expectedDark, resolveQualifiersFromEnvironment(darkXxhdpiEnv))
+
+            val modelKey =
+                DrawableResourceModel(TestRes.drawable.test_raster, darkXxhdpiEnv).toKey()
+            val explicitKey =
+                DrawableResourceKey(TestRes.drawable.test_raster, darkXxhdpiEnv, expectedDark)
+            assertEquals(explicitKey, modelKey)
+            assertContentEquals(digestBytes(explicitKey), digestBytes(modelKey))
         } finally {
-            success.release()
+            systemResources.configuration.setTo(originalConfig)
+            Locale.setDefault(originalLocale)
         }
     }
-
-    private fun digestBytes(key: DrawableResourceKey): ByteArray =
-        Sha256Digest().also { key.updateDiskCacheKey(it) }.digest()
 
     private companion object {
         private const val DPI_MDPI = 160
         private const val DPI_XXHDPI = 480
+        private const val DPI_XXXHDPI = 640
         private const val MDPI_DIM = 2
         private const val XXHDPI_DIM = 4
         private const val TEST_ITEM_OFFSET = 10L
         private const val TEST_ITEM_SIZE = 20L
     }
 }
+
+private fun packedResource(qualifiers: Set<Qualifier>, offset: Long, size: Long): DrawableResource =
+    DrawableResource(
+        id = "drawable:packed",
+        items =
+            setOf(
+                ResourceItem(
+                    qualifiers = qualifiers,
+                    path = "composeResources/app/drawable/packed.bin",
+                    offset = offset,
+                    size = size,
+                )
+            ),
+    )
+
+private fun collidingResource(id: String, relativePath: String): DrawableResource =
+    DrawableResource(
+        id = id,
+        items =
+            setOf(
+                ResourceItem(
+                    qualifiers = emptySet(),
+                    path = "composeResources/glide_test_resources/$relativePath",
+                    offset = -1L,
+                    size = -1L,
+                )
+            ),
+    )
+
+private fun captureConfiguredEnv(
+    systemResources: Resources,
+    baseConfig: Configuration,
+    isDark: Boolean,
+    targetDpi: Int,
+    locale: Locale,
+): ResourceEnvironment {
+    val nightFlag = if (isDark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+    val updatedConfig =
+        Configuration(baseConfig).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or nightFlag
+            densityDpi = targetDpi
+        }
+    systemResources.configuration.setTo(updatedConfig)
+    Locale.setDefault(locale)
+    return getSystemResourceEnvironment()
+}
+
+private fun loadKeyWithEnvironmentOnly(
+    resource: DrawableResource,
+    environment: ResourceEnvironment,
+): DrawableResourceKey {
+    val options = CoreOptions().set(ComposeResourceOptions.RESOURCE_ENVIRONMENT, environment)
+    val loadData =
+        DrawableResourceModelLoader()
+            .buildLoadData(
+                model = resource,
+                width = CoreTarget.SIZE_ORIGINAL,
+                height = CoreTarget.SIZE_ORIGINAL,
+                options = options,
+            )
+    return assertIs(loadData.sourceKey)
+}
+
+private suspend fun assertLoadResult(
+    core: GlideCore,
+    resource: DrawableResource,
+    expectedWidth: Int,
+    expectedSource: CoreDataSource,
+) {
+    val result =
+        core.execute(
+            ImageRequest.builder(resource, PlatformImage::class)
+                .config {
+                    override(CoreTarget.SIZE_ORIGINAL)
+                    diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                }
+                .build()
+        )
+    val success = assertIs<GlideResult.Success<PlatformImage>>(result)
+    try {
+        assertEquals(expectedWidth, success.value.width)
+        assertEquals(expectedSource, success.dataSource)
+    } finally {
+        success.release()
+    }
+}
+
+private fun digestBytes(key: DrawableResourceKey): ByteArray =
+    Sha256Digest().also { key.updateDiskCacheKey(it) }.digest()
 
 private const val ANDROID_ROBOLECTRIC_SDK = 35

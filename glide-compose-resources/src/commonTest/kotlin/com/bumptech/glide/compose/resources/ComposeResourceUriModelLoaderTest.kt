@@ -270,6 +270,123 @@ class ComposeResourceUriModelLoaderTest {
         assertFalse(uriLoader.handles("http://localhost/composeResources/app/icon.png"))
     }
 
+    @Test
+    fun uriPatternsRejectTraversalAndBackslashes() {
+        val unsafeTraversalUris =
+            listOf(
+                "composeResources/../../etc/passwd",
+                "./composeResources/../../etc/passwd",
+                "composeResources/%2e%2e/etc/passwd",
+                "composeResources/%2E%2E%2Fetc/passwd",
+                "composeResources/sample/drawable/..%5csecret.png",
+                "composeResources/sample\\drawable\\icon.png",
+                "file:///android_asset/composeResources/../../etc/passwd",
+                "file:///android_asset/%2e%2e/secret.png",
+                "file:///android_asset/custom\\icon.png",
+                "file:///android_asset/%2fetc/passwd",
+                "file:///android_asset//etc/passwd",
+                "file:///tmp/composeResources/../../etc/passwd",
+                "file:///tmp/composeResources/%2e%2e/etc/passwd",
+                "file:///tmp/composeResources/a\\b.png",
+                "file:///tmp/composeResources/%00secret.png",
+                "jar:file:/app.jar!/composeResources/../../META-INF/MANIFEST.MF",
+                "jar:file:/app.jar!/composeResources/%2e%2e/META-INF/MANIFEST.MF",
+                "jar:file:/dir/../app.jar!/composeResources/sample/drawable/icon.png",
+            )
+        for (uri in unsafeTraversalUris) {
+            assertFalse(
+                ComposeResourceUriModelLoader.isSupportedResourceUri(uri),
+                "Expected rejected traversal URI: $uri",
+            )
+        }
+    }
+
+    @Test
+    fun uriPatternsRejectNonLocalAuthoritiesAndUnsafeHttpComposeUris() {
+        val nonLocalUris =
+            listOf(
+                "file://attacker.com/composeResources/sample/drawable/icon.png",
+                "file://composeResources/sample/drawable/icon.png",
+                "file:////host/share/composeResources/sample/drawable/icon.png",
+                "file:///%2fhost/share/composeResources/sample/drawable/icon.png",
+                "jar:file://attacker.com/lib.jar!/composeResources/sample/drawable/icon.png",
+            )
+        for (uri in nonLocalUris) {
+            assertFalse(
+                ComposeResourceUriModelLoader.isSupportedResourceUri(uri),
+                "Expected rejected non-local URI: $uri",
+            )
+        }
+
+        val unsafeHttpUris =
+            listOf(
+                "http://localhost/composeResources/../../api/private",
+                "https://cdn.example.com/composeResources/%2e%2e/api/private",
+                "https://cdn.example.com/composeResources/a\\b.png",
+                "http://composeResources/icon.png",
+            )
+        for (uri in unsafeHttpUris) {
+            assertFalse(
+                ComposeResourceUriPatterns.isHttpComposeResourceUri(uri),
+                "Expected rejected unsafe HTTP Compose URI: $uri",
+            )
+        }
+
+        val rejectedLocalPaths =
+            listOf(
+                "file://attacker.com/composeResources/icon.png",
+                "file:////host/share/composeResources/icon.png",
+                "file:///%2fhost/share/composeResources/icon.png",
+                "file:///tmp/composeResources/%2e%2e/etc/passwd",
+                "file:///tmp/composeResources/a\\b.png",
+            )
+        for (uri in rejectedLocalPaths) {
+            assertNull(
+                ComposeResourceUriPatterns.extractLocalPathFromFileUri(uri),
+                "Expected null local path for unsafe file URI: $uri",
+            )
+        }
+    }
+
+    @Test
+    fun uriPatternsSafelyPercentDecodeLocalFileAndAssetPaths() {
+        assertEquals(
+            "/Users/dev/My App/dir [1]/composeResources/café+100% legit/icon.png",
+            ComposeResourceUriPatterns.extractLocalPathFromFileUri(
+                "file:///Users/dev/My%20App/dir%20%5B1%5D/composeResources/" +
+                    "caf%C3%A9+100% legit/icon.png?v=1#top"
+            ),
+        )
+        assertEquals(
+            "/tmp/my app/composeResources/sample/icon..png",
+            ComposeResourceUriPatterns.extractLocalPathFromFileUri(
+                "file://localhost/tmp/my%20app/composeResources/sample/icon..png"
+            ),
+        )
+        assertEquals(
+            "C:/my app/composeResources/icon.png",
+            ComposeResourceUriPatterns.extractLocalPathFromFileUri(
+                "file:///C:/my%20app/composeResources/icon.png"
+            ),
+        )
+        assertEquals(
+            "composeResources/my app/icon [1].png",
+            ComposeResourceUriPatterns.extractAndroidAssetPath(
+                "file:///android_asset/composeResources/my%20app/icon%20%5B1%5D.png?v=2"
+            ),
+        )
+        assertTrue(
+            ComposeResourceUriModelLoader.isSupportedResourceUri(
+                "file:///tmp/my..app/composeResources/sample/icon..png"
+            )
+        )
+        assertTrue(
+            ComposeResourceUriModelLoader.isSupportedResourceUri(
+                "file://localhost/tmp/dir [1]/composeResources/sample/icon.png"
+            )
+        )
+    }
+
     private fun buildRoutingTestCore(
         composeFirst: Boolean,
         uriReader: ComposeResourceUriReader,

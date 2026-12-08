@@ -3,10 +3,12 @@
 package com.bumptech.glide.compose.resources
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.Density
+import com.bumptech.glide.compose.GlideRequestManager
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
@@ -16,6 +18,7 @@ import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.engine.cache.Sha256Digest
 import com.bumptech.glide.core.request.target.CoreTarget
+import java.lang.reflect.Proxy
 import java.util.Locale
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -24,13 +27,18 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlinx.coroutines.test.runTest
 import okio.BufferedSource
+import org.jetbrains.compose.resources.DensityQualifier
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.ExperimentalResourceApi
 import org.jetbrains.compose.resources.InternalResourceApi
+import org.jetbrains.compose.resources.LanguageQualifier
+import org.jetbrains.compose.resources.RegionQualifier
 import org.jetbrains.compose.resources.ResourceEnvironment
 import org.jetbrains.compose.resources.ResourceItem
+import org.jetbrains.compose.resources.ScriptQualifier
 import org.jetbrains.compose.resources.ThemeQualifier
 import org.jetbrains.compose.resources.getSystemResourceEnvironment
 import org.jetbrains.compose.resources.rememberResourceEnvironment
@@ -156,6 +164,144 @@ class JvmDrawableResourceIdentityAndKeyTest {
         } finally {
             Locale.setDefault(previousLocale)
         }
+    }
+
+    @Test
+    fun overriddenLocalComposeEnvironmentAlignsQualifiersForModelAndRequestManager() {
+        val localComposeEnvironment = resolveLocalComposeEnvironment()
+        val overrideEnv =
+            createResourceEnvironment(
+                language = "fr",
+                region = "FR",
+                theme = ThemeQualifier.DARK,
+                density = DensityQualifier.XXHDPI,
+            )
+        val nonMatchingEnv =
+            createResourceEnvironment(
+                language = "en",
+                region = "US",
+                theme = ThemeQualifier.LIGHT,
+                density = DensityQualifier.MDPI,
+            )
+        val expectedOverrideQualifiers =
+            DrawableResourceQualifiers(
+                densityDpi = DPI_XXHDPI,
+                isDarkTheme = true,
+                language = "fr",
+                script = "",
+                region = "FR",
+            )
+        val customComposeEnv = createComposeEnvironmentProxy(overrideEnv)
+        val core = createPlatformTestGlideCore()
+        var rememberedModel: DrawableResourceModel? = null
+        var requestManager: GlideRequestManager? = null
+        try {
+            runComposeUiTest {
+                setContent {
+                    CompositionLocalProvider(
+                        LocalDensity provides Density(DENSITY_MDPI),
+                        localComposeEnvironment provides customComposeEnv,
+                    ) {
+                        rememberedModel =
+                            rememberDrawableResourceModel(TestRes.drawable.test_density_raster)
+                        requestManager = rememberGlideResourcesRequestManager(glideCore = core)
+                    }
+                }
+                waitForIdle()
+            }
+            assertEquals(expectedOverrideQualifiers, assertNotNull(rememberedModel).qualifiers)
+            assertManagerOptionsForOverride(
+                manager = assertNotNull(requestManager),
+                overrideEnv = overrideEnv,
+                nonMatchingEnv = nonMatchingEnv,
+                expectedQualifiers = expectedOverrideQualifiers,
+            )
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    private fun createResourceEnvironment(
+        language: String,
+        region: String,
+        theme: ThemeQualifier,
+        density: DensityQualifier,
+    ): ResourceEnvironment =
+        ResourceEnvironment::class
+            .java
+            .constructors
+            .single()
+            .newInstance(
+                LanguageQualifier(language),
+                ScriptQualifier(""),
+                RegionQualifier(region),
+                theme,
+                density,
+            ) as ResourceEnvironment
+
+    private fun createComposeEnvironmentProxy(environment: ResourceEnvironment): Any {
+        val composeEnvClass = Class.forName("org.jetbrains.compose.resources.ComposeEnvironment")
+        return Proxy.newProxyInstance(composeEnvClass.classLoader, arrayOf(composeEnvClass)) {
+            proxy,
+            method,
+            args ->
+            when (method.name) {
+                "rememberEnvironment" -> environment
+                "equals" -> proxy === args?.firstOrNull()
+                "hashCode" -> System.identityHashCode(proxy)
+                "toString" -> "TestComposeEnvironment($environment)"
+                else -> error("Unexpected ComposeEnvironment method: ${method.name}")
+            }
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun resolveLocalComposeEnvironment(): ProvidableCompositionLocal<Any> =
+        Class.forName("org.jetbrains.compose.resources.ResourceEnvironmentKt")
+            .getMethod("getLocalComposeEnvironment")
+            .invoke(null) as ProvidableCompositionLocal<Any>
+
+    private fun assertManagerOptionsForOverride(
+        manager: GlideRequestManager,
+        overrideEnv: ResourceEnvironment,
+        nonMatchingEnv: ResourceEnvironment,
+        expectedQualifiers: DrawableResourceQualifiers,
+    ) {
+        val directQualifiers =
+            manager
+                .load(TestRes.drawable.test_density_raster)
+                .config
+                .options
+                .get(ComposeResourceOptions.RESOURCE_QUALIFIERS)
+        assertEquals(expectedQualifiers, directQualifiers)
+
+        val matchingModelQualifiers =
+            manager
+                .load(
+                    DrawableResourceModel(
+                        TestRes.drawable.test_density_raster,
+                        overrideEnv,
+                        qualifiers = null,
+                    )
+                )
+                .config
+                .options
+                .get(ComposeResourceOptions.RESOURCE_QUALIFIERS)
+        assertEquals(expectedQualifiers, matchingModelQualifiers)
+
+        val mismatchedModelQualifiers =
+            manager
+                .load(
+                    DrawableResourceModel(
+                        TestRes.drawable.test_density_raster,
+                        nonMatchingEnv,
+                        qualifiers = null,
+                    )
+                )
+                .config
+                .options
+                .get(ComposeResourceOptions.RESOURCE_QUALIFIERS)
+        assertNull(mismatchedModelQualifiers)
     }
 
     private fun collidingResource(id: String, relativePath: String): DrawableResource =

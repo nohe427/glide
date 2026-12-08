@@ -22,13 +22,26 @@ internal actual fun resolveDrawableResourceIdentity(
 ): DrawableResourceIdentity? {
     val id = JvmReflectionCache.id.read(resource)
     val items = JvmReflectionCache.items.read(resource)
-    val canonicalItems = items?.mapNotNull(::formatJvmResourceItem)?.sorted()
-    val hasAllItems = items != null && canonicalItems != null && canonicalItems.size == items.size
-    return if (id != null && hasAllItems) {
-        DrawableResourceIdentity(id = id, itemsCanonical = canonicalItems)
-    } else {
-        null
+    var resolved: DrawableResourceIdentity? = null
+    if (id != null && items != null) {
+        val canonicalItems = ArrayList<String>(items.size)
+        var allValid = true
+        for (item in items) {
+            val formatted = formatJvmResourceItem(item)
+            if (formatted == null) {
+                allValid = false
+                break
+            }
+            canonicalItems.add(formatted)
+        }
+        if (allValid) {
+            if (canonicalItems.size > 1) {
+                canonicalItems.sort()
+            }
+            resolved = DrawableResourceIdentity(id = id, itemsCanonical = canonicalItems)
+        }
     }
+    return resolved
 }
 
 internal actual fun resolveQualifiersFromEnvironment(

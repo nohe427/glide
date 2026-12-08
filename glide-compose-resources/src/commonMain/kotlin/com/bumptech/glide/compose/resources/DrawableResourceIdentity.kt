@@ -48,10 +48,16 @@ internal fun recordRememberedEnvironmentQualifiers(
     qualifiers: DrawableResourceQualifiers,
 ) {
     rememberedEnvironmentLock.withLock {
-        val index = rememberedEnvironments.indexOfFirst { it.first == environment }
-        if (index >= 0) {
-            if (rememberedEnvironments[index].second != qualifiers) {
-                rememberedEnvironments[index] = environment to qualifiers
+        var foundIndex = -1
+        for (i in 0 until rememberedEnvironments.size) {
+            if (rememberedEnvironments[i].first == environment) {
+                foundIndex = i
+                break
+            }
+        }
+        if (foundIndex >= 0) {
+            if (rememberedEnvironments[foundIndex].second != qualifiers) {
+                rememberedEnvironments[foundIndex] = environment to qualifiers
             }
         } else {
             if (rememberedEnvironments.size >= MAX_REMEMBERED_ENVIRONMENTS) {
@@ -66,7 +72,15 @@ internal fun findRememberedEnvironmentQualifiers(
     environment: ResourceEnvironment
 ): DrawableResourceQualifiers? =
     rememberedEnvironmentLock.withLock {
-        rememberedEnvironments.firstOrNull { it.first == environment }?.second
+        var matched: DrawableResourceQualifiers? = null
+        for (i in 0 until rememberedEnvironments.size) {
+            val entry = rememberedEnvironments[i]
+            if (entry.first == environment) {
+                matched = entry.second
+                break
+            }
+        }
+        matched
     }
 
 internal fun canonicalizeQualifier(qualifier: Qualifier): String =

@@ -50,6 +50,69 @@ abstract class DrawableResourceKeyAndFormatTest {
     }
 
     @Test
+    fun fromBcp47TagStopsAtSingletonExtensionSubtagsAndIgnoresNumericVariants() {
+        val frExtension =
+            DrawableResourceQualifiers.fromBcp47Tag(
+                tag = "fr-u-ca-gregory",
+                density = DENSITY_MDPI,
+                isDarkTheme = false,
+            )
+        assertEquals("fr", frExtension.language)
+        assertEquals("", frExtension.script)
+        assertEquals("", frExtension.region)
+
+        val zhExtension =
+            DrawableResourceQualifiers.fromBcp47Tag(
+                tag = "zh-u-nu-hant",
+                density = DENSITY_MDPI,
+                isDarkTheme = false,
+            )
+        assertEquals("zh", zhExtension.language)
+        assertEquals("", zhExtension.script)
+        assertEquals("", zhExtension.region)
+
+        val transformedExtension =
+            DrawableResourceQualifiers.fromBcp47Tag(
+                tag = "en-Latn-t-fr-CA",
+                density = DENSITY_XHDPI,
+                isDarkTheme = true,
+            )
+        assertEquals("en", transformedExtension.language)
+        assertEquals("Latn", transformedExtension.script)
+        assertEquals("", transformedExtension.region)
+
+        val privateUseExtension =
+            DrawableResourceQualifiers.fromBcp47Tag(
+                tag = "de-CH-x-private-ab",
+                density = DENSITY_MDPI,
+                isDarkTheme = false,
+            )
+        assertEquals("de", privateUseExtension.language)
+        assertEquals("", privateUseExtension.script)
+        assertEquals("CH", privateUseExtension.region)
+
+        val unRegionWithExtension =
+            DrawableResourceQualifiers.fromBcp47Tag(
+                tag = "es-419-u-nu-latn",
+                density = DENSITY_MDPI,
+                isDarkTheme = false,
+            )
+        assertEquals("es", unRegionWithExtension.language)
+        assertEquals("", unRegionWithExtension.script)
+        assertEquals("419", unRegionWithExtension.region)
+
+        val numericVariant =
+            DrawableResourceQualifiers.fromBcp47Tag(
+                tag = "de-CH-1996",
+                density = DENSITY_MDPI,
+                isDarkTheme = false,
+            )
+        assertEquals("de", numericVariant.language)
+        assertEquals("", numericVariant.script)
+        assertEquals("CH", numericVariant.region)
+    }
+
+    @Test
     fun drawableResourceKeyInvalidatesEqualityAndDiskDigestAcrossAllQualifiers() = runTest {
         withTestComposeResourcesEnvironment {
             val env = getSystemResourceEnvironment()

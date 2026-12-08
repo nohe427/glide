@@ -29,8 +29,10 @@ import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.data.CoreDataFetcher
+import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.engine.CoreEngineKey
 import com.bumptech.glide.core.load.engine.CoreGlideException
+import com.bumptech.glide.core.load.engine.cache.Sha256Digest
 import com.bumptech.glide.core.load.model.CoreModelLoader
 import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
 import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
@@ -42,6 +44,7 @@ import kotlin.reflect.KClass
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
@@ -50,7 +53,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import okio.Buffer
 import okio.BufferedSource
-import org.jetbrains.compose.resources.getSystemResourceEnvironment
+import org.jetbrains.compose.resources.ResourceEnvironment
+import org.jetbrains.compose.resources.rememberResourceEnvironment
 
 abstract class BaseDrawableResourceUiIntegrationTest {
     private var syncEnvToken: Any? = null
@@ -291,6 +295,8 @@ abstract class BaseDrawableResourceUiIntegrationTest {
                     assertSharedNonDrawableEngineKeys(
                         plainManager,
                         assertNotNull(harness.capturedLocalManager),
+                        assertNotNull(harness.capturedLocalEnvironment),
+                        assertNotNull(harness.capturedOtherEnvironment),
                     )
                     assertEquals(
                         listOf(CoreDataSource.MEMORY_CACHE),
@@ -313,6 +319,115 @@ abstract class BaseDrawableResourceUiIntegrationTest {
                 }
             }
         }
+
+    @Test
+    fun rememberGlideResourcesRequestManagerRecordsEnvironmentAndIsolatesMismatchedModels() =
+        runComposeUiTest {
+            withTestComposeResourcesEnvironment {
+                var mdpiEnv: ResourceEnvironment? = null
+                var xxhdpiEnv: ResourceEnvironment? = null
+                var mdpiManager: GlideRequestManager? = null
+                val core = createPlatformTestGlideCore()
+                core.clearDiskCache()
+                core.clearMemory()
+                try {
+                    setContent {
+                        CompositionLocalProvider(LocalDensity provides Density(DENSITY_MDPI)) {
+                            ProvideGlideResourcesRequestManager(glideCore = core) {
+                                mdpiEnv = rememberResourceEnvironment()
+                                mdpiManager = LocalGlideRequestManager.current
+                            }
+                        }
+                        CompositionLocalProvider(LocalDensity provides Density(DENSITY_XXHDPI)) {
+                            xxhdpiEnv = rememberResourceEnvironment()
+                        }
+                    }
+                    waitForIdle()
+
+                    val localEnv = assertNotNull(mdpiEnv)
+                    val differentEnv = assertNotNull(xxhdpiEnv)
+                    val manager = assertNotNull(mdpiManager)
+
+                    val resolvedLocalQualifiers =
+                        assertNotNull(resolveQualifiersFromEnvironment(localEnv))
+                    assertEquals(DPI_MDPI, resolvedLocalQualifiers.densityDpi)
+                    val recordedKey =
+                        DrawableResourceKey(
+                            resource = TestRes.drawable.test_density_raster,
+                            environment = localEnv,
+                            qualifiers = null,
+                        )
+                    val explicitKey =
+                        DrawableResourceKey(
+                            resource = TestRes.drawable.test_density_raster,
+                            environment = localEnv,
+                            qualifiers = resolvedLocalQualifiers,
+                        )
+                    assertEquals(explicitKey, recordedKey)
+                    assertContentEquals(
+                        Sha256Digest().also { explicitKey.updateDiskCacheKey(it) }.digest(),
+                        Sha256Digest().also { recordedKey.updateDiskCacheKey(it) }.digest(),
+                    )
+
+                    assertMismatchedLoadDoesNotPoisonDirectComposeCache(
+                        core = core,
+                        manager = manager,
+                        differentEnv = differentEnv,
+                    )
+                } finally {
+                    core.clearDiskCache()
+                    core.shutdown()
+                }
+            }
+        }
+
+    private suspend fun assertMismatchedLoadDoesNotPoisonDirectComposeCache(
+        core: GlideCore,
+        manager: GlideRequestManager,
+        differentEnv: ResourceEnvironment,
+    ) {
+        val mismatchedModel =
+            DrawableResourceModel(
+                resource = TestRes.drawable.test_density_raster,
+                environment = differentEnv,
+                qualifiers = null,
+            )
+        val mismatchedConfig = manager.load(mismatchedModel).config
+        assertNull(mismatchedConfig.options.get(ComposeResourceOptions.RESOURCE_QUALIFIERS))
+        assertNull(mismatchedConfig.options.get(ComposeResourceOptions.RESOURCE_ENVIRONMENT))
+
+        val mismatchedResult =
+            core.execute(
+                manager
+                    .load(mismatchedModel)
+                    .override(CoreTarget.SIZE_ORIGINAL)
+                    .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                    .buildImageRequest()
+            )
+        val mismatchedSuccess = assertIs<GlideResult.Success<PlatformImage>>(mismatchedResult)
+        try {
+            assertEquals(RASTER_XXHDPI_DIM, mismatchedSuccess.value.width)
+        } finally {
+            mismatchedSuccess.release()
+        }
+
+        core.clearMemory()
+        val directComposeResult =
+            core.execute(
+                manager
+                    .load(TestRes.drawable.test_density_raster)
+                    .override(CoreTarget.SIZE_ORIGINAL)
+                    .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                    .buildImageRequest()
+            )
+        val directComposeSuccess = assertIs<GlideResult.Success<PlatformImage>>(directComposeResult)
+        try {
+            assertEquals(RASTER_DEFAULT_DIM, directComposeSuccess.value.width)
+            assertEquals(CoreDataSource.LOCAL, directComposeSuccess.dataSource)
+        } finally {
+            directComposeSuccess.release()
+        }
+    }
 
     private fun assertDensityReloaded(
         stateLock: ReentrantLock,
@@ -380,6 +495,8 @@ private class SharedCacheTestHarness(pngBytes: ByteArray) {
     private val successSources = mutableListOf<CoreDataSource>()
     var densityScale by mutableStateOf(TEST_MDPI_DENSITY)
     var capturedLocalManager: GlideRequestManager? = null
+    var capturedLocalEnvironment: ResourceEnvironment? = null
+    var capturedOtherEnvironment: ResourceEnvironment? = null
     val core: GlideCore =
         createFakeRemoteCore(pngBytes) { stateLock.withLock { remoteLoadCount += 1 } }
     private val directListener = createImageWidthListener { width ->
@@ -398,8 +515,12 @@ private class SharedCacheTestHarness(pngBytes: ByteArray) {
 
     @androidx.compose.runtime.Composable
     fun Render() {
+        CompositionLocalProvider(LocalDensity provides Density(TEST_XXHDPI_DENSITY)) {
+            capturedOtherEnvironment = rememberResourceEnvironment()
+        }
         CompositionLocalProvider(LocalDensity provides Density(densityScale)) {
             ProvideGlideResourcesRequestManager(glideCore = core) {
+                capturedLocalEnvironment = rememberResourceEnvironment()
                 capturedLocalManager = LocalGlideRequestManager.current
                 SharedUrlAndDirectDrawableContent(
                     onUrlSuccess = { source -> stateLock.withLock { successSources += source } },
@@ -412,6 +533,7 @@ private class SharedCacheTestHarness(pngBytes: ByteArray) {
 
 private const val TEST_IMAGE_DIM = 32
 private const val TEST_MDPI_DENSITY = 1.0f
+private const val TEST_XXHDPI_DENSITY = 3.0f
 private const val TEST_REMOTE_URL = "https://example.com/compose-resources-shared.png"
 
 private data class NonDrawableCustomModel(val id: String)
@@ -531,6 +653,8 @@ private fun createFakeRemoteCore(pngBytes: ByteArray, onFetch: () -> Unit): Glid
 private fun assertSharedNonDrawableEngineKeys(
     plainManager: GlideRequestManager,
     localManager: GlideRequestManager,
+    localEnvironment: ResourceEnvironment,
+    otherEnvironment: ResourceEnvironment,
 ) {
     assertEquals(plainManager.defaultConfig, localManager.defaultConfig)
     for (model in
@@ -565,12 +689,22 @@ private fun assertSharedNonDrawableEngineKeys(
     val qualifierlessWrapper =
         DrawableResourceModel(
             resource = TestRes.drawable.test_raster,
-            environment = getSystemResourceEnvironment(),
+            environment = localEnvironment,
             qualifiers = null,
         )
     val wrapperCfg = localManager.load(qualifierlessWrapper).config
     assertNull(wrapperCfg.options.get(ComposeResourceOptions.RESOURCE_ENVIRONMENT))
     assertNotNull(wrapperCfg.options.get(ComposeResourceOptions.RESOURCE_QUALIFIERS))
+
+    val mismatchedWrapper =
+        DrawableResourceModel(
+            resource = TestRes.drawable.test_raster,
+            environment = otherEnvironment,
+            qualifiers = null,
+        )
+    val mismatchedCfg = localManager.load(mismatchedWrapper).config
+    assertNull(mismatchedCfg.options.get(ComposeResourceOptions.RESOURCE_ENVIRONMENT))
+    assertNull(mismatchedCfg.options.get(ComposeResourceOptions.RESOURCE_QUALIFIERS))
 }
 
 private fun engineKeyForModel(model: Any, config: RequestConfig): CoreEngineKey =

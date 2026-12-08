@@ -1,6 +1,7 @@
 package com.bumptech.glide.compose.resources
 
 import com.bumptech.glide.core.CorePriority
+import com.bumptech.glide.core.CoreRegistry
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
 import com.bumptech.glide.core.PlatformImage
@@ -17,6 +18,7 @@ import com.bumptech.glide.core.signature.CoreObjectKey
 import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
@@ -158,6 +160,42 @@ abstract class BaseUriRoutingIntegrationTest {
                     } finally {
                         success.release()
                     }
+                }
+            } finally {
+                core.clearDiskCache()
+                core.shutdown()
+            }
+        }
+    }
+
+    @Test
+    fun unsafeTraversalAndNonLocalFileUrisDoNotMatchComposeLoader() = runTest {
+        withTestComposeResourcesEnvironment {
+            val core = createPlatformTestGlideCore()
+            core.clearDiskCache()
+            core.clearMemory()
+            try {
+                val unsafeUris =
+                    listOf(
+                        "composeResources/../../drawable/test_raster.png",
+                        "./composeResources/%2e%2e/drawable/test_raster.png",
+                        "file:///tmp/composeResources/%2e%2e/test_raster.png",
+                        "file://attacker.com/composeResources/glide_test_resources/" +
+                            "drawable/test_raster.png",
+                        "file:////host/share/composeResources/glide_test_resources/" +
+                            "drawable/test_raster.png",
+                    )
+                for (uri in unsafeUris) {
+                    assertFailsWith<CoreRegistry.NoModelLoaderAvailableException> {
+                        core.registry.getModelLoaders(uri)
+                    }
+                    val result =
+                        core.execute(
+                            ImageRequest.builder(uri, PlatformImage::class)
+                                .config { override(CoreTarget.SIZE_ORIGINAL) }
+                                .build()
+                        )
+                    assertIs<GlideResult.Failure>(result)
                 }
             } finally {
                 core.clearDiskCache()

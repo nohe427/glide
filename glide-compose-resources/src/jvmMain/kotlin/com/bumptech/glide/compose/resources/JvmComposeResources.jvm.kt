@@ -8,14 +8,26 @@ import com.bumptech.glide.core.withJvmDefaults
 import java.awt.GraphicsEnvironment
 import java.awt.HeadlessException
 import java.io.File
-import java.net.URI
-import java.net.URISyntaxException
+import java.io.FileNotFoundException
 import java.util.Locale
+import java.util.jar.JarFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okio.BufferedSource
+import okio.FileSystem
+import org.jetbrains.compose.resources.getSystemResourceEnvironment
 
 private const val DEFAULT_DENSITY_SCALE = 1.0f
+private const val SYSTEM_ENV_REFRESH_INTERVAL_NANOS = 1_000_000_000L
+private const val JAR_ENTRY_SEPARATOR = "!/"
+private const val JAR_PREFIX_LENGTH = "jar:".length
+
+private class CachedJvmSystemQualifiers(
+    val locale: Locale,
+    val qualifiers: DrawableResourceQualifiers,
+    val refreshedAtNanos: Long,
+)
+
+@Volatile private var cachedJvmSystemQualifiers: CachedJvmSystemQualifiers? = null
 
 private val defaultJvmCore: GlideCore by lazy {
     GlideCore.builder().withJvmDefaults().installComposeResources().build()
@@ -23,14 +35,35 @@ private val defaultJvmCore: GlideCore by lazy {
 
 internal actual fun currentSystemDrawableResourceQualifiers(): DrawableResourceQualifiers {
     val locale = Locale.getDefault()
-    return DrawableResourceQualifiers.fromDensity(
+    val nowNanos = System.nanoTime()
+    val cached = cachedJvmSystemQualifiers
+    val sameLocale = cached != null && (cached.locale === locale || cached.locale == locale)
+    if (
+        sameLocale &&
+            (nowNanos - cached.refreshedAtNanos) in 0L until SYSTEM_ENV_REFRESH_INTERVAL_NANOS
+    ) {
+        return cached.qualifiers
+    }
+    val resolved =
+        resolveQualifiersFromEnvironment(getSystemResourceEnvironment())
+            ?: fallbackSystemDrawableResourceQualifiers(locale)
+    cachedJvmSystemQualifiers =
+        CachedJvmSystemQualifiers(
+            locale = locale,
+            qualifiers = resolved,
+            refreshedAtNanos = nowNanos,
+        )
+    return resolved
+}
+
+private fun fallbackSystemDrawableResourceQualifiers(locale: Locale): DrawableResourceQualifiers =
+    DrawableResourceQualifiers.fromDensity(
         density = resolveJvmDensityScale(),
         isDarkTheme = false,
         language = locale.language.orEmpty(),
         script = locale.script.orEmpty(),
         region = locale.country.orEmpty(),
     )
-}
 
 private fun resolveJvmDensityScale(): Float =
     try {
@@ -51,61 +84,64 @@ private fun resolveJvmDensityScale(): Float =
 
 private class JvmComposeResourceUriReader : ComposeResourceUriReader {
     override suspend fun readUriBytes(uri: String): ByteArray {
-        val trimmed = uri.trim()
-        return when {
-            ComposeResourceUriPatterns.isRelativeComposeResourcePath(trimmed) ->
-                readComposeResourcePathBytes(
-                    ComposeResourceUriPatterns.stripQueryAndFragment(trimmed).removePrefix("./")
-                )
-            ComposeResourceUriPatterns.isComposeFileUri(trimmed) ->
-                withContext(Dispatchers.IO) { readLocalFileUriBytes(trimmed) }
-            ComposeResourceUriPatterns.isComposeJarUri(trimmed) ->
-                withContext(Dispatchers.IO) {
-                    parseLenientUri(trimmed).toURL().openStream().use { it.readBytes() }
-                }
-            else -> throw IllegalArgumentException("Unsupported Compose resource URI: $uri")
-        }
-    }
-
-    private fun readLocalFileUriBytes(trimmed: String): ByteArray {
-        val localFile = resolveLocalFile(trimmed)
-        return if (localFile != null) {
-            localFile.readBytes()
-        } else {
-            parseLenientUri(trimmed).toURL().openStream().use { it.readBytes() }
-        }
-    }
-
-    private fun resolveLocalFile(trimmed: String): File? {
-        val clean = ComposeResourceUriPatterns.stripQueryAndFragment(trimmed)
-        val parsed = tryParseUri(clean) ?: tryParseUri(clean.replace(" ", "%20"))
-        val resolvedFromUri =
-            if (parsed != null && !parsed.isOpaque) {
-                when {
-                    parsed.authority.isNullOrEmpty() -> File(parsed)
-                    parsed.authority.equals("localhost", ignoreCase = true) &&
-                        !parsed.path.isNullOrEmpty() -> File(URI("file", null, parsed.path, null))
-                    else -> null
+        val clean = ComposeResourceUriPatterns.stripQueryAndFragment(uri.trim())
+        val relativePath =
+            if (ComposeResourceUriPatterns.isRelativeComposeResourcePath(clean)) {
+                clean.removePrefix("./")
+            } else {
+                null
+            }
+        val localFilePath =
+            if (relativePath == null) {
+                ComposeResourceUriPatterns.extractLocalPathFromFileUri(clean)?.takeIf {
+                    it.contains(ComposeResourceUriPatterns.COMPOSE_RESOURCES_PATH_SEGMENT)
                 }
             } else {
                 null
             }
-        return resolvedFromUri
-            ?: ComposeResourceUriPatterns.extractLocalPathFromFileUri(clean)?.let(::File)
-    }
-
-    private fun parseLenientUri(trimmed: String): URI {
-        val clean = ComposeResourceUriPatterns.stripQueryAndFragment(trimmed)
-        return tryParseUri(clean) ?: URI(clean.replace(" ", "%20"))
-    }
-
-    @Suppress("SwallowedException")
-    private fun tryParseUri(raw: String): URI? =
-        try {
-            URI(raw)
-        } catch (_: URISyntaxException) {
-            null
+        val isJarUri =
+            relativePath == null &&
+                localFilePath == null &&
+                ComposeResourceUriPatterns.isComposeJarUri(clean)
+        if (relativePath == null && localFilePath == null && !isJarUri) {
+            throw IllegalArgumentException("Unsupported Compose resource URI: $uri")
         }
+        return if (relativePath != null) {
+            readComposeResourcePathBytes(relativePath)
+        } else {
+            withContext(Dispatchers.IO) {
+                if (localFilePath != null) {
+                    File(localFilePath).readBytes()
+                } else {
+                    readJarUriBytes(clean)
+                }
+            }
+        }
+    }
+
+    private fun readJarUriBytes(cleanJarUri: String): ByteArray {
+        val sepIndex = cleanJarUri.indexOf(JAR_ENTRY_SEPARATOR)
+        val jarFilePath =
+            checkNotNull(
+                ComposeResourceUriPatterns.extractLocalPathFromFileUri(
+                    cleanJarUri.substring(JAR_PREFIX_LENGTH, sepIndex)
+                )
+            )
+        val entryPath =
+            decodePercentEncodedSlice(
+                cleanJarUri,
+                sepIndex + JAR_ENTRY_SEPARATOR.length,
+                cleanJarUri.length,
+            )
+        return JarFile(jarFilePath).use { jar ->
+            val entry =
+                jar.getJarEntry(entryPath)
+                    ?: throw FileNotFoundException(
+                        "Missing Compose resource JAR entry '$entryPath' in $jarFilePath"
+                    )
+            jar.getInputStream(entry).use { it.readBytes() }
+        }
+    }
 }
 
 internal actual fun createDefaultComposeResourceUriReader(): ComposeResourceUriReader =
@@ -116,11 +152,7 @@ internal actual fun supportsHttpComposeResourceFallback(): Boolean = false
 internal actual fun isPlatformSupportedComposeResourceUri(uri: String): Boolean = false
 
 internal actual fun registerXmlVectorSourceDecoder(registry: CoreRegistry) {
-    registry.append(
-        BufferedSource::class,
-        JvmPlatformImage::class,
-        XmlVectorBufferedSourceDecoder(),
-    )
+    registerXmlVectorDecoders(registry, JvmPlatformImage::class, FileSystem.SYSTEM)
 }
 
 @Composable internal actual fun rememberDefaultGlideResourcesCore(): GlideCore = defaultJvmCore

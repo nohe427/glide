@@ -3,12 +3,11 @@
 package com.bumptech.glide.compose.resources
 
 import kotlin.js.ExperimentalWasmJsInterop
+import kotlin.js.JsAny
 import kotlin.js.js
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.ResourceEnvironment
 import org.jetbrains.compose.resources.getSystemResourceEnvironment
-
-private const val CSS_DPI_PER_PIXEL_RATIO = 96
 
 internal actual fun resolveDrawableResourceIdentity(
     resource: DrawableResource
@@ -23,67 +22,62 @@ internal actual fun resolveQualifiersFromEnvironment(
         findRememberedEnvironmentQualifiers(environment)
     }
 
-private fun resolveWasmSystemEnvironmentQualifiers(): DrawableResourceQualifiers {
-    val rawDensity = jsSystemDevicePixelRatio()
-    val dpi =
-        if (rawDensity > 0.0 && rawDensity.isFinite()) {
-            (rawDensity * CSS_DPI_PER_PIXEL_RATIO).toInt()
-        } else {
-            CSS_DPI_PER_PIXEL_RATIO
-        }
-    val parsed =
-        DrawableResourceQualifiers.fromBcp47Tag(
-            tag = jsSystemLanguageTag(),
-            density = 1.0f,
-            isDarkTheme = jsSystemPrefersDarkTheme(),
+internal fun resolveWasmSystemEnvironmentQualifiers(): DrawableResourceQualifiers {
+    val snapshot = jsSystemEnvironmentSnapshot()
+    val dpi = snapshot.dpi
+    val isDarkTheme = snapshot.isDark
+    return if (snapshot.hasIntl) {
+        DrawableResourceQualifiers.fromDpi(
+            dpi = dpi,
+            isDarkTheme = isDarkTheme,
+            language = snapshot.language,
+            script = snapshot.script,
+            region = snapshot.region,
         )
-    return DrawableResourceQualifiers.fromDpi(
-        dpi = dpi,
-        isDarkTheme = parsed.isDarkTheme,
-        language = jsIntlLocaleLanguage().ifEmpty { parsed.language },
-        script = jsIntlLocaleScript().ifEmpty { parsed.script },
-        region = jsIntlLocaleRegion().ifEmpty { parsed.region },
-    )
+    } else {
+        DrawableResourceQualifiers.fromBcp47TagWithDpi(
+            tag = snapshot.tag,
+            dpi = dpi,
+            isDarkTheme = isDarkTheme,
+        )
+    }
 }
 
-private fun jsSystemDevicePixelRatio(): Double =
-    js(
-        "typeof window !== 'undefined' && typeof window.devicePixelRatio === 'number' ? " +
-            "window.devicePixelRatio : 1.0"
-    )
+private external interface WasmSystemEnvironmentSnapshot : JsAny {
+    val dpi: Int
+    val isDark: Boolean
+    val hasIntl: Boolean
+    val tag: String
+    val language: String
+    val script: String
+    val region: String
+}
 
-private fun jsSystemPrefersDarkTheme(): Boolean =
+private fun jsSystemEnvironmentSnapshot(): WasmSystemEnvironmentSnapshot =
     js(
-        "typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? " +
-            "Boolean(window.matchMedia('(prefers-color-scheme: dark)').matches) : false"
-    )
-
-private fun jsSystemLanguageTag(): String =
-    js(
-        "typeof window !== 'undefined' && window.navigator && " +
-            "typeof window.navigator.language === 'string' ? window.navigator.language : 'en'"
-    )
-
-private fun jsIntlLocaleLanguage(): String =
-    js(
-        "(() => { try { const tag = typeof window !== 'undefined' && window.navigator && " +
-            "window.navigator.language; return tag && typeof Intl !== 'undefined' && " +
-            "typeof Intl.Locale === 'function' ? (new Intl.Locale(tag).language || '') : ''; " +
-            "} catch (_) { return ''; } })()"
-    )
-
-private fun jsIntlLocaleScript(): String =
-    js(
-        "(() => { try { const tag = typeof window !== 'undefined' && window.navigator && " +
-            "window.navigator.language; return tag && typeof Intl !== 'undefined' && " +
-            "typeof Intl.Locale === 'function' ? (new Intl.Locale(tag).script || '') : ''; " +
-            "} catch (_) { return ''; } })()"
-    )
-
-private fun jsIntlLocaleRegion(): String =
-    js(
-        "(() => { try { const tag = typeof window !== 'undefined' && window.navigator && " +
-            "window.navigator.language; return tag && typeof Intl !== 'undefined' && " +
-            "typeof Intl.Locale === 'function' ? (new Intl.Locale(tag).region || '') : ''; " +
-            "} catch (_) { return ''; } })()"
+        """(() => {
+            const hasWin = typeof window !== 'undefined';
+            const raw = hasWin && typeof window.devicePixelRatio === 'number'
+                ? window.devicePixelRatio : 1.0;
+            const dpi = raw > 0 && Number.isFinite(raw)
+                ? Math.min(Math.trunc(raw * 96), 640) : 96;
+            const isDark = hasWin && typeof window.matchMedia === 'function'
+                ? Boolean(window.matchMedia('(prefers-color-scheme: dark)').matches) : false;
+            const tag = hasWin && window.navigator && typeof window.navigator.language === 'string'
+                ? window.navigator.language : 'en';
+            let language = '';
+            let script = '';
+            let region = '';
+            let hasIntl = false;
+            try {
+                if (tag && typeof Intl !== 'undefined' && typeof Intl.Locale === 'function') {
+                    const loc = new Intl.Locale(tag);
+                    language = loc.language || '';
+                    script = loc.script || '';
+                    region = loc.region || '';
+                    hasIntl = language.length > 0;
+                }
+            } catch (_) {}
+            return { dpi, isDark, hasIntl, tag, language, script, region };
+        })()"""
     )

@@ -1,13 +1,24 @@
+@file:OptIn(ExperimentalTestApi::class)
+
 package com.bumptech.glide.compose.resources
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.unit.Density
+import com.bumptech.glide.core.CorePriority
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
 import com.bumptech.glide.core.PlatformImage
+import com.bumptech.glide.core.concurrent.ReentrantLock
+import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.CoreImageType
 import com.bumptech.glide.core.load.CoreKey
 import com.bumptech.glide.core.load.CoreOptions
+import com.bumptech.glide.core.load.data.CoreDataFetcher
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.engine.CoreGlideException
 import com.bumptech.glide.core.load.resource.bitmap.CoreDefaultImageHeaderParser
@@ -16,12 +27,22 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
 import okio.BufferedSource
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.ResourceEnvironment
 import org.jetbrains.compose.resources.getSystemResourceEnvironment
+import org.jetbrains.compose.resources.rememberResourceEnvironment
 
 abstract class DrawableResourceIntegrationTest {
     @Test
@@ -279,7 +300,278 @@ abstract class DrawableResourceIntegrationTest {
                     options = CoreOptions(),
                 )
             val key = assertIs<DrawableResourceKey>(loadData.sourceKey)
-            assertEquals(currentSystemDrawableResourceQualifiers(), key.qualifiers)
+            val expectedQualifiers =
+                resolveQualifiersFromEnvironment(getSystemResourceEnvironment())
+                    ?: currentSystemDrawableResourceQualifiers()
+            assertEquals(expectedQualifiers, key.qualifiers)
+        }
+    }
+
+    @Test
+    fun qualifierlessModelLoaderIgnoresMismatchedComposeOptionsInFavorOfModelEnvironment() {
+        val syncToken = installSyncTestEnvironment()
+        try {
+            runComposeUiTest {
+                withTestComposeResourcesEnvironment {
+                    var composeEnv: ResourceEnvironment? = null
+                    var composeQualifiers: DrawableResourceQualifiers? = null
+                    var differentEnv: ResourceEnvironment? = null
+                    var differentQualifiers: DrawableResourceQualifiers? = null
+                    setContent {
+                        CompositionLocalProvider(LocalDensity provides Density(DENSITY_MDPI)) {
+                            composeEnv = rememberResourceEnvironment()
+                            composeQualifiers = rememberCurrentDrawableResourceQualifiers()
+                        }
+                        CompositionLocalProvider(LocalDensity provides Density(DENSITY_XXHDPI)) {
+                            differentEnv = rememberResourceEnvironment()
+                            differentQualifiers = rememberCurrentDrawableResourceQualifiers()
+                        }
+                    }
+                    waitForIdle()
+                    assertQualifierlessModelIgnoresMismatchedOptions(
+                        composeEnv = assertNotNull(composeEnv),
+                        composeQualifiers = assertNotNull(composeQualifiers),
+                        differentEnv = assertNotNull(differentEnv),
+                        differentQualifiers = assertNotNull(differentQualifiers),
+                    )
+                }
+            }
+        } finally {
+            teardownSyncTestEnvironment(syncToken)
+        }
+    }
+
+    private fun assertQualifierlessModelIgnoresMismatchedOptions(
+        composeEnv: ResourceEnvironment,
+        composeQualifiers: DrawableResourceQualifiers,
+        differentEnv: ResourceEnvironment,
+        differentQualifiers: DrawableResourceQualifiers,
+    ) {
+        val mismatchedOptions =
+            CoreOptions()
+                .set(ComposeResourceOptions.RESOURCE_ENVIRONMENT, composeEnv)
+                .set(ComposeResourceOptions.RESOURCE_QUALIFIERS, composeQualifiers)
+        val unrecordedKey = buildQualifierlessModelKey(differentEnv, mismatchedOptions)
+        assertNotEquals(composeQualifiers, unrecordedKey.qualifiers)
+
+        recordRememberedEnvironmentQualifiers(differentEnv, differentQualifiers)
+        val recordedOptionsWithoutEnv =
+            CoreOptions().set(ComposeResourceOptions.RESOURCE_QUALIFIERS, composeQualifiers)
+        val resolvedKey = buildQualifierlessModelKey(differentEnv, recordedOptionsWithoutEnv)
+        assertEquals(differentQualifiers, resolvedKey.qualifiers)
+    }
+
+    @Test
+    fun composeBytesFetcherFailsCleanlyWhenExternalLoadScopeAlreadyCancelled() = runTest {
+        withTestComposeResourcesEnvironment {
+            val cancelledScope = CoroutineScope(SupervisorJob())
+            cancelledScope.cancel()
+
+            val directFailures = mutableListOf<Exception>()
+            var readyCalls = 0
+            val loader =
+                DrawableResourceModelLoader(externalLoadScope = cancelledScope) { _, _ ->
+                    fail("bytesLoader must not execute on an already-cancelled external scope")
+                }
+            val loadData =
+                loader.buildLoadData(
+                    model = TestRes.drawable.test_raster,
+                    width = CoreTarget.SIZE_ORIGINAL,
+                    height = CoreTarget.SIZE_ORIGINAL,
+                    options = CoreOptions(),
+                )
+            loadData.fetcher.loadData(
+                CorePriority.NORMAL,
+                object : CoreDataFetcher.DataCallback<BufferedSource> {
+                    override fun onDataReady(data: BufferedSource?) {
+                        readyCalls += 1
+                    }
+
+                    override fun onLoadFailed(e: Exception) {
+                        directFailures += e
+                    }
+                },
+            )
+            assertEquals(0, readyCalls)
+            assertEquals(1, directFailures.size)
+
+            val core = createPlatformTestGlideCore {
+                components {
+                    replace(
+                        DrawableResource::class,
+                        BufferedSource::class,
+                        DrawableResourceModelLoader.Factory(
+                            externalLoadScope = cancelledScope,
+                            bytesLoader = { _, _ ->
+                                fail("bytesLoader must not run after scope cancellation")
+                            },
+                        ),
+                    )
+                }
+            }
+            try {
+                val result =
+                    core.execute(
+                        ImageRequest.builder(TestRes.drawable.test_raster, PlatformImage::class)
+                            .config { override(CoreTarget.SIZE_ORIGINAL) }
+                            .build()
+                    )
+                assertIs<GlideResult.Failure>(result)
+            } finally {
+                core.clearDiskCache()
+                core.shutdown()
+            }
+        }
+    }
+
+    @Test
+    fun composeBytesFetcherFailsCleanlyWhenExternalLoadScopeCancelledMidFlight() = runTest {
+        withTestComposeResourcesEnvironment {
+            val entered = CompletableDeferred<Unit>()
+            val stalled = CompletableDeferred<ByteArray>()
+            val callbackLock = ReentrantLock()
+            var readyCalls = 0
+            val failureDeferred = CompletableDeferred<Exception>()
+            val externalScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+            val loader =
+                DrawableResourceModelLoader(externalLoadScope = externalScope) { _, _ ->
+                    entered.complete(Unit)
+                    stalled.await()
+                }
+            val loadData =
+                loader.buildLoadData(
+                    model = TestRes.drawable.test_raster,
+                    width = CoreTarget.SIZE_ORIGINAL,
+                    height = CoreTarget.SIZE_ORIGINAL,
+                    options = CoreOptions(),
+                )
+            loadData.fetcher.loadData(
+                CorePriority.NORMAL,
+                object : CoreDataFetcher.DataCallback<BufferedSource> {
+                    override fun onDataReady(data: BufferedSource?) {
+                        callbackLock.withLock { readyCalls += 1 }
+                    }
+
+                    override fun onLoadFailed(e: Exception) {
+                        val shouldComplete = callbackLock.withLock { !failureDeferred.isCompleted }
+                        if (shouldComplete) {
+                            failureDeferred.complete(e)
+                        } else {
+                            fail("onLoadFailed invoked multiple times: $e")
+                        }
+                    }
+                },
+            )
+            entered.await()
+            externalScope.cancel()
+            val failure = failureDeferred.await()
+            assertNotNull(failure)
+            assertEquals(0, callbackLock.withLock { readyCalls })
+            stalled.cancel()
+        }
+    }
+
+    @Test
+    fun glideCoreShutdownFailsInFlightExternalExecuteInsteadOfHanging() = runTest {
+        withTestComposeResourcesEnvironment {
+            val externalRequestScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val moduleScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val moduleEntered = CompletableDeferred<Unit>()
+            val moduleStalled = CompletableDeferred<ByteArray>()
+            val shutdownCore = createPlatformTestGlideCore {
+                components {
+                    replace(
+                        DrawableResource::class,
+                        BufferedSource::class,
+                        DrawableResourceModelLoader.Factory(
+                            externalLoadScope = moduleScope,
+                            bytesLoader = { _, _ ->
+                                moduleEntered.complete(Unit)
+                                moduleStalled.await()
+                            },
+                        ),
+                    )
+                }
+            }
+            shutdownCore.registerShutdownHook { moduleScope.cancel() }
+            try {
+                val requestDeferred = async {
+                    shutdownCore.execute(
+                        ImageRequest.builder(TestRes.drawable.test_raster, PlatformImage::class)
+                            .scope(externalRequestScope)
+                            .config { override(CoreTarget.SIZE_ORIGINAL) }
+                            .build()
+                    )
+                }
+                moduleEntered.await()
+                shutdownCore.shutdown()
+                val result = requestDeferred.await()
+                assertIs<GlideResult.Failure>(result)
+            } finally {
+                shutdownCore.clearDiskCache()
+                shutdownCore.shutdown()
+                externalRequestScope.cancel()
+                moduleStalled.cancel()
+            }
+        }
+    }
+
+    private fun buildQualifierlessModelKey(
+        environment: ResourceEnvironment,
+        options: CoreOptions,
+    ): DrawableResourceKey =
+        assertIs(
+            DrawableResourceModelLoader()
+                .buildLoadData(
+                    model =
+                        DrawableResourceModel(
+                            resource = TestRes.drawable.test_density_raster,
+                            environment = environment,
+                            qualifiers = null,
+                        ),
+                    width = CoreTarget.SIZE_ORIGINAL,
+                    height = CoreTarget.SIZE_ORIGINAL,
+                    options = options,
+                )
+                .sourceKey
+        )
+
+    @Test
+    fun composeBytesFetcherWrapsNonExceptionThrowableInsteadOfHanging() = runTest {
+        withTestComposeResourcesEnvironment {
+            val core = createPlatformTestGlideCore {
+                components {
+                    replace(
+                        DrawableResource::class,
+                        BufferedSource::class,
+                        DrawableResourceModelLoader.Factory(
+                            externalLoadScope = null,
+                            bytesLoader = { _, _ -> throw AssertionError("non-exception failure") },
+                        ),
+                    )
+                }
+            }
+            try {
+                val result =
+                    core.execute(
+                        ImageRequest.builder(TestRes.drawable.test_raster, PlatformImage::class)
+                            .config { override(CoreTarget.SIZE_ORIGINAL) }
+                            .build()
+                    )
+                val failure = assertIs<GlideResult.Failure>(result)
+                val hasAssertionCause =
+                    failure.exception.getRootCauses().any { cause ->
+                        cause is AssertionError || cause.cause is AssertionError
+                    }
+                assertTrue(
+                    hasAssertionCause,
+                    "Expected AssertionError cause in ${failure.exception}",
+                )
+            } finally {
+                core.clearDiskCache()
+                core.shutdown()
+            }
         }
     }
 
@@ -327,6 +619,8 @@ abstract class DrawableResourceIntegrationTest {
     )
 
     private companion object {
+        private const val DENSITY_MDPI = 1.0f
+        private const val DENSITY_XXHDPI = 3.0f
         private const val DPI_MDPI = 160
         private const val DPI_XXHDPI = 480
         private const val RASTER_DEFAULT_DIM = 2

@@ -18,10 +18,10 @@ import com.bumptech.glide.core.signature.CoreObjectKey
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.reflect.KClass
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okio.Buffer
 import okio.BufferedSource
@@ -45,7 +45,7 @@ import org.jetbrains.compose.resources.readResourceBytes
 public class DrawableResourceModelLoader
 internal constructor(
     private val externalLoadScope: CoroutineScope?,
-    private val bytesLoader: suspend (ResourceEnvironment, DrawableResource) -> ByteArray,
+    private val bytesLoader: (suspend (ResourceEnvironment, DrawableResource) -> ByteArray)? = null,
 ) : CoreModelLoader<DrawableResource, BufferedSource> {
     /**
      * Creates a [DrawableResourceModelLoader] using [getDrawableResourceBytes] and an optional
@@ -53,7 +53,7 @@ internal constructor(
      */
     public constructor(
         loadScope: CoroutineScope? = null
-    ) : this(externalLoadScope = loadScope, bytesLoader = ::getDrawableResourceBytes)
+    ) : this(externalLoadScope = loadScope, bytesLoader = null)
 
     override fun handles(model: DrawableResource): Boolean = true
 
@@ -67,10 +67,11 @@ internal constructor(
         val resolvedEnvironment = optionEnvironment ?: getSystemResourceEnvironment()
         val resolvedQualifiers =
             options.get(ComposeResourceOptions.RESOURCE_QUALIFIERS)
+                ?: resolveQualifiersFromEnvironment(resolvedEnvironment)
                 ?: if (optionEnvironment == null) {
                     currentSystemDrawableResourceQualifiers()
                 } else {
-                    resolveQualifiersFromEnvironment(resolvedEnvironment)
+                    null
                 }
         val key =
             DrawableResourceKey(
@@ -91,10 +92,17 @@ internal constructor(
         height: Int,
         options: CoreOptions,
     ): CoreModelLoader.LoadData<BufferedSource> {
+        val optionEnvironment = options.get(ComposeResourceOptions.RESOURCE_ENVIRONMENT)
+        val optionQualifiers =
+            if (optionEnvironment == null || optionEnvironment == model.environment) {
+                options.get(ComposeResourceOptions.RESOURCE_QUALIFIERS)
+            } else {
+                null
+            }
         val resolvedQualifiers =
             model.qualifiers
-                ?: options.get(ComposeResourceOptions.RESOURCE_QUALIFIERS)
                 ?: resolveQualifiersFromEnvironment(model.environment)
+                ?: optionQualifiers
         val key =
             DrawableResourceKey(
                 resource = model.resource,
@@ -108,15 +116,17 @@ internal constructor(
         key: DrawableResourceKey
     ): CoreModelLoader.LoadData<BufferedSource> {
         val resourceLabel =
-            resolveDrawableResourceIdentity(key.resource)?.id
-                ?: "DrawableResource#${key.resource.hashCode()}"
+            key.resourceIdentity?.id ?: "DrawableResource#${key.resource.hashCode()}"
         return CoreModelLoader.LoadData(
             sourceKey = key,
             fetcher =
                 ComposeBytesFetcher(
                     resourceLabel = resourceLabel,
                     externalLoadScope = externalLoadScope,
-                    bytesLoader = { bytesLoader(key.environment, key.resource) },
+                    bytesLoader = {
+                        bytesLoader?.invoke(key.environment, key.resource)
+                            ?: getDrawableResourceBytes(key.environment, key.resource)
+                    },
                 ),
         )
     }
@@ -126,16 +136,15 @@ internal constructor(
         private val loader: DrawableResourceModelLoader
 
         /** Creates a [Factory] backed by [getDrawableResourceBytes]. */
-        public constructor() :
-            this(externalLoadScope = null, bytesLoader = ::getDrawableResourceBytes)
+        public constructor() : this(externalLoadScope = null, bytesLoader = null)
 
         internal constructor(
             loadScope: CoroutineScope
-        ) : this(externalLoadScope = loadScope, bytesLoader = ::getDrawableResourceBytes)
+        ) : this(externalLoadScope = loadScope, bytesLoader = null)
 
         internal constructor(
             externalLoadScope: CoroutineScope?,
-            bytesLoader: suspend (ResourceEnvironment, DrawableResource) -> ByteArray,
+            bytesLoader: (suspend (ResourceEnvironment, DrawableResource) -> ByteArray)?,
         ) {
             loader =
                 DrawableResourceModelLoader(
@@ -174,16 +183,15 @@ public class DrawableResourceWrapperModelLoader(private val delegate: DrawableRe
         private val loader: DrawableResourceWrapperModelLoader
 
         /** Creates a [Factory] backed by [getDrawableResourceBytes]. */
-        public constructor() :
-            this(externalLoadScope = null, bytesLoader = ::getDrawableResourceBytes)
+        public constructor() : this(externalLoadScope = null, bytesLoader = null)
 
         internal constructor(
             loadScope: CoroutineScope
-        ) : this(externalLoadScope = loadScope, bytesLoader = ::getDrawableResourceBytes)
+        ) : this(externalLoadScope = loadScope, bytesLoader = null)
 
         internal constructor(
             externalLoadScope: CoroutineScope?,
-            bytesLoader: suspend (ResourceEnvironment, DrawableResource) -> ByteArray,
+            bytesLoader: (suspend (ResourceEnvironment, DrawableResource) -> ByteArray)?,
         ) {
             loader =
                 DrawableResourceWrapperModelLoader(
@@ -437,6 +445,7 @@ private class ComposeBytesFetcher(
 ) : CoreDataFetcher<BufferedSource> {
     private val stateLock = ReentrantLock()
     private val cancelled = AtomicBoolean(false)
+    private var callbackDelivered = false
     private var activeJob: Job? = null
     private var activeSource: BufferedSource? = null
     private var ownedScope: CoroutineScope? = null
@@ -452,36 +461,46 @@ private class ComposeBytesFetcher(
             return
         }
         val scope = resolveLoadScope()
+        if (!scope.isActive) {
+            notifyLoadFailedOnce(
+                callback,
+                CancellationException("Compose resource load scope inactive"),
+            )
+            return
+        }
         val launchedJob =
-            scope.launch(start = CoroutineStart.LAZY) {
+            scope.launch {
                 try {
                     val bytes = bytesLoader()
                     ComposeResourceFormatDetector.requireRasterBytes(bytes, resourceLabel)
                     val buffer = Buffer().write(bytes)
-                    val shouldDeliver =
+                    val deliver =
                         stateLock.withLock {
-                            if (cancelled.value) {
+                            if (cancelled.value || callbackDelivered) {
                                 false
                             } else {
+                                callbackDelivered = true
                                 activeSource = buffer
                                 true
                             }
                         }
-                    if (shouldDeliver) {
+                    if (deliver) {
                         callback.onDataReady(buffer)
                     } else {
                         closeSourceQuietly(buffer)
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
-                    if (!cancelled.value) {
-                        callback.onLoadFailed(e)
-                    }
+                } catch (t: Throwable) {
+                    notifyLoadFailedOnce(callback, t)
                 }
             }
-
-        val shouldStart =
+        launchedJob.invokeOnCompletion { cause ->
+            if (cause != null) {
+                notifyLoadFailedOnce(callback, cause)
+            }
+        }
+        val keepJob =
             stateLock.withLock {
                 if (cancelled.value) {
                     false
@@ -490,10 +509,29 @@ private class ComposeBytesFetcher(
                     true
                 }
             }
-        if (shouldStart) {
-            launchedJob.start()
-        } else {
+        if (!keepJob) {
             launchedJob.cancel()
+        }
+    }
+
+    private fun notifyLoadFailedOnce(
+        callback: CoreDataFetcher.DataCallback<in BufferedSource>,
+        throwable: Throwable,
+    ) {
+        val shouldDeliver =
+            stateLock.withLock {
+                if (cancelled.value || callbackDelivered) {
+                    false
+                } else {
+                    callbackDelivered = true
+                    true
+                }
+            }
+        if (shouldDeliver) {
+            val failure =
+                (throwable as? Exception)
+                    ?: RuntimeException("Compose resource load failed", throwable)
+            callback.onLoadFailed(failure)
         }
     }
 
