@@ -22,6 +22,24 @@
       ":samples:gallery",
       ":samples:kmp-gallery:androidApp"
     ],
+    "targetFlavors": {
+      "gallery": {
+        "targetProjectPath": ":samples:gallery",
+        "targetPackage": "com.bumptech.glide.samples.gallery",
+        "benchmarkClasses": [
+          "com.bumptech.glide.benchmark.macro.GalleryStartupBenchmark",
+          "com.bumptech.glide.benchmark.macro.GalleryScrollBenchmark"
+        ]
+      },
+      "kmpGallery": {
+        "targetProjectPath": ":samples:kmp-gallery:androidApp",
+        "targetPackage": "com.bumptech.glide.samples.kmpgallery",
+        "benchmarkClasses": [
+          "com.bumptech.glide.benchmark.macro.KmpGalleryStartupBenchmark",
+          "com.bumptech.glide.benchmark.macro.KmpGalleryScrollBenchmark"
+        ]
+      }
+    },
     "benchmarkClasses": [
       "com.bumptech.glide.benchmark.macro.GalleryStartupBenchmark",
       "com.bumptech.glide.benchmark.macro.GalleryScrollBenchmark",
@@ -39,7 +57,8 @@
       "memoryRssMaxKb",
       "memoryRssAnonMaxKb",
       "memoryRssFileMaxKb",
-      "memoryHeapSizeMaxKb"
+      "memoryHeapSizeMaxKb",
+      "memoryGpuMaxKb"
     ],
     "rssStatistic": "median"
   }
