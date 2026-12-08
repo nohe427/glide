@@ -21,11 +21,16 @@ public class SvgDrawableTranscoder implements ResourceTranscoder<SVG, PictureDra
     SVG svg = toTranscode.get();
     float docWidth = svg.getDocumentWidth();
     float docHeight = svg.getDocumentHeight();
-    Picture picture =
-        isPositiveFinite(docWidth) && isPositiveFinite(docHeight)
-            ? svg.renderToPicture(
-                Math.max(1, Math.round(docWidth)), Math.max(1, Math.round(docHeight)))
-            : svg.renderToPicture();
+    final Picture picture;
+    if (isPositiveFinite(docWidth) && isPositiveFinite(docHeight)) {
+      long capped = SvgDecoder.capDimensions(docWidth, docHeight);
+      picture =
+          svg.renderToPicture(SvgDecoder.unpackWidth(capped), SvgDecoder.unpackHeight(capped));
+    } else {
+      picture =
+          svg.renderToPicture(
+              SvgDecoder.DEFAULT_FALLBACK_DIMENSION, SvgDecoder.DEFAULT_FALLBACK_DIMENSION);
+    }
     PictureDrawable drawable = new PictureDrawable(picture);
     return new SimpleResource<>(drawable);
   }

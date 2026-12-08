@@ -23,8 +23,7 @@ public class SvgSoftwareLayerSetter implements RequestListener<PictureDrawable> 
       @Nullable Object model,
       @NonNull Target<PictureDrawable> target,
       boolean isFirstResource) {
-    ImageView view = ((ImageViewTarget<?>) target).getView();
-    view.setLayerType(ImageView.LAYER_TYPE_NONE, null);
+    setLayerType(target, ImageView.LAYER_TYPE_NONE);
     return false;
   }
 
@@ -35,8 +34,14 @@ public class SvgSoftwareLayerSetter implements RequestListener<PictureDrawable> 
       @NonNull Target<PictureDrawable> target,
       @NonNull DataSource dataSource,
       boolean isFirstResource) {
-    ImageView view = ((ImageViewTarget<?>) target).getView();
-    view.setLayerType(ImageView.LAYER_TYPE_SOFTWARE, null);
+    setLayerType(target, ImageView.LAYER_TYPE_SOFTWARE);
     return false;
+  }
+
+  private static void setLayerType(@NonNull Target<PictureDrawable> target, int layerType) {
+    if (target instanceof ImageViewTarget<?>) {
+      ImageView view = ((ImageViewTarget<?>) target).getView();
+      view.setLayerType(layerType, null);
+    }
   }
 }

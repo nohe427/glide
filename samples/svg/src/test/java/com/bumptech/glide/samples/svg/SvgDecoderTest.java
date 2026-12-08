@@ -11,12 +11,20 @@ import android.graphics.RectF;
 import android.graphics.drawable.PictureDrawable;
 import androidx.test.core.app.ApplicationProvider;
 import com.bumptech.glide.load.Options;
+import com.bumptech.glide.load.data.InputStreamRewinder;
 import com.bumptech.glide.load.engine.Resource;
+import com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool;
+import com.bumptech.glide.load.resource.SimpleResource;
 import com.caverock.androidsvg.SVG;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.zip.GZIPOutputStream;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -158,6 +166,279 @@ public final class SvgDecoderTest {
     assertThrows(
         IOException.class,
         () -> decoder.decode(toStream("<svg><rect width='10'"), 100, 100, options));
+  }
+
+  @Test
+  public void handles_validSvgHeadersAndGzip_returnsTrueAndRewindsStream() throws IOException {
+    String[] validSamples = {
+      "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>",
+      "\uFEFF  \n<?xml version='1.0' encoding='UTF-8'?><!-- c --><svg width='10' height='10'/>",
+      "<svg:svg xmlns:svg='http://www.w3.org/2000/svg' width='10' height='10'/>",
+    };
+    for (String sample : validSamples) {
+      byte[] bytes = sample.getBytes(StandardCharsets.UTF_8);
+      CloseTrackingStream stream = new CloseTrackingStream(new ByteArrayInputStream(bytes), true);
+      assertThat(decoder.handles(stream, options)).isTrue();
+      assertThat(stream.closed).isFalse();
+      assertThat(readRemaining(stream)).isEqualTo(bytes);
+    }
+
+    try (InputStream rawToy = context.getResources().openRawResource(R.raw.android_toy_h)) {
+      byte[] toyBytes = readRemaining(rawToy);
+      CloseTrackingStream toyStream =
+          new CloseTrackingStream(new ByteArrayInputStream(toyBytes), true);
+      assertThat(decoder.handles(toyStream, options)).isTrue();
+      assertThat(toyStream.closed).isFalse();
+      assertThat(readRemaining(toyStream)).isEqualTo(toyBytes);
+
+      byte[] gzippedToy = gzip(toyBytes);
+      CloseTrackingStream gzipStream =
+          new CloseTrackingStream(new ByteArrayInputStream(gzippedToy), true);
+      assertThat(decoder.handles(gzipStream, options)).isTrue();
+      assertThat(gzipStream.closed).isFalse();
+      assertThat(readRemaining(gzipStream)).isEqualTo(gzippedToy);
+    }
+  }
+
+  @Test
+  public void handles_nonSvgBinaryXmlAndDoctype_returnsFalseAndRewindsStream() throws IOException {
+    byte[][] invalidPayloads = {
+      new byte[0],
+      new byte[] {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'},
+      new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0},
+      "<html><body>Not an SVG</body></html>".getBytes(StandardCharsets.UTF_8),
+      "<?xml version='1.0'?><vector xmlns='http://schemas.android.com'/>"
+          .getBytes(StandardCharsets.UTF_8),
+      "<svg2 xmlns='http://www.w3.org/2000/svg'/>".getBytes(StandardCharsets.UTF_8),
+      "<!DOCTYPE svg [<!ENTITY xxe SYSTEM 'file:///etc/passwd'>]><svg>&xxe;</svg>"
+          .getBytes(StandardCharsets.UTF_8),
+      "<!ENTITY foo 'bar'><svg/>".getBytes(StandardCharsets.UTF_8),
+      gzip("<!DOCTYPE svg [<!ENTITY a 'b'>]><svg/>".getBytes(StandardCharsets.UTF_8)),
+    };
+    for (byte[] payload : invalidPayloads) {
+      CloseTrackingStream stream = new CloseTrackingStream(new ByteArrayInputStream(payload), true);
+      assertThat(decoder.handles(stream, options)).isFalse();
+      assertThat(stream.closed).isFalse();
+      assertThat(readRemaining(stream)).isEqualTo(payload);
+    }
+  }
+
+  @Test
+  public void decode_doctypeEntityXxeAndBillionLaughs_throwsIOException() throws IOException {
+    File secretFile = File.createTempFile("svg-xxe-secret", ".txt");
+    try {
+      Files.write(secretFile.toPath(), "TOP_SECRET_XXE".getBytes(StandardCharsets.UTF_8));
+      String xxePayload =
+          "<?xml version='1.0' encoding='UTF-8'?>\n"
+              + "<!DOCTYPE svg [\n"
+              + "  <!ENTITY xxe SYSTEM '"
+              + secretFile.toURI()
+              + "'>\n"
+              + "]>\n"
+              + "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>"
+              + "<text>&xxe;</text></svg>";
+      assertThrows(
+          IOException.class, () -> decoder.decode(toStream(xxePayload), 100, 100, options));
+
+      String billionLaughs =
+          "<!DOCTYPE lolz [\n"
+              + "  <!ENTITY lol 'lol'>\n"
+              + "  <!ENTITY lol2 '&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;'>\n"
+              + "]>\n"
+              + "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+              + "<text>&lol2;</text></svg>";
+      assertThrows(
+          IOException.class, () -> decoder.decode(toStream(billionLaughs), 100, 100, options));
+
+      String gzippedXxe = "<!DOCTYPE svg [<!ENTITY e 'v'>]><svg>&e;</svg>";
+      assertThrows(
+          IOException.class,
+          () ->
+              decoder.decode(
+                  new ByteArrayInputStream(gzip(gzippedXxe.getBytes(StandardCharsets.UTF_8))),
+                  100,
+                  100,
+                  options));
+    } finally {
+      secretFile.delete();
+    }
+  }
+
+  @Test
+  public void decode_nonSvgXml_throwsIOExceptionInsteadOfIllegalArgumentException() {
+    assertThrows(
+        IOException.class,
+        () -> decoder.decode(toStream("<html><body>Not SVG</body></html>"), 100, 100, options));
+    assertThrows(
+        IOException.class,
+        () -> decoder.decode(toStream("<?xml version='1.0'?><xml><item/></xml>"), 100, 100, options));
+    assertThrows(
+        IOException.class,
+        () ->
+            decoder.decode(
+                toStream("<svg xmlns='http://www.w3.org/2000/svg'><text>&xxe;</text></svg>"),
+                100,
+                100,
+                options));
+  }
+
+  @Test
+  public void decode_doesNotCloseCallerStreamOrBreakInputStreamRewinder() throws IOException {
+    byte[] validBytes =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'><rect width='40' height='20' fill='#ff0000'/></svg>"
+            .getBytes(StandardCharsets.UTF_8);
+
+    CloseTrackingStream markableValid =
+        new CloseTrackingStream(new ByteArrayInputStream(validBytes), true);
+    assertThat(decoder.decode(markableValid, 40, 20, options)).isNotNull();
+    assertThat(markableValid.closed).isFalse();
+
+    CloseTrackingStream nonMarkableValid =
+        new CloseTrackingStream(new ByteArrayInputStream(validBytes), false);
+    assertThat(decoder.decode(nonMarkableValid, 40, 20, options)).isNotNull();
+    assertThat(nonMarkableValid.closed).isFalse();
+
+    byte[] gzipBytes = gzip(validBytes);
+    CloseTrackingStream nonMarkableGzip =
+        new CloseTrackingStream(new ByteArrayInputStream(gzipBytes), false);
+    assertThat(decoder.decode(nonMarkableGzip, 40, 20, options)).isNotNull();
+    assertThat(nonMarkableGzip.closed).isFalse();
+
+    LruArrayPool arrayPool = new LruArrayPool(64 * 1024);
+    byte[] htmlBytes = "<html><body>fallback</body></html>".getBytes(StandardCharsets.UTF_8);
+    InputStreamRewinder rewinder =
+        new InputStreamRewinder(new ByteArrayInputStream(htmlBytes), arrayPool);
+    try {
+      InputStream stream = rewinder.rewindAndGet();
+      assertThat(decoder.handles(stream, options)).isFalse();
+      assertThat(readRemaining(rewinder.rewindAndGet())).isEqualTo(htmlBytes);
+      assertThrows(IOException.class, () -> decoder.decode(rewinder.rewindAndGet(), 10, 10, options));
+      assertThat(readRemaining(rewinder.rewindAndGet())).isEqualTo(htmlBytes);
+    } finally {
+      rewinder.cleanup();
+    }
+  }
+
+  @Test
+  public void decode_hugeDimensionsAndExtremeAspectRatio_cappedSafelyInDecoderAndTranscoder()
+      throws Exception {
+    String hugeSquareSvg =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='100000' height='100000'>"
+            + "<rect width='100000' height='100000' fill='#ff0000'/>"
+            + "</svg>";
+    SVG hugeSquare = decoder.decode(toStream(hugeSquareSvg), SIZE_ORIGINAL, SIZE_ORIGINAL, options).get();
+    assertThat(hugeSquare.getDocumentWidth()).isAtMost((float) SvgDecoder.MAX_DIMENSION);
+    assertThat(hugeSquare.getDocumentHeight()).isAtMost((float) SvgDecoder.MAX_DIMENSION);
+    assertThat((long) hugeSquare.getDocumentWidth() * (long) hugeSquare.getDocumentHeight())
+        .isAtMost(SvgDecoder.MAX_PIXELS);
+
+    String hugeRectSvg =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='10000' height='5000'>"
+            + "<rect width='10000' height='5000' fill='#00ff00'/>"
+            + "</svg>";
+    SVG hugeRect = decoder.decode(toStream(hugeRectSvg), SIZE_ORIGINAL, SIZE_ORIGINAL, options).get();
+    assertThat(hugeRect.getDocumentWidth()).isEqualTo(4096f);
+    assertThat(hugeRect.getDocumentHeight()).isEqualTo(2048f);
+
+    String extremeRatioSvg =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='100000'>"
+            + "<rect width='1' height='100000' fill='#0000ff'/>"
+            + "</svg>";
+    SVG extremeRatio = decoder.decode(toStream(extremeRatioSvg), 500, SIZE_ORIGINAL, options).get();
+    assertThat(extremeRatio.getDocumentWidth()).isEqualTo(1f);
+    assertThat(extremeRatio.getDocumentHeight()).isEqualTo((float) SvgDecoder.MAX_DIMENSION);
+
+    SVG directUncappedSvg =
+        SVG.getFromString("<svg xmlns='http://www.w3.org/2000/svg' width='50000' height='50000'/>");
+    PictureDrawable transcoded =
+        transcoder.transcode(new SimpleResource<>(directUncappedSvg), options).get();
+    assertThat(transcoded.getIntrinsicWidth()).isAtMost(SvgDecoder.MAX_DIMENSION);
+    assertThat(transcoded.getIntrinsicHeight()).isAtMost(SvgDecoder.MAX_DIMENSION);
+    assertThat((long) transcoded.getIntrinsicWidth() * transcoded.getIntrinsicHeight())
+        .isAtMost(SvgDecoder.MAX_PIXELS);
+  }
+
+  @Test
+  public void decode_singleAxisPercentageWithoutViewBox_resolvesConcreteCappedDimensions()
+      throws IOException {
+    String heightPercentSvg =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='50%'>"
+            + "<rect width='200' height='50%' fill='#ff0000'/>"
+            + "</svg>";
+
+    Resource<SVG> widthOnlyRes = decoder.decode(toStream(heightPercentSvg), 400, SIZE_ORIGINAL, options);
+    assertThat(widthOnlyRes.get().getDocumentWidth()).isEqualTo(400f);
+    assertThat(widthOnlyRes.get().getDocumentHeight()).isEqualTo(400f);
+    PictureDrawable widthOnlyDrawable = transcoder.transcode(widthOnlyRes, options).get();
+    assertThat(widthOnlyDrawable.getIntrinsicWidth()).isEqualTo(400);
+    assertThat(widthOnlyDrawable.getIntrinsicHeight()).isEqualTo(400);
+    assertThat(hasNonEmptyPixels(widthOnlyDrawable)).isTrue();
+
+    Resource<SVG> heightOnlyRes = decoder.decode(toStream(heightPercentSvg), SIZE_ORIGINAL, 300, options);
+    assertThat(heightOnlyRes.get().getDocumentWidth()).isEqualTo(200f);
+    assertThat(heightOnlyRes.get().getDocumentHeight()).isEqualTo(300f);
+
+    Resource<SVG> sizeOriginalRes =
+        decoder.decode(toStream(heightPercentSvg), SIZE_ORIGINAL, SIZE_ORIGINAL, options);
+    assertThat(sizeOriginalRes.get().getDocumentWidth())
+        .isEqualTo((float) SvgDecoder.DEFAULT_FALLBACK_DIMENSION);
+    assertThat(sizeOriginalRes.get().getDocumentHeight())
+        .isEqualTo((float) SvgDecoder.DEFAULT_FALLBACK_DIMENSION);
+
+    String widthPercentSvg =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='50%' height='200'>"
+            + "<rect width='50%' height='200' fill='#00ff00'/>"
+            + "</svg>";
+    SVG widthPercent = decoder.decode(toStream(widthPercentSvg), 400, SIZE_ORIGINAL, options).get();
+    assertThat(widthPercent.getDocumentWidth()).isEqualTo(400f);
+    assertThat(widthPercent.getDocumentHeight()).isEqualTo(200f);
+
+    String withViewBoxSvg =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='50%' viewBox='0 0 200 100'>"
+            + "<rect width='200' height='100' fill='#0000ff'/>"
+            + "</svg>";
+    SVG withViewBox = decoder.decode(toStream(withViewBoxSvg), 400, SIZE_ORIGINAL, options).get();
+    assertThat(withViewBox.getDocumentWidth()).isEqualTo(400f);
+    assertThat(withViewBox.getDocumentHeight()).isEqualTo(200f);
+  }
+
+  private static byte[] gzip(byte[] data) throws IOException {
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    try (GZIPOutputStream gzip = new GZIPOutputStream(baos)) {
+      gzip.write(data);
+    }
+    return baos.toByteArray();
+  }
+
+  private static byte[] readRemaining(InputStream stream) throws IOException {
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    byte[] buffer = new byte[4096];
+    int read;
+    while ((read = stream.read(buffer)) != -1) {
+      output.write(buffer, 0, read);
+    }
+    return output.toByteArray();
+  }
+
+  private static final class CloseTrackingStream extends FilterInputStream {
+    private final boolean allowMark;
+    boolean closed;
+
+    CloseTrackingStream(InputStream in, boolean allowMark) {
+      super(in);
+      this.allowMark = allowMark;
+    }
+
+    @Override
+    public boolean markSupported() {
+      return allowMark && super.markSupported();
+    }
+
+    @Override
+    public void close() throws IOException {
+      closed = true;
+      super.close();
+    }
   }
 
   private static InputStream toStream(String content) {

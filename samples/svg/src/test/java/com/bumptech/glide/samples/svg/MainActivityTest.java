@@ -24,11 +24,15 @@ import com.bumptech.glide.load.model.ModelLoaderFactory;
 import com.bumptech.glide.load.model.MultiModelLoaderFactory;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -119,6 +123,211 @@ public final class MainActivityTest {
     assertThat(netDrawable.getIntrinsicHeight()).isGreaterThan(0);
 
     controller.pause().stop().destroy();
+  }
+
+  @Test
+  public void clearCache_runsDiskClearOffMainThreadAndReloads() throws Exception {
+    byte[] toySvgBytes = readRawResourceBytes(R.raw.android_toy_h);
+    RecordingGlideUrlLoaderFactory urlLoaderFactory =
+        new RecordingGlideUrlLoaderFactory(toySvgBytes);
+
+    Glide.init(context, new GlideBuilder());
+    Glide.get(context)
+        .getRegistry()
+        .replace(GlideUrl.class, InputStream.class, urlLoaderFactory);
+
+    ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class);
+    MainActivity activity = controller.setup().get();
+    ImageView resView = activity.findViewById(R.id.svg_image_view1);
+    ImageView netView = activity.findViewById(R.id.svg_image_view2);
+    awaitBothImagesLoaded(urlLoaderFactory, resView, netView, 1);
+
+    File cacheDir = Glide.getPhotoCacheDir(context);
+    assertThat(cacheDir).isNotNull();
+    File[] filesBefore = cacheDir.listFiles();
+    assertThat(filesBefore).isNotNull();
+    assertThat(filesBefore.length).isGreaterThan(0);
+
+    AtomicReference<Thread> diskClearThread = new AtomicReference<>();
+    CountDownLatch startClearGate = new CountDownLatch(1);
+    CountDownLatch clearFinished = new CountDownLatch(1);
+    activity.setDiskCacheClearExecutorForTest(
+        task ->
+            MainActivity.getDefaultDiskCacheClearExecutorForTest()
+                .execute(
+                    () -> {
+                      try {
+                        startClearGate.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                      } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                      }
+                      diskClearThread.set(Thread.currentThread());
+                      task.run();
+                      clearFinished.countDown();
+                    }));
+
+    activity.clearCache(null);
+    assertThat(extractPictureDrawable(resView.getDrawable())).isNull();
+    assertThat(extractPictureDrawable(netView.getDrawable())).isNull();
+    assertThat(urlLoaderFactory.requestedUrls).hasSize(1);
+    assertThat(clearFinished.getCount()).isEqualTo(1);
+
+    startClearGate.countDown();
+    assertThat(clearFinished.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)).isTrue();
+    Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(diskClearThread.get()).isNotNull();
+    assertThat(diskClearThread.get()).isNotSameInstanceAs(Looper.getMainLooper().getThread());
+
+    awaitBothImagesLoaded(urlLoaderFactory, resView, netView, 2);
+    assertThat(extractPictureDrawable(resView.getDrawable())).isNotNull();
+    assertThat(extractPictureDrawable(netView.getDrawable())).isNotNull();
+
+    controller.pause().stop().destroy();
+  }
+
+  @Test
+  public void clearCache_whenDestroyedBeforeBackgroundClearCompletes_doesNotCrash()
+      throws Exception {
+    byte[] toySvgBytes = readRawResourceBytes(R.raw.android_toy_h);
+    RecordingGlideUrlLoaderFactory urlLoaderFactory =
+        new RecordingGlideUrlLoaderFactory(toySvgBytes);
+
+    Glide.init(context, new GlideBuilder());
+    Glide.get(context)
+        .getRegistry()
+        .replace(GlideUrl.class, InputStream.class, urlLoaderFactory);
+
+    ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class);
+    MainActivity activity = controller.setup().get();
+    ImageView resView = activity.findViewById(R.id.svg_image_view1);
+    ImageView netView = activity.findViewById(R.id.svg_image_view2);
+    awaitBothImagesLoaded(urlLoaderFactory, resView, netView, 1);
+
+    List<Runnable> queuedTasks = Collections.synchronizedList(new ArrayList<>());
+    activity.setDiskCacheClearExecutorForTest(queuedTasks::add);
+
+    activity.clearCache(null);
+    assertThat(queuedTasks).hasSize(1);
+
+    controller.pause().stop().destroy();
+
+    CountDownLatch backgroundDone = new CountDownLatch(1);
+    MainActivity.getDefaultDiskCacheClearExecutorForTest()
+        .execute(
+            () -> {
+              queuedTasks.get(0).run();
+              backgroundDone.countDown();
+            });
+    assertThat(backgroundDone.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)).isTrue();
+    Shadows.shadowOf(Looper.getMainLooper()).idle();
+    assertThat(urlLoaderFactory.requestedUrls).hasSize(1);
+  }
+
+  @Test
+  public void clearCache_rapidRepeatedCalls_reloadsOnlyOnceForLatestClear() throws Exception {
+    byte[] toySvgBytes = readRawResourceBytes(R.raw.android_toy_h);
+    RecordingGlideUrlLoaderFactory urlLoaderFactory =
+        new RecordingGlideUrlLoaderFactory(toySvgBytes);
+
+    Glide.init(context, new GlideBuilder());
+    Glide.get(context)
+        .getRegistry()
+        .replace(GlideUrl.class, InputStream.class, urlLoaderFactory);
+
+    ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class);
+    MainActivity activity = controller.setup().get();
+    ImageView resView = activity.findViewById(R.id.svg_image_view1);
+    ImageView netView = activity.findViewById(R.id.svg_image_view2);
+    awaitBothImagesLoaded(urlLoaderFactory, resView, netView, 1);
+
+    List<Runnable> queuedTasks = Collections.synchronizedList(new ArrayList<>());
+    activity.setDiskCacheClearExecutorForTest(queuedTasks::add);
+
+    activity.clearCache(null);
+    activity.clearCache(null);
+    assertThat(queuedTasks).hasSize(2);
+
+    CountDownLatch backgroundDone = new CountDownLatch(1);
+    MainActivity.getDefaultDiskCacheClearExecutorForTest()
+        .execute(
+            () -> {
+              queuedTasks.get(0).run();
+              queuedTasks.get(1).run();
+              backgroundDone.countDown();
+            });
+    assertThat(backgroundDone.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)).isTrue();
+
+    awaitBothImagesLoaded(urlLoaderFactory, resView, netView, 2);
+    Shadows.shadowOf(Looper.getMainLooper()).idle();
+    assertThat(urlLoaderFactory.requestedUrls).hasSize(2);
+
+    controller.pause().stop().destroy();
+  }
+
+  @Test
+  public void clearCache_whenCacheDirDeletedOrUnpopulated_doesNotThrowNpe() throws Exception {
+    byte[] toySvgBytes = readRawResourceBytes(R.raw.android_toy_h);
+    RecordingGlideUrlLoaderFactory urlLoaderFactory =
+        new RecordingGlideUrlLoaderFactory(toySvgBytes);
+
+    Glide.init(context, new GlideBuilder());
+    Glide.get(context)
+        .getRegistry()
+        .replace(GlideUrl.class, InputStream.class, urlLoaderFactory);
+
+    ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class);
+    MainActivity activity = controller.create().get();
+
+    File cacheDir = Glide.getPhotoCacheDir(context);
+    if (cacheDir != null && cacheDir.exists()) {
+      File[] children = cacheDir.listFiles();
+      if (children != null) {
+        for (File child : children) {
+          child.delete();
+        }
+      }
+      cacheDir.delete();
+    }
+
+    CountDownLatch clearDone = new CountDownLatch(1);
+    activity.setDiskCacheClearExecutorForTest(
+        task ->
+            MainActivity.getDefaultDiskCacheClearExecutorForTest()
+                .execute(
+                    () -> {
+                      task.run();
+                      clearDone.countDown();
+                    }));
+
+    activity.clearCache(null);
+    assertThat(clearDone.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)).isTrue();
+    Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+    controller.destroy();
+  }
+
+  private static void awaitBothImagesLoaded(
+      RecordingGlideUrlLoaderFactory urlLoaderFactory,
+      ImageView resView,
+      ImageView netView,
+      int expectedUrlCount) {
+    long deadlineNanos = System.nanoTime() + WAIT_TIMEOUT_MS * 1_000_000L;
+    while (System.nanoTime() < deadlineNanos) {
+      Shadows.shadowOf(Looper.getMainLooper()).idle();
+      if (urlLoaderFactory.requestedUrls.size() >= expectedUrlCount
+          && extractPictureDrawable(resView.getDrawable()) != null
+          && extractPictureDrawable(netView.getDrawable()) != null) {
+        break;
+      }
+      try {
+        Thread.sleep(POLL_SLEEP_MS);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new AssertionError("Interrupted waiting for MainActivity Glide loads", interrupted);
+      }
+    }
+    Shadows.shadowOf(Looper.getMainLooper()).idle();
   }
 
   private static PictureDrawable extractPictureDrawable(Drawable drawable) {
