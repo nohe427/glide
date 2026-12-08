@@ -15,12 +15,13 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.Fragment
-import androidx.fragment.app.viewModels
+import androidx.lifecycle.ViewModelProvider
 import com.bumptech.glide.RequestBuilder
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
@@ -38,18 +39,18 @@ class HorizontalGalleryFragment : Fragment() {
   ): View {
     val useBenchmarkFixtures =
       arguments?.getBoolean(ARG_BENCHMARK_FIXTURE_MODE, false) ?: false
-    val galleryViewModel: GalleryViewModel by viewModels {
-      GalleryViewModel.Factory(requireActivity().application, useBenchmarkFixtures)
-    }
+    val galleryViewModel =
+      ViewModelProvider(
+        this,
+        GalleryViewModel.Factory(requireActivity().application, useBenchmarkFixtures),
+      )[GalleryViewModel::class.java]
     return ComposeView(requireContext()).apply {
-      setContent { LoadableDeviceMedia(galleryViewModel) }
+      setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+      setContent {
+        val mediaStoreData = galleryViewModel.mediaStoreData.collectAsState()
+        DeviceMedia(mediaStoreData.value)
+      }
     }
-  }
-
-  @Composable
-  fun LoadableDeviceMedia(viewModel: GalleryViewModel) {
-    val mediaStoreData = viewModel.mediaStoreData.collectAsState()
-    DeviceMedia(mediaStoreData.value)
   }
 
   @Composable
@@ -71,25 +72,16 @@ class HorizontalGalleryFragment : Fragment() {
         modifier = Modifier.fillMaxSize().testTag(GALLERY_LAZY_ROW_TEST_TAG),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        items(preloadingData.size) { index ->
+        items(
+          count = preloadingData.size,
+          key = { index -> mediaStoreData[index].rowId },
+        ) { index ->
           val (mediaStoreItem, preloadRequestBuilder) = preloadingData[index]
           MediaStoreView(mediaStoreItem, preloadRequestBuilder, Modifier.fillParentMaxSize())
         }
       }
     }
   }
-
-  private fun MediaStoreData.signature() = MediaStoreSignature(mimeType, dateModified, orientation)
-
-  @Composable
-  fun MediaStoreView(
-    item: MediaStoreData,
-    preloadRequestBuilder: RequestBuilder<Drawable>,
-    modifier: Modifier,
-  ) =
-    GlideImage(model = item.uri, contentDescription = item.displayName, modifier = modifier) {
-      it.thumbnail(preloadRequestBuilder).signature(item.signature())
-    }
 
   companion object {
     const val GALLERY_LAZY_ROW_TEST_TAG = "gallery_lazy_row"
@@ -104,3 +96,16 @@ class HorizontalGalleryFragment : Fragment() {
       }
   }
 }
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun MediaStoreView(
+  item: MediaStoreData,
+  preloadRequestBuilder: RequestBuilder<Drawable>,
+  modifier: Modifier,
+) =
+  GlideImage(model = item.uri, contentDescription = item.displayName, modifier = modifier) {
+    it.thumbnail(preloadRequestBuilder).signature(item.signature())
+  }
+
+private fun MediaStoreData.signature() = MediaStoreSignature(mimeType, dateModified, orientation)

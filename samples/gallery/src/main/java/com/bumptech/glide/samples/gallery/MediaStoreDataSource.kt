@@ -1,7 +1,9 @@
 package com.bumptech.glide.samples.gallery
 
+import android.content.ContentUris
 import android.content.Context
 import android.database.ContentObserver
+import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -14,17 +16,22 @@ import android.os.Parcelable
 import android.provider.MediaStore
 import android.provider.MediaStore.Files.FileColumns
 import android.provider.MediaStore.MediaColumns
+import androidx.compose.runtime.Immutable
 import androidx.core.graphics.createBitmap
 import com.bumptech.glide.util.Preconditions
 import com.bumptech.glide.util.Util
 import java.io.File
 import java.io.FileOutputStream
 import java.util.ArrayList
-import kotlinx.coroutines.channels.awaitClose
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 /** Loads metadata from the media store for images and videos. */
 class MediaStoreDataSource
@@ -32,29 +39,44 @@ internal constructor(
   private val context: Context,
 ) {
 
-  fun loadMediaStoreData(): Flow<List<MediaStoreData>> = callbackFlow {
+  fun loadMediaStoreData(): Flow<List<MediaStoreData>> = flow {
+    val pendingRefresh = AtomicBoolean(true)
+    val waiter = AtomicReference<CancellableContinuation<Unit>?>(null)
     val contentObserver =
       object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
           super.onChange(selfChange)
-          launch { trySend(query()) }
+          pendingRefresh.set(true)
+          val cont = waiter.getAndSet(null)
+          if (cont != null && cont.isActive) {
+            cont.resume(Unit)
+          }
         }
       }
 
-    context.contentResolver.registerContentObserver(
+    val contentResolver = context.contentResolver
+    contentResolver.registerContentObserver(
       MEDIA_STORE_FILE_URI,
       /* notifyForDescendants=*/ true,
-      contentObserver
+      contentObserver,
     )
-
-    trySend(query())
-
-    awaitClose { context.contentResolver.unregisterContentObserver(contentObserver) }
+    try {
+      while (true) {
+        if (pendingRefresh.getAndSet(false)) {
+          emit(withContext(Dispatchers.IO) { querySafely() })
+        } else {
+          awaitRefresh(pendingRefresh, waiter)
+        }
+      }
+    } finally {
+      waiter.getAndSet(null)
+      contentResolver.unregisterContentObserver(contentObserver)
+    }
   }
 
   /** Generates and emits deterministic local JPEG files for Macrobenchmark runs. */
   fun loadBenchmarkFixtureData(): Flow<List<MediaStoreData>> = flow {
-    emit(ensureBenchmarkFixtures())
+    emit(withContext(Dispatchers.IO) { ensureBenchmarkFixtures() })
   }
 
   private fun ensureBenchmarkFixtures(): List<MediaStoreData> {
@@ -108,61 +130,70 @@ internal constructor(
     }
   }
 
-  private fun query(): MutableList<MediaStoreData> {
+  private fun querySafely(): List<MediaStoreData> =
+    try {
+      query()
+    } catch (_: SecurityException) {
+      emptyList()
+    }
+
+  private fun query(): List<MediaStoreData> {
     Preconditions.checkArgument(
       Util.isOnBackgroundThread(),
-      "Can only query from a background thread"
+      "Can only query from a background thread",
     )
-    val data: MutableList<MediaStoreData> = ArrayList()
     val cursor =
       context.contentResolver.query(
         MEDIA_STORE_FILE_URI,
         PROJECTION,
-        FileColumns.MEDIA_TYPE +
-          " = " +
-          FileColumns.MEDIA_TYPE_IMAGE +
-          " OR " +
-          FileColumns.MEDIA_TYPE +
-          " = " +
-          FileColumns.MEDIA_TYPE_VIDEO,
+        SELECTION,
         /* selectionArgs= */ null,
-        "${MediaColumns.DATE_TAKEN} DESC"
+        SORT_ORDER,
       )
-        ?: return data
+    return cursor?.use { readCursor(it) } ?: emptyList()
+  }
 
-    @Suppress("NAME_SHADOWING") // Might as well, it's the same object?
-    cursor.use { cursor ->
-      val idColNum = cursor.getColumnIndexOrThrow(MediaColumns._ID)
-      val dateTakenColNum = cursor.getColumnIndexOrThrow(MediaColumns.DATE_TAKEN)
-      val dateModifiedColNum = cursor.getColumnIndexOrThrow(MediaColumns.DATE_MODIFIED)
-      val mimeTypeColNum = cursor.getColumnIndexOrThrow(MediaColumns.MIME_TYPE)
-      val orientationColNum = cursor.getColumnIndexOrThrow(MediaColumns.ORIENTATION)
-      val mediaTypeColumnIndex = cursor.getColumnIndexOrThrow(FileColumns.MEDIA_TYPE)
-      val displayNameIndex = cursor.getColumnIndexOrThrow(FileColumns.DISPLAY_NAME)
+  private fun readCursor(cursor: Cursor): List<MediaStoreData> {
+    val count = cursor.count
+    if (count <= 0) {
+      return emptyList()
+    }
+    val idColNum = cursor.getColumnIndexOrThrow(MediaColumns._ID)
+    val dateTakenColNum = cursor.getColumnIndexOrThrow(MediaColumns.DATE_TAKEN)
+    val dateModifiedColNum = cursor.getColumnIndexOrThrow(MediaColumns.DATE_MODIFIED)
+    val mimeTypeColNum = cursor.getColumnIndexOrThrow(MediaColumns.MIME_TYPE)
+    val orientationColNum = cursor.getColumnIndexOrThrow(MediaColumns.ORIENTATION)
+    val mediaTypeColumnIndex = cursor.getColumnIndexOrThrow(FileColumns.MEDIA_TYPE)
+    val displayNameIndex = cursor.getColumnIndexOrThrow(MediaColumns.DISPLAY_NAME)
 
-      while (cursor.moveToNext()) {
-        val id = cursor.getLong(idColNum)
-        val dateTaken = cursor.getLong(dateTakenColNum)
-        val mimeType = cursor.getString(mimeTypeColNum)
-        val dateModified = cursor.getLong(dateModifiedColNum)
-        val orientation = cursor.getInt(orientationColNum)
-        val displayName = cursor.getString(displayNameIndex)
-        val type =
-          if (cursor.getInt(mediaTypeColumnIndex) == FileColumns.MEDIA_TYPE_IMAGE) Type.IMAGE
-          else Type.VIDEO
-        data.add(
-          MediaStoreData(
-            type = type,
-            rowId = id,
-            uri = Uri.withAppendedPath(MEDIA_STORE_FILE_URI, id.toString()),
-            mimeType = mimeType,
-            dateModified = dateModified,
-            orientation = orientation,
-            dateTaken = dateTaken,
-            displayName = displayName,
-          )
+    val data = ArrayList<MediaStoreData>(count)
+    while (cursor.moveToNext()) {
+      val id = cursor.getLong(idColNum)
+      val dateTaken = cursor.getLong(dateTakenColNum)
+      val mimeType = cursor.getString(mimeTypeColNum)
+      val dateModified = cursor.getLong(dateModifiedColNum)
+      val orientation = cursor.getInt(orientationColNum)
+      val displayName = cursor.getString(displayNameIndex)
+      val isImage = cursor.getInt(mediaTypeColumnIndex) == FileColumns.MEDIA_TYPE_IMAGE
+      val type = if (isImage) Type.IMAGE else Type.VIDEO
+      val baseUri =
+        if (isImage) {
+          MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        } else {
+          MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
+      data.add(
+        MediaStoreData(
+          type = type,
+          rowId = id,
+          uri = ContentUris.withAppendedId(baseUri, id),
+          mimeType = mimeType,
+          dateModified = dateModified,
+          orientation = orientation,
+          dateTaken = dateTaken,
+          displayName = displayName,
         )
-      }
+      )
     }
     return data
   }
@@ -187,6 +218,10 @@ internal constructor(
     private const val STRIPE_HEIGHT_PX = 64
 
     private val MEDIA_STORE_FILE_URI = MediaStore.Files.getContentUri("external")
+    private const val SELECTION =
+      "${FileColumns.MEDIA_TYPE} = ${FileColumns.MEDIA_TYPE_IMAGE} OR " +
+        "${FileColumns.MEDIA_TYPE} = ${FileColumns.MEDIA_TYPE_VIDEO}"
+    private const val SORT_ORDER = "${MediaColumns.DATE_TAKEN} DESC"
     private val PROJECTION =
       arrayOf(
         MediaColumns._ID,
@@ -195,7 +230,7 @@ internal constructor(
         MediaColumns.MIME_TYPE,
         MediaColumns.ORIENTATION,
         MediaColumns.DISPLAY_NAME,
-        FileColumns.MEDIA_TYPE
+        FileColumns.MEDIA_TYPE,
       )
   }
 }
@@ -203,15 +238,16 @@ internal constructor(
 /** A data model containing data for a single media item. */
 // Manually implements Parcelable to bypass compiler plugin deadlocks/unresolved
 // reference issues between kotlin-parcelize and AGP 9.0's built-in Kotlin compiler support.
+@Immutable
 data class MediaStoreData(
-  private val type: Type,
+  val type: Type,
   val rowId: Long,
   val uri: Uri,
   val mimeType: String?,
   val dateModified: Long,
   val orientation: Int,
   val dateTaken: Long,
-  val displayName: String?
+  val displayName: String?,
 ) : Parcelable {
 
   @Suppress("DEPRECATION")
@@ -223,7 +259,7 @@ data class MediaStoreData(
     parcel.readLong(),
     parcel.readInt(),
     parcel.readLong(),
-    parcel.readString()
+    parcel.readString(),
   )
 
   override fun writeToParcel(parcel: Parcel, flags: Int) {
@@ -255,5 +291,18 @@ data class MediaStoreData(
 /** The type of data. */
 enum class Type {
   VIDEO,
-  IMAGE
+  IMAGE,
+}
+
+private suspend fun awaitRefresh(
+  pendingRefresh: AtomicBoolean,
+  waiter: AtomicReference<CancellableContinuation<Unit>?>,
+) {
+  suspendCancellableCoroutine { cont ->
+    waiter.set(cont)
+    cont.invokeOnCancellation { waiter.compareAndSet(cont, null) }
+    if (pendingRefresh.get() && waiter.compareAndSet(cont, null) && cont.isActive) {
+      cont.resume(Unit)
+    }
+  }
 }

@@ -2,4 +2,9 @@
 <resources>
   <string name="app_name">gallery</string>
   <string name="image_content_description">Photo</string>
+  <string name="storage_permission_required">Storage permission is required</string>
+  <string name="media_permission_rationale">Photo and video permission is needed to display your device gallery.</string>
+  <string name="media_permission_denied_settings">Media permission was denied. Enable photo and video access in App Settings to view your gallery.</string>
+  <string name="grant_permission">Grant permission</string>
+  <string name="open_settings">Open settings</string>
 </resources>
