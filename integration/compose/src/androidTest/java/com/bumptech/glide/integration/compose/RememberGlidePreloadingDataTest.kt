@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -30,6 +31,7 @@ import com.google.common.truth.Truth.assertThat
 import org.junit.Rule
 import org.junit.Test
 
+@Suppress("TooManyFunctions")
 class RememberGlidePreloadingDataTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
     @get:Rule val glideComposeRule = GlideComposeRule()
@@ -184,6 +186,158 @@ class RememberGlidePreloadingDataTest {
         assertThatModelIsInMemoryCache(preloadModels[imageIndex + 1])
     }
 
+    @Test
+    fun rememberGlidePreloadingData_inPlaceSnapshotStateListUpdate_sameSize_preloadsUpdatedItem() {
+        val updatedDrawable = android.R.drawable.ic_menu_add
+        lateinit var models: androidx.compose.runtime.snapshots.SnapshotStateList<Int>
+        glideComposeRule.setContent {
+            models = remember { mutableStateListOf(*preloadModels.toTypedArray()) }
+            val preloadingData =
+                rememberGlidePreloadingData(
+                    data = models,
+                    preloadImageSize = Target.SIZE_ORIGINAL.toSize(),
+                    numberOfItemsToPreload = 1,
+                    fixedVisibleItemCount = 1,
+                ) { dataItem, requestBuilder ->
+                    requestBuilder.load(dataItem).removeTheme()
+                }
+            LazyRow(modifier = Modifier.testTag(listTestTag)) {
+                items(preloadingData.size) { index ->
+                    preloadingData.triggerPreload(index)
+                    GlideImage(
+                        model = model,
+                        contentDescription = imageContentDescription(index),
+                        Modifier.fillParentMaxWidth(),
+                    )
+                }
+            }
+        }
+        assertThatModelIsInMemoryCache(preloadModels[1])
+
+        glideComposeRule.runOnIdle { models[1] = updatedDrawable }
+        assertThatModelIsInMemoryCache(updatedDrawable)
+    }
+
+    @Test
+    fun rememberGlidePreloadingData_inPlaceMutableListUpdate_sameSize_preloadsUpdatedItem() {
+        val updatedDrawable = android.R.drawable.ic_menu_delete
+        val models = preloadModels.toMutableList()
+        val tick = mutableIntStateOf(0)
+        glideComposeRule.setContent {
+            val currentTick = tick.intValue
+            val preloadingData =
+                rememberGlidePreloadingData(
+                    data = models,
+                    preloadImageSize = Target.SIZE_ORIGINAL.toSize(),
+                    numberOfItemsToPreload = 1,
+                    fixedVisibleItemCount = 1,
+                ) { dataItem, requestBuilder ->
+                    requestBuilder.load(dataItem).removeTheme()
+                }
+            Text(text = "tick-$currentTick")
+            LazyRow(modifier = Modifier.testTag(listTestTag)) {
+                items(preloadingData.size) { index ->
+                    preloadingData.triggerPreload(index)
+                    GlideImage(
+                        model = model,
+                        contentDescription = imageContentDescription(index),
+                        Modifier.fillParentMaxWidth(),
+                    )
+                }
+            }
+        }
+        assertThatModelIsInMemoryCache(preloadModels[1])
+
+        glideComposeRule.runOnIdle {
+            models[1] = updatedDrawable
+            tick.intValue++
+        }
+        assertThatModelIsInMemoryCache(updatedDrawable)
+    }
+
+    @Test
+    fun rememberGlidePreloadingData_listGrowth_withoutScroll_preloadsNewTailItems() {
+        lateinit var models: androidx.compose.runtime.snapshots.SnapshotStateList<Int>
+        glideComposeRule.setContent {
+            models = remember { mutableStateListOf(preloadModels[0], preloadModels[1]) }
+            val preloadingData =
+                rememberGlidePreloadingData(
+                    data = models,
+                    preloadImageSize = Target.SIZE_ORIGINAL.toSize(),
+                    numberOfItemsToPreload = 2,
+                    fixedVisibleItemCount = 1,
+                ) { dataItem, requestBuilder ->
+                    requestBuilder.load(dataItem).removeTheme()
+                }
+            LazyRow(modifier = Modifier.testTag(listTestTag)) {
+                items(preloadingData.size) { index ->
+                    preloadingData.triggerPreload(index)
+                    GlideImage(
+                        model = model,
+                        contentDescription = imageContentDescription(index),
+                        Modifier.fillParentMaxWidth(),
+                    )
+                }
+            }
+        }
+        assertThatModelIsInMemoryCache(preloadModels[1])
+
+        glideComposeRule.runOnIdle { models.add(preloadModels[2]) }
+        assertThatModelIsInMemoryCache(preloadModels[2])
+    }
+
+    @Test
+    fun rememberGlidePreloadingData_dataSizeAndGetter_inPlaceAndOverrideParity() {
+        val updatedDrawable = android.R.drawable.ic_menu_edit
+        val backing = mutableListOf(preloadModels[0], preloadModels[1])
+        val sizeState = mutableIntStateOf(backing.size)
+        val tickState = mutableIntStateOf(0)
+        val observedOverrides = mutableListOf<Pair<Int, Int>>()
+
+        glideComposeRule.setContent {
+            val tick = tickState.intValue
+            val preloadingData =
+                rememberGlidePreloadingData(
+                    dataSize = sizeState.intValue,
+                    dataGetter = { backing[it] },
+                    preloadImageSize = Size(48f, 48f),
+                    numberOfItemsToPreload = 2,
+                    fixedVisibleItemCount = 1,
+                ) { dataItem, requestBuilder ->
+                    observedOverrides.add(
+                        requestBuilder.overrideWidth to requestBuilder.overrideHeight
+                    )
+                    requestBuilder.load(dataItem).removeTheme()
+                }
+            Text(text = "tick-$tick")
+            LazyRow(modifier = Modifier.testTag(listTestTag)) {
+                items(preloadingData.size) { index ->
+                    preloadingData.triggerPreload(index)
+                    GlideImage(
+                        model = model,
+                        contentDescription = imageContentDescription(index),
+                        Modifier.fillParentMaxWidth(),
+                    )
+                }
+            }
+        }
+        glideComposeRule.waitForIdle()
+        assertThat(observedOverrides).isNotEmpty()
+        assertThat(observedOverrides.all { it == 48 to 48 }).isTrue()
+
+        glideComposeRule.runOnIdle {
+            backing[1] = updatedDrawable
+            tickState.intValue++
+        }
+        assertThatModelIsInMemoryCache(updatedDrawable, 48)
+
+        glideComposeRule.runOnIdle {
+            backing.add(preloadModels[2])
+            sizeState.intValue = backing.size
+        }
+        assertThatModelIsInMemoryCache(preloadModels[2], 48)
+    }
+
     // Ignore the preload request because we want to test that the preloader loaded a model
     // and not be confused by our UI loading a model. Do not ignore the preload request
     // builder in real code!
@@ -202,11 +356,13 @@ class RememberGlidePreloadingDataTest {
         }
     }
 
-    private fun assertThatModelIsInMemoryCache(@DrawableRes model: Int) {
+    private fun assertThatModelIsInMemoryCache(@DrawableRes model: Int, overridePx: Int? = null) {
         // Wait for previous async image loads to finish
         glideComposeRule.waitForIdle()
-        val nextPreloadModel: Drawable =
-            Glide.with(context).load(model).removeTheme().onlyRetrieveFromCache(true).submit().get()
+        val builder = Glide.with(context).load(model).removeTheme().onlyRetrieveFromCache(true)
+        val sizedBuilder =
+            if (overridePx != null) builder.override(overridePx, overridePx) else builder
+        val nextPreloadModel: Drawable = sizedBuilder.submit().get()
         assertThat(nextPreloadModel).isNotNull()
     }
 
