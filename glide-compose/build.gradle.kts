@@ -1314,12 +1314,4 @@ tasks
     .matching { it.name.startsWith("dokkaGenerate") }
     .configureEach { dependsOn(samplesCompilation.compileTaskProvider) }
 
-detekt {
-    source.from(
-        glideComposeSamplesDir,
-        "src/androidCommonTest/kotlin",
-        "src/androidDeviceTest/kotlin",
-    )
-}
-
 dokka { dokkaSourceSets.named("commonMain") { samples.from(glideComposeSamplesDir) } }

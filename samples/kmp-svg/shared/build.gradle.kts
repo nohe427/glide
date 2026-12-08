@@ -1,4 +1,3 @@
-import dev.detekt.gradle.extensions.DetektExtension
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
@@ -110,10 +109,6 @@ tasks.register<JavaExec>("runDesktop") {
     description = "Launches the KMP SVG Compose Multiplatform desktop application."
     mainClass.set("com.bumptech.glide.samples.kmpsvg.MainKt")
     classpath(tasks.named("desktopJar"), configurations.named("desktopRuntimeClasspath"))
-}
-
-extensions.configure(DetektExtension::class.java) {
-    source.from("src/desktopMain/kotlin", "src/desktopTest/kotlin")
 }
 
 abstract class VerifyKmpClasspathTask : DefaultTask() {

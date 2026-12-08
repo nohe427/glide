@@ -39,6 +39,18 @@ fun Project.glideTestJvmMemorySize(): Provider<String> =
     .map { if (it == "true") "2048M" else "4096M" }
     .orElse("4096M")
 
+/**
+ * Resolves `-PDISABLE_ERROR_PRONE` consistently across Java compilation and ErrorProne wiring.
+ *
+ * Bare `-PDISABLE_ERROR_PRONE` evaluates to an empty string in Gradle, so blank values count as
+ * enabled (`true`), while explicit `false`/`FALSE` keeps ErrorProne and `-Werror` active.
+ */
+internal fun Project.glideDisableErrorProne(): Provider<Boolean> =
+  providers
+    .gradleProperty("DISABLE_ERROR_PRONE")
+    .map { it.isBlank() || it.trim().equals("true", ignoreCase = true) }
+    .orElse(false)
+
 internal fun Project.glideCatalogVersion(name: String, fallback: String): String {
   val catalog =
     extensions.findByType(VersionCatalogsExtension::class.java)?.find("libs")?.orElse(null)

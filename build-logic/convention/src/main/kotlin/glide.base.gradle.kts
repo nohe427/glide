@@ -1,5 +1,6 @@
 import com.bumptech.glide.buildlogic.convention.GlideBaseExtension
 import com.bumptech.glide.buildlogic.convention.GlideJavacWarningArgsProvider
+import com.bumptech.glide.buildlogic.convention.glideDisableErrorProne
 import com.bumptech.glide.buildlogic.convention.glideTestJvmMemorySize
 import org.gradle.api.file.DuplicatesStrategy
 import org.gradle.api.tasks.compile.JavaCompile
@@ -21,8 +22,7 @@ private val glideBaseExt =
     enableKtfmt.convention(true)
   }
 
-private val disableErrorProneProvider =
-  providers.gradleProperty("DISABLE_ERROR_PRONE").map { true }.orElse(false)
+private val disableErrorProneProvider = glideDisableErrorProne()
 
 tasks.withType<JavaCompile>().configureEach {
   options.compilerArgumentProviders.add(

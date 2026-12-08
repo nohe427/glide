@@ -2,6 +2,7 @@ import com.android.build.api.variant.LibraryAndroidComponentsExtension
 import com.bumptech.glide.buildlogic.convention.GlideJavaQualityExtension
 import com.bumptech.glide.buildlogic.convention.glideCatalogLibrary
 import com.bumptech.glide.buildlogic.convention.glideCatalogVersion
+import com.bumptech.glide.buildlogic.convention.glideDisableErrorProne
 import java.io.File
 import net.ltgt.gradle.errorprone.CheckSeverity
 import net.ltgt.gradle.errorprone.errorprone
@@ -45,7 +46,7 @@ tasks.matching { it.name == "check" }.configureEach {
 }
 
 run {
-  val disableErrorProne = providers.gradleProperty("DISABLE_ERROR_PRONE").isPresent
+  val disableErrorProne = glideDisableErrorProne().get()
   val errorProneCoreLib = glideCatalogLibrary("errorprone-core")
   if (!disableErrorProne) {
     pluginManager.apply("net.ltgt.errorprone")

@@ -111,6 +111,12 @@ class ConventionPluginsTest {
     File(root, "build.gradle.kts").writeText("")
   }
 
+  private fun copyDetektConfig(root: File) {
+    val repoRoot = findRepoRoot()
+    File(root, "config/detekt").mkdirs()
+    File(repoRoot, "config/detekt/detekt.yml").copyTo(File(root, "config/detekt/detekt.yml"))
+  }
+
   private fun publishSyntheticJavaArtifact(
     mavenRepo: File,
     group: String,
@@ -2079,5 +2085,513 @@ class ConventionPluginsTest {
     assertThat(deletedFail.output).contains("Missing or empty API signature file")
     assertThat(deletedFail.output).contains("Run ./gradlew updateApi to generate it.")
     assertThat(deletedFail.output).doesNotContain("INPUT_FILE_DOES_NOT_EXIST")
+  }
+
+  @Test
+  fun qualityKotlinPlugin_discoversDynamicKmpSourceSetsAndExcludesBuildDir_withConfigurationCache() {
+    val root = tempFolder.newFolder("kmp-detekt-dynamic-fixture")
+    setupSyntheticSettings(root, ":kmp-detekt")
+    copyDetektConfig(root)
+
+    val modDir = File(root, "kmp-detekt").apply { mkdirs() }
+    File(modDir, "build.gradle.kts")
+      .writeText(
+        """
+        import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
+        import java.io.File
+        import org.gradle.api.DefaultTask
+        import org.gradle.api.file.DirectoryProperty
+        import org.gradle.api.plugins.ExtensionAware
+        import org.gradle.api.tasks.OutputDirectory
+        import org.gradle.api.tasks.TaskAction
+
+        plugins {
+          id("glide.kmp.library")
+        }
+
+        abstract class GenerateDetektFixtureTask : DefaultTask() {
+          @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+          @TaskAction
+          fun generate() {
+            val out = outputDir.get().asFile
+            out.mkdirs()
+            File(out, "GenBad.kt").writeText("package example\n\nclass GenBad { fun emptyGen() {} }\n")
+          }
+        }
+
+        val genTask = tasks.register("generateDetektFixture", GenerateDetektFixtureTask::class.java) {
+          outputDir.set(layout.buildDirectory.dir("generated/kmpDetekt/commonMain/kotlin"))
+        }
+
+        val customSamplesDir = layout.projectDirectory.dir("samples/src/commonMain/kotlin")
+
+        kotlin {
+          val desktopTarget = jvm("desktop")
+          (this as ExtensionAware).extensions.configure(KotlinMultiplatformAndroidLibraryTarget::class.java) {
+            namespace = "com.bumptech.glide.test.kmpdetekt"
+            withHostTest {}
+            withDeviceTestBuilder { sourceSetTreeName = "test" }
+          }
+          applyDefaultHierarchyTemplate()
+
+          sourceSets {
+            commonMain {
+              kotlin.srcDir(genTask.flatMap { it.outputDir })
+            }
+            val androidCommonTest by creating {
+              dependsOn(commonTest.get())
+            }
+            getByName("androidHostTest") {
+              dependsOn(androidCommonTest)
+            }
+            getByName("androidDeviceTest") {
+              dependsOn(androidCommonTest)
+            }
+          }
+
+          desktopTarget.compilations.create("samples") {
+            defaultSourceSet {
+              kotlin.setSrcDirs(listOf(customSamplesDir))
+            }
+          }
+        }
+        """
+          .trimIndent() + "\n"
+      )
+
+    // Pre-populate a generated file under build/ containing an EmptyFunctionBlock; detekt must exclude build/.
+    val genBadFile = File(modDir, "build/generated/kmpDetekt/commonMain/kotlin/example/GenBad.kt")
+    genBadFile.parentFile.mkdirs()
+    genBadFile.writeText("package example\n\nclass GenBad {\n    fun emptyGenerated() {}\n}\n")
+
+    val sourceTargets =
+      mapOf(
+        "src/desktopMain/kotlin/example/DesktopMainSample.kt" to "DesktopMainSample",
+        "src/desktopTest/kotlin/example/DesktopTestSample.kt" to "DesktopTestSample",
+        "src/androidCommonTest/kotlin/example/AndroidCommonTestSample.kt" to
+          "AndroidCommonTestSample",
+        "src/androidDeviceTest/kotlin/example/AndroidDeviceTestSample.kt" to
+          "AndroidDeviceTestSample",
+        "samples/src/commonMain/kotlin/example/CustomSamplesFile.kt" to "CustomSamplesFile",
+      )
+
+    // Place clean files first, then verify each source set individually catches EmptyFunctionBlock.
+    fun writeAllClean() {
+      sourceTargets.forEach { (relPath, className) ->
+        File(modDir, relPath).apply {
+          parentFile.mkdirs()
+          writeText(
+            "package example\n\nclass $className {\n    fun value(input: Int): Int = input + 1\n}\n"
+          )
+        }
+      }
+    }
+
+    writeAllClean()
+    sourceTargets.forEach { (relPath, className) ->
+      val targetFile = File(modDir, relPath)
+      targetFile.writeText(
+        "package example\n\nclass $className {\n    fun emptyViolation() {}\n}\n"
+      )
+      val failResult =
+        gradleRunner(root, emptyMap(), ":kmp-detekt:detekt", "--console=plain").buildAndFail()
+      com.google.common.truth.Truth.assertWithMessage(failResult.output)
+        .that(failResult.task(":kmp-detekt:detekt")?.outcome)
+        .isEqualTo(TaskOutcome.FAILED)
+      assertThat(failResult.output).contains("EmptyFunctionBlock")
+      assertThat(failResult.output).contains(targetFile.name)
+      // Restore clean file before next source set check.
+      targetFile.writeText(
+        "package example\n\nclass $className {\n    fun value(input: Int): Int = input + 1\n}\n"
+      )
+    }
+
+    // With all user source sets clean and GenBad.kt still in build/, detekt must succeed without running genTask.
+    val ccRun1 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":kmp-detekt:detekt",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(ccRun1.task(":kmp-detekt:detekt")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(ccRun1.task(":kmp-detekt:generateDetektFixture")).isNull()
+    assertThat(ccRun1.output).contains("Configuration cache entry stored.")
+
+    val ccRun2 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":kmp-detekt:detekt",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(ccRun2.task(":kmp-detekt:detekt")?.outcome).isEqualTo(TaskOutcome.UP_TO_DATE)
+    assertThat(ccRun2.task(":kmp-detekt:generateDetektFixture")).isNull()
+    assertThat(ccRun2.output).contains("Reusing configuration cache.")
+  }
+
+  @Test
+  fun qualityKotlinPlugin_scopesDetektBaselineOnlyToPlainTask_withConfigurationCache() {
+    val root = tempFolder.newFolder("detekt-baseline-scope-fixture")
+    setupSyntheticSettings(root, ":android-baseline")
+    copyDetektConfig(root)
+
+    val modDir = File(root, "android-baseline").apply { mkdirs() }
+    val mainFile = File(modDir, "src/main/kotlin/example/MainSample.kt")
+    mainFile.parentFile.mkdirs()
+    mainFile.writeText(
+      "package example\n\nclass MainSample {\n    fun value(input: Int): Int = input + 1\n}\n"
+    )
+
+    val androidTestFile = File(modDir, "src/androidTest/java/example/AndroidTestSample.kt")
+    androidTestFile.parentFile.mkdirs()
+    androidTestFile.writeText(
+      "package example\n\nclass AndroidTestSample {\n    fun emptyAndroidTest() {}\n}\n"
+    )
+
+    val baselineXml = File(modDir, "detekt-baseline.xml")
+    val sentinelBaselineContent =
+      """
+      <?xml version="1.0" ?>
+      <SmellBaseline>
+        <ManuallySuppressedIssues/>
+        <CurrentIssues>
+          <ID>SentinelBaselineEntry</ID>
+        </CurrentIssues>
+      </SmellBaseline>
+      """
+        .trimIndent() + "\n"
+    baselineXml.writeText(sentinelBaselineContent)
+
+    File(modDir, "build.gradle.kts")
+      .writeText(
+        """
+        plugins {
+          id("glide.android.library")
+          id("glide.quality.kotlin")
+        }
+
+        android {
+          namespace = "com.bumptech.glide.test.detektbaseline"
+        }
+        """
+          .trimIndent() + "\n"
+      )
+
+    // Without a variant baseline, detekt fails on src/androidTest.
+    val initialFail =
+      gradleRunner(root, emptyMap(), ":android-baseline:detekt", "--console=plain").buildAndFail()
+    assertThat(initialFail.task(":android-baseline:detektDebugAndroidTest")?.outcome)
+      .isEqualTo(TaskOutcome.FAILED)
+    assertThat(initialFail.output).contains("EmptyFunctionBlock")
+
+    // detektBaselineDebugAndroidTest writes detekt-baseline-debugAndroidTest.xml without touching detekt-baseline.xml.
+    val variantBaselineRun1 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":android-baseline:detektBaselineDebugAndroidTest",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(variantBaselineRun1.task(":android-baseline:detektBaselineDebugAndroidTest")?.outcome)
+      .isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(variantBaselineRun1.output).contains("Configuration cache entry stored.")
+
+    val androidTestBaselineXml = File(modDir, "detekt-baseline-debugAndroidTest.xml")
+    assertThat(androidTestBaselineXml.isFile).isTrue()
+    val androidTestBaselineText = androidTestBaselineXml.readText()
+    assertThat(androidTestBaselineText).contains("EmptyFunctionBlock")
+    assertThat(baselineXml.readText()).isEqualTo(sentinelBaselineContent)
+
+    val variantBaselineRun2 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":android-baseline:detektBaselineDebugAndroidTest",
+          "--rerun-tasks",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(variantBaselineRun2.task(":android-baseline:detektBaselineDebugAndroidTest")?.outcome)
+      .isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(variantBaselineRun2.output).contains("Reusing configuration cache.")
+
+    val detektPass =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":android-baseline:detekt",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(detektPass.task(":android-baseline:detektDebugAndroidTest")?.outcome)
+      .isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(detektPass.task(":android-baseline:detekt")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+
+    // Plain detektBaseline still targets detekt-baseline.xml without clobbering variant baselines.
+    mainFile.writeText(
+      "package example\n\nclass MainSample {\n    fun emptyMainForBaseline() {}\n}\n"
+    )
+    val plainBaselineRun =
+      gradleRunner(root, emptyMap(), ":android-baseline:detektBaseline", "--console=plain").build()
+    assertThat(plainBaselineRun.task(":android-baseline:detektBaseline")?.outcome)
+      .isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(baselineXml.readText()).contains("EmptyFunctionBlock")
+    assertThat(baselineXml.readText()).doesNotContain("SentinelBaselineEntry")
+    assertThat(androidTestBaselineXml.readText()).isEqualTo(androidTestBaselineText)
+  }
+
+  @Test
+  fun glideBaseAndQualityJava_parseDisableErrorProneValues_withConfigurationCache() {
+    val root = tempFolder.newFolder("disable-errorprone-fixture")
+    setupSyntheticSettings(root, ":ep-java", ":ep-android", ":ep-warn")
+
+    val javaSample =
+      """
+      package example;
+
+      public final class EpSample {
+        public void check() {
+          new RuntimeException("dead");
+        }
+      }
+      """
+        .trimIndent() + "\n"
+
+    val inspectTaskSnippet =
+      """
+      import org.gradle.api.DefaultTask
+      import org.gradle.api.provider.ListProperty
+      import org.gradle.api.provider.Property
+      import org.gradle.api.tasks.Input
+      import org.gradle.api.tasks.TaskAction
+      import org.gradle.api.tasks.compile.JavaCompile
+
+      abstract class InspectErrorProneTask : DefaultTask() {
+        @get:Input abstract val hasErrorPronePlugin: Property<Boolean>
+        @get:Input abstract val compilerArgs: ListProperty<String>
+
+        @TaskAction
+        fun report() {
+          println("HAS_EP_PLUGIN=" + hasErrorPronePlugin.get())
+          println("JAVAC_ARGS=" + compilerArgs.get().joinToString(" "))
+        }
+      }
+      """
+        .trimIndent()
+
+    val javaDir = File(root, "ep-java").apply { mkdirs() }
+    File(javaDir, "src/main/java/example").mkdirs()
+    File(javaDir, "src/main/java/example/EpSample.java").writeText(javaSample)
+    File(javaDir, "build.gradle.kts")
+      .writeText(
+        """
+        $inspectTaskSnippet
+
+        plugins {
+          id("glide.java.library")
+        }
+
+        glideJavaQuality {
+          enableErrorProne.set(true)
+        }
+
+        val compileArgProviders =
+          tasks.named("compileJava", JavaCompile::class.java).get().options.compilerArgumentProviders
+        tasks.register("inspectEpConfig", InspectErrorProneTask::class.java) {
+          hasErrorPronePlugin.set(project.pluginManager.hasPlugin("net.ltgt.errorprone"))
+          compilerArgs.set(providers.provider { compileArgProviders.flatMap { it.asArguments() } })
+        }
+        """
+          .trimIndent() + "\n"
+      )
+
+    val androidDir = File(root, "ep-android").apply { mkdirs() }
+    File(androidDir, "src/main/java/example").mkdirs()
+    File(androidDir, "src/main/java/example/EpSample.java").writeText(javaSample)
+    File(androidDir, "build.gradle.kts")
+      .writeText(
+        """
+        $inspectTaskSnippet
+
+        plugins {
+          id("glide.android.library")
+        }
+
+        glideJavaQuality {
+          enableErrorProne.set(true)
+        }
+
+        android {
+          namespace = "com.bumptech.glide.test.disableep"
+        }
+
+        tasks.register("inspectEpConfig", InspectErrorProneTask::class.java) {
+          hasErrorPronePlugin.set(project.pluginManager.hasPlugin("net.ltgt.errorprone"))
+          compilerArgs.set(
+            listOf("android-plugin-only:" + project.pluginManager.hasPlugin("net.ltgt.errorprone"))
+          )
+        }
+        """
+          .trimIndent() + "\n"
+      )
+
+    val warnDir = File(root, "ep-warn").apply { mkdirs() }
+    File(warnDir, "src/main/java/example").mkdirs()
+    File(warnDir, "src/main/java/example/WarnSample.java")
+      .writeText(
+        """
+        package example;
+
+        import java.util.ArrayList;
+        import java.util.List;
+
+        public final class WarnSample {
+          public void rawList() {
+            List raw = new ArrayList();
+          }
+        }
+        """
+          .trimIndent() + "\n"
+      )
+    File(warnDir, "build.gradle.kts")
+      .writeText("plugins {\n  id(\"glide.java.library\")\n}\n")
+
+    // -PDISABLE_ERROR_PRONE=false keeps ErrorProne plugin + -Werror active (with CC store/reuse).
+    val inspectFalse1 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":ep-java:inspectEpConfig",
+          ":ep-android:inspectEpConfig",
+          "-PDISABLE_ERROR_PRONE=false",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(inspectFalse1.output).contains("Configuration cache entry stored.")
+    assertThat(inspectFalse1.output).contains("HAS_EP_PLUGIN=true")
+    assertThat(inspectFalse1.output).contains("android-plugin-only:true")
+    assertThat(inspectFalse1.output).contains("-Werror")
+    assertThat(inspectFalse1.output).doesNotContain("-nowarn")
+
+    val inspectFalse2 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":ep-java:inspectEpConfig",
+          ":ep-android:inspectEpConfig",
+          "-PDISABLE_ERROR_PRONE=false",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(inspectFalse2.output).contains("Reusing configuration cache.")
+
+    listOf("false", "FALSE").forEach { flagVal ->
+      val failJava =
+        gradleRunner(
+            root,
+            emptyMap(),
+            ":ep-java:compileJava",
+            "-PDISABLE_ERROR_PRONE=$flagVal",
+            "--info",
+            "--console=plain",
+          )
+          .buildAndFail()
+      assertThat(failJava.task(":ep-java:compileJava")?.outcome).isEqualTo(TaskOutcome.FAILED)
+      com.google.common.truth.Truth.assertWithMessage(failJava.output)
+        .that(failJava.output)
+        .contains("DeadException")
+
+      val failWarn =
+        gradleRunner(
+            root,
+            emptyMap(),
+            ":ep-warn:compileJava",
+            "-PDISABLE_ERROR_PRONE=$flagVal",
+            "--console=plain",
+          )
+          .buildAndFail()
+      assertThat(failWarn.task(":ep-warn:compileJava")?.outcome).isEqualTo(TaskOutcome.FAILED)
+      assertThat(failWarn.output).contains("warnings found and -Werror specified")
+
+      val failAndroid =
+        gradleRunner(
+            root,
+            emptyMap(),
+            ":ep-android:compileDebugJavaWithJavac",
+            "-PDISABLE_ERROR_PRONE=$flagVal",
+            "--info",
+            "--console=plain",
+          )
+          .buildAndFail()
+      assertThat(failAndroid.task(":ep-android:compileDebugJavaWithJavac")?.outcome)
+        .isEqualTo(TaskOutcome.FAILED)
+      com.google.common.truth.Truth.assertWithMessage(failAndroid.output)
+        .that(failAndroid.output)
+        .contains("DeadException")
+    }
+
+    // -PDISABLE_ERROR_PRONE=true disables ErrorProne and emits -nowarn (with CC store/reuse).
+    val inspectTrue1 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":ep-java:inspectEpConfig",
+          ":ep-android:inspectEpConfig",
+          "-PDISABLE_ERROR_PRONE=true",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(inspectTrue1.output).contains("Configuration cache entry stored.")
+    assertThat(inspectTrue1.output).contains("HAS_EP_PLUGIN=false")
+    assertThat(inspectTrue1.output).contains("android-plugin-only:false")
+    assertThat(inspectTrue1.output).contains("-nowarn")
+    assertThat(inspectTrue1.output).doesNotContain("-Werror")
+
+    val inspectTrue2 =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":ep-java:inspectEpConfig",
+          ":ep-android:inspectEpConfig",
+          "-PDISABLE_ERROR_PRONE=true",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(inspectTrue2.output).contains("Reusing configuration cache.")
+
+    listOf("-PDISABLE_ERROR_PRONE", "-PDISABLE_ERROR_PRONE=true", "-PDISABLE_ERROR_PRONE=TRUE")
+      .forEach { flagArg ->
+        val passRun =
+          gradleRunner(
+              root,
+              emptyMap(),
+              ":ep-java:compileJava",
+              ":ep-warn:compileJava",
+              ":ep-android:compileDebugJavaWithJavac",
+              flagArg,
+              "--rerun-tasks",
+              "--configuration-cache",
+              "--console=plain",
+            )
+            .build()
+        assertThat(passRun.task(":ep-java:compileJava")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+        assertThat(passRun.task(":ep-warn:compileJava")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+        assertThat(passRun.task(":ep-android:compileDebugJavaWithJavac")?.outcome)
+          .isEqualTo(TaskOutcome.SUCCESS)
+      }
   }
 }

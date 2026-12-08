@@ -1,6 +1,5 @@
 import com.ncorti.ktfmt.gradle.tasks.KtfmtBaseTask
 import dev.detekt.gradle.Detekt
-import dev.detekt.gradle.extensions.DetektExtension
 import java.io.StringReader
 import java.util.Properties
 import org.gradle.api.DefaultTask
@@ -202,10 +201,6 @@ tasks.withType<KtfmtBaseTask>().configureEach {
 
 tasks.withType<Detekt>().configureEach {
     exclude { it.file.path.replace('\\', '/').contains("/generated/") }
-}
-
-extensions.configure(DetektExtension::class.java) {
-    source.from("src/desktopMain/kotlin", "src/desktopTest/kotlin")
 }
 
 abstract class VerifyKmpClasspathTask : DefaultTask() {

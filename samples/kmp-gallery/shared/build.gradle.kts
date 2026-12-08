@@ -1,4 +1,3 @@
-import dev.detekt.gradle.extensions.DetektExtension
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
@@ -151,15 +150,6 @@ tasks.register("jvmTest") {
     group = "verification"
     description = "Lifecycle alias running desktopTest on the Desktop JVM target."
     dependsOn("desktopTest")
-}
-
-extensions.configure(DetektExtension::class.java) {
-    source.from(
-        "src/desktopMain/kotlin",
-        "src/desktopTest/kotlin",
-        "src/wasmJsMain/kotlin",
-        "src/wasmJsTest/kotlin",
-    )
 }
 
 abstract class VerifyKmpClasspathTask : DefaultTask() {

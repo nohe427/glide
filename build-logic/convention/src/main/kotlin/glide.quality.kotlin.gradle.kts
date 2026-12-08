@@ -6,6 +6,7 @@ import com.ncorti.ktfmt.gradle.tasks.KtfmtBaseTask
 import dev.detekt.gradle.Detekt
 import dev.detekt.gradle.DetektCreateBaselineTask
 import dev.detekt.gradle.extensions.DetektExtension
+import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
 
 val glideBaseExt = extensions.findByType(GlideBaseExtension::class.java)
@@ -69,29 +70,24 @@ run {
     }
   }
 
-  tasks.withType<DetektCreateBaselineTask>().configureEach {
+  // Scope default baseline path to plain detektBaseline so variant tasks keep detekt-baseline-<variant>.xml.
+  tasks.named("detektBaseline", DetektCreateBaselineTask::class.java).configure {
     baseline.set(moduleBaseline)
   }
 
   pluginManager.withPlugin("org.jetbrains.kotlin.multiplatform") {
+    val kotlinExt = extensions.getByType(KotlinMultiplatformExtension::class.java)
+    val buildDir = layout.buildDirectory
     extensions.configure(DetektExtension::class.java) {
+      // Defer KMP sourceSet discovery until realization and exclude build/ generated sources.
       source.from(
-        "src/commonMain/kotlin",
-        "src/commonTest/kotlin",
-        "src/jvmCommonMain/kotlin",
-        "src/jvmCommonTest/kotlin",
-        "src/androidMain/kotlin",
-        "src/androidHostTest/kotlin",
-        "src/jvmMain/kotlin",
-        "src/jvmTest/kotlin",
-        "src/appleMain/kotlin",
-        "src/appleTest/kotlin",
-        "src/iosMain/kotlin",
-        "src/iosTest/kotlin",
-        "src/macosMain/kotlin",
-        "src/macosTest/kotlin",
-        "src/wasmJsMain/kotlin",
-        "src/wasmJsTest/kotlin",
+        providers.provider {
+          val buildPath = buildDir.get().asFile.toPath().normalize()
+          kotlinExt.sourceSets
+            .flatMap { it.kotlin.srcDirs }
+            .filter { dir -> !dir.toPath().normalize().startsWith(buildPath) }
+            .distinct()
+        }
       )
     }
   }
