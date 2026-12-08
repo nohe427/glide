@@ -102,14 +102,13 @@ class GlideImageTest {
                 lifecycleOwner = lifecycleOwner,
             )
 
-        val supervisorJob = parentJob.children.single()
-        assertTrue(supervisorJob.children.toList().isEmpty())
+        assertTrue(parentJob.children.toList().isEmpty())
         assertEquals(0, lifecycleOwner.activeStateCollectors.get())
 
         painter.onAbandoned()
         shadowOf(Looper.getMainLooper()).idle()
 
-        assertTrue(supervisorJob.children.toList().isEmpty())
+        assertTrue(parentJob.children.toList().isEmpty())
         assertEquals(0, lifecycleOwner.activeStateCollectors.get())
         assertTrue(parentJob.isActive)
         parentJob.cancel()
@@ -145,6 +144,8 @@ class GlideImageTest {
 
             assertEquals(0, lifecycleOwner.activeStateCollectors.get())
             assertTrue(supervisorJob.children.toList().isEmpty())
+            assertTrue(supervisorJob.isCancelled)
+            assertTrue(parentJob.children.toList().isEmpty())
             assertTrue(parentJob.isActive)
             assertFalse(animatableDrawable.isRunning)
             assertNull(painter.currentDrawable.value)
@@ -193,14 +194,13 @@ class GlideImageTest {
             )
 
         try {
-            val supervisorJob = parentJob.children.single()
-            assertTrue(supervisorJob.children.toList().isEmpty())
+            assertTrue(parentJob.children.toList().isEmpty())
             assertEquals(0, lifecycleOwner.activeStateCollectors.get())
 
             painter.onAbandoned()
             shadowOf(Looper.getMainLooper()).idle()
 
-            assertTrue(supervisorJob.children.toList().isEmpty())
+            assertTrue(parentJob.children.toList().isEmpty())
             assertEquals(0, lifecycleOwner.activeStateCollectors.get())
             assertTrue(parentJob.isActive)
             assertNull(painter.currentDrawable.value)
@@ -257,6 +257,8 @@ class GlideImageTest {
 
             assertEquals(0, lifecycleOwner.activeStateCollectors.get())
             assertTrue(supervisorJob.children.toList().isEmpty())
+            assertTrue(supervisorJob.isCancelled)
+            assertTrue(parentJob.children.toList().isEmpty())
             assertTrue(parentJob.isActive)
             assertFalse(animatableDrawable.isRunning)
             assertNull(painter.currentDrawable.value)

@@ -35,13 +35,31 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.bumptech.glide.Glide
 import com.bumptech.glide.GlideBuilder
+import com.bumptech.glide.Priority
+import com.bumptech.glide.integration.ktx.ExperimentGlideFlows
 import com.bumptech.glide.integration.ktx.ImmediateGlideSize
 import com.bumptech.glide.integration.ktx.InternalGlideApi
 import com.bumptech.glide.integration.ktx.Size as GlideSize
+import com.bumptech.glide.integration.ktx.Status
+import com.bumptech.glide.load.DataSource
+import com.bumptech.glide.load.Options
+import com.bumptech.glide.load.ResourceDecoder
+import com.bumptech.glide.load.data.DataFetcher
+import com.bumptech.glide.load.engine.DiskCacheStrategy
+import com.bumptech.glide.load.engine.Resource
+import com.bumptech.glide.load.model.ModelLoader
+import com.bumptech.glide.load.model.ModelLoaderFactory
+import com.bumptech.glide.load.model.MultiModelLoaderFactory
+import com.bumptech.glide.load.resource.drawable.DrawableResource
+import com.bumptech.glide.signature.ObjectKey
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.After
@@ -56,6 +74,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 
+@Suppress("LargeClass")
 @RunWith(AndroidJUnit4::class)
 class GlideDrawablePainterTest {
 
@@ -506,6 +525,249 @@ class GlideDrawablePainterTest {
         }
     }
 
+    @Test
+    fun glidePainter_repeatedAbandonmentAndReplacement_doesNotLeakSupervisorJobs() {
+        initGlide(clearOnStop = false)
+        val parentJob = Job()
+        val sharedScope = CoroutineScope(parentJob)
+        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
+        val drawable = TestAnimatableDrawable()
+        val requestBuilder = Glide.with(context).load(drawable)
+        val size = ImmediateGlideSize(GlideSize(20, 20))
+
+        try {
+            repeat(25) {
+                val abandoned = GlidePainter(requestBuilder, size, sharedScope, lifecycleOwner)
+                assertTrue(parentJob.children.toList().isEmpty())
+                abandoned.onAbandoned()
+            }
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(parentJob.children.toList().isEmpty())
+
+            repeat(10) {
+                val painter = GlidePainter(requestBuilder, size, sharedScope, lifecycleOwner)
+                painter.onRemembered()
+                waitForDrawable(painter, drawable)
+                assertEquals(1, parentJob.children.count())
+                painter.onForgotten()
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(parentJob.children.toList().isEmpty())
+            }
+            assertTrue(parentJob.isActive)
+        } finally {
+            parentJob.cancel()
+        }
+    }
+
+    @OptIn(ExperimentGlideFlows::class)
+    @Test
+    fun glidePainter_clearOnStopEnabled_onForgottenThenOnRemembered_restartsWithoutLeaking() {
+        initGlide(clearOnStop = true)
+        val parentJob = Job()
+        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
+        val drawable = TestAnimatableDrawable()
+        val painter =
+            GlidePainter(
+                requestBuilder = Glide.with(context).load(drawable),
+                size = ImmediateGlideSize(GlideSize(20, 20)),
+                scope = CoroutineScope(parentJob),
+                lifecycleOwner = lifecycleOwner,
+            )
+
+        try {
+            painter.onRemembered()
+            waitForDrawable(painter, drawable)
+            assertTrue(drawable.isRunning)
+            assertEquals(1, parentJob.children.count())
+
+            painter.onForgotten()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(drawable.isRunning)
+            assertNull(painter.currentDrawable.value)
+            assertEquals(Status.CLEARED, painter.status)
+            assertTrue(parentJob.children.toList().isEmpty())
+
+            painter.onRemembered()
+            waitForDrawable(painter, drawable)
+            assertTrue(drawable.isRunning)
+            assertEquals(1, parentJob.children.count())
+
+            painter.onForgotten()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(drawable.isRunning)
+            assertTrue(parentJob.children.toList().isEmpty())
+        } finally {
+            parentJob.cancel()
+        }
+    }
+
+    @OptIn(ExperimentGlideFlows::class)
+    @Test
+    fun glidePainter_nullBitmapDrawable_asFallbackAndResource_doesNotThrowNpe() {
+        initGlide(clearOnStop = false)
+        val uncaughtCount = AtomicInteger(0)
+        val lastError = AtomicReference<Throwable?>(null)
+        val handler = CoroutineExceptionHandler { _, t ->
+            uncaughtCount.incrementAndGet()
+            lastError.set(t)
+        }
+        val parentJob = SupervisorJob()
+        val scope = CoroutineScope(parentJob + handler)
+        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
+        val nullBitmapDrawable = BitmapDrawable(context.resources, null as Bitmap?)
+
+        try {
+            val fallbackPainter =
+                GlidePainter(
+                    requestBuilder =
+                        Glide.with(context).load(null as Any?).fallback(nullBitmapDrawable),
+                    size = ImmediateGlideSize(GlideSize(20, 20)),
+                    scope = scope,
+                    lifecycleOwner = lifecycleOwner,
+                )
+            fallbackPainter.onRemembered()
+            waitForDrawable(fallbackPainter, nullBitmapDrawable)
+            assertEquals(Status.FAILED, fallbackPainter.status)
+            assertEquals(Size.Unspecified, fallbackPainter.intrinsicSize)
+            drawPainter(fallbackPainter, size = Size(20f, 20f))
+            fallbackPainter.onForgotten()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val resourcePainter =
+                GlidePainter(
+                    requestBuilder = Glide.with(context).load(nullBitmapDrawable),
+                    size = ImmediateGlideSize(GlideSize(20, 20)),
+                    scope = scope,
+                    lifecycleOwner = lifecycleOwner,
+                )
+            resourcePainter.onRemembered()
+            shadowOf(Looper.getMainLooper()).idle()
+            drawPainter(resourcePainter, size = Size(20f, 20f))
+            resourcePainter.onForgotten()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals("Unexpected exception: ${lastError.get()}", 0, uncaughtCount.get())
+        } finally {
+            parentJob.cancel()
+        }
+    }
+
+    @OptIn(ExperimentGlideFlows::class)
+    @Test
+    fun glidePainter_clearOnStopEnabled_onStop_clearsDelegateBeforeEngineReleaseRecycles() {
+        assertRecyclableClearOrder(clearOnStop = true) { _, lifecycleOwner ->
+            lifecycleOwner.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @OptIn(ExperimentGlideFlows::class)
+    @Test
+    fun glidePainter_clearOnStopEnabled_onForgotten_clearsDelegateBeforeEngineReleaseRecycles() {
+        assertRecyclableClearOrder(clearOnStop = true) { painter, _ ->
+            painter.onForgotten()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @OptIn(ExperimentGlideFlows::class)
+    @Test
+    fun glidePainter_pauseAllRequests_clearsDelegateSynchronouslyBeforeEngineReleaseRecycles() {
+        // When pauseAllRequests() runs inside a Main.immediate coroutine (or off-main thread),
+        // Channel.trySend() defers collector resumption, so without FlowTarget's synchronous hook,
+        // Engine.release() recycles the resource while Compose still holds and animates it.
+        assertRecyclableClearOrder(clearOnStop = false) { _, _ ->
+            kotlinx.coroutines.runBlocking(Dispatchers.Main.immediate) {
+                Glide.with(context).pauseAllRequests()
+            }
+        }
+    }
+
+    @OptIn(ExperimentGlideFlows::class)
+    private fun assertRecyclableClearOrder(
+        clearOnStop: Boolean,
+        triggerClear: (GlidePainter, TestLifecycleOwner) -> Unit,
+    ) {
+        initGlide(clearOnStop = clearOnStop)
+        val events = mutableListOf<String>()
+        val drawable = RecyclableAnimatableDrawable(events)
+        val model = FakeRecyclableModel(drawable)
+        val sawActiveRefOnRecycle = AtomicBoolean(false)
+        registerRecyclableDrawableLoader(events) {
+            if (
+                model.painterRef?.currentDrawable?.value != null ||
+                    drawable.isRunning ||
+                    drawable.callback != null
+            ) {
+                sawActiveRefOnRecycle.set(true)
+            }
+        }
+        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
+        val scope = CoroutineScope(SupervisorJob())
+        val painter =
+            GlidePainter(
+                requestBuilder =
+                    Glide.with(context)
+                        .load(model)
+                        .skipMemoryCache(true)
+                        .diskCacheStrategy(DiskCacheStrategy.NONE),
+                size = ImmediateGlideSize(GlideSize(20, 20)),
+                scope = scope,
+                lifecycleOwner = lifecycleOwner,
+            )
+        model.painterRef = painter
+
+        try {
+            painter.onRemembered()
+            waitForDrawable(painter, drawable)
+            assertTrue(drawable.isRunning)
+            assertNotNull(drawable.callback)
+            events.clear()
+
+            triggerClear(painter, lifecycleOwner)
+
+            assertNull(painter.currentDrawable.value)
+            assertEquals(Status.CLEARED, painter.status)
+            assertTrue(drawable.isRecycledFlag)
+            assertFalse(sawActiveRefOnRecycle.get())
+            assertBeforeInOrder(events, "stop", "recycle")
+            assertBeforeInOrder(events, "visible:false", "recycle")
+            drawPainter(painter, size = Size(20f, 20f))
+        } finally {
+            painter.onForgotten()
+            shadowOf(Looper.getMainLooper()).idle()
+            scope.cancel()
+        }
+    }
+
+    private fun assertBeforeInOrder(events: List<String>, first: String, second: String) {
+        val firstIndex = events.indexOf(first)
+        val secondIndex = events.indexOf(second)
+        assertTrue("Expected '$first' in $events", firstIndex >= 0)
+        assertTrue("Expected '$second' in $events", secondIndex >= 0)
+        assertTrue(
+            "Expected '$first' ($firstIndex) before '$second' ($secondIndex) in $events",
+            firstIndex < secondIndex,
+        )
+    }
+
+    private fun registerRecyclableDrawableLoader(
+        events: MutableList<String>,
+        onRecycleCheck: () -> Unit,
+    ) {
+        val registry = Glide.get(context).registry
+        registry.prepend(
+            FakeRecyclableModel::class.java,
+            FakeRecyclableModel::class.java,
+            FakeRecyclableModelLoaderFactory(),
+        )
+        registry.prepend(
+            FakeRecyclableModel::class.java,
+            Drawable::class.java,
+            FakeRecyclableResourceDecoder(events, onRecycleCheck),
+        )
+    }
+
     private fun initGlide(clearOnStop: Boolean) {
         Glide.tearDown()
         Glide.init(context, GlideBuilder().experimentalSetClearGlidePainterOnStop(clearOnStop))
@@ -602,7 +864,7 @@ class GlideDrawablePainterTest {
         }
     }
 
-    private class TestAnimatableDrawable(
+    private open class TestAnimatableDrawable(
         private val mutatedInstance: TestAnimatableDrawable? = null
     ) : RecordingDrawable(width = 20, height = 20), Animatable {
         private var animating = false
@@ -621,5 +883,108 @@ class GlideDrawablePainterTest {
             mutated = true
             return mutatedInstance ?: this
         }
+    }
+}
+
+private class FakeRecyclableModelLoaderFactory :
+    ModelLoaderFactory<FakeRecyclableModel, FakeRecyclableModel> {
+    override fun build(
+        multiFactory: MultiModelLoaderFactory
+    ): ModelLoader<FakeRecyclableModel, FakeRecyclableModel> = FakeRecyclableModelLoader()
+
+    override fun teardown() = Unit
+}
+
+private class FakeRecyclableModelLoader : ModelLoader<FakeRecyclableModel, FakeRecyclableModel> {
+    override fun buildLoadData(
+        model: FakeRecyclableModel,
+        width: Int,
+        height: Int,
+        options: Options,
+    ): ModelLoader.LoadData<FakeRecyclableModel> =
+        ModelLoader.LoadData(ObjectKey(model), FakeRecyclableDataFetcher(model))
+
+    override fun handles(model: FakeRecyclableModel): Boolean = true
+}
+
+private class FakeRecyclableDataFetcher(private val model: FakeRecyclableModel) :
+    DataFetcher<FakeRecyclableModel> {
+    override fun loadData(
+        priority: Priority,
+        callback: DataFetcher.DataCallback<in FakeRecyclableModel>,
+    ) {
+        callback.onDataReady(model)
+    }
+
+    override fun cleanup() = Unit
+
+    override fun cancel() = Unit
+
+    override fun getDataClass(): Class<FakeRecyclableModel> = FakeRecyclableModel::class.java
+
+    override fun getDataSource(): DataSource = DataSource.LOCAL
+}
+
+private class FakeRecyclableResourceDecoder(
+    private val events: MutableList<String>,
+    private val onRecycleCheck: () -> Unit,
+) : ResourceDecoder<FakeRecyclableModel, Drawable> {
+    override fun handles(source: FakeRecyclableModel, options: Options): Boolean = true
+
+    override fun decode(
+        source: FakeRecyclableModel,
+        width: Int,
+        height: Int,
+        options: Options,
+    ): Resource<Drawable> =
+        object : DrawableResource<Drawable>(source.drawable) {
+            override fun getResourceClass(): Class<Drawable> = Drawable::class.java
+
+            override fun getSize(): Int = 1
+
+            override fun recycle() {
+                onRecycleCheck()
+                events.add("recycle")
+                source.drawable.isRecycledFlag = true
+            }
+        }
+}
+
+private class FakeRecyclableModel(val drawable: RecyclableAnimatableDrawable) {
+    var painterRef: GlidePainter? = null
+}
+
+private class RecyclableAnimatableDrawable(private val events: MutableList<String>) :
+    Drawable(), Animatable {
+    private var animating = false
+    var isRecycledFlag = false
+
+    override fun getIntrinsicWidth(): Int = 20
+
+    override fun getIntrinsicHeight(): Int = 20
+
+    override fun draw(canvas: Canvas) = Unit
+
+    override fun setAlpha(alpha: Int) = Unit
+
+    override fun setColorFilter(colorFilter: AndroidColorFilter?) = Unit
+
+    @Deprecated("Deprecated in Java") override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+    override fun start() {
+        animating = true
+    }
+
+    override fun stop() {
+        events.add("stop")
+        animating = false
+    }
+
+    override fun isRunning(): Boolean = animating
+
+    override fun setVisible(visible: Boolean, restart: Boolean): Boolean {
+        require(!isRecycledFlag) { "Cannot change visibility of recycled drawable" }
+        events.add("visible:$visible")
+        return super.setVisible(visible, restart)
     }
 }

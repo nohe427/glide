@@ -21,8 +21,8 @@ import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import com.bumptech.glide.RequestBuilder
 import com.bumptech.glide.integration.ktx.ExperimentGlideFlows
 import com.bumptech.glide.integration.ktx.InternalGlideApi
@@ -31,13 +31,17 @@ import com.bumptech.glide.integration.ktx.ResolvableGlideSize
 import com.bumptech.glide.integration.ktx.Resource
 import com.bumptech.glide.integration.ktx.Status
 import com.bumptech.glide.integration.ktx.flowResolvable
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.plus
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 // This class is inspired by a similar implementation in the excellent Coil library
 // (https://github.com/coil-kt/coil), specifically:
@@ -59,10 +63,12 @@ constructor(
     private var alpha: Float by mutableFloatStateOf(DefaultAlpha)
     private var colorFilter: ColorFilter? by mutableStateOf(null)
     private var delegate: Painter? by mutableStateOf(null)
-    private val scope =
-        scope + SupervisorJob(parent = scope.coroutineContext.job) + Dispatchers.Main.immediate
+    private val parentScope: CoroutineScope = scope
+    private var scopeJob: CompletableJob? = null
+    private var activeScope: CoroutineScope? = null
     private var currentJob: Job? = null
     private var animationLifecycleJob: Job? = null
+    private var clearHook: (() -> Unit)? = null
 
     private suspend fun collectAnimatableLifecycle() {
         // If the Lifecycle state is at least STARTED, start the animation. Otherwise, stop the
@@ -80,50 +86,41 @@ constructor(
     }
 
     override fun onAbandoned() {
-        (delegate as? RememberObserver)?.onAbandoned()
-        cancelAndClear()
+        cancelAndClear(notifyAbandoned = true)
     }
 
     override fun onForgotten() {
-        (delegate as? RememberObserver)?.onForgotten()
         cancelAndClear()
     }
 
     override fun onRemembered() {
-        (delegate as? RememberObserver)?.onRemembered()
+        val existingDelegate = synchronized(this) { delegate }
+        (existingDelegate as? RememberObserver)?.onRemembered()
+        val rememberedScope = ensureScope()
         if (clearOnStop) {
             if (currentJob?.isActive != true) {
-                currentJob =
-                    scope.launch {
-                        clearOnStopLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                            try {
-                                collectRequest()
-                            } finally {
-                                clearDrawableAndDelegate()
-                            }
-                        }
-                    }
+                currentJob = rememberedScope.launch { collectWhileStarted() }
             }
             if (
                 clearOnStopLifecycleOwner !== lifecycleOwner &&
                     animationLifecycleJob?.isActive != true
             ) {
-                animationLifecycleJob = scope.launch { collectAnimatableLifecycle() }
+                animationLifecycleJob = rememberedScope.launch { collectAnimatableLifecycle() }
             }
-            when {
-                !clearOnStopLifecycleOwner.lifecycle.currentState.isAtLeast(
-                    Lifecycle.State.STARTED
-                ) -> clearDrawableAndDelegate()
-                !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) ->
-                    setAnimatableRunning(false)
+            if (
+                !clearOnStopLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            ) {
+                clearDrawableAndDelegate()
+            } else if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                setAnimatableRunning(false)
             }
             return
         }
         if (animationLifecycleJob?.isActive != true) {
-            animationLifecycleJob = scope.launch { collectAnimatableLifecycle() }
+            animationLifecycleJob = rememberedScope.launch { collectAnimatableLifecycle() }
         }
         if (currentJob?.isActive != true) {
-            currentJob = launchRequest()
+            currentJob = launchRequest(rememberedScope)
         }
         // In case the onRemembered is called after the lifecycle onStop, it will start the
         // animation,
@@ -133,61 +130,172 @@ constructor(
         }
     }
 
-    private fun cancelAndClear() {
-        delegate = null
-        currentJob?.cancel()
+    private fun ensureScope(): CoroutineScope {
+        val existingScope = activeScope
+        if (existingScope != null && scopeJob?.isActive == true) {
+            return existingScope
+        }
+        val job = SupervisorJob(parent = parentScope.coroutineContext[Job])
+        val baseContext = parentScope.coroutineContext
+        val scopedContext =
+            if (baseContext[ContinuationInterceptor] === Dispatchers.Main.immediate) {
+                baseContext + job
+            } else {
+                baseContext + job + Dispatchers.Main.immediate
+            }
+        return CoroutineScope(scopedContext).also {
+            scopeJob = job
+            activeScope = it
+        }
+    }
+
+    private fun cancelAndClear(notifyAbandoned: Boolean = false) {
+        // Clear Compose state and stop/forget delegates before cancelling jobs so awaitClose clears
+        // and releases Glide resources only after Compose has detached them.
+        clearDrawableAndDelegate(notifyAbandoned = notifyAbandoned)
         currentJob = null
-        animationLifecycleJob?.cancel()
         animationLifecycleJob = null
-        clearDrawableAndDelegate()
+        scopeJob?.cancel()
+        scopeJob = null
+        activeScope = null
     }
 
     @OptIn(ExperimentGlideFlows::class)
-    private fun clearDrawableAndDelegate() {
-        setAnimatableRunning(false)
-        updateDelegate(null)
-        currentDrawable.value = null
-        status = Status.CLEARED
+    private fun clearDrawableAndDelegate(notifyAbandoned: Boolean = false) {
+        synchronized(this) {
+            val oldDelegate = delegate
+            val oldDrawable = currentDrawable.value
+            if (oldDelegate === null && oldDrawable === null && status == Status.CLEARED) {
+                return
+            }
+            if (oldDelegate !== null) {
+                delegate = null
+            }
+            if (oldDrawable !== null) {
+                currentDrawable.value = null
+            }
+            if (status != Status.CLEARED) {
+                status = Status.CLEARED
+            }
+            if (oldDelegate is RememberObserver) {
+                if (notifyAbandoned) {
+                    oldDelegate.onAbandoned()
+                } else {
+                    oldDelegate.onForgotten()
+                }
+            }
+            val delegateDrawable = (oldDelegate as? GlideDrawablePainter)?.drawable
+            if (oldDrawable is Animatable && oldDrawable !== delegateDrawable) {
+                oldDrawable.stop()
+            }
+        }
+    }
+
+    private suspend fun collectWhileStarted() {
+        val lifecycle = clearOnStopLifecycleOwner.lifecycle
+        if (lifecycle.currentState == Lifecycle.State.DESTROYED) {
+            clearDrawableAndDelegate()
+            return
+        }
+        coroutineScope {
+            var collectJob: Job? = null
+            var destroyed = false
+            var continuation: CancellableContinuation<Unit>? = null
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START -> {
+                        if (collectJob?.isActive != true) {
+                            collectJob = launch { collectRequest() }
+                        }
+                    }
+                    Lifecycle.Event.ON_STOP -> {
+                        clearDrawableAndDelegate()
+                        collectJob?.cancel()
+                        collectJob = null
+                    }
+                    Lifecycle.Event.ON_DESTROY -> {
+                        clearDrawableAndDelegate()
+                        collectJob?.cancel()
+                        collectJob = null
+                        destroyed = true
+                        val pending = continuation
+                        continuation = null
+                        if (pending != null && pending.isActive) {
+                            pending.resume(Unit)
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+            try {
+                suspendCancellableCoroutine { cont ->
+                    continuation = cont
+                    lifecycle.addObserver(observer)
+                    if (destroyed && cont.isActive) {
+                        continuation = null
+                        cont.resume(Unit)
+                    }
+                }
+            } finally {
+                continuation = null
+                lifecycle.removeObserver(observer)
+                clearDrawableAndDelegate()
+                collectJob?.cancel()
+                collectJob = null
+            }
+        }
     }
 
     @OptIn(ExperimentGlideFlows::class, InternalGlideApi::class)
     private suspend fun collectRequest() {
-        requestBuilder.flowResolvable(size).collect {
+        val onCleared = clearHook ?: { clearDrawableAndDelegate() }.also { clearHook = it }
+        requestBuilder.flowResolvable(size, onCleared).collect {
             updateDelegate(
                 when (it) {
                     is Resource -> it.resource
                     is Placeholder -> it.placeholder
                 }
             )
-            status = it.status
+            if (status != it.status) {
+                status = it.status
+            }
         }
     }
 
-    @OptIn(ExperimentGlideFlows::class, InternalGlideApi::class)
-    private fun launchRequest() = this.scope.launch { collectRequest() }
+    private fun launchRequest(targetScope: CoroutineScope) = targetScope.launch { collectRequest() }
 
-    private fun Drawable.toPainter() =
+    private fun Drawable.toPainter(): Painter? =
         when (this) {
-            is BitmapDrawable -> BitmapPainter(bitmap.asImageBitmap())
+            is BitmapDrawable ->
+                bitmap?.takeUnless { it.isRecycled }?.let { BitmapPainter(it.asImageBitmap()) }
             is ColorDrawable -> ColorPainter(Color(color))
             else -> GlideDrawablePainter(mutate())
         }
 
     private fun updateDelegate(drawable: Drawable?) {
         val newDelegate = drawable?.toPainter()
-        val oldDelegate = delegate
-        if (newDelegate !== oldDelegate) {
-            (oldDelegate as? RememberObserver)?.onForgotten()
-            (newDelegate as? RememberObserver)?.onRemembered()
-            currentDrawable.value = drawable
-            delegate = newDelegate
-            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                setAnimatableRunning(false)
+        synchronized(this) {
+            val oldDelegate = delegate
+            if (newDelegate !== oldDelegate || currentDrawable.value !== drawable) {
+                delegate = newDelegate
+                currentDrawable.value = drawable
+                (oldDelegate as? RememberObserver)?.onForgotten()
+                (newDelegate as? RememberObserver)?.onRemembered()
+                if (
+                    newDelegate !== null &&
+                        !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                ) {
+                    setAnimatableRunningLocked(false)
+                }
             }
         }
     }
 
     private fun setAnimatableRunning(running: Boolean) {
+        synchronized(this) { setAnimatableRunningLocked(running) }
+    }
+
+    private fun setAnimatableRunningLocked(running: Boolean) {
         val current = currentDrawable.value
         val delegateDrawable = (delegate as? GlideDrawablePainter)?.drawable
         (current as? Animatable)?.let { if (running) it.start() else it.stop() }
