@@ -17,7 +17,11 @@ import org.chromium.net.UrlResponseInfo;
 final class BufferQueue {
   public static final String CONTENT_LENGTH = "content-length";
   public static final String CONTENT_ENCODING = "content-encoding";
+  private static final String CONTENT_LENGTH_TITLE_CASE = "Content-Length";
+  private static final String CONTENT_ENCODING_TITLE_CASE = "Content-Encoding";
+  private static final String IDENTITY_ENCODING = "identity";
   private static final int DEFAULT_BUFFER_SIZE = 16384;
+  private static final int MAX_BUFFER_SIZE = 524288;
 
   interface BufferAllocator {
     ByteBuffer allocate(int capacity);
@@ -79,36 +83,142 @@ final class BufferQueue {
     }
 
     static int firstBufferSize(UrlResponseInfo info) {
-      return (int) Math.min(bufferSizeHeuristic(info), 524288);
+      long size = bufferSizeHeuristic(info);
+      if (size < 1L) {
+        return 1;
+      }
+      if (size > MAX_BUFFER_SIZE) {
+        return MAX_BUFFER_SIZE;
+      }
+      return (int) size;
     }
 
-    @SuppressWarnings("checkstyle:UnnecessaryParentheses") // Readability
     private static long bufferSizeHeuristic(UrlResponseInfo info) {
       final Map<String, List<String>> headers = info.getAllHeaders();
-      if (headers.containsKey(CONTENT_LENGTH)) {
-        long contentLength = Long.parseLong(headers.get(CONTENT_LENGTH).get(0));
-        boolean isCompressed =
-            !headers.containsKey(CONTENT_ENCODING)
-                || (headers.get(CONTENT_ENCODING).size() == 1
-                    && "identity".equals(headers.get(CONTENT_ENCODING).get(0)));
-        if (isCompressed) {
-          // We have to guess at the uncompressed size. In the future, consider guessing a
-          // compression ratio based on the content-type and content-encoding. For now,
-          // assume 2.
-          return 2 * contentLength;
-        } else {
-          // In this case, we know exactly how many bytes we're going to get, so we can
-          // size our buffer perfectly. However, we still have to call read() for the last time,
-          // even when we know there shouldn't be any more bytes coming. To avoid allocating another
-          // buffer for that case, add one more byte than we really need.
-          return contentLength + 1;
-        }
-      } else {
-        // No content-length. This means we're either being sent a chunked response, or the
-        // java stack stripped content length because of transparent gzip. In either case we really
-        // have no idea, and so we fall back to a reasonable guess.
+      if (headers == null || headers.isEmpty()) {
         return DEFAULT_BUFFER_SIZE;
       }
+      boolean usedTitleCase = false;
+      List<String> contentLengthValues = headers.get(CONTENT_LENGTH);
+      if (contentLengthValues == null) {
+        contentLengthValues = headers.get(CONTENT_LENGTH_TITLE_CASE);
+        usedTitleCase = contentLengthValues != null;
+      }
+      long contentLength = parseContentLength(contentLengthValues);
+      if (contentLength < 0L) {
+        // No valid content-length. This means we're either being sent a chunked response, the
+        // java stack stripped content length because of transparent gzip, or the header is
+        // malformed/negative. Fall back to a reasonable guess.
+        return DEFAULT_BUFFER_SIZE;
+      }
+      if (contentLength >= MAX_BUFFER_SIZE) {
+        return MAX_BUFFER_SIZE;
+      }
+      List<String> contentEncodingValues = headers.get(CONTENT_ENCODING);
+      if (contentEncodingValues == null && usedTitleCase) {
+        contentEncodingValues = headers.get(CONTENT_ENCODING_TITLE_CASE);
+      }
+      if (isCompressedEncoding(contentEncodingValues)) {
+        // We have to guess at the uncompressed size. In the future, consider guessing a
+        // compression ratio based on the content-type and content-encoding. For now,
+        // assume 2.
+        return 2L * contentLength;
+      } else {
+        // In this case, we know exactly how many bytes we're going to get, so we can
+        // size our buffer perfectly. However, we still have to call read() for the last time,
+        // even when we know there shouldn't be any more bytes coming. To avoid allocating another
+        // buffer for that case, add one more byte than we really need.
+        return contentLength + 1L;
+      }
+    }
+
+    private static long parseContentLength(@Nullable List<String> values) {
+      if (values == null || values.isEmpty()) {
+        return -1L;
+      }
+      long first = parseNonNegativeLong(values.get(0));
+      if (first < 0L) {
+        return -1L;
+      }
+      for (int i = 1, size = values.size(); i < size; i++) {
+        if (parseNonNegativeLong(values.get(i)) != first) {
+          return -1L;
+        }
+      }
+      return first;
+    }
+
+    private static long parseNonNegativeLong(@Nullable String raw) {
+      if (raw == null) {
+        return -1L;
+      }
+      int start = 0;
+      int end = raw.length();
+      while (start < end && raw.charAt(start) <= ' ') {
+        start++;
+      }
+      while (end > start && raw.charAt(end - 1) <= ' ') {
+        end--;
+      }
+      int len = end - start;
+      if (len == 0) {
+        return -1L;
+      }
+      long value = 0L;
+      if (len <= 18) {
+        for (int i = start; i < end; i++) {
+          int digit = raw.charAt(i) - '0';
+          if (digit < 0 || digit > 9) {
+            return -1L;
+          }
+          value = value * 10L + digit;
+        }
+        return value;
+      }
+      for (int i = start; i < end; i++) {
+        int digit = raw.charAt(i) - '0';
+        if (digit < 0 || digit > 9 || value > (Long.MAX_VALUE - digit) / 10L) {
+          return -1L;
+        }
+        value = value * 10L + digit;
+      }
+      return value;
+    }
+
+    private static boolean isCompressedEncoding(@Nullable List<String> values) {
+      if (values == null || values.isEmpty()) {
+        return false;
+      }
+      if (values.size() == 1) {
+        return !isIdentityOrBlank(values.get(0));
+      }
+      for (int i = 0, size = values.size(); i < size; i++) {
+        if (!isIdentityOrBlank(values.get(i))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    private static boolean isIdentityOrBlank(@Nullable String raw) {
+      if (raw == null) {
+        return true;
+      }
+      int start = 0;
+      int end = raw.length();
+      while (start < end && raw.charAt(start) <= ' ') {
+        start++;
+      }
+      while (end > start && raw.charAt(end - 1) <= ' ') {
+        end--;
+      }
+      int len = end - start;
+      if (len == 0) {
+        return true;
+      }
+      return len == IDENTITY_ENCODING.length()
+          && raw.regionMatches(
+              /* ignoreCase= */ true, start, IDENTITY_ENCODING, 0, IDENTITY_ENCODING.length());
     }
 
     public BufferQueue build() {

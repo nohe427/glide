@@ -9,6 +9,14 @@ import org.chromium.net.UrlRequest;
 /** Default implementation for building cronet requests. */
 public final class CronetRequestFactoryImpl implements CronetRequestFactory {
 
+  private static final Executor DIRECT_EXECUTOR =
+      new Executor() {
+        @Override
+        public void execute(Runnable runnable) {
+          runnable.run();
+        }
+      };
+
   private final Supplier<CronetEngine> cronetEngineGetter;
 
   public CronetRequestFactoryImpl(Supplier<CronetEngine> cronetEngineGetter) {
@@ -19,16 +27,7 @@ public final class CronetRequestFactoryImpl implements CronetRequestFactory {
   public UrlRequest.Builder newRequest(
       String url, int requestPriority, Map<String, String> headers, UrlRequest.Callback listener) {
     CronetEngine engine = cronetEngineGetter.get();
-    UrlRequest.Builder builder =
-        engine.newUrlRequestBuilder(
-            url,
-            listener,
-            new Executor() {
-              @Override
-              public void execute(Runnable runnable) {
-                runnable.run();
-              }
-            });
+    UrlRequest.Builder builder = engine.newUrlRequestBuilder(url, listener, DIRECT_EXECUTOR);
     builder.allowDirectExecutor();
     builder.setPriority(requestPriority);
     for (Map.Entry<String, String> header : headers.entrySet()) {

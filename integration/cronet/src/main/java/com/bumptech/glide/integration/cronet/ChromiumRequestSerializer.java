@@ -10,11 +10,10 @@ import com.bumptech.glide.load.HttpException;
 import com.bumptech.glide.load.engine.executor.GlideExecutor;
 import com.bumptech.glide.load.engine.executor.GlideExecutor.UncaughtThrowableStrategy;
 import com.bumptech.glide.load.model.GlideUrl;
+import com.bumptech.glide.load.model.Headers;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Supplier;
 import com.google.common.base.Suppliers;
-import java.io.IOException;
-import java.net.HttpURLConnection;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -54,6 +53,12 @@ import org.chromium.net.UrlResponseInfo;
  */
 final class ChromiumRequestSerializer {
   private static final String TAG = "ChromiumSerializer";
+  private static final int DEFAULT_HTTP_PORT = 80;
+  private static final int DEFAULT_HTTPS_PORT = 443;
+  private static final int MIN_PORT = 1;
+  private static final int MAX_PORT = 65535;
+  private static final int INVALID_PORT = -2;
+  private static final Map<String, String> DEFAULT_GLIDE_HEADERS = Headers.DEFAULT.getHeaders();
 
   private static final Map<Priority, Integer> GLIDE_TO_CHROMIUM_PRIORITY =
       new EnumMap<>(Priority.class);
@@ -149,40 +154,58 @@ final class ChromiumRequestSerializer {
     boolean startNewRequest = false;
     Job job;
     final int jobGeneration;
+    final int expectedRequestToken;
     synchronized (this) {
       job = jobs.get(glideUrl);
       if (job == null) {
         startNewRequest = true;
         boolean unpooled = options.discardBuffersOnCancel();
         job = unpooled ? jobPool.createUnpooled(glideUrl) : jobPool.get(glideUrl);
+        job.priority = priority;
         jobs.put(glideUrl, job);
       }
       jobGeneration = job.addListenerAndGetGeneration(listener);
+      expectedRequestToken = job.currentRequestToken();
     }
 
     if (startNewRequest) {
-      if (Log.isLoggable(TAG, Log.VERBOSE)) {
-        Log.v(TAG, "Fetching image url using cronet" + " url: " + glideUrl);
-      }
-      job.priority = priority;
-      final UrlRequest cronetRequest =
-          requestFactory
-              .newRequest(
-                  glideUrl.toStringUrl(),
-                  GLIDE_TO_CHROMIUM_PRIORITY.get(priority),
-                  glideUrl.getHeaders(),
-                  job)
-              .build();
-      cronetRequest.start();
+      boolean started = false;
+      try {
+        if (Log.isLoggable(TAG, Log.VERBOSE)) {
+          Log.v(TAG, "Fetching image url using cronet" + " url: " + glideUrl);
+        }
+        final UrlRequest cronetRequest =
+            requestFactory
+                .newRequest(
+                    glideUrl.toStringUrl(),
+                    GLIDE_TO_CHROMIUM_PRIORITY.get(priority),
+                    glideUrl.getHeaders(),
+                    job)
+                .build();
+        cronetRequest.start();
+        started = true;
 
-      // It's possible we will be cancelled between adding the job to the job list and starting the
-      // corresponding request. We don't want to hold a lock while starting the request, because
-      // starting the request may block for a while and we need cancellation to happen quickly (it
-      // happens on the main thread). Publish cronetRequest or detect pre-start cancellation under
-      // ChromiumRequestSerializer.this, checking jobGeneration in case start() already finished and
-      // returned this Job to jobPool.
-      if (job.publishRequestOrShouldCancel(jobGeneration, cronetRequest)) {
-        cronetRequest.cancel();
+        // It's possible we will be cancelled between adding the job to the job list and starting
+        // the corresponding request. We don't want to hold a lock while starting the request,
+        // because starting the request may block for a while and we need cancellation to happen
+        // quickly (it happens on the main thread). Publish cronetRequest or detect pre-start
+        // cancellation under ChromiumRequestSerializer.this, checking jobGeneration and
+        // expectedRequestToken in case start() already finished, redirected cross-origin, or
+        // returned this Job to jobPool.
+        if (job.publishRequestOrShouldCancel(jobGeneration, expectedRequestToken, cronetRequest)) {
+          cronetRequest.cancel();
+        }
+      } catch (RuntimeException e) {
+        if (!started) {
+          job.failBeforeStart(jobGeneration, e);
+        } else {
+          throw e;
+        }
+      } catch (Throwable t) {
+        if (!started) {
+          job.failBeforeStart(jobGeneration, new RuntimeException(t));
+        }
+        throw t;
       }
     }
   }
@@ -211,16 +234,254 @@ final class ChromiumRequestSerializer {
     return options.guardActiveJobEviction() || options.discardBuffersOnCancel();
   }
 
-  private static IOException getExceptionIfFailed(
-      UrlResponseInfo info, IOException e, boolean wasCancelled) {
+  @Nullable
+  private static Exception getExceptionIfFailed(
+      @Nullable UrlResponseInfo info, @Nullable Exception e, boolean wasCancelled) {
     if (wasCancelled) {
       return null;
     } else if (e != null) {
       return e;
-    } else if (info.getHttpStatusCode() != HttpURLConnection.HTTP_OK) {
-      return new HttpException(info.getHttpStatusCode());
+    } else if (info == null) {
+      return new HttpException(HttpException.UNKNOWN);
+    } else {
+      int statusCode = info.getHttpStatusCode();
+      if (statusCode < 200 || statusCode >= 300) {
+        return new HttpException(statusCode);
+      }
     }
     return null;
+  }
+
+  private static boolean isSensitiveHeader(String headerName) {
+    return "Authorization".equalsIgnoreCase(headerName)
+        || "Proxy-Authorization".equalsIgnoreCase(headerName)
+        || "Cookie".equalsIgnoreCase(headerName)
+        || "Cookie2".equalsIgnoreCase(headerName);
+  }
+
+  private static boolean containsSensitiveHeaders(Map<String, String> headers) {
+    for (String key : headers.keySet()) {
+      if (isSensitiveHeader(key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static Map<String, String> stripSensitiveHeaders(Map<String, String> headers) {
+    Map<String, String> sanitized = null;
+    for (Map.Entry<String, String> entry : headers.entrySet()) {
+      if (!isSensitiveHeader(entry.getKey())) {
+        if (sanitized == null) {
+          sanitized = new HashMap<>(headers.size());
+        }
+        sanitized.put(entry.getKey(), entry.getValue());
+      }
+    }
+    return sanitized != null ? sanitized : Collections.emptyMap();
+  }
+
+  private static boolean isSameOrigin(@Nullable String urlA, @Nullable String urlB) {
+    if (urlA == null || urlB == null || urlA.isEmpty() || urlB.isEmpty()) {
+      return false;
+    }
+    int schemeEndA = urlA.indexOf(':');
+    if (schemeEndA <= 0
+        || schemeEndA + 3 >= urlA.length()
+        || urlA.charAt(schemeEndA + 1) != '/'
+        || urlA.charAt(schemeEndA + 2) != '/') {
+      return false;
+    }
+    int defaultPort = defaultPortForScheme(urlA, schemeEndA);
+    if (defaultPort < 0 && !isValidScheme(urlA, schemeEndA)) {
+      return false;
+    }
+    int authorityStart = schemeEndA + 3;
+    if (authorityStart >= urlB.length()
+        || !urlA.regionMatches(/* ignoreCase= */ true, 0, urlB, 0, authorityStart)) {
+      return false;
+    }
+    long originA = parseOriginHostPort(urlA, authorityStart, defaultPort);
+    if (originA < 0L) {
+      return false;
+    }
+    long originB = parseOriginHostPort(urlB, authorityStart, defaultPort);
+    if (originB < 0L) {
+      return false;
+    }
+    int hostStartA = (int) (originA >>> 42);
+    int hostEndA = (int) ((originA >>> 21) & 0x1FFFFFL);
+    int portA = ((int) originA & 0x1FFFF) - 2;
+    int hostStartB = (int) (originB >>> 42);
+    int hostEndB = (int) ((originB >>> 21) & 0x1FFFFFL);
+    int portB = ((int) originB & 0x1FFFF) - 2;
+    int hostLenA = hostEndA - hostStartA;
+    int hostLenB = hostEndB - hostStartB;
+    return portA == portB
+        && hostLenA == hostLenB
+        && urlA.regionMatches(/* ignoreCase= */ true, hostStartA, urlB, hostStartB, hostLenA);
+  }
+
+  private static boolean isValidScheme(String url, int schemeEnd) {
+    if (!isAsciiLetter(url.charAt(0))) {
+      return false;
+    }
+    for (int i = 1; i < schemeEnd; i++) {
+      char c = url.charAt(i);
+      if (isAsciiLetter(c) || isAsciiDigit(c) || c == '+' || c == '-' || c == '.') {
+        continue;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  private static boolean isAsciiLetter(char c) {
+    if (c >= 'a' && c <= 'z') {
+      return true;
+    }
+    return c >= 'A' && c <= 'Z';
+  }
+
+  private static boolean isAsciiDigit(char c) {
+    return c >= '0' && c <= '9';
+  }
+
+  private static int defaultPortForScheme(String url, int schemeEnd) {
+    if (schemeEnd == 4 && url.regionMatches(/* ignoreCase= */ true, 0, "http", 0, 4)) {
+      return DEFAULT_HTTP_PORT;
+    }
+    if (schemeEnd == 5 && url.regionMatches(/* ignoreCase= */ true, 0, "https", 0, 5)) {
+      return DEFAULT_HTTPS_PORT;
+    }
+    return -1;
+  }
+
+  // Single-pass authority parser. Packs hostStart (21b), hostEnd (21b), port+2 (17b) into >= 0
+  // long, or -1L if malformed/too long (failing closed as cross-origin).
+  private static long parseOriginHostPort(String url, int authorityStart, int defaultPort) {
+    int len = url.length();
+    if (len > 0x1FFFFF) {
+      return -1L;
+    }
+    int authEnd = len;
+    int hostStart = authorityStart;
+    int colonIndex = -1;
+    int openBracketIndex = -1;
+    int closeBracketIndex = -1;
+    boolean sawAt = false;
+    boolean sawInvalidHostChar = false;
+
+    for (int i = authorityStart; i < len; i++) {
+      char c = url.charAt(i);
+      if (c == '/' || c == '?' || c == '#') {
+        authEnd = i;
+        break;
+      }
+      if (isInvalidAuthorityChar(c)) {
+        return -1L;
+      }
+      if (c == '@') {
+        if (sawAt) {
+          // Reject ambiguous multiple '@' in authority to prevent parser-differential bypasses.
+          return -1L;
+        }
+        sawAt = true;
+        hostStart = i + 1;
+        colonIndex = -1;
+        openBracketIndex = -1;
+        closeBracketIndex = -1;
+        sawInvalidHostChar = false;
+      } else if (c == ':') {
+        if (colonIndex < 0 && (openBracketIndex < 0 || closeBracketIndex >= 0)) {
+          colonIndex = i;
+        } else if (openBracketIndex < 0) {
+          sawInvalidHostChar = true;
+        }
+      } else if (c == '[') {
+        if (i != hostStart) {
+          sawInvalidHostChar = true;
+        }
+        openBracketIndex = i;
+      } else if (c == ']') {
+        if (openBracketIndex < 0 || closeBracketIndex >= 0) {
+          sawInvalidHostChar = true;
+        } else {
+          closeBracketIndex = i;
+        }
+      }
+    }
+
+    if (sawInvalidHostChar || authEnd <= hostStart) {
+      return -1L;
+    }
+
+    int hostEnd;
+    int port;
+    if (url.charAt(hostStart) == '[') {
+      if (closeBracketIndex <= hostStart + 1) {
+        return -1L;
+      }
+      hostEnd = closeBracketIndex + 1;
+      if (hostEnd == authEnd) {
+        port = defaultPort;
+      } else if (url.charAt(hostEnd) == ':') {
+        port = parsePort(url, hostEnd + 1, authEnd, defaultPort);
+      } else {
+        return -1L;
+      }
+    } else {
+      if (openBracketIndex >= 0 || closeBracketIndex >= 0) {
+        return -1L;
+      }
+      if (colonIndex < 0) {
+        hostEnd = authEnd;
+        port = defaultPort;
+      } else {
+        hostEnd = colonIndex;
+        port = parsePort(url, colonIndex + 1, authEnd, defaultPort);
+      }
+      if (hostEnd <= hostStart) {
+        return -1L;
+      }
+    }
+
+    if (port == INVALID_PORT) {
+      return -1L;
+    }
+    return ((long) hostStart << 42) | ((long) hostEnd << 21) | (long) (port + 2);
+  }
+
+  private static boolean isInvalidAuthorityChar(char c) {
+    if (c < '\u007f') {
+      return c == '\\' || c <= ' ';
+    }
+    return c <= '\u009f' || Character.isWhitespace(c);
+  }
+
+  private static int parsePort(String url, int start, int end, int defaultPort) {
+    if (start == end) {
+      return defaultPort;
+    }
+    int port = 0;
+    for (int i = start; i < end; i++) {
+      char c = url.charAt(i);
+      if (!isAsciiDigit(c)) {
+        return INVALID_PORT;
+      }
+      port = port * 10 + (c - '0');
+      if (port > MAX_PORT) {
+        return INVALID_PORT;
+      }
+    }
+    return port >= MIN_PORT ? port : INVALID_PORT;
+  }
+
+  private static final class RedirectState {
+    @Nullable UrlRequest supersededRequest;
+    @Nullable String currentUrl;
+    @Nullable Map<String, String> currentHeaders;
+    int requestToken;
   }
 
   /**
@@ -233,6 +494,7 @@ final class ChromiumRequestSerializer {
 
     private GlideUrl glideUrl;
     private Priority priority;
+
     private long startTime;
 
     // Incremented in clearListeners() each time this Job is returned to JobPool for reuse so
@@ -243,6 +505,9 @@ final class ChromiumRequestSerializer {
     @GuardedBy("ChromiumRequestSerializer.this")
     @Nullable
     private UrlRequest request;
+
+    // Lazily allocated only when a cross-origin redirect with sensitive headers occurs.
+    @Nullable private volatile RedirectState redirectState;
 
     private long endTimeMs;
     private long responseStartTimeMs;
@@ -270,12 +535,25 @@ final class ChromiumRequestSerializer {
         isCancelled = false;
         isFinished = false;
         request = null;
+        if (redirectState != null) {
+          redirectState = null;
+        }
         discardableBuilder = null;
       }
       startTime = System.currentTimeMillis();
       responseStartTimeMs = 0;
       endTimeMs = 0;
       this.glideUrl = glideUrl;
+    }
+
+    int currentRequestToken() {
+      RedirectState state = redirectState;
+      return state != null ? state.requestToken : 0;
+    }
+
+    private boolean isSupersededRedirect(UrlRequest urlRequest) {
+      RedirectState state = redirectState;
+      return state != null && urlRequest == state.supersededRequest;
     }
 
     int addListenerAndGetGeneration(Listener listener) {
@@ -285,15 +563,17 @@ final class ChromiumRequestSerializer {
       }
     }
 
-    boolean publishRequestOrShouldCancel(int expectedGeneration, UrlRequest cronetRequest) {
+    boolean publishRequestOrShouldCancel(
+        int expectedGeneration, int expectedToken, UrlRequest cronetRequest) {
       synchronized (ChromiumRequestSerializer.this) {
-        if (isFinished || generation != expectedGeneration) {
-          // isFinished is true once onRequestFinished() has run, and generation increments in
-          // clearListeners() when onRequestFinished() returns this Job to jobPool:
-          // 1. cronetRequest has already completed, failed, or been cancelled, so we no longer need
-          //    to retain a reference to it.
-          // 2. We must not publish cronetRequest into this.request (which now belongs to the pooled
-          //    or reused Job) or return true to cancel it again.
+        if (isFinished
+            || generation != expectedGeneration
+            || currentRequestToken() != expectedToken) {
+          // 1. isFinished / generation mismatch means cronetRequest has already completed, failed,
+          //    or been cancelled and possibly recycled in jobPool.
+          // 2. requestToken mismatch means a cross-origin redirect already cancelled this request
+          //    and replaced it with a follow-up request.
+          // In either case we must not overwrite this.request or cancel the new request.
           return false;
         }
         if (isCancelled) {
@@ -301,6 +581,36 @@ final class ChromiumRequestSerializer {
         }
         request = cronetRequest;
         return false;
+      }
+    }
+
+    void failBeforeStart(int expectedGeneration, Exception e) {
+      final List<Listener> listenersToNotify;
+      final boolean returnToPool;
+      synchronized (ChromiumRequestSerializer.this) {
+        if (isFinished || generation != expectedGeneration) {
+          return;
+        }
+        isFinished = true;
+        request = null;
+        listenersToNotify =
+            listeners.isEmpty() ? Collections.emptyList() : new ArrayList<>(listeners);
+        listeners.clear();
+        if (jobs.get(glideUrl) == this) {
+          jobs.remove(glideUrl);
+        }
+        RedirectState state = redirectState;
+        returnToPool =
+            !options.discardBuffersOnCancel()
+                && (state == null || state.supersededRequest == null);
+      }
+      try {
+        notifyFailure(e, listenersToNotify);
+      } finally {
+        if (returnToPool) {
+          builder = null;
+          jobPool.put(this);
+        }
       }
     }
 
@@ -343,51 +653,162 @@ final class ChromiumRequestSerializer {
     }
 
     @Override
-    public void onRedirectReceived(UrlRequest urlRequest, UrlResponseInfo urlResponseInfo, String s)
+    public void onRedirectReceived(
+        UrlRequest urlRequest, UrlResponseInfo urlResponseInfo, String newLocationUrl)
         throws Exception {
+      RedirectState state = redirectState;
+      if (state != null && urlRequest == state.supersededRequest) {
+        return;
+      }
       if (options.discardBuffersOnCancel() && isCancelled()) {
         urlRequest.cancel();
         return;
       }
-      urlRequest.followRedirect();
+      if (!options.stripSensitiveHeadersOnCrossOriginRedirects()) {
+        urlRequest.followRedirect();
+        return;
+      }
+      Map<String, String> headers =
+          state != null && state.currentHeaders != null
+              ? state.currentHeaders
+              : glideUrl.getHeaders();
+      if (headers == DEFAULT_GLIDE_HEADERS
+          || headers.isEmpty()
+          || !containsSensitiveHeaders(headers)) {
+        urlRequest.followRedirect();
+        return;
+      }
+      String sourceUrl =
+          urlResponseInfo != null && urlResponseInfo.getUrl() != null
+              ? urlResponseInfo.getUrl()
+              : resolveFallbackRedirectSourceUrl();
+      if (isSameOrigin(sourceUrl, newLocationUrl)) {
+        urlRequest.followRedirect();
+        return;
+      }
+      restartWithoutSensitiveHeaders(
+          urlRequest, urlResponseInfo, newLocationUrl, stripSensitiveHeaders(headers));
+    }
+
+    private String resolveFallbackRedirectSourceUrl() {
+      String existingRedirectUrl;
+      synchronized (ChromiumRequestSerializer.this) {
+        RedirectState lockedState = redirectState;
+        existingRedirectUrl = lockedState != null ? lockedState.currentUrl : null;
+      }
+      return existingRedirectUrl != null ? existingRedirectUrl : glideUrl.toStringUrl();
+    }
+
+    private void restartWithoutSensitiveHeaders(
+        UrlRequest urlRequest,
+        @Nullable UrlResponseInfo urlResponseInfo,
+        String newLocationUrl,
+        Map<String, String> sanitizedHeaders) {
+      final int expectedGeneration;
+      final int expectedToken;
+      final Priority reqPriority;
+      synchronized (ChromiumRequestSerializer.this) {
+        RedirectState lockedState = redirectState;
+        if (isFinished || isSupersededRedirect(urlRequest)) {
+          return;
+        }
+        if (isCancelled) {
+          urlRequest.cancel();
+          return;
+        }
+        if (lockedState == null) {
+          lockedState = new RedirectState();
+          redirectState = lockedState;
+        }
+        lockedState.supersededRequest = urlRequest;
+        lockedState.requestToken++;
+        lockedState.currentHeaders = sanitizedHeaders;
+        lockedState.currentUrl = newLocationUrl;
+        request = null;
+        expectedToken = lockedState.requestToken;
+        expectedGeneration = generation;
+        reqPriority = priority;
+      }
+
+      urlRequest.cancel();
+      boolean started = false;
+      try {
+        final UrlRequest followUpRequest =
+            requestFactory
+                .newRequest(
+                    newLocationUrl,
+                    GLIDE_TO_CHROMIUM_PRIORITY.get(reqPriority),
+                    sanitizedHeaders,
+                    this)
+                .build();
+        followUpRequest.start();
+        started = true;
+        if (publishRequestOrShouldCancel(expectedGeneration, expectedToken, followUpRequest)) {
+          followUpRequest.cancel();
+        }
+      } catch (RuntimeException e) {
+        if (!started) {
+          dispatchRedirectStartFailure(urlResponseInfo, e);
+        } else {
+          throw e;
+        }
+      } catch (Throwable t) {
+        if (!started) {
+          dispatchRedirectStartFailure(urlResponseInfo, new RuntimeException(t));
+        }
+        throw t;
+      }
     }
 
     @Override
-    public void onResponseStarted(UrlRequest request, UrlResponseInfo info) {
+    public void onResponseStarted(UrlRequest urlRequest, UrlResponseInfo info) {
+      if (isSupersededRedirect(urlRequest)) {
+        return;
+      }
       responseStartTimeMs = System.currentTimeMillis();
       if (options.discardBuffersOnCancel()) {
         if (isCancelled()) {
-          request.cancel();
+          urlRequest.cancel();
           return;
         }
         BufferQueue.DiscardableBuilder newBuilder = BufferQueue.discardableBuilder(bufferAllocator);
         ByteBuffer firstBuffer = newBuilder.getFirstBuffer(info);
         boolean cancelled;
+        boolean supersededOrFinished;
         synchronized (ChromiumRequestSerializer.this) {
+          supersededOrFinished = isSupersededRedirect(urlRequest) || isFinished;
           cancelled = isCancelled;
-          if (!cancelled) {
+          if (!supersededOrFinished && !cancelled) {
             discardableBuilder = newBuilder;
           }
         }
-        if (cancelled) {
+        if (supersededOrFinished || cancelled) {
           newBuilder.discard();
-          request.cancel();
+          if (cancelled) {
+            urlRequest.cancel();
+          }
           return;
         }
-        request.read(firstBuffer);
+        urlRequest.read(firstBuffer);
         return;
       }
       builder = BufferQueue.builder();
-      request.read(builder.getFirstBuffer(info));
+      urlRequest.read(builder.getFirstBuffer(info));
     }
 
     @Override
     public void onReadCompleted(
         UrlRequest urlRequest, UrlResponseInfo urlResponseInfo, ByteBuffer byteBuffer)
         throws Exception {
+      if (isSupersededRedirect(urlRequest)) {
+        return;
+      }
       if (options.discardBuffersOnCancel()) {
         BufferQueue.DiscardableBuilder localBuilder;
         synchronized (ChromiumRequestSerializer.this) {
+          if (isSupersededRedirect(urlRequest) || isFinished) {
+            return;
+          }
           localBuilder = isCancelled ? null : discardableBuilder;
         }
         if (localBuilder != null) {
@@ -414,7 +835,11 @@ final class ChromiumRequestSerializer {
     }
 
     @Override
-    public void onSucceeded(UrlRequest request, final UrlResponseInfo info) {
+    public void onSucceeded(UrlRequest urlRequest, final UrlResponseInfo info) {
+      if (isSupersededRedirect(urlRequest)) {
+        clearSupersededRedirectRequest(urlRequest);
+        return;
+      }
       boolean cancelled = options.discardBuffersOnCancel() && isCancelled();
       executorSupplier
           .get()
@@ -445,6 +870,10 @@ final class ChromiumRequestSerializer {
     @Override
     public void onFailed(
         UrlRequest urlRequest, final UrlResponseInfo urlResponseInfo, final CronetException e) {
+      if (isSupersededRedirect(urlRequest)) {
+        clearSupersededRedirectRequest(urlRequest);
+        return;
+      }
       if (options.discardBuffersOnCancel()) {
         discardBuilder();
       }
@@ -462,6 +891,10 @@ final class ChromiumRequestSerializer {
 
     @Override
     public void onCanceled(UrlRequest urlRequest, @Nullable final UrlResponseInfo urlResponseInfo) {
+      if (isSupersededRedirect(urlRequest)) {
+        clearSupersededRedirectRequest(urlRequest);
+        return;
+      }
       if (options.discardBuffersOnCancel()) {
         discardBuilder();
       }
@@ -473,6 +906,28 @@ final class ChromiumRequestSerializer {
                 public void run() {
                   onRequestFinished(
                       urlResponseInfo, /* e= */ null, /* wasCancelled= */ true, /* buffer= */ null);
+                }
+              });
+    }
+
+    private void clearSupersededRedirectRequest(UrlRequest urlRequest) {
+      synchronized (ChromiumRequestSerializer.this) {
+        RedirectState state = redirectState;
+        if (state != null && state.supersededRequest == urlRequest) {
+          state.supersededRequest = null;
+        }
+      }
+    }
+
+    private void dispatchRedirectStartFailure(
+        @Nullable final UrlResponseInfo info, final Exception e) {
+      executorSupplier
+          .get()
+          .execute(
+              new PriorityRunnable(completionPriority(/* expedite= */ true)) {
+                @Override
+                public void run() {
+                  onRequestFinished(info, e, /* wasCancelled= */ false, /* buffer= */ null);
                 }
               });
     }
@@ -508,14 +963,20 @@ final class ChromiumRequestSerializer {
     }
 
     private void onRequestFinished(
-        UrlResponseInfo info,
-        @Nullable CronetException e,
+        @Nullable UrlResponseInfo info,
+        @Nullable Exception e,
         boolean wasCancelled,
-        ByteBuffer buffer) {
+        @Nullable ByteBuffer buffer) {
       final List<Listener> listenersToNotify;
+      final boolean hasPendingSupersededRedirect;
       synchronized (ChromiumRequestSerializer.this) {
+        if (isFinished) {
+          return;
+        }
         isFinished = true;
         request = null;
+        RedirectState state = redirectState;
+        hasPendingSupersededRedirect = state != null && state.supersededRequest != null;
         if (options.discardBuffersOnCancel()) {
           wasCancelled = wasCancelled || isCancelled;
         }
@@ -552,7 +1013,9 @@ final class ChromiumRequestSerializer {
       }
       builder = null;
 
-      jobPool.put(this);
+      if (!hasPendingSupersededRedirect) {
+        jobPool.put(this);
+      }
     }
 
     private void notifySuccess(ByteBuffer buffer, List<Listener> listenersToNotify) {
@@ -609,6 +1072,9 @@ final class ChromiumRequestSerializer {
         generation++;
         listeners.clear();
         request = null;
+        if (redirectState != null) {
+          redirectState = null;
+        }
         isCancelled = false;
       }
     }
