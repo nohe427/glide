@@ -78,7 +78,7 @@ include(":annotation")
 
 include(":annotation:compiler")
 
-// include(":annotation:compiler:test")
+include(":annotation:compiler:test")
 include(":annotation:ksp")
 
 include(":annotation:ksp:test")

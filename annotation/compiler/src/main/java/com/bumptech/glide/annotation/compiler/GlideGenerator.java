@@ -1,15 +1,15 @@
 package com.bumptech.glide.annotation.compiler;
 
 import com.bumptech.glide.annotation.GlideExtension;
-import com.google.common.base.Function;
 import com.google.common.base.Preconditions;
-import com.google.common.collect.Lists;
 import com.squareup.javapoet.AnnotationSpec;
 import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.MethodSpec;
 import com.squareup.javapoet.MethodSpec.Builder;
 import com.squareup.javapoet.ParameterSpec;
+import com.squareup.javapoet.TypeName;
 import com.squareup.javapoet.TypeSpec;
+import com.squareup.javapoet.TypeVariableName;
 import java.util.ArrayList;
 import java.util.List;
 import javax.annotation.processing.ProcessingEnvironment;
@@ -17,6 +17,10 @@ import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.TypeParameterElement;
+import javax.lang.model.type.TypeKind;
+import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.TypeVariable;
 import javax.lang.model.util.Elements;
 
 /**
@@ -78,13 +82,13 @@ final class GlideGenerator {
   private static final String SUPPRESS_LINT_PACKAGE_NAME = "android.annotation";
   private static final String SUPPRESS_LINT_CLASS_NAME = "SuppressLint";
 
-  private final ProcessingEnvironment processingEnv;
   private final ProcessorUtil processorUtil;
   private final TypeElement glideType;
+  private final ClassName glideClassName;
   private final TypeElement requestManagerType;
+  private final String visibleForTestingQualifiedName;
 
   GlideGenerator(ProcessingEnvironment processingEnv, ProcessorUtil processorUtil) {
-    this.processingEnv = processingEnv;
     this.processorUtil = processorUtil;
 
     Elements elementUtils = processingEnv.getElementUtils();
@@ -92,10 +96,14 @@ final class GlideGenerator {
     requestManagerType = elementUtils.getTypeElement(REQUEST_MANAGER_QUALIFIED_NAME);
 
     glideType = elementUtils.getTypeElement(GLIDE_QUALIFIED_NAME);
+    glideClassName = ClassName.get(glideType);
+    visibleForTestingQualifiedName = processorUtil.visibleForTesting().reflectionName();
   }
 
   TypeSpec generate(
       String generatedCodePackageName, String glideName, TypeSpec generatedRequestManager) {
+    ClassName generatedRequestManagerClassName =
+        ClassName.get(generatedCodePackageName, generatedRequestManager.name);
     return TypeSpec.classBuilder(glideName)
         .addJavadoc(
             "The entry point for interacting with Glide for Applications\n"
@@ -110,58 +118,58 @@ final class GlideGenerator {
             glideType)
         .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
         .addMethod(MethodSpec.constructorBuilder().addModifiers(Modifier.PRIVATE).build())
-        .addMethods(
-            generateOverridesForGlideMethods(generatedCodePackageName, generatedRequestManager))
+        .addMethods(generateOverridesForGlideMethods(generatedRequestManagerClassName))
         .build();
   }
 
   private List<MethodSpec> generateOverridesForGlideMethods(
-      final String generatedCodePackageName, final TypeSpec generatedRequestManager) {
-    return Lists.transform(
-        discoverGlideMethodsToOverride(),
-        new Function<ExecutableElement, MethodSpec>() {
-          @Override
-          public MethodSpec apply(ExecutableElement input) {
-            if (isGlideWithMethod(input)) {
-              return overrideGlideWithMethod(
-                  generatedCodePackageName, generatedRequestManager, input);
-            } else {
-              return overrideGlideStaticMethod(input);
-            }
-          }
-        });
+      ClassName generatedRequestManagerClassName) {
+    List<ExecutableElement> methods = discoverGlideMethodsToOverride();
+    List<MethodSpec> result = new ArrayList<>(methods.size());
+    for (ExecutableElement method : methods) {
+      if (isGlideWithMethod(method)) {
+        result.add(overrideGlideWithMethod(generatedRequestManagerClassName, method));
+      } else {
+        result.add(overrideGlideStaticMethod(method));
+      }
+    }
+    return result;
   }
 
   private MethodSpec overrideGlideStaticMethod(ExecutableElement methodToOverride) {
     List<ParameterSpec> parameters = processorUtil.getParameters(methodToOverride);
 
-    TypeElement element =
-        (TypeElement) processingEnv.getTypeUtils().asElement(methodToOverride.getReturnType());
+    TypeMirror returnType = methodToOverride.getReturnType();
+    boolean returnsValue = returnType.getKind() != TypeKind.VOID;
 
     MethodSpec.Builder builder =
         MethodSpec.methodBuilder(methodToOverride.getSimpleName().toString())
             .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
             .addJavadoc(processorUtil.generateSeeMethodJavadoc(methodToOverride))
-            .addParameters(parameters);
+            .addParameters(parameters)
+            .varargs(methodToOverride.isVarArgs());
+
+    for (TypeParameterElement typeParameterElement : methodToOverride.getTypeParameters()) {
+      builder.addTypeVariable(TypeVariableName.get((TypeVariable) typeParameterElement.asType()));
+    }
 
     addReturnAnnotations(builder, methodToOverride);
 
-    boolean returnsValue = element != null;
     if (returnsValue) {
-      builder.returns(ClassName.get(element));
+      builder.returns(TypeName.get(returnType));
     }
 
     StringBuilder code = new StringBuilder(returnsValue ? "return " : "");
     code.append("$T.$N(");
-    List<Object> args = new ArrayList<>();
-    args.add(ClassName.get(glideType));
+    List<Object> args = new ArrayList<>(parameters.size() + 2);
+    args.add(glideClassName);
     args.add(methodToOverride.getSimpleName());
     if (!parameters.isEmpty()) {
       for (ParameterSpec param : parameters) {
         code.append("$L, ");
         args.add(param.name);
       }
-      code = new StringBuilder(code.substring(0, code.length() - 2));
+      code.setLength(code.length() - 2);
     }
     code.append(")");
     builder.addStatement(code.toString(), args.toArray(new Object[0]));
@@ -169,18 +177,13 @@ final class GlideGenerator {
   }
 
   private Builder addReturnAnnotations(Builder builder, ExecutableElement methodToOverride) {
-    Elements elements = processingEnv.getElementUtils();
-    TypeElement visibleForTestingTypeElement =
-        elements.getTypeElement(processorUtil.visibleForTesting().reflectionName());
-    String visibleForTestingTypeQualifiedName = visibleForTestingTypeElement.toString();
-
     for (AnnotationMirror mirror : methodToOverride.getAnnotationMirrors()) {
       builder.addAnnotation(AnnotationSpec.get(mirror));
 
       // Suppress a lint warning if we're overriding a VisibleForTesting method.
       // See #1977.
       String annotationQualifiedName = mirror.getAnnotationType().toString();
-      if (annotationQualifiedName.equals(visibleForTestingTypeQualifiedName)) {
+      if (annotationQualifiedName.equals(visibleForTestingQualifiedName)) {
         builder.addAnnotation(
             AnnotationSpec.builder(
                     ClassName.get(SUPPRESS_LINT_PACKAGE_NAME, SUPPRESS_LINT_CLASS_NAME))
@@ -201,9 +204,7 @@ final class GlideGenerator {
   }
 
   private MethodSpec overrideGlideWithMethod(
-      String packageName, TypeSpec generatedRequestManager, ExecutableElement methodToOverride) {
-    ClassName generatedRequestManagerClassName =
-        ClassName.get(packageName, generatedRequestManager.name);
+      ClassName generatedRequestManagerClassName, ExecutableElement methodToOverride) {
     List<ParameterSpec> parameters = processorUtil.getParameters(methodToOverride);
     Preconditions.checkArgument(
         parameters.size() == 1, "Expected size of 1, but got %s", methodToOverride);
@@ -218,7 +219,7 @@ final class GlideGenerator {
             .addStatement(
                 "return ($T) $T.$N($L)",
                 generatedRequestManagerClassName,
-                glideType,
+                glideClassName,
                 methodToOverride.getSimpleName().toString(),
                 parameter.name);
 

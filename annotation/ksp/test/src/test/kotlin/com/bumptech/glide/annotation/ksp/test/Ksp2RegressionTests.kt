@@ -414,4 +414,107 @@ class Ksp2RegressionTests {
     assertThat(result.messages).doesNotContain("NullPointerException")
     assertThat(result.messages).doesNotContain("StackOverflowError")
   }
+
+  @Test
+  fun compile_withValidAppModuleAndDeferredLibraryModule_defersAppModuleAndGeneratesBoth() {
+    val baseGeneratorProvider = singleRoundKotlinGenerator(
+      packageName = "com.example.generated",
+      fileName = "GeneratedBaseLib",
+      content = """
+        package com.example.generated
+
+        import com.bumptech.glide.module.LibraryGlideModule
+
+        open class GeneratedBaseLib : LibraryGlideModule()
+      """,
+    )
+    val appModule =
+      SourceFile.kotlin(
+        "AppModule.kt",
+        """
+        import com.bumptech.glide.annotation.GlideModule
+        import com.bumptech.glide.module.AppGlideModule
+
+        @GlideModule class AppModule : AppGlideModule()
+        """,
+      )
+    val deferredLib =
+      SourceFile.kotlin(
+        "DeferredLibraryModule.kt",
+        """
+        import com.bumptech.glide.annotation.GlideModule
+        import com.example.generated.GeneratedBaseLib
+
+        @GlideModule class DeferredLibraryModule : GeneratedBaseLib()
+        """,
+      )
+
+    val result =
+      compileWithKsp(
+        sourceFiles = listOf(appModule, deferredLib),
+        additionalSymbolProcessorProviders = listOf(baseGeneratorProvider),
+      )
+
+    assertThat(result.exitCode).isEqualTo(ExitCode.OK)
+    assertThat(result.messages).doesNotContainMatch("[we]: \\[ksp] .*")
+    val generated = result.generatedAppGlideModuleContents()
+    assertThat(generated)
+      .contains("DeferredLibraryModule().registerComponents(context, glide, registry)")
+    assertThat(generated).contains("appGlideModule = AppModule()")
+  }
+
+  @Test
+  fun compile_withSecondAppModuleGeneratedInLaterRound_failsWithSingleAppModuleError() {
+    val secondAppGeneratorProvider = singleRoundKotlinGenerator(
+      packageName = "com.example.late",
+      fileName = "LateAppModule",
+      content = """
+        package com.example.late
+
+        import com.bumptech.glide.annotation.GlideModule
+        import com.bumptech.glide.module.AppGlideModule
+
+        @GlideModule class LateAppModule : AppGlideModule()
+      """,
+    )
+    val appModule =
+      SourceFile.kotlin(
+        "AppModule.kt",
+        """
+        import com.bumptech.glide.annotation.GlideModule
+        import com.bumptech.glide.module.AppGlideModule
+
+        @GlideModule class AppModule : AppGlideModule()
+        """,
+      )
+
+    val result =
+      compileWithKsp(
+        sourceFiles = listOf(appModule),
+        additionalSymbolProcessorProviders = listOf(secondAppGeneratorProvider),
+      )
+
+    assertThat(result.exitCode).isEqualTo(ExitCode.COMPILATION_ERROR)
+    assertThat(result.messages).contains("You can have at most one AppGlideModule, but found:")
+    assertThat(result.messages).doesNotContain("FileAlreadyExistsException")
+  }
+
+  private fun singleRoundKotlinGenerator(
+    packageName: String,
+    fileName: String,
+    content: String,
+  ): SymbolProcessorProvider = SymbolProcessorProvider { env ->
+    object : SymbolProcessor {
+      private var generated = false
+
+      override fun process(resolver: Resolver): List<KSAnnotated> {
+        if (!generated) {
+          generated = true
+          env.codeGenerator.createNewFile(Dependencies.ALL_FILES, packageName, fileName).writer()
+            .use { it.write(content.trimIndent()) }
+        }
+        return emptyList()
+      }
+    }
+  }
 }

@@ -21,31 +21,143 @@ import org.junit.runners.JUnit4;
 // Ignore warnings since most methods use assertThrows.
 @SuppressWarnings("ResultOfMethodCallIgnored")
 @RunWith(JUnit4.class)
-public class InvalidGlideOptionsExtensionTest {
+public final class InvalidGlideOptionsExtensionTest {
   @Test
   public void compilation_withAnnotatedNonStaticMethod_fails() {
-    assertThrows(
-        RuntimeException.class,
-        new ThrowingRunnable() {
-          @Override
-          public void run() {
-            javac()
-                .withProcessors(new GlideAnnotationProcessor())
-                .compile(
-                    emptyAppModule(),
-                    JavaFileObjects.forSourceLines(
-                        "Extension",
-                        "package com.bumptech.glide.test;",
-                        "import com.bumptech.glide.annotation.GlideExtension;",
-                        "import com.bumptech.glide.annotation.GlideOption;",
-                        "@GlideExtension",
-                        "public class Extension {",
-                        "  private Extension() {}",
-                        "  @GlideOption",
-                        "  public void doSomething() {}",
-                        "}"));
-          }
-        });
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            new ThrowingRunnable() {
+              @Override
+              public void run() {
+                javac()
+                    .withProcessors(new GlideAnnotationProcessor())
+                    .compile(
+                        emptyAppModule(),
+                        JavaFileObjects.forSourceLines(
+                            "Extension",
+                            "package com.bumptech.glide.test;",
+                            "import com.bumptech.glide.annotation.GlideExtension;",
+                            "import com.bumptech.glide.annotation.GlideOption;",
+                            "@GlideExtension",
+                            "public class Extension {",
+                            "  private Extension() {}",
+                            "  @GlideOption",
+                            "  public void doSomething() {}",
+                            "}"));
+              }
+            });
+    Truth.assertThat(exception.getCause()).isNotNull();
+    Truth.assertThat(exception.getCause().getMessage())
+        .contains("@GlideOption methods must be static");
+  }
+
+  @Test
+  public void compilation_withAnnotatedNonStaticMethod_withValidSignature_fails() {
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            new ThrowingRunnable() {
+              @Override
+              public void run() {
+                javac()
+                    .withProcessors(new GlideAnnotationProcessor())
+                    .compile(
+                        emptyAppModule(),
+                        JavaFileObjects.forSourceLines(
+                            "Extension",
+                            "package com.bumptech.glide.test;",
+                            "import androidx.annotation.NonNull;",
+                            "import com.bumptech.glide.annotation.GlideExtension;",
+                            "import com.bumptech.glide.annotation.GlideOption;",
+                            "import com.bumptech.glide.request.BaseRequestOptions;",
+                            "@GlideExtension",
+                            "public class Extension {",
+                            "  private Extension() {}",
+                            "  @NonNull",
+                            "  @GlideOption",
+                            "  public BaseRequestOptions<?> doSomething(",
+                            "      BaseRequestOptions<?> options) {",
+                            "    return options;",
+                            "  }",
+                            "}"));
+              }
+            });
+    Truth.assertThat(exception.getCause()).isNotNull();
+    Truth.assertThat(exception.getCause().getMessage())
+        .contains("@GlideOption methods must be static");
+  }
+
+  @Test
+  public void compilation_withAnnotatedPackagePrivateStaticMethod_fails() {
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            new ThrowingRunnable() {
+              @Override
+              public void run() {
+                javac()
+                    .withProcessors(new GlideAnnotationProcessor())
+                    .compile(
+                        emptyAppModule(),
+                        JavaFileObjects.forSourceLines(
+                            "Extension",
+                            "package com.bumptech.glide.test;",
+                            "import androidx.annotation.NonNull;",
+                            "import com.bumptech.glide.annotation.GlideExtension;",
+                            "import com.bumptech.glide.annotation.GlideOption;",
+                            "import com.bumptech.glide.request.BaseRequestOptions;",
+                            "@GlideExtension",
+                            "public class Extension {",
+                            "  private Extension() {}",
+                            "  @NonNull",
+                            "  @GlideOption",
+                            "  static BaseRequestOptions<?> doSomething(",
+                            "      BaseRequestOptions<?> options) {",
+                            "    return options;",
+                            "  }",
+                            "}"));
+              }
+            });
+    Truth.assertThat(exception.getCause()).isNotNull();
+    Truth.assertThat(exception.getCause().getMessage())
+        .contains("@GlideOption methods must be public");
+  }
+
+  @Test
+  public void compilation_withAnnotatedPackagePrivateNonStaticMethod_fails() {
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            new ThrowingRunnable() {
+              @Override
+              public void run() {
+                javac()
+                    .withProcessors(new GlideAnnotationProcessor())
+                    .compile(
+                        emptyAppModule(),
+                        JavaFileObjects.forSourceLines(
+                            "Extension",
+                            "package com.bumptech.glide.test;",
+                            "import androidx.annotation.NonNull;",
+                            "import com.bumptech.glide.annotation.GlideExtension;",
+                            "import com.bumptech.glide.annotation.GlideOption;",
+                            "import com.bumptech.glide.request.BaseRequestOptions;",
+                            "@GlideExtension",
+                            "public class Extension {",
+                            "  private Extension() {}",
+                            "  @NonNull",
+                            "  @GlideOption",
+                            "  BaseRequestOptions<?> doSomething(",
+                            "      BaseRequestOptions<?> options) {",
+                            "    return options;",
+                            "  }",
+                            "}"));
+              }
+            });
+    Truth.assertThat(exception.getCause()).isNotNull();
+    Truth.assertThat(exception.getCause().getMessage())
+        .contains("@GlideOption methods must be public and static");
   }
 
   @Test

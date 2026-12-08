@@ -9,7 +9,6 @@ import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSDeclaration
 import com.google.devtools.ksp.symbol.KSFunctionDeclaration
-import com.google.devtools.ksp.symbol.KSNode
 import com.google.devtools.ksp.symbol.KSType
 import com.squareup.kotlinpoet.AnnotationSpec
 import com.squareup.kotlinpoet.ClassName
@@ -70,11 +69,18 @@ internal class AppGlideModuleParser(
 ) {
 
     fun parseAppGlideModule(): AppGlideModuleData {
+        validateGlideModuleClass(
+            classDeclaration = appGlideModuleClass,
+            moduleKindLabel = "AppGlideModule",
+            allowInternal = true,
+            allowSamePackageJava = true,
+        )
         val constructor = parseAppGlideModuleConstructorOrThrow()
         val qualifiedName =
             appGlideModuleClass.qualifiedName?.asString()
                 ?: throw InvalidGlideSourceException(
-                    "AppGlideModule ${appGlideModuleClass.simpleName.asString()} at ${appGlideModuleClass.location} must have a qualified name."
+                    "AppGlideModule ${appGlideModuleClass.simpleName.asString()} at " +
+                        "${appGlideModuleClass.location} must have a qualified name."
                 )
         val name = ClassName.bestGuess(qualifiedName)
 
@@ -82,6 +88,7 @@ internal class AppGlideModuleParser(
         val excludedGlideModuleClassNames = getExcludedGlideModuleClassNames()
         val filteredGlideModuleClassNames =
             allLibraryModuleNames.filterNot { excludedGlideModuleClassNames.contains(it) }
+        validateResolvedLibraryModules(filteredGlideModuleClassNames)
 
         return AppGlideModuleData(
             name = name,
@@ -89,6 +96,20 @@ internal class AppGlideModuleParser(
             allowedLibraryGlideModuleNames = filteredGlideModuleClassNames,
             sources = indexFiles,
         )
+    }
+
+    private fun validateResolvedLibraryModules(libraryModuleNames: List<String>) {
+        for (moduleName in libraryModuleNames) {
+            val resolvedClass =
+                resolver.getClassDeclarationByName(resolver.getKSNameFromString(moduleName))
+                    ?: continue
+            val isSameModule = resolvedClass.isInSameModule()
+            validateLibraryGlideModule(
+                libraryModule = resolvedClass,
+                allowInternal = isSameModule,
+                allowSamePackageJava = isSameModule,
+            )
+        }
     }
 
     private fun getExcludedGlideModuleClassNames(): Set<String> {
@@ -119,27 +140,24 @@ internal class AppGlideModuleParser(
     private fun parseExcludesAnnotationArgumentsOrNull(
         excludesAnnotation: KSAnnotation
     ): Set<String>? {
-        val valueArguments: List<KSType>? = excludesAnnotation.valueArgumentList()
-        if (valueArguments == null || valueArguments.isEmpty()) {
+        val valueArguments: List<KSType> = excludesAnnotation.valueArgumentList() ?: return null
+        if (valueArguments.isEmpty()) {
             return null
         }
-        if (valueArguments.any { !it.extendsLibraryGlideModule() }) {
-            return null
-        }
-        val libraryGlideModuleNames =
-            valueArguments.mapNotNull { it.declaration.qualifiedName?.asString() }
-        if (libraryGlideModuleNames.size != valueArguments.size) {
-            return null
-        }
-        val uniqueLibraryGlideModuleNames = libraryGlideModuleNames.toSet()
-        if (uniqueLibraryGlideModuleNames.size != valueArguments.size) {
-            return null
+        val uniqueLibraryGlideModuleNames = HashSet<String>(valueArguments.size)
+        for (typeArgument in valueArguments) {
+            val declaration =
+                typeArgument.declaration.unwrapTypeAlias() as? KSClassDeclaration ?: return null
+            if (ModuleParser.classifyModuleKind(declaration) != ModuleParser.ModuleKind.LIBRARY) {
+                return null
+            }
+            val qualifiedName = declaration.qualifiedName?.asString() ?: return null
+            if (!uniqueLibraryGlideModuleNames.add(qualifiedName)) {
+                return null
+            }
         }
         return uniqueLibraryGlideModuleNames
     }
-
-    private fun KSType.extendsLibraryGlideModule(): Boolean =
-        ModuleParser.extractGlideModules(listOf<KSNode>(declaration)).libraryModules.size == 1
 
     /**
      * Parses the `value` argument as a list of the given type, or returns `null` if the annotation
@@ -183,20 +201,51 @@ internal class AppGlideModuleParser(
         filterIsInstance(T::class.java).takeIf { it.size == size }
 
     private fun parseAppGlideModuleConstructorOrThrow(): AppGlideModuleData.Constructor {
-        val hasEmptyConstructors =
-            appGlideModuleClass.getConstructors().any { it.parameters.isEmpty() }
-        val hasContextParamOnlyConstructor =
-            appGlideModuleClass.getConstructors().any { it.hasSingleContextParameter() }
-        if (!hasEmptyConstructors && !hasContextParamOnlyConstructor) {
-            throw InvalidGlideSourceException(AppGlideModuleConstants.INVALID_MODULE_MESSAGE)
+        var hasAccessibleEmptyConstructor = false
+        var hasAccessibleContextConstructor = false
+        var hasMatchingParameterConstructor = false
+        for (constructor in appGlideModuleClass.getConstructors()) {
+            val matchesEmpty = constructor.parameters.isEmpty()
+            val matchesContext = !matchesEmpty && constructor.hasSingleContextParameter()
+            if (matchesEmpty || matchesContext) {
+                hasMatchingParameterConstructor = true
+                if (
+                    constructor.isAccessibleFromGeneratedModule(
+                        owner = appGlideModuleClass,
+                        allowInternal = true,
+                        allowSamePackageJava = true,
+                    )
+                ) {
+                    if (matchesContext) {
+                        hasAccessibleContextConstructor = true
+                        break
+                    }
+                    hasAccessibleEmptyConstructor = true
+                }
+            }
         }
-        return AppGlideModuleData.Constructor(hasContextParamOnlyConstructor)
+        if (!hasAccessibleEmptyConstructor && !hasAccessibleContextConstructor) {
+            val message =
+                if (hasMatchingParameterConstructor) {
+                    "AppGlideModule ${appGlideModuleClass.qualifiedName?.asString()} at " +
+                        "${appGlideModuleClass.location} must have an accessible zero-argument " +
+                        "or Context constructor."
+                } else {
+                    AppGlideModuleConstants.INVALID_MODULE_MESSAGE
+                }
+            throw InvalidGlideSourceException(message)
+        }
+        return AppGlideModuleData.Constructor(hasAccessibleContextConstructor)
     }
 
-    private fun KSFunctionDeclaration.hasSingleContextParameter() =
-        parameters.size == 1 &&
-            AppGlideModuleConstants.CONTEXT_QUALIFIED_NAME ==
-                parameters.single().type.resolve().declaration.qualifiedName?.asString()
+    private fun KSFunctionDeclaration.hasSingleContextParameter(): Boolean {
+        if (parameters.size != 1) {
+            return false
+        }
+        val resolvedDeclaration = parameters.single().type.resolve().declaration.unwrapTypeAlias()
+        return AppGlideModuleConstants.CONTEXT_QUALIFIED_NAME ==
+            resolvedDeclaration.qualifiedName?.asString()
+    }
 
     private data class IndexFilesAndLibraryModuleNames(
         val indexFiles: List<KSDeclaration>,
@@ -206,7 +255,7 @@ internal class AppGlideModuleParser(
     @OptIn(KspExperimental::class)
     private fun getIndexesAndLibraryGlideModuleNames(): IndexFilesAndLibraryModuleNames {
         val allIndexFiles: MutableList<KSDeclaration> = mutableListOf()
-        val allLibraryGlideModuleNames: MutableList<String> = mutableListOf()
+        val allLibraryGlideModuleNames = sortedSetOf<String>()
 
         val allIndexesAndLibraryModules =
             getAllLibraryNamesFromJavaIndexes() + getAllLibraryNamesFromKspIndexes()
@@ -226,7 +275,7 @@ internal class AppGlideModuleParser(
                 allIndexFiles.sortedDeterministically().distinctBy {
                     it.qualifiedName?.asString() ?: it
                 },
-            libraryModuleNames = allLibraryGlideModuleNames.distinct().sorted(),
+            libraryModuleNames = allLibraryGlideModuleNames.toList(),
         )
     }
 
@@ -267,16 +316,16 @@ internal class AppGlideModuleParser(
     private fun extractGlideModulesFromJavaIndexAnnotation(index: KSDeclaration): List<String> {
         val indexAnnotation: KSAnnotation =
             index.atMostOneJavaIndexAnnotation() ?: return emptyList()
-        return indexAnnotation.getModuleArgumentValues().toList()
+        return indexAnnotation.getModuleArgumentValues(isJavaCompilerIndex = true)
     }
 
     private fun extractGlideModulesFromKspIndexAnnotation(index: KSDeclaration): List<String> {
         val indexAnnotation: KSAnnotation =
             index.atMostOneKspIndexAnnotation() ?: return emptyList()
-        return indexAnnotation.getModuleArgumentValues().toList()
+        return indexAnnotation.getModuleArgumentValues(isJavaCompilerIndex = false)
     }
 
-    private fun KSAnnotation.getModuleArgumentValues(): List<String> {
+    private fun KSAnnotation.getModuleArgumentValues(isJavaCompilerIndex: Boolean): List<String> {
         val modulesArgument =
             arguments.find { it.name?.getShortName() == IndexGenerator.INDEX_MODULES_NAME }
                 ?: defaultArguments.find {
@@ -288,9 +337,6 @@ internal class AppGlideModuleParser(
                 arguments.any {
                     it.name?.getShortName() == AppGlideModuleConstants.INDEX_EXTENSIONS_NAME
                 }
-            val isJavaCompilerIndex =
-                annotationType.resolve().declaration.qualifiedName?.asString() ==
-                    AppGlideModuleConstants.JAVA_INDEX_QUALIFIED_NAME
             if (isJavaCompilerIndex && hasExtensionsArgument) {
                 return emptyList()
             }
@@ -326,12 +372,15 @@ internal class AppGlideModuleParser(
     ): KSAnnotation? = atMostOneAnnotation(annotation.qualifiedName)
 
     private fun KSDeclaration.atMostOneAnnotation(annotationQualifiedName: String?): KSAnnotation? {
+        if (annotationQualifiedName == null) {
+            return null
+        }
         val matchingAnnotations: List<KSAnnotation> =
             annotations
                 .filter {
-                    annotationQualifiedName?.equals(
-                        it.annotationType.resolve().declaration.qualifiedName?.asString()
-                    ) ?: false
+                    val annotationDeclaration =
+                        it.annotationType.resolve().declaration.unwrapTypeAlias()
+                    annotationQualifiedName == annotationDeclaration.qualifiedName?.asString()
                 }
                 .toList()
         if (matchingAnnotations.size > 1) {

@@ -639,6 +639,7 @@ public final class GlideOptions extends RequestOptions implements Cloneable {
    * @see Extension#test(BaseRequestOptions)
    */
   @CheckResult
+  @NonNull
   public static GlideOptions testOf() {
     if (GlideOptions.testOf0 == null) {
       GlideOptions.testOf0 =

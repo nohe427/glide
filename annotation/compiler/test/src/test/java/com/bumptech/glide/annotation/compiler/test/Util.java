@@ -1,6 +1,8 @@
 package com.bumptech.glide.annotation.compiler.test;
 
+import com.google.testing.compile.Compilation;
 import com.google.testing.compile.JavaFileObjects;
+import java.io.IOException;
 import javax.tools.JavaFileObject;
 
 /** Test utilities. */
@@ -81,6 +83,20 @@ public final class Util {
 
   public static CharSequence asUnixChars(CharSequence chars) {
     return chars.toString().replace(System.lineSeparator(), LINE_SEPARATOR);
+  }
+
+  /** Reads the contents of a generated source file by its qualified class name. */
+  public static String readGeneratedSource(Compilation compilation, String qualifiedName)
+      throws IOException {
+    String path = qualifiedName.replace('.', '/') + ".java";
+    JavaFileObject file =
+        compilation
+            .generatedSourceFile(path)
+            .orElseThrow(
+                () ->
+                    new AssertionError(
+                        "Expected generated source file " + path + " in " + compilation));
+    return file.getCharContent(true).toString();
   }
 
   private static String qualified(String packageName, String className) {

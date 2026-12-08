@@ -13,17 +13,21 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 import com.squareup.javapoet.AnnotationSpec;
+import com.squareup.javapoet.ArrayTypeName;
 import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.CodeBlock;
 import com.squareup.javapoet.JavaFile;
 import com.squareup.javapoet.MethodSpec;
 import com.squareup.javapoet.ParameterSpec;
+import com.squareup.javapoet.ParameterizedTypeName;
 import com.squareup.javapoet.TypeName;
 import com.squareup.javapoet.TypeSpec;
 import com.squareup.javapoet.TypeVariableName;
+import com.squareup.javapoet.WildcardTypeName;
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -42,10 +46,12 @@ import javax.lang.model.element.Name;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.TypeParameterElement;
 import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.type.TypeVariable;
+import javax.lang.model.type.WildcardType;
 import javax.lang.model.util.ElementFilter;
 import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
@@ -307,10 +313,7 @@ final class ProcessorUtil {
 
     builder = builder.addModifiers(modifiers);
 
-    for (TypeParameterElement typeParameterElement : method.getTypeParameters()) {
-      TypeVariable var = (TypeVariable) typeParameterElement.asType();
-      builder = builder.addTypeVariable(TypeVariableName.get(var));
-    }
+    addTypeVariables(builder, method);
 
     builder =
         builder
@@ -634,6 +637,101 @@ final class ProcessorUtil {
   private boolean isReturnValueTypeMatching(
       ExecutableElement method, TypeMirror expectedReturnType) {
     return processingEnv.getTypeUtils().isAssignable(method.getReturnType(), expectedReturnType);
+  }
+
+  static void addTypeVariables(MethodSpec.Builder builder, ExecutableElement method) {
+    for (TypeParameterElement typeParameterElement : method.getTypeParameters()) {
+      TypeVariable var = (TypeVariable) typeParameterElement.asType();
+      builder.addTypeVariable(TypeVariableName.get(var));
+    }
+  }
+
+  static boolean needsVarargsSuppression(ExecutableElement method) {
+    if (!method.isVarArgs()) {
+      return false;
+    }
+    if (method.getAnnotation(SafeVarargs.class) != null) {
+      return true;
+    }
+    List<? extends VariableElement> parameters = method.getParameters();
+    if (parameters.isEmpty()) {
+      return false;
+    }
+    TypeMirror lastParamType = parameters.get(parameters.size() - 1).asType();
+    if (lastParamType.getKind() != TypeKind.ARRAY) {
+      return false;
+    }
+    return !isReifiable(((ArrayType) lastParamType).getComponentType());
+  }
+
+  private static boolean isReifiable(TypeMirror type) {
+    switch (type.getKind()) {
+      case TYPEVAR:
+        return false;
+      case ARRAY:
+        return isReifiable(((ArrayType) type).getComponentType());
+      case WILDCARD:
+        WildcardType wildcard = (WildcardType) type;
+        return wildcard.getExtendsBound() == null && wildcard.getSuperBound() == null;
+      case DECLARED:
+        DeclaredType declared = (DeclaredType) type;
+        if (declared.getEnclosingType().getKind() != TypeKind.NONE
+            && !isReifiable(declared.getEnclosingType())) {
+          return false;
+        }
+        for (TypeMirror typeArg : declared.getTypeArguments()) {
+          if (typeArg.getKind() != TypeKind.WILDCARD || !isReifiable(typeArg)) {
+            return false;
+          }
+        }
+        return true;
+      default:
+        return true;
+    }
+  }
+
+  static List<TypeName> erasedParameterTypes(List<ParameterSpec> parameters) {
+    if (parameters.isEmpty()) {
+      return Collections.emptyList();
+    }
+    List<TypeName> result = new ArrayList<>(parameters.size());
+    for (ParameterSpec parameter : parameters) {
+      result.add(erase(parameter.type));
+    }
+    return result;
+  }
+
+  static TypeName erase(TypeName typeName) {
+    return erase(typeName, null);
+  }
+
+  private static TypeName erase(TypeName typeName, @Nullable Set<String> visitedTypeVars) {
+    if (typeName instanceof ParameterizedTypeName) {
+      return ((ParameterizedTypeName) typeName).rawType.withoutAnnotations();
+    }
+    if (typeName instanceof ArrayTypeName) {
+      return ArrayTypeName.of(erase(((ArrayTypeName) typeName).componentType, visitedTypeVars));
+    }
+    if (typeName instanceof TypeVariableName) {
+      TypeVariableName typeVariable = (TypeVariableName) typeName;
+      if (typeVariable.bounds.isEmpty()) {
+        return TypeName.OBJECT;
+      }
+      if (visitedTypeVars == null) {
+        visitedTypeVars = new HashSet<>(2);
+      }
+      if (!visitedTypeVars.add(typeVariable.name)) {
+        return TypeName.OBJECT;
+      }
+      return erase(typeVariable.bounds.get(0), visitedTypeVars);
+    }
+    if (typeName instanceof WildcardTypeName) {
+      WildcardTypeName wildcard = (WildcardTypeName) typeName;
+      return wildcard.upperBounds.isEmpty()
+          ? TypeName.OBJECT
+          : erase(wildcard.upperBounds.get(0), visitedTypeVars);
+    }
+    return typeName.withoutAnnotations();
   }
 
   private static final class ToMethod implements Function<Element, ExecutableElement> {

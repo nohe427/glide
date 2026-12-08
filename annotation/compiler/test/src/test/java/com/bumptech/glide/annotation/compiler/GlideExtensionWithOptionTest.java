@@ -26,7 +26,7 @@ import org.junit.runners.JUnit4;
  * style where extension methods always return values.
  */
 @RunWith(JUnit4.class)
-public class GlideExtensionWithOptionTest implements CompilationProvider {
+public final class GlideExtensionWithOptionTest implements CompilationProvider {
   @Rule
   public final RegenerateResourcesRule regenerateResourcesRule = new RegenerateResourcesRule(this);
 

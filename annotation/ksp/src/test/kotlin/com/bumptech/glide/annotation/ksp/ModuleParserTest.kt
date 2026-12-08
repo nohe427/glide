@@ -248,4 +248,75 @@ class ModuleParserTest {
         assertThat(result.appModules).containsExactly(unnamedA, unnamedZ, namedApp).inOrder()
         assertThat(result.libraryModules).containsExactly(dupLibA, dupLibB).inOrder()
     }
+
+    @Test
+    fun extractGlideModules_withChainedTypeAliasSuperTypes_resolvesAppAndLibraryModules() {
+        val libBaseType = FakeKSType(KspFixtures.libraryGlideModuleClass)
+        val libAlias1 =
+            FakeKSTypeAlias(
+                simpleName = "LibAlias1",
+                qualifiedName = "com.example.LibAlias1",
+                targetTypeRef = FakeKSTypeReference(libBaseType),
+            )
+        val libAlias2 =
+            FakeKSTypeAlias(
+                simpleName = "LibAlias2",
+                qualifiedName = "com.example.LibAlias2",
+                targetTypeRef = FakeKSTypeReference(FakeKSType(libAlias1)),
+            )
+        val libViaAlias =
+            FakeKSClassDeclaration(
+                simpleName = "LibViaAlias",
+                qualifiedName = "com.example.LibViaAlias",
+                superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(libAlias2))),
+            )
+
+        val appAlias =
+            FakeKSTypeAlias(
+                simpleName = "AppAlias",
+                qualifiedName = "com.example.AppAlias",
+                targetTypeRef = FakeKSTypeReference(FakeKSType(KspFixtures.appGlideModuleClass)),
+            )
+        val appViaAlias =
+            FakeKSClassDeclaration(
+                simpleName = "AppViaAlias",
+                qualifiedName = "com.example.AppViaAlias",
+                superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(appAlias))),
+            )
+
+        val result = ModuleParser.extractGlideModules(listOf(libViaAlias, appViaAlias))
+
+        assertThat(result.appModules).containsExactly(appViaAlias)
+        assertThat(result.libraryModules).containsExactly(libViaAlias)
+    }
+
+    @Test
+    fun extractGlideModules_withCyclicTypeAlias_returnsWithoutStackOverflow() {
+        val dummyRef = FakeKSTypeReference(FakeKSType(KspFixtures.libraryGlideModuleClass))
+        val aliasA =
+            FakeKSTypeAlias(
+                simpleName = "AliasA",
+                qualifiedName = "com.example.AliasA",
+                targetTypeRef = dummyRef,
+            )
+        val aliasB =
+            FakeKSTypeAlias(
+                simpleName = "AliasB",
+                qualifiedName = "com.example.AliasB",
+                targetTypeRef = FakeKSTypeReference(FakeKSType(aliasA)),
+            )
+        aliasA.targetTypeRef = FakeKSTypeReference(FakeKSType(aliasB))
+
+        val classWithCyclicAlias =
+            FakeKSClassDeclaration(
+                simpleName = "BrokenAliasModule",
+                qualifiedName = "com.example.BrokenAliasModule",
+                superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(aliasA))),
+            )
+
+        val result = ModuleParser.extractGlideModules(listOf(classWithCyclicAlias))
+
+        assertThat(result.appModules).isEmpty()
+        assertThat(result.libraryModules).isEmpty()
+    }
 }

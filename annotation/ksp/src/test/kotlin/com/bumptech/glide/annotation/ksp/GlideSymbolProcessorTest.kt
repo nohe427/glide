@@ -241,6 +241,7 @@ class GlideSymbolProcessorTest {
                     ),
                 annotationList = listOf(KspFixtures.glideModuleAnnotation()),
             )
+        deferredLibModule.declarationList = listOf(KspFixtures.noArgConstructor(deferredLibModule))
         val processor = GlideSymbolProcessor(KspFixtures.createEnvironment(codeGenerator, logger))
 
         // Sequence backed by a single-use iterator (equivalent to constrainOnce())

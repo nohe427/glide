@@ -16,14 +16,18 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeSet;
 import javax.annotation.processing.ProcessingEnvironment;
-import javax.lang.model.element.Element;
-import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
+import javax.lang.model.element.PackageElement;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.util.ElementFilter;
+import javax.lang.model.util.Elements;
+import javax.lang.model.util.Types;
 
 /**
  * Generates a new implementation of a AppGlideModule that calls all included LibraryGlideModules
@@ -85,6 +89,8 @@ final class AppModuleGenerator {
   private static final String GLIDE_LOG_TAG = "Glide";
   private static final String GENERATED_APP_MODULE_IMPL_SIMPLE_NAME = "GeneratedAppGlideModuleImpl";
   private static final String GENERATED_ROOT_MODULE_SIMPLE_NAME = "GeneratedAppGlideModule";
+  private static final String CONTEXT_QUALIFIED_NAME = "android.content.Context";
+  private static final ClassName CONTEXT_CLASS_NAME = ClassName.get("android.content", "Context");
 
   private final ProcessingEnvironment processingEnv;
   private final ProcessorUtil processorUtil;
@@ -96,14 +102,14 @@ final class AppModuleGenerator {
 
   TypeSpec generate(TypeElement appGlideModule, Set<String> libraryGlideModuleClassNames) {
     ClassName appGlideModuleClassName = ClassName.get(appGlideModule);
-    List<String> excludedGlideModuleClassNames = getExcludedGlideModuleClassNames(appGlideModule);
+    Set<String> excludedGlideModuleClassNames = getExcludedGlideModuleClassNames(appGlideModule);
 
-    List<String> orderedLibraryGlideModuleClassNames =
-        new ArrayList<>(libraryGlideModuleClassNames);
-    Collections.sort(orderedLibraryGlideModuleClassNames);
+    Collection<String> orderedLibraryGlideModuleClassNames =
+        toSortedCollection(libraryGlideModuleClassNames);
 
     MethodSpec constructor =
         generateConstructor(
+            appGlideModule,
             appGlideModuleClassName,
             orderedLibraryGlideModuleClassNames,
             excludedGlideModuleClassNames);
@@ -120,7 +126,7 @@ final class AppModuleGenerator {
             .addModifiers(Modifier.PUBLIC)
             .addAnnotation(Override.class)
             .addParameter(
-                ParameterSpec.builder(ClassName.get("android.content", "Context"), "context")
+                ParameterSpec.builder(CONTEXT_CLASS_NAME, "context")
                     .addAnnotation(processorUtil.nonNull())
                     .build())
             .addParameter(
@@ -128,7 +134,7 @@ final class AppModuleGenerator {
                         ClassName.get("com.bumptech.glide", "GlideBuilder"), "builder")
                     .addAnnotation(processorUtil.nonNull())
                     .build())
-            .addStatement("appGlideModule.applyOptions(context, builder)", appGlideModule)
+            .addStatement("appGlideModule.applyOptions(context, builder)")
             .build();
 
     MethodSpec isManifestParsingEnabled =
@@ -136,7 +142,7 @@ final class AppModuleGenerator {
             .addModifiers(Modifier.PUBLIC)
             .addAnnotation(Override.class)
             .returns(boolean.class)
-            .addStatement("return appGlideModule.isManifestParsingEnabled()", appGlideModule)
+            .addStatement("return appGlideModule.isManifestParsingEnabled()")
             .build();
 
     Builder builder =
@@ -214,7 +220,7 @@ final class AppModuleGenerator {
             .addModifiers(Modifier.PUBLIC)
             .addAnnotation(Override.class)
             .addParameter(
-                ParameterSpec.builder(ClassName.get("android.content", "Context"), "context")
+                ParameterSpec.builder(CONTEXT_CLASS_NAME, "context")
                     .addAnnotation(processorUtil.nonNull())
                     .build())
             .addParameter(
@@ -239,49 +245,87 @@ final class AppModuleGenerator {
     return registerComponents.build();
   }
 
-  private boolean doesAppGlideModuleConstructorAcceptContext(ClassName appGlideModule) {
-    TypeElement appGlideModuleType =
-        processingEnv.getElementUtils().getTypeElement(appGlideModule.reflectionName());
+  private boolean doesAppGlideModuleConstructorAcceptContext(TypeElement appGlideModuleType) {
+    boolean hasEmptyConstructor = false;
+    boolean hasContextConstructor = false;
+    IllegalStateException invalidConstructorException = null;
+    TypeMirror contextType = null;
+    Elements elements = processingEnv.getElementUtils();
+    Types types = processingEnv.getTypeUtils();
 
-    for (Element enclosed : appGlideModuleType.getEnclosedElements()) {
-      if (enclosed.getKind() == ElementKind.CONSTRUCTOR) {
-        ExecutableElement constructor = (ExecutableElement) enclosed;
-        List<? extends VariableElement> parameters = constructor.getParameters();
-        if (parameters.isEmpty()) {
-          return false;
-        } else if (parameters.size() > 1) {
-          throw new IllegalStateException(
-              "Constructor for "
-                  + appGlideModule
-                  + " accepts too many parameters"
-                  + ", it should accept no parameters, or a single Context");
-        } else {
-          VariableElement parameter = parameters.get(0);
-          TypeMirror parameterType = parameter.asType();
-          TypeMirror contextType =
-              processingEnv.getElementUtils().getTypeElement("android.content.Context").asType();
-          if (!processingEnv.getTypeUtils().isSameType(parameterType, contextType)) {
-            throw new IllegalStateException("Unrecognized type: " + parameterType);
-          }
-          return true;
+    for (ExecutableElement constructor :
+        ElementFilter.constructorsIn(appGlideModuleType.getEnclosedElements())) {
+      if (!isConstructorAccessible(constructor, appGlideModuleType, elements)) {
+        continue;
+      }
+
+      List<? extends VariableElement> parameters = constructor.getParameters();
+      if (parameters.isEmpty()) {
+        hasEmptyConstructor = true;
+      } else if (parameters.size() > 1) {
+        if (invalidConstructorException == null) {
+          invalidConstructorException =
+              new IllegalStateException(
+                  "Constructor for "
+                      + ClassName.get(appGlideModuleType)
+                      + " accepts too many parameters"
+                      + ", it should accept no parameters, or a single Context");
+        }
+      } else {
+        TypeMirror parameterType = parameters.get(0).asType();
+        if (contextType == null) {
+          TypeElement contextElement = elements.getTypeElement(CONTEXT_QUALIFIED_NAME);
+          contextType = contextElement != null ? contextElement.asType() : null;
+        }
+        if (contextType != null && types.isSameType(parameterType, contextType)) {
+          hasContextConstructor = true;
+        } else if (invalidConstructorException == null) {
+          invalidConstructorException =
+              new IllegalStateException("Unrecognized type: " + parameterType);
         }
       }
     }
-    return false;
+
+    if (hasContextConstructor) {
+      return true;
+    }
+    if (hasEmptyConstructor) {
+      return false;
+    }
+    if (invalidConstructorException != null) {
+      throw invalidConstructorException;
+    }
+    throw new IllegalStateException(
+        "Constructor for "
+            + ClassName.get(appGlideModuleType)
+            + " must be accessible and accept no parameters, or a single Context");
+  }
+
+  private static boolean isConstructorAccessible(
+      ExecutableElement constructor, TypeElement appGlideModuleType, Elements elements) {
+    Set<Modifier> modifiers = constructor.getModifiers();
+    if (modifiers.contains(Modifier.PUBLIC)) {
+      return true;
+    }
+    if (modifiers.contains(Modifier.PRIVATE)) {
+      return false;
+    }
+    PackageElement appPackage = elements.getPackageOf(appGlideModuleType);
+    return appPackage != null
+        && appPackage.getQualifiedName().contentEquals(GENERATED_ROOT_MODULE_PACKAGE_NAME);
   }
 
   private MethodSpec generateConstructor(
+      TypeElement appGlideModuleType,
       ClassName appGlideModule,
       Collection<String> libraryGlideModuleClassNames,
       Collection<String> excludedGlideModuleClassNames) {
     MethodSpec.Builder constructorBuilder =
         MethodSpec.constructorBuilder()
             .addModifiers(Modifier.PUBLIC)
-            .addParameter(
-                ParameterSpec.builder(ClassName.get("android.content", "Context"), "context")
-                    .build());
+            .addParameter(ParameterSpec.builder(CONTEXT_CLASS_NAME, "context").build());
 
-    if (doesAppGlideModuleConstructorAcceptContext(appGlideModule)) {
+    if (doesAppGlideModuleConstructorAcceptContext(appGlideModuleType)) {
       constructorBuilder.addStatement("appGlideModule = new $T(context)", appGlideModule);
     } else {
       constructorBuilder.addStatement("appGlideModule = new $T()", appGlideModule);
@@ -317,11 +361,22 @@ final class AppModuleGenerator {
     return constructorBuilder.build();
   }
 
-  private List<String> getExcludedGlideModuleClassNames(TypeElement appGlideModule) {
+  private Set<String> getExcludedGlideModuleClassNames(TypeElement appGlideModule) {
     Set<String> names =
         processorUtil.findClassValuesFromAnnotationOnClassAsNames(appGlideModule, Excludes.class);
-    List<String> result = new ArrayList<>(names);
-    Collections.sort(result);
-    return result;
+    if (names.isEmpty()) {
+      return Collections.emptySet();
+    }
+    return new TreeSet<>(names);
+  }
+
+  private static Collection<String> toSortedCollection(Set<String> classNames) {
+    if (classNames instanceof SortedSet<?>
+        && ((SortedSet<?>) classNames).comparator() == null) {
+      return classNames;
+    }
+    List<String> ordered = new ArrayList<>(classNames);
+    Collections.sort(ordered);
+    return ordered;
   }
 }

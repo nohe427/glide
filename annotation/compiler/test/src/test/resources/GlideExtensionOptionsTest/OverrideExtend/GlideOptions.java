@@ -632,6 +632,7 @@ public final class GlideOptions extends RequestOptions implements Cloneable {
    * @see Extension#centerCrop(BaseRequestOptions)
    */
   @CheckResult
+  @NonNull
   public static GlideOptions centerCropOf() {
     return new GlideOptions().centerCrop();
   }

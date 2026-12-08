@@ -623,6 +623,7 @@ public final class GlideOptions extends RequestOptions implements Cloneable {
    * @see Extension#override(BaseRequestOptions, int, int)
    */
   @CheckResult
+  @NonNull
   public static GlideOptions overrideOf(int width, int height) {
     return new GlideOptions().override(width, height);
   }

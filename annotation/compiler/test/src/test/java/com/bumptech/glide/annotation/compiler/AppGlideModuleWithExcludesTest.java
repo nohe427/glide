@@ -22,7 +22,7 @@ import org.junit.runners.JUnit4;
 
 /** Tests AppGlideModules that use the @Excludes annotation with a single excluded Module class. */
 @RunWith(JUnit4.class)
-public class AppGlideModuleWithExcludesTest implements CompilationProvider {
+public final class AppGlideModuleWithExcludesTest implements CompilationProvider {
   @Rule
   public final RegenerateResourcesRule regenerateResourcesRule = new RegenerateResourcesRule(this);
 

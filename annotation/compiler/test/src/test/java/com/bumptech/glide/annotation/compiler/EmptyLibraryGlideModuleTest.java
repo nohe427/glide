@@ -19,7 +19,7 @@ import org.junit.runners.JUnit4;
 
 /** Tests adding a single {@link com.bumptech.glide.module.LibraryGlideModule} in a project. */
 @RunWith(JUnit4.class)
-public class EmptyLibraryGlideModuleTest implements CompilationProvider {
+public final class EmptyLibraryGlideModuleTest implements CompilationProvider {
   @Rule
   public final RegenerateResourcesRule regenerateResourcesRule = new RegenerateResourcesRule(this);
 

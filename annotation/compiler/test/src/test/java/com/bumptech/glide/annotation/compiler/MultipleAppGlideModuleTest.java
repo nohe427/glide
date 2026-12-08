@@ -20,7 +20,7 @@ import org.junit.runners.JUnit4;
  * will fail.
  */
 @RunWith(JUnit4.class)
-public class MultipleAppGlideModuleTest implements CompilationProvider {
+public final class MultipleAppGlideModuleTest implements CompilationProvider {
   private static final String FIRST_MODULE = "EmptyAppModule1.java";
   private static final String SECOND_MODULE = "EmptyAppModule2.java";
 

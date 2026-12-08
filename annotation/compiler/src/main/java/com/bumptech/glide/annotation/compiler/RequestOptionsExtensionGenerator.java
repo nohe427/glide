@@ -22,12 +22,19 @@ import javax.lang.model.type.TypeKind;
  * in Glide extensions.
  */
 final class RequestOptionsExtensionGenerator {
-  private TypeName containingClassName;
-  private ProcessorUtil processorUtil;
+  private final TypeName containingClassName;
+  private final ProcessorUtil processorUtil;
+  private final boolean allowSafeVarargs;
 
   RequestOptionsExtensionGenerator(TypeName containingClassName, ProcessorUtil processorUtil) {
+    this(containingClassName, processorUtil, /* allowSafeVarargs= */ false);
+  }
+
+  RequestOptionsExtensionGenerator(
+      TypeName containingClassName, ProcessorUtil processorUtil, boolean allowSafeVarargs) {
     this.containingClassName = containingClassName;
     this.processorUtil = processorUtil;
+    this.allowSafeVarargs = allowSafeVarargs;
   }
 
   /**
@@ -77,11 +84,18 @@ final class RequestOptionsExtensionGenerator {
             .addModifiers(Modifier.PUBLIC)
             .addJavadoc(processorUtil.generateSeeMethodJavadoc(element))
             .varargs(element.isVarArgs())
-            .returns(containingClassName)
-            .addAnnotation(
-                AnnotationSpec.builder(SuppressWarnings.class)
-                    .addMember("value", "$S", "unchecked")
-                    .build());
+            .returns(containingClassName);
+    ProcessorUtil.addTypeVariables(builder, element);
+
+    AnnotationSpec.Builder suppressWarnings =
+        AnnotationSpec.builder(SuppressWarnings.class).addMember("value", "$S", "unchecked");
+    if (ProcessorUtil.needsVarargsSuppression(element)) {
+      if (allowSafeVarargs) {
+        builder.addModifiers(Modifier.FINAL).addAnnotation(SafeVarargs.class);
+      }
+      suppressWarnings.addMember("value", "$S", "varargs");
+    }
+    builder.addAnnotation(suppressWarnings.build());
 
     // The 0th element is expected to be a RequestOptions object.
     List<? extends VariableElement> paramElements =

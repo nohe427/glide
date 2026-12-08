@@ -22,7 +22,7 @@ import org.junit.runners.JUnit4;
  * Verifies only the output we expect to change based on the various configurations of GlideOptions.
  */
 @RunWith(JUnit4.class)
-public class GlideExtensionOptionsTest implements CompilationProvider {
+public final class GlideExtensionOptionsTest implements CompilationProvider {
   @Rule
   public final RegenerateResourcesRule regenerateResourcesRule = new RegenerateResourcesRule(this);
 

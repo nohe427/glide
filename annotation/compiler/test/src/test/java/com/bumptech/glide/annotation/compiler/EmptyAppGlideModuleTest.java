@@ -20,7 +20,7 @@ import org.junit.runners.JUnit4;
 
 /** Tests adding a single {@link com.bumptech.glide.test.EmptyAppModule} in a project. */
 @RunWith(JUnit4.class)
-public class EmptyAppGlideModuleTest implements CompilationProvider {
+public final class EmptyAppGlideModuleTest implements CompilationProvider {
   private static final String MODULE_NAME = "EmptyAppModule.java";
 
   @Rule

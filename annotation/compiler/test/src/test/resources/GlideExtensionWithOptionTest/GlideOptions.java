@@ -637,6 +637,7 @@ public final class GlideOptions extends RequestOptions implements Cloneable {
    * @see ExtensionWithOption#squareThumb(BaseRequestOptions)
    */
   @CheckResult
+  @NonNull
   public static GlideOptions squareThumbOf() {
     return new GlideOptions().squareThumb();
   }

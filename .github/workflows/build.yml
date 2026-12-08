@@ -151,6 +151,7 @@ jobs:
             :compat-java-test:testDebugUnitTest \
             :third_party:disklrucache:testDebugUnitTest \
             :third_party:gif_decoder:testDebugUnitTest \
+            :annotation:compiler:test:testDebugUnitTest \
             :annotation:ksp:test:testDebugUnitTest \
             :annotation:ksp:integrationtest:testDebugUnitTest \
             :samples:gallery:testDebugUnitTest

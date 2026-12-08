@@ -4,14 +4,21 @@ import com.bumptech.glide.annotation.GlideModule;
 import com.squareup.javapoet.TypeSpec;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeSet;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.annotation.processing.RoundEnvironment;
+import javax.lang.model.element.AnnotationMirror;
+import javax.lang.model.element.AnnotationValue;
 import javax.lang.model.element.Element;
+import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.PackageElement;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.util.Elements;
+import javax.tools.Diagnostic;
 
 /**
  * Runs the final steps of Glide's annotation process and generates the combined {@code
@@ -21,6 +28,9 @@ import javax.lang.model.element.TypeElement;
 final class AppModuleProcessor {
   private static final String COMPILER_PACKAGE_NAME =
       GlideAnnotationProcessor.class.getPackage().getName();
+  private static final String KSP_PACKAGE_NAME = "com.bumptech.glide.annotation.ksp";
+  private static final String KSP_INDEX_ANNOTATION_NAME = KSP_PACKAGE_NAME + ".Index";
+  private static final String KSP_INDEX_MODULES_MEMBER_NAME = "modules";
 
   private final ProcessingEnvironment processingEnv;
   private final ProcessorUtil processorUtil;
@@ -70,18 +80,29 @@ final class AppModuleProcessor {
     }
     TypeElement appModule = appGlideModules.get(0);
     processorUtil.debugLog("Processing app module: " + appModule);
-    // If this package is null, it means there are no classes with this package name. One way this
-    // could happen is if we process an annotation and reach this point without writing something
-    // to the package. We do not error check here because that shouldn't happen with the
-    // current implementation.
-    PackageElement glideGenPackage =
-        processingEnv.getElementUtils().getPackageElement(COMPILER_PACKAGE_NAME);
-    FoundIndexedClassNames indexedClassNames = getIndexedClassNames(glideGenPackage);
 
+    Elements elementUtils = processingEnv.getElementUtils();
     // Write all generated code to the package containing the AppGlideModule. Doing so fixes
     // classpath collisions if more than one Application containing a AppGlideModule is included
     // in a project.
-    String generatedCodePackageName = appModule.getEnclosingElement().toString();
+    PackageElement appModulePackage = elementUtils.getPackageOf(appModule);
+    String generatedCodePackageName =
+        appModulePackage != null ? appModulePackage.getQualifiedName().toString() : "";
+    if (generatedCodePackageName.isEmpty()) {
+      processingEnv
+          .getMessager()
+          .printMessage(
+              Diagnostic.Kind.ERROR,
+              "AppGlideModule "
+                  + appModule.getQualifiedName()
+                  + " must be declared in a named package.",
+              appModule);
+      // Mark handled so GlideAnnotationProcessor does not re-run maybeWriteAppModule() and emit a
+      // duplicate error during the final processingOver() round.
+      return true;
+    }
+
+    FoundIndexedClassNames indexedClassNames = getIndexedClassNames(elementUtils);
 
     TypeSpec generatedRequestOptions =
         requestOptionsGenerator.generate(generatedCodePackageName, indexedClassNames.extensions);
@@ -121,11 +142,27 @@ final class AppModuleProcessor {
     return appModule.getAnnotation(GlideModule.class).glideName();
   }
 
-  private FoundIndexedClassNames getIndexedClassNames(PackageElement glideGenPackage) {
-    Set<String> glideModules = new HashSet<>();
-    Set<String> extensions = new HashSet<>();
-    List<? extends Element> glideGeneratedElements = glideGenPackage.getEnclosedElements();
-    for (Element indexer : glideGeneratedElements) {
+  private FoundIndexedClassNames getIndexedClassNames(Elements elementUtils) {
+    SortedSet<String> glideModules = new TreeSet<>();
+    SortedSet<String> extensions = new TreeSet<>();
+
+    PackageElement compilerGenPackage = elementUtils.getPackageElement(COMPILER_PACKAGE_NAME);
+    if (compilerGenPackage != null) {
+      collectCompilerIndexes(compilerGenPackage, glideModules, extensions);
+    }
+
+    PackageElement kspGenPackage = elementUtils.getPackageElement(KSP_PACKAGE_NAME);
+    if (kspGenPackage != null) {
+      collectKspIndexes(kspGenPackage, glideModules);
+    }
+
+    processorUtil.debugLog("Found GlideModules: " + glideModules);
+    return new FoundIndexedClassNames(glideModules, extensions);
+  }
+
+  private static void collectCompilerIndexes(
+      PackageElement compilerGenPackage, Set<String> glideModules, Set<String> extensions) {
+    for (Element indexer : compilerGenPackage.getEnclosedElements()) {
       Index annotation = indexer.getAnnotation(Index.class);
       // If the annotation is null, it means we've come across another class in the same package
       // that we can safely ignore.
@@ -134,9 +171,49 @@ final class AppModuleProcessor {
         Collections.addAll(extensions, annotation.extensions());
       }
     }
+  }
 
-    processorUtil.debugLog("Found GlideModules: " + glideModules);
-    return new FoundIndexedClassNames(glideModules, extensions);
+  private static void collectKspIndexes(PackageElement kspGenPackage, Set<String> glideModules) {
+    for (Element indexer : kspGenPackage.getEnclosedElements()) {
+      for (AnnotationMirror mirror : indexer.getAnnotationMirrors()) {
+        if (isKspIndexAnnotation(mirror)) {
+          addKspIndexModules(mirror, glideModules);
+          break;
+        }
+      }
+    }
+  }
+
+  private static boolean isKspIndexAnnotation(AnnotationMirror mirror) {
+    Element annotationElement = mirror.getAnnotationType().asElement();
+    return annotationElement instanceof TypeElement
+        && ((TypeElement) annotationElement)
+            .getQualifiedName()
+            .contentEquals(KSP_INDEX_ANNOTATION_NAME);
+  }
+
+  private static void addKspIndexModules(AnnotationMirror mirror, Set<String> glideModules) {
+    var entries = mirror.getElementValues().entrySet();
+    for (Map.Entry<? extends ExecutableElement, ? extends AnnotationValue> entry : entries) {
+      if (!entry.getKey().getSimpleName().contentEquals(KSP_INDEX_MODULES_MEMBER_NAME)) {
+        continue;
+      }
+      Object value = entry.getValue().getValue();
+      if (value instanceof List<?>) {
+        for (Object item : (List<?>) value) {
+          if (item instanceof AnnotationValue) {
+            Object moduleValue = ((AnnotationValue) item).getValue();
+            if (moduleValue instanceof String) {
+              glideModules.add((String) moduleValue);
+            }
+          } else if (item instanceof String) {
+            glideModules.add((String) item);
+          }
+        }
+      } else if (value instanceof String) {
+        glideModules.add((String) value);
+      }
+    }
   }
 
   private void writeGlide(String packageName, TypeSpec glide) {
@@ -168,10 +245,10 @@ final class AppModuleProcessor {
   }
 
   private static final class FoundIndexedClassNames {
-    private final Set<String> glideModules;
-    private final Set<String> extensions;
+    private final SortedSet<String> glideModules;
+    private final SortedSet<String> extensions;
 
-    private FoundIndexedClassNames(Set<String> glideModules, Set<String> extensions) {
+    private FoundIndexedClassNames(SortedSet<String> glideModules, SortedSet<String> extensions) {
       this.glideModules = glideModules;
       this.extensions = extensions;
     }

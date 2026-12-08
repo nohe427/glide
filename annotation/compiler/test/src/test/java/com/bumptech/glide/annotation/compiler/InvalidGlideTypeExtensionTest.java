@@ -22,68 +22,151 @@ import org.junit.runners.JUnit4;
 // Ignore warnings since most methods use assertThrows.
 @SuppressWarnings("ResultOfMethodCallIgnored")
 @RunWith(JUnit4.class)
-public class InvalidGlideTypeExtensionTest {
+public final class InvalidGlideTypeExtensionTest {
   @Test
   public void compilation_withAnnotatedNonStaticMethod_fails() {
-    assertThrows(
-        "@GlideType methods must be static",
-        RuntimeException.class,
-        new ThrowingRunnable() {
-          @Override
-          public void run() {
-            javac()
-                .withProcessors(new GlideAnnotationProcessor())
-                .compile(
-                    emptyAppModule(),
-                    JavaFileObjects.forSourceLines(
-                        "Extension",
-                        "package com.bumptech.glide.test;",
-                        "import androidx.annotation.NonNull;",
-                        "import com.bumptech.glide.annotation.GlideExtension;",
-                        "import com.bumptech.glide.annotation.GlideType;",
-                        "@GlideExtension",
-                        "public class Extension {",
-                        "  private Extension() {}",
-                        "  @NonNull",
-                        "  @GlideType(Number.class)",
-                        "  public RequestBuilder<Number> doSomething(",
-                        "      RequestBuilder<Number> builder) {",
-                        "    return builder;",
-                        "  }",
-                        "}"));
-          }
-        });
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            new ThrowingRunnable() {
+              @Override
+              public void run() {
+                javac()
+                    .withProcessors(new GlideAnnotationProcessor())
+                    .compile(
+                        emptyAppModule(),
+                        JavaFileObjects.forSourceLines(
+                            "Extension",
+                            "package com.bumptech.glide.test;",
+                            "import androidx.annotation.NonNull;",
+                            "import com.bumptech.glide.RequestBuilder;",
+                            "import com.bumptech.glide.annotation.GlideExtension;",
+                            "import com.bumptech.glide.annotation.GlideType;",
+                            "@GlideExtension",
+                            "public class Extension {",
+                            "  private Extension() {}",
+                            "  @NonNull",
+                            "  @GlideType(Number.class)",
+                            "  public RequestBuilder<Number> doSomething(",
+                            "      RequestBuilder<Number> builder) {",
+                            "    return builder;",
+                            "  }",
+                            "}"));
+              }
+            });
+    Truth.assertThat(exception.getCause()).isNotNull();
+    Truth.assertThat(exception.getCause().getMessage())
+        .contains("@GlideType methods must be static");
+  }
+
+  @Test
+  public void compilation_withAnnotatedPackagePrivateStaticMethod_fails() {
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            new ThrowingRunnable() {
+              @Override
+              public void run() {
+                javac()
+                    .withProcessors(new GlideAnnotationProcessor())
+                    .compile(
+                        emptyAppModule(),
+                        JavaFileObjects.forSourceLines(
+                            "Extension",
+                            "package com.bumptech.glide.test;",
+                            "import androidx.annotation.NonNull;",
+                            "import com.bumptech.glide.RequestBuilder;",
+                            "import com.bumptech.glide.annotation.GlideExtension;",
+                            "import com.bumptech.glide.annotation.GlideType;",
+                            "@GlideExtension",
+                            "public class Extension {",
+                            "  private Extension() {}",
+                            "  @NonNull",
+                            "  @GlideType(Number.class)",
+                            "  static RequestBuilder<Number> doSomething(",
+                            "      RequestBuilder<Number> builder) {",
+                            "    return builder;",
+                            "  }",
+                            "}"));
+              }
+            });
+    Truth.assertThat(exception.getCause()).isNotNull();
+    Truth.assertThat(exception.getCause().getMessage())
+        .contains("@GlideType methods must be public");
+  }
+
+  @Test
+  public void compilation_withAnnotatedPackagePrivateNonStaticMethod_fails() {
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            new ThrowingRunnable() {
+              @Override
+              public void run() {
+                javac()
+                    .withProcessors(new GlideAnnotationProcessor())
+                    .compile(
+                        emptyAppModule(),
+                        JavaFileObjects.forSourceLines(
+                            "Extension",
+                            "package com.bumptech.glide.test;",
+                            "import androidx.annotation.NonNull;",
+                            "import com.bumptech.glide.RequestBuilder;",
+                            "import com.bumptech.glide.annotation.GlideExtension;",
+                            "import com.bumptech.glide.annotation.GlideType;",
+                            "@GlideExtension",
+                            "public class Extension {",
+                            "  private Extension() {}",
+                            "  @NonNull",
+                            "  @GlideType(Number.class)",
+                            "  RequestBuilder<Number> doSomething(",
+                            "      RequestBuilder<Number> builder) {",
+                            "    return builder;",
+                            "  }",
+                            "}"));
+              }
+            });
+    Truth.assertThat(exception.getCause()).isNotNull();
+    Truth.assertThat(exception.getCause().getMessage())
+        .contains("@GlideType methods must be public and static");
   }
 
   @Test
   public void compilation_withAnnotatedStaticMethod_withoutRequestBuilderArg_fails() {
-    assertThrows(
-        "@GlideType methods must take a RequestBuilder object as their first and only"
-            + " parameter, but given multiple for:"
-            + " com.bumptech.glide.test.Extension#doSomething()",
-        RuntimeException.class,
-        new ThrowingRunnable() {
-          @Override
-          public void run() {
-            javac()
-                .withProcessors(new GlideAnnotationProcessor())
-                .compile(
-                    emptyAppModule(),
-                    JavaFileObjects.forSourceLines(
-                        "Extension",
-                        "package com.bumptech.glide.test;",
-                        "import com.bumptech.glide.annotation.GlideExtension;",
-                        "import com.bumptech.glide.annotation.GlideType;",
-                        "@GlideExtension",
-                        "public class Extension {",
-                        "  private Extension() {}",
-                        "  @GlideType(Number.class)",
-                        "  public static RequestBuilder<Number> doSomething() {",
-                        "    return null;",
-                        "  }",
-                        "}"));
-          }
-        });
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            new ThrowingRunnable() {
+              @Override
+              public void run() {
+                javac()
+                    .withProcessors(new GlideAnnotationProcessor())
+                    .compile(
+                        emptyAppModule(),
+                        JavaFileObjects.forSourceLines(
+                            "Extension",
+                            "package com.bumptech.glide.test;",
+                            "import androidx.annotation.NonNull;",
+                            "import com.bumptech.glide.RequestBuilder;",
+                            "import com.bumptech.glide.annotation.GlideExtension;",
+                            "import com.bumptech.glide.annotation.GlideType;",
+                            "@GlideExtension",
+                            "public class Extension {",
+                            "  private Extension() {}",
+                            "  @NonNull",
+                            "  @GlideType(Number.class)",
+                            "  public static RequestBuilder<Number> doSomething() {",
+                            "    return null;",
+                            "  }",
+                            "}"));
+              }
+            });
+    Truth.assertThat(exception.getCause()).isNotNull();
+    Truth.assertThat(exception.getCause().getMessage())
+        .contains(
+            "@GlideType methods must take a RequestBuilder object as their first and only"
+                + " parameter, but given multiple for:"
+                + " com.bumptech.glide.test.Extension#doSomething()");
   }
 
   @Test
@@ -135,6 +218,7 @@ public class InvalidGlideTypeExtensionTest {
                   "    return null;",
                   "  }",
                   "}"));
+      fail();
     } catch (RuntimeException e) {
       String message = e.getCause().getMessage();
       Truth.assertThat(message).contains("RequestBuilder object as their first and only parameter");
@@ -145,39 +229,43 @@ public class InvalidGlideTypeExtensionTest {
 
   @Test
   public void compilation_withAnnotatedStaticMethod_withRequestBuilderArgAndOtherArg_fails() {
-    assertThrows(
-        "@GlideType methods must take a RequestBuilder object as their first and only"
-            + " parameter, but given multiple for:"
-            + " com.bumptech.glide.test.Extension#type("
-            + "com.bumptech.glide.RequestBuilder<java.lang.Number>,"
-            + "java.lang.Object)",
-        RuntimeException.class,
-        new ThrowingRunnable() {
-          @Override
-          public void run() {
-            javac()
-                .withProcessors(new GlideAnnotationProcessor())
-                .compile(
-                    emptyAppModule(),
-                    JavaFileObjects.forSourceLines(
-                        "Extension",
-                        "package com.bumptech.glide.test;",
-                        "import androidx.annotation.NonNull;",
-                        "import com.bumptech.glide.RequestBuilder;",
-                        "import com.bumptech.glide.annotation.GlideExtension;",
-                        "import com.bumptech.glide.annotation.GlideType;",
-                        "@GlideExtension",
-                        "public class Extension {",
-                        "  private Extension() {}",
-                        "  @NonNull",
-                        "  @GlideType(Number.class)",
-                        "  public static RequestBuilder<Number> type(",
-                        "      RequestBuilder<Number> builder, Object arg2) {",
-                        "    return builder;",
-                        "  }",
-                        "}"));
-          }
-        });
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            new ThrowingRunnable() {
+              @Override
+              public void run() {
+                javac()
+                    .withProcessors(new GlideAnnotationProcessor())
+                    .compile(
+                        emptyAppModule(),
+                        JavaFileObjects.forSourceLines(
+                            "Extension",
+                            "package com.bumptech.glide.test;",
+                            "import androidx.annotation.NonNull;",
+                            "import com.bumptech.glide.RequestBuilder;",
+                            "import com.bumptech.glide.annotation.GlideExtension;",
+                            "import com.bumptech.glide.annotation.GlideType;",
+                            "@GlideExtension",
+                            "public class Extension {",
+                            "  private Extension() {}",
+                            "  @NonNull",
+                            "  @GlideType(Number.class)",
+                            "  public static RequestBuilder<Number> type(",
+                            "      RequestBuilder<Number> builder, Object arg2) {",
+                            "    return builder;",
+                            "  }",
+                            "}"));
+              }
+            });
+    Truth.assertThat(exception.getCause()).isNotNull();
+    Truth.assertThat(exception.getCause().getMessage())
+        .contains(
+            "@GlideType methods must take a RequestBuilder object as their first and only"
+                + " parameter, but given multiple for:"
+                + " com.bumptech.glide.test.Extension#type("
+                + "com.bumptech.glide.RequestBuilder<java.lang.Number>,"
+                + "java.lang.Object)");
   }
 
   @Test
@@ -206,9 +294,12 @@ public class InvalidGlideTypeExtensionTest {
                     "  }",
                     "}"));
 
+    assertThat(compilation).failed();
+    assertThat(compilation)
+        .hadErrorContaining(
+            "method asDrawable() is already defined in class"
+                + " com.bumptech.glide.test.GlideRequests");
     assertThrows(
-        "error: method asDrawable() is already defined in class"
-            + " com.bumptech.glide.test.GlideRequests",
         RuntimeException.class,
         new ThrowingRunnable() {
           @Override
@@ -313,38 +404,83 @@ public class InvalidGlideTypeExtensionTest {
 
   @Test
   public void compilation_withAnnotatedStaticMethod_returningBuilder_andMultipleParams_fails() {
-    assertThrows(
-        "@GlideType methods must take a RequestBuilder object as their first and only parameter,"
-            + " but given multiple for:"
-            + " com.bumptech.glide.test.Extension#asNumber("
-            + "com.bumptech.glide.RequestBuilder<java.lang.Number>,java.lang.Object)",
-        RuntimeException.class,
-        new ThrowingRunnable() {
-          @Override
-          public void run() {
-            javac()
-                .withProcessors(new GlideAnnotationProcessor())
-                .compile(
-                    emptyAppModule(),
-                    JavaFileObjects.forSourceLines(
-                        "Extension",
-                        "package com.bumptech.glide.test;",
-                        "import androidx.annotation.NonNull;",
-                        "import com.bumptech.glide.RequestBuilder;",
-                        "import com.bumptech.glide.annotation.GlideExtension;",
-                        "import com.bumptech.glide.annotation.GlideType;",
-                        "@GlideExtension",
-                        "public class Extension {",
-                        "  private Extension() {}",
-                        "  @NonNull",
-                        "  @GlideType(Number.class)",
-                        "  public static RequestBuilder<Number> asNumber(",
-                        "      RequestBuilder<Number> builder, Object arg1) {",
-                        "    return builder;",
-                        "  }",
-                        "}"));
-          }
-        });
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            new ThrowingRunnable() {
+              @Override
+              public void run() {
+                javac()
+                    .withProcessors(new GlideAnnotationProcessor())
+                    .compile(
+                        emptyAppModule(),
+                        JavaFileObjects.forSourceLines(
+                            "Extension",
+                            "package com.bumptech.glide.test;",
+                            "import androidx.annotation.NonNull;",
+                            "import com.bumptech.glide.RequestBuilder;",
+                            "import com.bumptech.glide.annotation.GlideExtension;",
+                            "import com.bumptech.glide.annotation.GlideType;",
+                            "@GlideExtension",
+                            "public class Extension {",
+                            "  private Extension() {}",
+                            "  @NonNull",
+                            "  @GlideType(Number.class)",
+                            "  public static RequestBuilder<Number> asNumber(",
+                            "      RequestBuilder<Number> builder, Object arg1) {",
+                            "    return builder;",
+                            "  }",
+                            "}"));
+              }
+            });
+    Truth.assertThat(exception.getCause()).isNotNull();
+    Truth.assertThat(exception.getCause().getMessage())
+        .contains(
+            "@GlideType methods must take a RequestBuilder object as their first and only parameter,"
+                + " but given multiple for:"
+                + " com.bumptech.glide.test.Extension#asNumber("
+                + "com.bumptech.glide.RequestBuilder<java.lang.Number>,java.lang.Object)");
+  }
+
+  @Test
+  public void compilation_withAnnotatedStaticMethod_mismatchedBuilderParamType_fails() {
+    RuntimeException exception =
+        assertThrows(
+            RuntimeException.class,
+            new ThrowingRunnable() {
+              @Override
+              public void run() {
+                javac()
+                    .withProcessors(new GlideAnnotationProcessor())
+                    .compile(
+                        emptyAppModule(),
+                        JavaFileObjects.forSourceLines(
+                            "MismatchedParamTypeExtension",
+                            "package com.bumptech.glide.test;",
+                            "import androidx.annotation.NonNull;",
+                            "import com.bumptech.glide.RequestBuilder;",
+                            "import com.bumptech.glide.annotation.GlideExtension;",
+                            "import com.bumptech.glide.annotation.GlideType;",
+                            "@GlideExtension",
+                            "public class MismatchedParamTypeExtension {",
+                            "  private MismatchedParamTypeExtension() {}",
+                            "  @NonNull",
+                            "  @GlideType(Number.class)",
+                            "  public static RequestBuilder<Number> asNumber(",
+                            "      RequestBuilder<String> builder) {",
+                            "    return null;",
+                            "  }",
+                            "}"));
+              }
+            });
+    Truth.assertThat(exception.getCause()).isNotNull();
+    Truth.assertThat(exception.getCause().getMessage())
+        .contains(
+            "@GlideType methods must take a RequestBuilder object as their first and only"
+                + " parameter, expected RequestBuilder<java.lang.Number>, but given:"
+                + " com.bumptech.glide.RequestBuilder<java.lang.String> for:"
+                + " com.bumptech.glide.test.MismatchedParamTypeExtension#asNumber("
+                + "com.bumptech.glide.RequestBuilder<java.lang.String>)");
   }
 
   @Test

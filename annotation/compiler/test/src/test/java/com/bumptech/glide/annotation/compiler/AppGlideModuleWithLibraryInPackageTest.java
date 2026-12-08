@@ -24,7 +24,7 @@ import org.junit.runners.JUnit4;
  * strangely named subpackage.
  */
 @RunWith(JUnit4.class)
-public class AppGlideModuleWithLibraryInPackageTest implements CompilationProvider {
+public final class AppGlideModuleWithLibraryInPackageTest implements CompilationProvider {
   @Rule
   public final RegenerateResourcesRule regenerateResourcesRule = new RegenerateResourcesRule(this);
 

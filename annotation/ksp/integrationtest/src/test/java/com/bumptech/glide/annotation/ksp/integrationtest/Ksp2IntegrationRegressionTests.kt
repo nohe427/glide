@@ -3,6 +3,11 @@ package com.bumptech.glide.annotation.ksp.integrationtest
 import com.bumptech.glide.annotation.ksp.test.compileSourcesOnly
 import com.bumptech.glide.annotation.ksp.test.compileWithKsp
 import com.google.common.truth.Truth.assertThat
+import com.google.devtools.ksp.processing.Dependencies
+import com.google.devtools.ksp.processing.Resolver
+import com.google.devtools.ksp.processing.SymbolProcessor
+import com.google.devtools.ksp.processing.SymbolProcessorProvider
+import com.google.devtools.ksp.symbol.KSAnnotated
 import com.tschuchort.compiletesting.KotlinCompilation.ExitCode
 import com.tschuchort.compiletesting.SourceFile
 import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
@@ -176,4 +181,75 @@ class Ksp2IntegrationRegressionTests {
     assertThat(orgIdx).isGreaterThan(glideZetaIdx)
     assertThat(appIdx).isGreaterThan(orgIdx)
   }
+
+  @Test
+  fun compile_withOkHttpClasspathIndexDeferredLibraryAndTypeAlias_includesAllInOrder() {
+    val baseGeneratorProvider = singleRoundBaseGenerator()
+    val deferredLib =
+      SourceFile.kotlin(
+        "DeferredAliasLib.kt",
+        """
+        package com.alpha
+
+        import com.bumptech.glide.annotation.GlideModule
+        import com.example.gen.GeneratedBaseAlias
+
+        @GlideModule class DeferredAliasLib : GeneratedBaseAlias()
+        """,
+      )
+    val appModule =
+      SourceFile.kotlin(
+        "AppModule.kt",
+        """
+        import com.bumptech.glide.annotation.GlideModule
+        import com.bumptech.glide.module.AppGlideModule
+
+        @GlideModule class AppModule : AppGlideModule()
+        """,
+      )
+
+    val result =
+      compileWithKsp(
+        sourceFiles = listOf(appModule, deferredLib),
+        additionalSymbolProcessorProviders = listOf(baseGeneratorProvider),
+      )
+
+    assertThat(result.exitCode).isEqualTo(ExitCode.OK)
+    assertThat(result.messages).doesNotContainMatch("[we]: \\[ksp] .*")
+    val generated = result.generatedAppGlideModuleContents()
+    val deferredIdx = generated.indexOf("DeferredAliasLib().registerComponents")
+    val okhttpIdx = generated.indexOf("OkHttpLibraryGlideModule().registerComponents")
+    assertThat(deferredIdx).isGreaterThan(-1)
+    assertThat(okhttpIdx).isGreaterThan(deferredIdx)
+  }
+
+  private fun singleRoundBaseGenerator(): SymbolProcessorProvider =
+    SymbolProcessorProvider { env ->
+      object : SymbolProcessor {
+        private var generated = false
+
+        override fun process(resolver: Resolver): List<KSAnnotated> {
+          if (!generated) {
+            generated = true
+            env.codeGenerator
+              .createNewFile(Dependencies.ALL_FILES, "com.example.gen", "GeneratedBaseLib")
+              .writer()
+              .use {
+                it.write(
+                  """
+                  package com.example.gen
+
+                  import com.bumptech.glide.module.LibraryGlideModule
+
+                  open class GeneratedBaseLib : LibraryGlideModule()
+                  typealias GeneratedBaseAlias = GeneratedBaseLib
+                  """
+                    .trimIndent()
+                )
+              }
+          }
+          return emptyList()
+        }
+      }
+    }
 }

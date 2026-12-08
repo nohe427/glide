@@ -23,7 +23,9 @@ import com.squareup.kotlinpoet.FileSpec
  * `LibraryGlideModules` in multiple rounds and/or libraries.
  */
 class GlideSymbolProcessor(private val environment: SymbolProcessorEnvironment) : SymbolProcessor {
-    private var isAppGlideModuleGenerated = false
+    private var generatedAppGlideModuleName: String? = null
+    private val isAppGlideModuleGenerated: Boolean
+        get() = generatedAppGlideModuleName != null
 
     @Suppress("DEPRECATION")
     override fun process(resolver: Resolver): List<KSAnnotated> {
@@ -46,14 +48,11 @@ class GlideSymbolProcessor(private val environment: SymbolProcessorEnvironment) 
     ): List<KSAnnotated> {
         environment.logger.logging("Found symbols, valid: $validSymbols, invalid: $invalidSymbols")
 
-        val (appGlideModules, libraryGlideModules) = ModuleParser.extractGlideModules(validSymbols)
+        val (appGlideModules, libraryGlideModules, nonModuleNodes) =
+            ModuleParser.partitionGlideModules(validSymbols)
 
-        if (libraryGlideModules.size + appGlideModules.size != validSymbols.size) {
-            val invalidModules =
-                validSymbols
-                    .filter { !libraryGlideModules.contains(it) && !appGlideModules.contains(it) }
-                    .map { it.location.toString() }
-                    .sorted()
+        if (nonModuleNodes.isNotEmpty()) {
+            val invalidModules = nonModuleNodes.map { it.location.toString() }.sorted()
 
             throw InvalidGlideSourceException(
                 GlideSymbolProcessorConstants.INVALID_ANNOTATED_CLASS.format(invalidModules)
@@ -66,31 +65,92 @@ class GlideSymbolProcessor(private val environment: SymbolProcessorEnvironment) 
             )
         }
 
+        appGlideModules.forEach { appModule ->
+            validateGlideModuleClass(
+                classDeclaration = appModule,
+                moduleKindLabel = "AppGlideModule",
+                allowInternal = true,
+                allowSamePackageJava = true,
+            )
+        }
+
         environment.logger.logging(
             "Found AppGlideModules: $appGlideModules, LibraryGlideModules: $libraryGlideModules"
         )
 
-        if (libraryGlideModules.isNotEmpty()) {
-            if (isAppGlideModuleGenerated) {
-                throw InvalidGlideSourceException(
-                    """Found $libraryGlideModules LibraryGlideModules after processing the AppGlideModule.
+        return when {
+            libraryGlideModules.isNotEmpty() ->
+                processLibraryGlideModules(libraryGlideModules, appGlideModules, invalidSymbols)
+            appGlideModules.isNotEmpty() ->
+                processAppGlideModule(resolver, appGlideModules.single(), invalidSymbols)
+            else -> invalidSymbols
+        }
+    }
+
+    private fun processLibraryGlideModules(
+        libraryGlideModules: List<KSClassDeclaration>,
+        appGlideModules: List<KSClassDeclaration>,
+        invalidSymbols: List<KSAnnotated>,
+    ): List<KSAnnotated> {
+        if (isAppGlideModuleGenerated) {
+            throw InvalidGlideSourceException(
+                """Found $libraryGlideModules LibraryGlideModules after processing the AppGlideModule.
             If you generated these LibraryGlideModules via another annotation processing, either
             don't or also generate the AppGlideModule and do so in the same round as the 
             LibraryGlideModules or in a subsequent round"""
-                )
-            }
-            parseLibraryModulesAndWriteIndex(libraryGlideModules)
-            return invalidSymbols + appGlideModules
-        }
-
-        if (appGlideModules.isNotEmpty()) {
-            parseAppGlideModuleAndIndexesAndWriteGeneratedAppGlideModule(
-                resolver,
-                appGlideModules.single(),
             )
         }
 
-        return invalidSymbols
+        val allowSameModuleInternal = appGlideModules.isNotEmpty()
+        return if (allowSameModuleInternal || invalidSymbols.isEmpty()) {
+            parseLibraryModulesAndWriteIndex(
+                libraryGlideModules,
+                allowSameModuleInternal = allowSameModuleInternal,
+            )
+            invalidSymbols + appGlideModules
+        } else {
+            val processableLibraries = mutableListOf<KSClassDeclaration>()
+            val deferredInternalLibraries = mutableListOf<KSClassDeclaration>()
+            for (libraryModule in libraryGlideModules) {
+                validateLibraryGlideModule(
+                    libraryModule = libraryModule,
+                    allowInternal = true,
+                    allowSamePackageJava = false,
+                )
+                if (libraryModule.requiresSameModuleInternal()) {
+                    deferredInternalLibraries.add(libraryModule)
+                } else {
+                    processableLibraries.add(libraryModule)
+                }
+            }
+            if (processableLibraries.isNotEmpty()) {
+                parseLibraryModulesAndWriteIndex(
+                    processableLibraries,
+                    allowSameModuleInternal = false,
+                )
+            }
+            invalidSymbols + appGlideModules + deferredInternalLibraries
+        }
+    }
+
+    private fun processAppGlideModule(
+        resolver: Resolver,
+        appGlideModule: KSClassDeclaration,
+        invalidSymbols: List<KSAnnotated>,
+    ): List<KSAnnotated> {
+        val previousAppModule = generatedAppGlideModuleName
+        if (previousAppModule != null) {
+            val conflictingModules = listOf(previousAppModule, appGlideModule.toString()).sorted()
+            throw InvalidGlideSourceException(
+                GlideSymbolProcessorConstants.SINGLE_APP_MODULE_ERROR.format(conflictingModules)
+            )
+        }
+        return if (invalidSymbols.isNotEmpty()) {
+            invalidSymbols + appGlideModule
+        } else {
+            parseAppGlideModuleAndIndexesAndWriteGeneratedAppGlideModule(resolver, appGlideModule)
+            invalidSymbols
+        }
     }
 
     private fun parseAppGlideModuleAndIndexesAndWriteGeneratedAppGlideModule(
@@ -108,14 +168,19 @@ class GlideSymbolProcessor(private val environment: SymbolProcessorEnvironment) 
                 }
                 .distinct()
         writeFile(appGlideModuleFileSpec, sources, aggregating = true)
-        isAppGlideModuleGenerated = true
+        generatedAppGlideModuleName = appGlideModule.toString()
     }
 
     private fun parseLibraryModulesAndWriteIndex(
-        libraryGlideModuleClassDeclarations: List<KSClassDeclaration>
+        libraryGlideModuleClassDeclarations: List<KSClassDeclaration>,
+        allowSameModuleInternal: Boolean,
     ) {
         val libraryGlideModulesParser =
-            LibraryGlideModulesParser(environment, libraryGlideModuleClassDeclarations)
+            LibraryGlideModulesParser(
+                environment,
+                libraryGlideModuleClassDeclarations,
+                allowSameModuleInternal = allowSameModuleInternal,
+            )
         val uniqueLibraryGlideModules = libraryGlideModulesParser.parseUnique()
         val index: FileSpec = IndexGenerator.generate(uniqueLibraryGlideModules.map { it.name })
         writeFile(

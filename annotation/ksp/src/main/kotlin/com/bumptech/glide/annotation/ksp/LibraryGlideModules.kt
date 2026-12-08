@@ -21,6 +21,7 @@ internal data class LibraryGlideModuleData(
 internal class LibraryGlideModulesParser(
     private val environment: SymbolProcessorEnvironment,
     private val libraryGlideModules: List<KSClassDeclaration>,
+    private val allowSameModuleInternal: Boolean = false,
 ) {
     init {
         require(libraryGlideModules.isNotEmpty())
@@ -28,13 +29,22 @@ internal class LibraryGlideModulesParser(
 
     fun parseUnique(): List<LibraryGlideModuleData> {
         val allLibraryGlideModules =
-            libraryGlideModules.map {
+            libraryGlideModules.map { libraryModule ->
+                validateLibraryGlideModule(
+                    libraryModule = libraryModule,
+                    allowInternal = allowSameModuleInternal,
+                    allowSamePackageJava = allowSameModuleInternal,
+                )
                 val qualifiedName =
-                    it.qualifiedName?.asString()
+                    libraryModule.qualifiedName?.asString()
                         ?: throw InvalidGlideSourceException(
-                            "LibraryGlideModule ${it.simpleName.asString()} at ${it.location} must have a qualified name."
+                            "LibraryGlideModule ${libraryModule.simpleName.asString()} at " +
+                                "${libraryModule.location} must have a qualified name."
                         )
-                LibraryGlideModuleData(LibraryModuleName(qualifiedName), it.containingFile)
+                LibraryGlideModuleData(
+                    LibraryModuleName(qualifiedName),
+                    libraryModule.containingFile,
+                )
             }
         val uniqueLibraryGlideModules =
             allLibraryGlideModules.associateBy { it.name }.values.sortedBy { it.name.qualifiedName }

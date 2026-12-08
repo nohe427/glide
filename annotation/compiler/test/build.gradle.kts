@@ -1,4 +1,6 @@
+import com.android.build.api.variant.LibraryAndroidComponentsExtension
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.api.tasks.testing.Test
 import org.gradle.api.tasks.util.PatternFilterable
 import org.gradle.process.CommandLineArgumentProvider
@@ -31,15 +33,6 @@ android {
   sourceSets {
     getByName("test") {
       (resources as PatternFilterable).setExcludes(emptyList())
-      // TODO: Re-enable these tests after fixing import orders.
-      (java as PatternFilterable).apply {
-        exclude("**/AppGlideModuleWithExcludesTest.java")
-        exclude("**/AppGlideModuleWithLibraryInPackageTest.java")
-        exclude("**/AppGlideModuleWithMultipleExcludesTest.java")
-        exclude("**/EmptyAppAndLibraryGlideModulesTest.java")
-        exclude("**/GlideExtensionWithOptionTest.java")
-        exclude("**/GlideExtensionWithTypeTest.java")
-      }
     }
   }
 }
@@ -47,6 +40,9 @@ android {
 tasks.matching { it.name == "lint" || it.name == "compileReleaseJavaWithJavac" }.configureEach {
   enabled = false
 }
+
+val sdkBootClasspath =
+  extensions.getByType(LibraryAndroidComponentsExtension::class.java).sdkComponents.bootClasspath
 
 // This special test only submodule exists because adding the :library dependency seems to break
 // the annotation processor dependency chain for the internal sample apps. It's also somewhat
@@ -69,8 +65,7 @@ dependencies {
   }
   testImplementation(libs.androidx.annotation)
   testImplementation(libs.androidx.fragment)
-  // TODO: Find some way to include a similar dependency on java 9+ and re-enable these tests in gradle.
-  // testImplementation(files(Jvm.current().jre.homeDir.absolutePath + "/lib/rt.jar"))
+  testCompileOnly(files(sdkBootClasspath))
 
   testAnnotationProcessor(project(":annotation:compiler"))
   testAnnotationProcessor(libs.autoservice)
@@ -94,7 +89,17 @@ val isRegenerateRequested =
   }
 val compilerTestProjectDirPath = layout.projectDirectory.asFile.absolutePath
 
+// AGP sets -bootclasspath to android.jar for Java 8 compilation, hiding JDK javax.tools needed
+// by compile-testing. Clear bootstrapClasspath on unit test JavaCompile tasks after AGP configures
+// them while keeping android.jar via testCompileOnly so both javax.tools and Android APIs resolve.
+afterEvaluate {
+  tasks.withType<JavaCompile>().matching { it.name.contains("UnitTest") }.configureEach {
+    options.bootstrapClasspath = null
+  }
+}
+
 tasks.withType<Test>().configureEach {
+  jvmArgs("--add-exports=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED")
   jvmArgumentProviders.add(
     RegenerateTestResourcesArgumentProvider(isRegenerateRequested, compilerTestProjectDirPath)
   )

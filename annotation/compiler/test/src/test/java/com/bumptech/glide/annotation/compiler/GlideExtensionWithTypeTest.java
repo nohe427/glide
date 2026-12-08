@@ -23,7 +23,7 @@ import org.junit.runners.JUnit4;
 
 /** Verifies the output of the processor with a simple single extension type. */
 @RunWith(JUnit4.class)
-public class GlideExtensionWithTypeTest implements CompilationProvider {
+public final class GlideExtensionWithTypeTest implements CompilationProvider {
   @Rule
   public final RegenerateResourcesRule regenerateResourcesRule = new RegenerateResourcesRule(this);
 

@@ -23,7 +23,7 @@ import org.junit.runners.JUnit4;
  * Tests AppGlideModules that use the @Excludes annotation with multiple excluded Module classes.
  */
 @RunWith(JUnit4.class)
-public class AppGlideModuleWithMultipleExcludesTest implements CompilationProvider {
+public final class AppGlideModuleWithMultipleExcludesTest implements CompilationProvider {
   @Rule
   public final RegenerateResourcesRule regenerateResourcesRule = new RegenerateResourcesRule(this);
 

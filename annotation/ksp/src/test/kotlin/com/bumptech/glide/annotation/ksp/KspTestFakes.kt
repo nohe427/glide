@@ -28,6 +28,7 @@ import com.google.devtools.ksp.symbol.KSPropertyAccessor
 import com.google.devtools.ksp.symbol.KSPropertyDeclaration
 import com.google.devtools.ksp.symbol.KSReferenceElement
 import com.google.devtools.ksp.symbol.KSType
+import com.google.devtools.ksp.symbol.KSTypeAlias
 import com.google.devtools.ksp.symbol.KSTypeArgument
 import com.google.devtools.ksp.symbol.KSTypeParameter
 import com.google.devtools.ksp.symbol.KSTypeReference
@@ -174,6 +175,8 @@ internal class FakeKSFunctionDeclaration(
     override val parameters: List<KSValueParameter> = emptyList(),
     override val returnType: KSTypeReference? = null,
     override val parentDeclaration: KSDeclaration? = null,
+    override val modifiers: Set<Modifier> = emptySet(),
+    override val origin: Origin = Origin.KOTLIN,
 ) : KSFunctionDeclaration {
     override val simpleName: KSName = FakeKSName(name)
     override val qualifiedName: KSName? = null
@@ -186,8 +189,6 @@ internal class FakeKSFunctionDeclaration(
     override val extensionReceiver: KSTypeReference? = null
     override val declarations: Sequence<KSDeclaration> = emptySequence()
     override val annotations: Sequence<KSAnnotation> = emptySequence()
-    override val modifiers: Set<Modifier> = emptySet()
-    override val origin: Origin = Origin.KOTLIN
     override val location: Location = NonExistLocation
     override val parent: KSNode? = parentDeclaration
     override val isActual: Boolean = false
@@ -260,27 +261,27 @@ internal class FakeKSClassDeclaration(
     var annotationList: List<KSAnnotation> = emptyList(),
     var declarationList: List<KSDeclaration> = emptyList(),
     var isErrorType: Boolean = false,
+    override val modifiers: Set<Modifier> = emptySet(),
+    override val parentDeclaration: KSDeclaration? = null,
+    override val isCompanionObject: Boolean = false,
+    override val origin: Origin = Origin.KOTLIN,
 ) : KSClassDeclaration {
     override val simpleName: KSName = FakeKSName(simpleName)
     override val qualifiedName: KSName? = qualifiedName?.let(::FakeKSName)
     override val packageName: KSName = FakeKSName(qualifiedName?.substringBeforeLast('.', "") ?: "")
     override val typeParameters: List<KSTypeParameter> = emptyList()
-    override val parentDeclaration: KSDeclaration? = null
     override val docString: String? = null
     override val primaryConstructor: KSFunctionDeclaration? = null
     override val superTypes: Sequence<KSTypeReference>
         get() = superTypeRefs.asSequence()
 
-    override val isCompanionObject: Boolean = false
     override val declarations: Sequence<KSDeclaration>
         get() = declarationList.asSequence()
 
     override val annotations: Sequence<KSAnnotation>
         get() = annotationList.asSequence()
 
-    override val modifiers: Set<Modifier> = emptySet()
-    override val origin: Origin = Origin.KOTLIN
-    override val parent: KSNode? = containingFile
+    override val parent: KSNode? = parentDeclaration ?: containingFile
     override val isActual: Boolean = false
     override val isExpect: Boolean = false
 
@@ -302,6 +303,40 @@ internal class FakeKSClassDeclaration(
 
     override fun <D, R> accept(visitor: KSVisitor<D, R>, data: D): R =
         visitor.visitClassDeclaration(this, data)
+
+    override fun toString(): String = qualifiedName?.asString() ?: simpleName.asString()
+}
+
+internal class FakeKSTypeAlias(
+    simpleName: String,
+    qualifiedName: String? = simpleName,
+    var targetTypeRef: KSTypeReference,
+    override val containingFile: KSFile? = null,
+    override val modifiers: Set<Modifier> = emptySet(),
+    override val parentDeclaration: KSDeclaration? = null,
+    override val location: Location = NonExistLocation,
+) : KSTypeAlias {
+    override val name: KSName = FakeKSName(simpleName)
+    override val simpleName: KSName = name
+    override val qualifiedName: KSName? = qualifiedName?.let(::FakeKSName)
+    override val packageName: KSName = FakeKSName(qualifiedName?.substringBeforeLast('.', "") ?: "")
+    override val type: KSTypeReference
+        get() = targetTypeRef
+
+    override val typeParameters: List<KSTypeParameter> = emptyList()
+    override val docString: String? = null
+    override val annotations: Sequence<KSAnnotation> = emptySequence()
+    override val origin: Origin = Origin.KOTLIN
+    override val parent: KSNode? = parentDeclaration ?: containingFile
+    override val isActual: Boolean = false
+    override val isExpect: Boolean = false
+
+    override fun findActuals(): Sequence<KSDeclaration> = emptySequence()
+
+    override fun findExpects(): Sequence<KSDeclaration> = emptySequence()
+
+    override fun <D, R> accept(visitor: KSVisitor<D, R>, data: D): R =
+        visitor.visitTypeAlias(this, data)
 
     override fun toString(): String = qualifiedName?.asString() ?: simpleName.asString()
 }
@@ -388,6 +423,7 @@ internal class FakeCodeGenerator : CodeGenerator {
 internal class FakeResolver(
     private val symbolsProvider: (String) -> Sequence<KSAnnotated> = { emptySequence() },
     private val declarationsByPackage: Map<String, List<KSDeclaration>> = emptyMap(),
+    private val classDeclarationsByName: Map<String, KSClassDeclaration> = emptyMap(),
 ) : Resolver {
     override fun getSymbolsWithAnnotation(
         annotationName: String,
@@ -401,7 +437,8 @@ internal class FakeResolver(
 
     override fun getAllFiles(): Sequence<KSFile> = emptySequence()
 
-    override fun getClassDeclarationByName(name: KSName): KSClassDeclaration? = null
+    override fun getClassDeclarationByName(name: KSName): KSClassDeclaration? =
+        classDeclarationsByName[name.asString()]
 
     override fun getFunctionDeclarationsByName(
         name: KSName,
@@ -566,14 +603,24 @@ internal object KspFixtures {
             defaultArguments = defaultArguments,
         )
 
-    fun noArgConstructor(owner: KSDeclaration? = null): KSFunctionDeclaration =
+    fun noArgConstructor(
+        owner: KSDeclaration? = null,
+        modifiers: Set<Modifier> = emptySet(),
+        origin: Origin = Origin.KOTLIN,
+    ): KSFunctionDeclaration =
         FakeKSFunctionDeclaration(
             name = "<init>",
             parameters = emptyList(),
             parentDeclaration = owner,
+            modifiers = modifiers,
+            origin = origin,
         )
 
-    fun contextConstructor(owner: KSDeclaration? = null): KSFunctionDeclaration =
+    fun contextConstructor(
+        owner: KSDeclaration? = null,
+        modifiers: Set<Modifier> = emptySet(),
+        origin: Origin = Origin.KOTLIN,
+    ): KSFunctionDeclaration =
         FakeKSFunctionDeclaration(
             name = "<init>",
             parameters =
@@ -584,6 +631,8 @@ internal object KspFixtures {
                     )
                 ),
             parentDeclaration = owner,
+            modifiers = modifiers,
+            origin = origin,
         )
 
     fun intConstructor(owner: KSDeclaration? = null): KSFunctionDeclaration =
@@ -613,14 +662,24 @@ internal object KspFixtures {
         containingFile: KSFile? = FakeKSFile("$simpleName.kt"),
         annotations: List<KSAnnotation> = listOf(glideModuleAnnotation()),
         constructors: List<KSFunctionDeclaration>? = null,
+        classKind: ClassKind = ClassKind.CLASS,
+        modifiers: Set<Modifier> = emptySet(),
+        parentDeclaration: KSDeclaration? = null,
+        isCompanionObject: Boolean = false,
+        origin: Origin = Origin.KOTLIN,
     ): FakeKSClassDeclaration {
         val decl =
             FakeKSClassDeclaration(
                 simpleName = simpleName,
                 qualifiedName = qualifiedName,
+                classKind = classKind,
                 containingFile = containingFile,
                 superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(appGlideModuleClass))),
                 annotationList = annotations,
+                modifiers = modifiers,
+                parentDeclaration = parentDeclaration,
+                isCompanionObject = isCompanionObject,
+                origin = origin,
             )
         decl.declarationList = constructors ?: listOf(noArgConstructor(decl))
         return decl
@@ -631,12 +690,27 @@ internal object KspFixtures {
         simpleName: String = qualifiedName?.substringAfterLast('.') ?: "LibraryModule",
         containingFile: KSFile? = FakeKSFile("$simpleName.kt"),
         annotations: List<KSAnnotation> = listOf(glideModuleAnnotation()),
-    ): FakeKSClassDeclaration =
-        FakeKSClassDeclaration(
-            simpleName = simpleName,
-            qualifiedName = qualifiedName,
-            containingFile = containingFile,
-            superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(libraryGlideModuleClass))),
-            annotationList = annotations,
-        )
+        constructors: List<KSFunctionDeclaration>? = null,
+        classKind: ClassKind = ClassKind.CLASS,
+        modifiers: Set<Modifier> = emptySet(),
+        parentDeclaration: KSDeclaration? = null,
+        isCompanionObject: Boolean = false,
+        origin: Origin = Origin.KOTLIN,
+    ): FakeKSClassDeclaration {
+        val decl =
+            FakeKSClassDeclaration(
+                simpleName = simpleName,
+                qualifiedName = qualifiedName,
+                classKind = classKind,
+                containingFile = containingFile,
+                superTypeRefs = listOf(FakeKSTypeReference(FakeKSType(libraryGlideModuleClass))),
+                annotationList = annotations,
+                modifiers = modifiers,
+                parentDeclaration = parentDeclaration,
+                isCompanionObject = isCompanionObject,
+                origin = origin,
+            )
+        decl.declarationList = constructors ?: listOf(noArgConstructor(decl))
+        return decl
+    }
 }

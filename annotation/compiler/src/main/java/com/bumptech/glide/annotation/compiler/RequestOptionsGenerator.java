@@ -10,7 +10,6 @@ import com.google.common.base.Strings;
 import com.google.common.collect.FluentIterable;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
-import com.google.common.collect.Lists;
 import com.squareup.javapoet.AnnotationSpec;
 import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.CodeBlock;
@@ -20,7 +19,6 @@ import com.squareup.javapoet.MethodSpec;
 import com.squareup.javapoet.ParameterSpec;
 import com.squareup.javapoet.TypeName;
 import com.squareup.javapoet.TypeSpec;
-import com.squareup.javapoet.TypeVariableName;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -29,7 +27,6 @@ import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
-import javax.lang.model.element.TypeParameterElement;
 import javax.lang.model.element.VariableElement;
 
 /**
@@ -102,7 +99,8 @@ final class RequestOptionsGenerator {
         ClassName.get(generatedCodePackageName, GENERATED_REQUEST_OPTIONS_SIMPLE_NAME);
 
     RequestOptionsExtensionGenerator requestOptionsExtensionGenerator =
-        new RequestOptionsExtensionGenerator(glideOptionsName, processorUtil);
+        new RequestOptionsExtensionGenerator(
+            glideOptionsName, processorUtil, /* allowSafeVarargs= */ true);
     List<MethodAndStaticVar> instanceMethodsForExtensions =
         FluentIterable.from(
                 requestOptionsExtensionGenerator.generateInstanceMethodsForExtensions(
@@ -303,11 +301,7 @@ final class RequestOptionsGenerator {
           "return " + createNewOptionAndCall, glideOptionsName, equivalentInstanceMethodName);
     }
 
-    List<? extends TypeParameterElement> typeParameters = staticMethod.getTypeParameters();
-    for (TypeParameterElement typeParameterElement : typeParameters) {
-      methodSpecBuilder.addTypeVariable(
-          TypeVariableName.get(typeParameterElement.getSimpleName().toString()));
-    }
+    ProcessorUtil.addTypeVariables(methodSpecBuilder, staticMethod);
 
     methodSpecBuilder
         .addAnnotation(processorUtil.checkResult())
@@ -424,13 +418,20 @@ final class RequestOptionsGenerator {
           "return " + createNewOptionAndCall, glideOptionsName, instanceMethodName);
     }
 
-    List<? extends TypeParameterElement> typeParameters = instanceMethod.getTypeParameters();
-    for (TypeParameterElement typeParameterElement : typeParameters) {
-      methodSpecBuilder.addTypeVariable(
-          TypeVariableName.get(typeParameterElement.getSimpleName().toString()));
+    ProcessorUtil.addTypeVariables(methodSpecBuilder, instanceMethod);
+
+    if (ProcessorUtil.needsVarargsSuppression(instanceMethod)) {
+      methodSpecBuilder
+          .addAnnotation(SafeVarargs.class)
+          .addAnnotation(
+              AnnotationSpec.builder(SuppressWarnings.class)
+                  .addMember("value", "$S", "varargs")
+                  .build());
     }
 
-    methodSpecBuilder.addAnnotation(processorUtil.checkResult());
+    methodSpecBuilder
+        .addAnnotation(processorUtil.checkResult())
+        .addAnnotation(processorUtil.nonNull());
 
     return new MethodAndStaticVar(methodSpecBuilder.build(), requiredStaticField);
   }
@@ -475,17 +476,8 @@ final class RequestOptionsGenerator {
     MethodSignature(MethodSpec spec) {
       name = spec.name;
       isStatic = spec.modifiers.contains(Modifier.STATIC);
-      returnType = spec.returnType;
-      parameterTypes =
-          Lists.transform(
-              spec.parameters,
-              new Function<ParameterSpec, TypeName>() {
-                @Nullable
-                @Override
-                public TypeName apply(ParameterSpec parameterSpec) {
-                  return parameterSpec.type;
-                }
-              });
+      returnType = ProcessorUtil.erase(spec.returnType);
+      parameterTypes = ProcessorUtil.erasedParameterTypes(spec.parameters);
     }
 
     @Override

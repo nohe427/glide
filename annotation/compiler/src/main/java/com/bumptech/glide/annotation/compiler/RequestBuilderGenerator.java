@@ -20,11 +20,13 @@ import com.squareup.javapoet.TypeSpec;
 import com.squareup.javapoet.TypeVariableName;
 import com.squareup.javapoet.WildcardTypeName;
 import java.io.File;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import javax.annotation.Nullable;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.AnnotationMirror;
@@ -107,6 +109,11 @@ final class RequestBuilderGenerator {
   private static final ImmutableSet<String> EXCLUDED_METHODS_FROM_BASE_REQUEST_OPTIONS =
       ImmutableSet.of("clone", "apply");
 
+  private static final TypeName OVERRIDE_ANNOTATION = TypeName.get(Override.class);
+  private static final TypeName SAFE_VARARGS_ANNOTATION = TypeName.get(SafeVarargs.class);
+  private static final TypeName SUPPRESS_WARNINGS_ANNOTATION =
+      TypeName.get(SuppressWarnings.class);
+
   private final ProcessingEnvironment processingEnv;
   private final ProcessorUtil processorUtil;
   private final TypeVariableName transcodeTypeName;
@@ -146,8 +153,10 @@ final class RequestBuilderGenerator {
         ClassName.get(generatedCodePackageName, GENERATED_REQUEST_BUILDER_SIMPLE_NAME);
     generatedRequestBuilderOfTranscodeType =
         ParameterizedTypeName.get(generatedRequestBuilderClassName, transcodeTypeName);
+    // GlideRequest is non-final to allow for mocking, so extension varargs cannot use @SafeVarargs.
     RequestOptionsExtensionGenerator requestOptionsExtensionGenerator =
-        new RequestOptionsExtensionGenerator(generatedRequestBuilderOfTranscodeType, processorUtil);
+        new RequestOptionsExtensionGenerator(
+            generatedRequestBuilderOfTranscodeType, processorUtil, /* allowSafeVarargs= */ false);
 
     ParameterizedTypeName requestBuilderOfTranscodeType =
         ParameterizedTypeName.get(
@@ -199,12 +208,21 @@ final class RequestBuilderGenerator {
     if (generatedOptions == null) {
       return Collections.emptyList();
     }
+    final Set<ErasedMethodSignature> extensionMethodSignatures;
+    if (requestOptionsExtensionMethods.isEmpty()) {
+      extensionMethodSignatures = Collections.emptySet();
+    } else {
+      extensionMethodSignatures = new HashSet<>(requestOptionsExtensionMethods.size() * 2);
+      for (MethodSpec extensionMethod : requestOptionsExtensionMethods) {
+        extensionMethodSignatures.add(new ErasedMethodSignature(extensionMethod));
+      }
+    }
     return FluentIterable.from(generatedOptions.methodSpecs)
         .filter(
             new Predicate<MethodSpec>() {
               @Override
               public boolean apply(MethodSpec input) {
-                return isUsefulGeneratedRequestOption(requestOptionsExtensionMethods, input);
+                return isUsefulGeneratedRequestOption(extensionMethodSignatures, input);
               }
             })
         .transform(
@@ -226,25 +244,12 @@ final class RequestBuilderGenerator {
    * that override other methods to avoid duplicates.
    */
   private boolean isUsefulGeneratedRequestOption(
-      List<MethodSpec> requestOptionsExtensionMethods, final MethodSpec requestOptionsMethod) {
+      Set<ErasedMethodSignature> extensionMethodSignatures, MethodSpec requestOptionsMethod) {
     return !EXCLUDED_METHODS_FROM_BASE_REQUEST_OPTIONS.contains(requestOptionsMethod.name)
         && requestOptionsMethod.hasModifier(Modifier.PUBLIC)
         && !requestOptionsMethod.hasModifier(Modifier.STATIC)
-        && requestOptionsMethod.returnType.toString().equals(requestOptionsClassName.toString())
-        && !isExtensionMethod(requestOptionsExtensionMethods, requestOptionsMethod);
-  }
-
-  private boolean isExtensionMethod(
-      List<MethodSpec> requestOptionsExtensionMethods, final MethodSpec requestOptionsMethod) {
-    return FluentIterable.from(requestOptionsExtensionMethods)
-        .anyMatch(
-            new Predicate<MethodSpec>() {
-              @Override
-              public boolean apply(MethodSpec input) {
-                return input.name.equals(requestOptionsMethod.name)
-                    && input.parameters.equals(requestOptionsMethod.parameters);
-              }
-            });
+        && requestOptionsMethod.returnType.equals(requestOptionsClassName)
+        && !extensionMethodSignatures.contains(new ErasedMethodSignature(requestOptionsMethod));
   }
 
   /**
@@ -281,12 +286,12 @@ final class RequestBuilderGenerator {
                         new Predicate<AnnotationSpec>() {
                           @Override
                           public boolean apply(AnnotationSpec input) {
-                            return !input.type.equals(TypeName.get(Override.class))
+                            return !input.type.equals(OVERRIDE_ANNOTATION)
                                 // SafeVarargs can only be applied to final methods. GlideRequest is
                                 // non-final to allow for mocking.
-                                && !input.type.equals(TypeName.get(SafeVarargs.class))
+                                && !input.type.equals(SAFE_VARARGS_ANNOTATION)
                                 // We need to combine warnings below.
-                                && !input.type.equals(TypeName.get(SuppressWarnings.class));
+                                && !input.type.equals(SUPPRESS_WARNINGS_ANNOTATION);
                           }
                         })
                     .toList())
@@ -304,47 +309,42 @@ final class RequestBuilderGenerator {
   }
 
   @Nullable
-  private AnnotationSpec buildSuppressWarnings(MethodSpec requestOptionMethod) {
-    Set<String> suppressions = new HashSet<>();
-    if (requestOptionMethod.annotations.contains(
-        AnnotationSpec.builder(SuppressWarnings.class).build())) {
-      for (AnnotationSpec annotation : requestOptionMethod.annotations) {
-        if (annotation.type.equals(TypeName.get(SuppressWarnings.class))) {
-          List<CodeBlock> codeBlocks = annotation.members.get("value");
-          suppressions.addAll(
-              FluentIterable.from(codeBlocks)
-                  .transform(
-                      new Function<CodeBlock, String>() {
-                        @Override
-                        public String apply(CodeBlock input) {
-                          return input.toString();
-                        }
-                      })
-                  .toSet());
+  private static AnnotationSpec buildSuppressWarnings(MethodSpec requestOptionMethod) {
+    // Enforce ordering across compilers (Internal and External compilers end up disagreeing on the
+    // order produced by unordered Set additions).
+    Map<String, CodeBlock> suppressions = new TreeMap<>();
+    for (AnnotationSpec annotation : requestOptionMethod.annotations) {
+      if (annotation.type.equals(SUPPRESS_WARNINGS_ANNOTATION)) {
+        List<CodeBlock> codeBlocks = annotation.members.get("value");
+        if (codeBlocks != null) {
+          for (CodeBlock codeBlock : codeBlocks) {
+            suppressions.putIfAbsent(extractSuppressionKey(codeBlock), codeBlock);
+          }
         }
+      } else if (annotation.type.equals(SAFE_VARARGS_ANNOTATION)) {
+        suppressions.putIfAbsent("unchecked", CodeBlock.of("$S", "unchecked"));
+        suppressions.putIfAbsent("varargs", CodeBlock.of("$S", "varargs"));
       }
-    }
-
-    if (requestOptionMethod.annotations.contains(
-        AnnotationSpec.builder(SafeVarargs.class).build())) {
-      suppressions.add("unchecked");
-      suppressions.add("varargs");
     }
 
     if (suppressions.isEmpty()) {
       return null;
     }
-    // Enforce ordering across compilers (Internal and External compilers end up disagreeing on the
-    // order produced by the Set additions above.)
-    ArrayList<String> suppressionsList = new ArrayList<>(suppressions);
-    Collections.sort(suppressionsList);
 
     AnnotationSpec.Builder builder = AnnotationSpec.builder(SuppressWarnings.class);
-    for (String suppression : suppressionsList) {
-      builder.addMember("value", "$S", suppression);
+    for (CodeBlock suppression : suppressions.values()) {
+      builder.addMember("value", suppression);
     }
 
     return builder.build();
+  }
+
+  private static String extractSuppressionKey(CodeBlock codeBlock) {
+    String value = codeBlock.toString();
+    if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+      return value.substring(1, value.length() - 1);
+    }
+    return value;
   }
 
   /**
@@ -485,5 +485,29 @@ final class RequestBuilderGenerator {
             "this",
             "DOWNLOAD_ONLY_OPTIONS")
         .build();
+  }
+
+  private static final class ErasedMethodSignature {
+    private final String name;
+    private final List<TypeName> parameterTypes;
+
+    ErasedMethodSignature(MethodSpec spec) {
+      this.name = spec.name;
+      this.parameterTypes = ProcessorUtil.erasedParameterTypes(spec.parameters);
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      if (o instanceof ErasedMethodSignature) {
+        ErasedMethodSignature other = (ErasedMethodSignature) o;
+        return name.equals(other.name) && parameterTypes.equals(other.parameterTypes);
+      }
+      return false;
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(name, parameterTypes);
+    }
   }
 }
