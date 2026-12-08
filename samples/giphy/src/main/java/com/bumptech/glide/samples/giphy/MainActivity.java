@@ -19,7 +19,6 @@ import androidx.recyclerview.widget.RecyclerView.ViewHolder;
 import com.bumptech.glide.ListPreloader;
 import com.bumptech.glide.RequestBuilder;
 import com.bumptech.glide.integration.recyclerview.RecyclerViewPreloader;
-import com.bumptech.glide.util.Preconditions;
 import com.bumptech.glide.util.ViewPreloadSizeProvider;
 import java.util.Collections;
 import java.util.List;
@@ -70,7 +69,7 @@ public class MainActivity extends Activity implements Api.Monitor {
     super.onStart();
     Api.get().addMonitor(this);
     if (adapter.getItemCount() == 0) {
-      Api.get().getTrending();
+      Api.get().getTrending(BuildConfig.GIPHY_API_KEY);
     }
   }
 
@@ -81,8 +80,10 @@ public class MainActivity extends Activity implements Api.Monitor {
   }
 
   @Override
-  public void onSearchComplete(Api.SearchResult result) {
-    adapter.setResults(result.data);
+  public void onSearchComplete(@Nullable Api.SearchResult result) {
+    if (adapter != null) {
+      adapter.setResults(result != null ? result.data : null);
+    }
   }
 
   private static class GifAdapter extends RecyclerView.Adapter<GifViewHolder>
@@ -104,7 +105,7 @@ public class MainActivity extends Activity implements Api.Monitor {
       this.preloadSizeProvider = preloadSizeProvider;
     }
 
-    void setResults(Api.GifResult[] results) {
+    void setResults(@Nullable Api.GifResult[] results) {
       if (results != null) {
         this.results = results;
       } else {
@@ -116,25 +117,13 @@ public class MainActivity extends Activity implements Api.Monitor {
     @Override
     public GifViewHolder onCreateViewHolder(ViewGroup parent, int viewType) {
       View view = activity.getLayoutInflater().inflate(R.layout.gif_list_item, parent, false);
-      return new GifViewHolder(view);
+      return new GifViewHolder(activity, view);
     }
 
     @Override
     public void onBindViewHolder(GifViewHolder holder, int position) {
       final Api.GifResult result = results[position];
-      holder.gifView.setOnClickListener(
-          new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-              ClipboardManager clipboard =
-                  (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-              ClipData clip = ClipData.newPlainText("giphy_url", result.images.fixed_height.url);
-              Preconditions.checkNotNull(clipboard).setPrimaryClip(clip);
-
-              Intent fullscreenIntent = FullscreenActivity.getIntent(activity, result);
-              activity.startActivity(fullscreenIntent);
-            }
-          });
+      holder.bind(result);
 
       // clearOnDetach let's us stop animating GifDrawables that RecyclerView hasn't yet recycled
       // but that are currently off screen.
@@ -156,7 +145,8 @@ public class MainActivity extends Activity implements Api.Monitor {
     @NonNull
     @Override
     public List<Api.GifResult> getPreloadItems(int position) {
-      return Collections.singletonList(results[position]);
+      Api.GifResult item = results[position];
+      return item != null ? Collections.singletonList(item) : Collections.emptyList();
     }
 
     @Nullable
@@ -166,12 +156,41 @@ public class MainActivity extends Activity implements Api.Monitor {
     }
   }
 
-  private static class GifViewHolder extends RecyclerView.ViewHolder {
+  private static class GifViewHolder extends RecyclerView.ViewHolder
+      implements View.OnClickListener {
+    private final Activity activity;
     private final ImageView gifView;
+    @Nullable private Api.GifResult result;
 
-    GifViewHolder(View itemView) {
+    GifViewHolder(Activity activity, View itemView) {
       super(itemView);
+      this.activity = activity;
       gifView = itemView.findViewById(R.id.gif_view);
+      gifView.setOnClickListener(this);
+    }
+
+    void bind(@Nullable Api.GifResult result) {
+      this.result = result;
+    }
+
+    @Override
+    public void onClick(View view) {
+      if (result == null) {
+        return;
+      }
+      String gifUrl = Api.getFixedHeightOrFallbackUrl(result);
+      if (gifUrl == null) {
+        return;
+      }
+      ClipboardManager clipboard =
+          (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+      if (clipboard != null) {
+        ClipData clip = ClipData.newPlainText("giphy_url", gifUrl);
+        clipboard.setPrimaryClip(clip);
+      }
+
+      Intent fullscreenIntent = FullscreenActivity.getIntent(activity, result);
+      activity.startActivity(fullscreenIntent);
     }
   }
 }

@@ -3,35 +3,63 @@ package com.bumptech.glide.samples.giphy;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import com.bumptech.glide.util.Util;
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.Reader;
+import java.io.UnsupportedEncodingException;
 import java.net.HttpURLConnection;
-import java.net.MalformedURLException;
 import java.net.URL;
+import java.net.URLConnection;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /** A java wrapper for Giphy's http api based on https://github.com/Giphy/GiphyAPI. */
 public final class Api {
-  private static volatile Api api = null;
-  private static final String BETA_KEY = "dc6zaTOxFJmzC";
+  private static final Logger LOGGER = Logger.getLogger(Api.class.getName());
   private static final String BASE_URL = "https://api.giphy.com/";
   private static final String TRENDING_PATH = "v1/gifs/trending";
   private static final int LIMIT = 100;
   private static final int OFFSET = 0;
+  static final int CONNECT_TIMEOUT_MS = 10_000;
+  static final int READ_TIMEOUT_MS = 10_000;
+  private static final Gson GSON = new Gson();
+  private static final GifResult[] EMPTY_RESULTS = new GifResult[0];
+
+  private static volatile Api api = null;
+
   private final Handler bgHandler;
   private final Handler mainHandler;
+  private final String apiKey;
   private final HashSet<Monitor> monitors = new HashSet<>();
 
-  private static String signUrl(String url) {
-    return url + "&api_key=" + BETA_KEY;
+  @Nullable
+  static String buildTrendingUrl(@NonNull String baseUrl, @Nullable String apiKey) {
+    if (apiKey == null) {
+      return null;
+    }
+    String trimmedKey = apiKey.trim();
+    if (trimmedKey.isEmpty()) {
+      return null;
+    }
+    return signUrl(baseUrl + TRENDING_PATH + "?limit=" + LIMIT + "&offset=" + OFFSET, trimmedKey);
   }
 
-  private static String getTrendingUrl() {
-    return signUrl(BASE_URL + TRENDING_PATH + "?limit=" + LIMIT + "&offset=" + OFFSET);
+  private static String signUrl(String url, String apiKey) {
+    try {
+      return url + "&api_key=" + URLEncoder.encode(apiKey, StandardCharsets.UTF_8.name());
+    } catch (UnsupportedEncodingException e) {
+      throw new AssertionError("UTF-8 is guaranteed to be supported", e);
+    }
   }
 
   /** An interface for listening for search results. */
@@ -41,7 +69,7 @@ public final class Api {
      *
      * @param result The results returned from Giphy's search api.
      */
-    void onSearchComplete(SearchResult result);
+    void onSearchComplete(@NonNull SearchResult result);
   }
 
   static Api get() {
@@ -56,15 +84,25 @@ public final class Api {
   }
 
   private Api() {
+    this(createBackgroundHandler(), new Handler(Looper.getMainLooper()), "");
+  }
+
+  Api(Handler bgHandler, Handler mainHandler, @Nullable String apiKey) {
+    this.bgHandler = bgHandler;
+    this.mainHandler = mainHandler;
+    this.apiKey = apiKey != null ? apiKey.trim() : "";
+  }
+
+  private static Handler createBackgroundHandler() {
     HandlerThread bgThread = new HandlerThread("api_thread");
     bgThread.start();
-    bgHandler = new Handler(bgThread.getLooper());
-    mainHandler = new Handler(Looper.getMainLooper());
-    // Do nothing.
+    return new Handler(bgThread.getLooper());
   }
 
   void addMonitor(Monitor monitor) {
-    monitors.add(monitor);
+    if (monitor != null) {
+      monitors.add(monitor);
+    }
   }
 
   void removeMonitor(Monitor monitor) {
@@ -72,57 +110,189 @@ public final class Api {
   }
 
   void getTrending() {
-    String trendingUrl = getTrendingUrl();
+    getTrending(apiKey);
+  }
+
+  void getTrending(@Nullable String requestApiKey) {
+    String trendingUrl = buildTrendingUrl(BASE_URL, requestApiKey);
+    if (trendingUrl == null) {
+      LOGGER.log(
+          Level.WARNING,
+          "Skipping Giphy trending request because GIPHY_API_KEY is not configured.");
+      postSearchResult(emptySearchResult());
+      return;
+    }
     query(trendingUrl);
   }
 
-  private void query(final String apiUrl) {
+  void query(@Nullable final String apiUrl) {
     bgHandler.post(
         new Runnable() {
           @Override
           public void run() {
-            URL url;
+            SearchResult result;
             try {
-              url = new URL(apiUrl);
-            } catch (MalformedURLException e) {
-              throw new RuntimeException(e);
+              result = fetchSearchResult(apiUrl);
+            } catch (RuntimeException e) {
+              LOGGER.log(Level.WARNING, "Unexpected error querying Giphy API", e);
+              result = emptySearchResult();
             }
-
-            HttpURLConnection urlConnection = null;
-            InputStream is = null;
-            SearchResult result = new SearchResult();
-            try {
-              urlConnection = (HttpURLConnection) url.openConnection();
-              is = urlConnection.getInputStream();
-              InputStreamReader reader = new InputStreamReader(is);
-              result = new Gson().fromJson(reader, SearchResult.class);
-            } catch (IOException e) {
-              e.printStackTrace();
-            } finally {
-              if (is != null) {
-                try {
-                  is.close();
-                } catch (IOException e) {
-                  // Do nothing.
-                }
-              }
-              if (urlConnection != null) {
-                urlConnection.disconnect();
-              }
-            }
-
-            final SearchResult finalResult = result;
-            mainHandler.post(
-                new Runnable() {
-                  @Override
-                  public void run() {
-                    for (Monitor monitor : monitors) {
-                      monitor.onSearchComplete(finalResult);
-                    }
-                  }
-                });
+            postSearchResult(result);
           }
         });
+  }
+
+  private void postSearchResult(@NonNull final SearchResult result) {
+    mainHandler.post(
+        new Runnable() {
+          @Override
+          public void run() {
+            for (Monitor monitor : monitors) {
+              monitor.onSearchComplete(result);
+            }
+          }
+        });
+  }
+
+  @NonNull
+  static SearchResult fetchSearchResult(@Nullable String apiUrl) {
+    return fetchSearchResult(apiUrl, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+  }
+
+  @NonNull
+  static SearchResult fetchSearchResult(
+      @Nullable String apiUrl, int connectTimeoutMs, int readTimeoutMs) {
+    if (apiUrl == null || apiUrl.isEmpty()) {
+      return emptySearchResult();
+    }
+    HttpURLConnection urlConnection = null;
+    try {
+      URL url = new URL(apiUrl);
+      URLConnection connection = url.openConnection();
+      connection.setConnectTimeout(connectTimeoutMs);
+      connection.setReadTimeout(readTimeoutMs);
+      if (connection instanceof HttpURLConnection) {
+        urlConnection = (HttpURLConnection) connection;
+        int statusCode = urlConnection.getResponseCode();
+        if (statusCode < HttpURLConnection.HTTP_OK
+            || statusCode >= HttpURLConnection.HTTP_MULT_CHOICE) {
+          return emptySearchResult();
+        }
+      }
+      try (InputStream is = connection.getInputStream()) {
+        return parseSearchResult(is);
+      }
+    } catch (IOException | RuntimeException e) {
+      // Includes MalformedURLException, SocketTimeoutException, and Gson JsonParseException.
+      LOGGER.log(Level.WARNING, "Failed to query Giphy API", e);
+      return emptySearchResult();
+    } finally {
+      if (urlConnection != null) {
+        urlConnection.disconnect();
+      }
+    }
+  }
+
+  @NonNull
+  static SearchResult parseSearchResult(@Nullable InputStream inputStream) throws IOException {
+    if (inputStream == null) {
+      return emptySearchResult();
+    }
+    try (InputStreamReader reader = new InputStreamReader(inputStream, StandardCharsets.UTF_8)) {
+      return parseSearchResult(reader);
+    }
+  }
+
+  @NonNull
+  static SearchResult parseSearchResult(@Nullable Reader reader) {
+    if (reader == null) {
+      return emptySearchResult();
+    }
+    try {
+      return normalizeSearchResult(GSON.fromJson(reader, SearchResult.class));
+    } catch (JsonParseException e) {
+      LOGGER.log(Level.WARNING, "Failed to parse Giphy search JSON", e);
+      return emptySearchResult();
+    } catch (RuntimeException e) {
+      LOGGER.log(Level.WARNING, "Unexpected error parsing Giphy search JSON", e);
+      return emptySearchResult();
+    }
+  }
+
+  @NonNull
+  static SearchResult emptySearchResult() {
+    SearchResult result = new SearchResult();
+    result.data = EMPTY_RESULTS;
+    return result;
+  }
+
+  @NonNull
+  static SearchResult normalizeSearchResult(@Nullable SearchResult result) {
+    if (result == null) {
+      return emptySearchResult();
+    }
+    if (result.data == null) {
+      result.data = EMPTY_RESULTS;
+    }
+    return result;
+  }
+
+  @Nullable
+  static String toJson(@Nullable GifResult result) {
+    if (result == null) {
+      return null;
+    }
+    return GSON.toJson(result);
+  }
+
+  @Nullable
+  static GifResult parseGifResult(@Nullable String json) {
+    if (json == null || json.isEmpty()) {
+      return null;
+    }
+    try {
+      return GSON.fromJson(json, GifResult.class);
+    } catch (JsonParseException e) {
+      LOGGER.log(Level.WARNING, "Failed to parse Giphy result JSON", e);
+      return null;
+    }
+  }
+
+  @Nullable
+  static String getOriginalOrFallbackUrl(@Nullable GifResult result) {
+    if (result == null || result.images == null) {
+      return null;
+    }
+    return firstNonEmptyUrl(
+        result.images.original, result.images.fixed_width, result.images.fixed_height);
+  }
+
+  @Nullable
+  static String getFixedHeightOrFallbackUrl(@Nullable GifResult result) {
+    if (result == null || result.images == null) {
+      return null;
+    }
+    return firstNonEmptyUrl(
+        result.images.fixed_height, result.images.fixed_width, result.images.original);
+  }
+
+  @Nullable
+  static String firstNonEmptyUrl(
+      @Nullable GifImage first, @Nullable GifImage second, @Nullable GifImage third) {
+    if (hasUrl(first)) {
+      return first.url;
+    }
+    if (hasUrl(second)) {
+      return second.url;
+    }
+    if (hasUrl(third)) {
+      return third.url;
+    }
+    return null;
+  }
+
+  static boolean hasUrl(@Nullable GifImage image) {
+    return image != null && image.url != null && !image.url.isEmpty();
   }
 
   /** A POJO mirroring the top level result JSON object returned from Giphy's api. */

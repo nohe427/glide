@@ -18,28 +18,37 @@ import com.bumptech.glide.load.engine.GlideException;
 import com.bumptech.glide.load.resource.gif.GifDrawable;
 import com.bumptech.glide.request.RequestListener;
 import com.bumptech.glide.request.target.Target;
-import com.google.gson.Gson;
 
 /** An {@link android.app.Activity} for displaying full size original GIFs. */
 public class FullscreenActivity extends Activity {
   private static final String EXTRA_RESULT_JSON = "result_json";
   private GifDrawable gifDrawable;
 
-  public static Intent getIntent(Context context, Api.GifResult result) {
+  public static Intent getIntent(Context context, @Nullable Api.GifResult result) {
     Intent intent = new Intent(context, FullscreenActivity.class);
-    intent.putExtra(EXTRA_RESULT_JSON, new Gson().toJson(result));
+    String resultJson = Api.toJson(result);
+    if (resultJson != null) {
+      intent.putExtra(EXTRA_RESULT_JSON, resultJson);
+    }
     return intent;
   }
 
   @Override
   protected void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
+
+    Intent intent = getIntent();
+    String resultJson = intent != null ? intent.getStringExtra(EXTRA_RESULT_JSON) : null;
+    final Api.GifResult result = Api.parseGifResult(resultJson);
+    final String gifUrl = Api.getOriginalOrFallbackUrl(result);
+    if (result == null || gifUrl == null) {
+      finish();
+      return;
+    }
+
     setContentView(R.layout.fullscreen_activity);
 
-    String resultJson = getIntent().getStringExtra(EXTRA_RESULT_JSON);
-    final Api.GifResult result = new Gson().fromJson(resultJson, Api.GifResult.class);
-
-    ImageView gifView = (ImageView) findViewById(R.id.fullscreen_gif);
+    ImageView gifView = findViewById(R.id.fullscreen_gif);
 
     gifView.setOnClickListener(
         new View.OnClickListener() {
@@ -47,8 +56,10 @@ public class FullscreenActivity extends Activity {
           public void onClick(View view) {
             ClipboardManager clipboard =
                 (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            ClipData clip = ClipData.newPlainText("giphy_url", result.images.original.url);
-            clipboard.setPrimaryClip(clip);
+            if (clipboard != null) {
+              ClipData clip = ClipData.newPlainText("giphy_url", gifUrl);
+              clipboard.setPrimaryClip(clip);
+            }
 
             if (gifDrawable != null) {
               if (gifDrawable.isRunning()) {
@@ -64,7 +75,7 @@ public class FullscreenActivity extends Activity {
         GlideApp.with(this).load(result).decode(Bitmap.class);
 
     GlideApp.with(this)
-        .load(result.images.original.url)
+        .load(gifUrl)
         .thumbnail(thumbnailRequest)
         .listener(
             new RequestListener<Drawable>() {

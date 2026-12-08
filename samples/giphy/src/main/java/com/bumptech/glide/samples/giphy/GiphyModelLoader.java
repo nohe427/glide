@@ -35,18 +35,18 @@ public final class GiphyModelLoader extends BaseGlideUrlLoader<Api.GifResult> {
       return null;
     }
     if (!hasPositiveDimensions(width, height)) {
-      return firstNonEmptyUrl(
+      return Api.firstNonEmptyUrl(
           model.images.original, model.images.fixed_width, model.images.fixed_height);
     }
     Api.GifImage fixedHeight = model.images.fixed_height;
     long fixedHeightDifference = getDifference(fixedHeight, width, height);
     Api.GifImage fixedWidth = model.images.fixed_width;
     long fixedWidthDifference = getDifference(fixedWidth, width, height);
-    if (fixedHeightDifference < fixedWidthDifference && hasUrl(fixedHeight)) {
+    if (fixedHeightDifference < fixedWidthDifference && Api.hasUrl(fixedHeight)) {
       return fixedHeight.url;
-    } else if (hasUrl(fixedWidth)) {
+    } else if (Api.hasUrl(fixedWidth)) {
       return fixedWidth.url;
-    } else if (hasUrl(model.images.original)) {
+    } else if (Api.hasUrl(model.images.original)) {
       return model.images.original.url;
     } else {
       return null;
@@ -66,20 +66,6 @@ public final class GiphyModelLoader extends BaseGlideUrlLoader<Api.GifResult> {
       return Long.MAX_VALUE;
     }
     return Math.abs((long) width - gifImage.width) + Math.abs((long) height - gifImage.height);
-  }
-
-  @Nullable
-  private static String firstNonEmptyUrl(Api.GifImage... images) {
-    for (Api.GifImage image : images) {
-      if (hasUrl(image)) {
-        return image.url;
-      }
-    }
-    return null;
-  }
-
-  private static boolean hasUrl(@Nullable Api.GifImage image) {
-    return image != null && image.url != null && !image.url.isEmpty();
   }
 
   /** The default factory for {@link com.bumptech.glide.samples.giphy.GiphyModelLoader}s. */
