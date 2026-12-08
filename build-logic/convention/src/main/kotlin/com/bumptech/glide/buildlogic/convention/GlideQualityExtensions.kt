@@ -19,7 +19,9 @@ abstract class GlideKotlinQualityExtension {
 }
 
 abstract class GlideApiCompatExtension {
+  abstract val enableJapicmp: Property<Boolean>
   abstract val enableMetalava: Property<Boolean>
+  abstract val baselineVersion: Property<String>
   abstract val japicmpExcludes: ListProperty<String>
   abstract val metalavaJavaSourceLevel: Property<String>
   abstract val metalavaKotlinSourceLevel: Property<String>

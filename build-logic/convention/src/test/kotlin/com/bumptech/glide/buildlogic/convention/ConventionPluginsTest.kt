@@ -8,8 +8,11 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
 import java.util.regex.Pattern
 import java.util.zip.ZipInputStream
+import javax.tools.ToolProvider
 import org.gradle.testkit.runner.GradleRunner
 import org.gradle.testkit.runner.TaskOutcome
 import org.junit.Rule
@@ -75,7 +78,11 @@ class ConventionPluginsTest {
       .withArguments(*arguments)
   }
 
-  private fun setupSyntheticSettings(root: File, vararg includes: String) {
+  private fun setupSyntheticSettings(
+    root: File,
+    vararg includes: String,
+    mavenRepos: List<File> = emptyList(),
+  ) {
     File(root, "gradle.properties")
       .writeText(
         "android.useAndroidX=true\norg.gradle.jvmargs=-Xmx1024m -XX:MaxMetaspaceSize=512m\n"
@@ -92,6 +99,7 @@ class ConventionPluginsTest {
           appendLine("}")
           appendLine("dependencyResolutionManagement {")
           appendLine("  repositories {")
+          mavenRepos.forEach { repo -> appendLine("    maven { url = uri(\"${repo.toURI()}\") }") }
           appendLine("    google()")
           appendLine("    mavenCentral()")
           appendLine("  }")
@@ -101,6 +109,67 @@ class ConventionPluginsTest {
         }
       )
     File(root, "build.gradle.kts").writeText("")
+  }
+
+  private fun publishSyntheticJavaArtifact(
+    mavenRepo: File,
+    group: String,
+    artifactId: String,
+    version: String,
+    relativeJavaPath: String,
+    javaSource: String,
+  ) {
+    val srcRoot = tempFolder.newFolder("synth-src-$artifactId-$version")
+    val classesRoot = tempFolder.newFolder("synth-cls-$artifactId-$version")
+    val srcFile =
+      File(srcRoot, relativeJavaPath).apply {
+        parentFile.mkdirs()
+        writeText(javaSource)
+      }
+    val compiler =
+      checkNotNull(ToolProvider.getSystemJavaCompiler()) {
+        "System JavaCompiler is required to build synthetic baseline JARs"
+      }
+    val exit =
+      compiler.run(
+        null,
+        null,
+        null,
+        "--release",
+        "11",
+        "-d",
+        classesRoot.absolutePath,
+        srcFile.absolutePath,
+      )
+    check(exit == 0) { "Failed to compile synthetic baseline $artifactId:$version" }
+
+    val artifactDir = File(mavenRepo, "${group.replace('.', '/')}/$artifactId/$version")
+    artifactDir.mkdirs()
+    val jarFile = File(artifactDir, "$artifactId-$version.jar")
+    JarOutputStream(jarFile.outputStream().buffered()).use { jos ->
+      classesRoot
+        .walkTopDown()
+        .filter { it.isFile && it.name.endsWith(".class") }
+        .forEach { classFile ->
+          val entryName =
+            classesRoot.toPath().relativize(classFile.toPath()).toString().replace('\\', '/')
+          jos.putNextEntry(JarEntry(entryName))
+          jos.write(classFile.readBytes())
+          jos.closeEntry()
+        }
+    }
+    File(artifactDir, "$artifactId-$version.pom")
+      .writeText(
+        """
+        <project xmlns="http://maven.apache.org/POM/4.0.0">
+          <modelVersion>4.0.0</modelVersion>
+          <groupId>$group</groupId>
+          <artifactId>$artifactId</artifactId>
+          <version>$version</version>
+        </project>
+        """
+          .trimIndent() + "\n"
+      )
   }
 
   @Test
@@ -1648,5 +1717,367 @@ class ConventionPluginsTest {
         )
         .build()
     assertThat(run2.output).contains("Reusing configuration cache.")
+  }
+
+  @Test
+  fun apiCompatPlugin_supportsBaselineVersionOverride_andUnpublishedSkipGuards_withConfigurationCache() {
+    val localRepo = tempFolder.newFolder("abi-baseline-m2")
+    val group = "com.github.bumptech.glide"
+    val artifactId = "compat-lib"
+    val compatibleJavaSource =
+      """
+      package example;
+
+      public final class PublicApi {
+        public String hello() {
+          return "hello";
+        }
+      }
+      """
+        .trimIndent() + "\n"
+    val legacyJavaSource =
+      """
+      package example;
+
+      public final class PublicApi {
+        public String hello() {
+          return "hello";
+        }
+
+        public String legacyMethod() {
+          return "legacy";
+        }
+      }
+      """
+        .trimIndent() + "\n"
+
+    publishSyntheticJavaArtifact(
+      localRepo,
+      group,
+      artifactId,
+      "1.0.0",
+      "example/PublicApi.java",
+      compatibleJavaSource,
+    )
+    publishSyntheticJavaArtifact(
+      localRepo,
+      group,
+      artifactId,
+      "0.9.0",
+      "example/PublicApi.java",
+      legacyJavaSource,
+    )
+
+    val root = tempFolder.newFolder("api-compat-override-fixture")
+    setupSyntheticSettings(
+      root,
+      ":mod-prop",
+      ":mod-dsl",
+      ":mod-blank",
+      ":mod-cli",
+      ":mod-skip-java",
+      ":mod-skip-android-prop",
+      ":mod-android-apicheck",
+      mavenRepos = listOf(localRepo),
+    )
+    File(root, "gradle.properties")
+      .appendText("GROUP=$group\nVERSION_NAME=99.0.0-UNPUBLISHED\n")
+
+    fun writeModuleSources(dir: File, gradleProps: String, buildKts: String) {
+      dir.mkdirs()
+      File(dir, "gradle.properties").writeText(gradleProps)
+      File(dir, "src/main/java/example").mkdirs()
+      File(dir, "src/main/java/example/PublicApi.java").writeText(compatibleJavaSource)
+      File(dir, "build.gradle.kts").writeText(buildKts.trimIndent() + "\n")
+    }
+
+    writeModuleSources(
+      File(root, "mod-prop"),
+      "POM_ARTIFACT_ID=$artifactId\nABI_BASELINE_VERSION=1.0.0\n",
+      """
+      plugins {
+        id("glide.java.library")
+        id("glide.api.compat")
+      }
+      """,
+    )
+    writeModuleSources(
+      File(root, "mod-dsl"),
+      "POM_ARTIFACT_ID=$artifactId\nABI_BASELINE_VERSION=none\n",
+      """
+      plugins {
+        id("glide.java.library")
+        id("glide.api.compat")
+      }
+
+      glideApiCompat {
+        baselineVersion.set("1.0.0")
+      }
+      """,
+    )
+    writeModuleSources(
+      File(root, "mod-blank"),
+      "POM_ARTIFACT_ID=$artifactId\nVERSION_NAME=1.0.0\nABI_BASELINE_VERSION=   \n",
+      """
+      plugins {
+        id("glide.java.library")
+        id("glide.api.compat")
+      }
+      """,
+    )
+    writeModuleSources(
+      File(root, "mod-cli"),
+      "POM_ARTIFACT_ID=$artifactId\n",
+      """
+      plugins {
+        id("glide.java.library")
+        id("glide.api.compat")
+      }
+      """,
+    )
+    writeModuleSources(
+      File(root, "mod-skip-java"),
+      "POM_ARTIFACT_ID=unpublished-java\n",
+      """
+      plugins {
+        id("glide.java.library")
+        id("glide.api.compat")
+      }
+
+      glideApiCompat {
+        enableJapicmp.set(false)
+      }
+      """,
+    )
+    writeModuleSources(
+      File(root, "mod-skip-android-prop"),
+      "POM_ARTIFACT_ID=unpublished-android-prop\nABI_BASELINE_VERSION=none\n",
+      """
+      plugins {
+        id("glide.android.library")
+        id("glide.api.compat")
+      }
+
+      android {
+        namespace = "com.bumptech.glide.test.apicompat.skipprop"
+      }
+      """,
+    )
+    writeModuleSources(
+      File(root, "mod-android-apicheck"),
+      "POM_ARTIFACT_ID=unpublished-android-apicheck\n",
+      """
+      plugins {
+        id("glide.android.library")
+        id("glide.api.compat")
+      }
+
+      android {
+        namespace = "com.bumptech.glide.test.apicompat.androidcheck"
+      }
+
+      glideApiCompat {
+        enableJapicmp.set(false)
+        enableMetalava.set(true)
+      }
+      """,
+    )
+
+    // Generate api/current.txt for :mod-android-apicheck first so apiCheck exercises Metalava + skipped japicmpCheck.
+    val initApi =
+      gradleRunner(root, emptyMap(), ":mod-android-apicheck:updateApi", "--console=plain").build()
+    assertThat(initApi.task(":mod-android-apicheck:updateApi")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+
+    // Verify property override, DSL override over ABI_BASELINE_VERSION=none, blank fallback to VERSION_NAME,
+    // skip guards on Java & Android libraries without scheduling jar/bundleReleaseAar, and Isolated Projects + CC.
+    val checkArgs =
+      arrayOf(
+        ":mod-prop:japicmpCheck",
+        ":mod-dsl:japicmpCheck",
+        ":mod-blank:japicmpCheck",
+        ":mod-skip-java:japicmpCheck",
+        ":mod-skip-android-prop:japicmpCheck",
+        ":mod-android-apicheck:apiCheck",
+        "--configuration-cache",
+        "-Dorg.gradle.unsafe.isolated-projects=true",
+        "--console=plain",
+      )
+    val ccRun1 = gradleRunner(root, emptyMap(), *checkArgs).build()
+    assertThat(ccRun1.task(":mod-prop:japicmpCheck")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(ccRun1.task(":mod-dsl:japicmpCheck")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(ccRun1.task(":mod-blank:japicmpCheck")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(ccRun1.task(":mod-skip-java:japicmpCheck")?.outcome).isEqualTo(TaskOutcome.SKIPPED)
+    assertThat(ccRun1.task(":mod-skip-java:jar")).isNull()
+    assertThat(ccRun1.output).contains("Skipping japicmpCheck for :mod-skip-java")
+    assertThat(ccRun1.task(":mod-skip-android-prop:japicmpCheck")?.outcome)
+      .isEqualTo(TaskOutcome.SKIPPED)
+    assertThat(ccRun1.task(":mod-skip-android-prop:bundleReleaseAar")).isNull()
+    assertThat(ccRun1.output).contains("Skipping japicmpCheck for :mod-skip-android-prop")
+    assertThat(ccRun1.task(":mod-android-apicheck:japicmpCheck")?.outcome)
+      .isEqualTo(TaskOutcome.SKIPPED)
+    assertThat(ccRun1.task(":mod-android-apicheck:bundleReleaseAar")).isNull()
+    assertThat(ccRun1.output).contains("Skipping japicmpCheck for :mod-android-apicheck")
+    assertThat(ccRun1.task(":mod-android-apicheck:checkApi")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(ccRun1.task(":mod-android-apicheck:apiCheck")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(ccRun1.output).contains("Configuration cache entry stored.")
+
+    val ccRun2 = gradleRunner(root, emptyMap(), *checkArgs).build()
+    assertThat(ccRun2.output).contains("Reusing configuration cache.")
+    assertThat(ccRun2.task(":mod-android-apicheck:checkApi")?.outcome)
+      .isEqualTo(TaskOutcome.UP_TO_DATE)
+    assertThat(ccRun2.task(":mod-android-apicheck:apiCheck")?.outcome)
+      .isEqualTo(TaskOutcome.UP_TO_DATE)
+
+    // Verify -PABI_BASELINE_VERSION CLI overrides: 1.0.0 passes, 0.9.0 fails on removed legacyMethod, none skips.
+    val cliPass =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":mod-cli:japicmpCheck",
+          "-PABI_BASELINE_VERSION=1.0.0",
+          "--configuration-cache",
+          "-Dorg.gradle.unsafe.isolated-projects=true",
+          "--console=plain",
+        )
+        .build()
+    assertThat(cliPass.task(":mod-cli:japicmpCheck")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+
+    val cliFail =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":mod-cli:japicmpCheck",
+          "-PABI_BASELINE_VERSION=0.9.0",
+          "--configuration-cache",
+          "-Dorg.gradle.unsafe.isolated-projects=true",
+          "--console=plain",
+        )
+        .buildAndFail()
+    assertThat(cliFail.task(":mod-cli:japicmpCheck")?.outcome).isEqualTo(TaskOutcome.FAILED)
+    assertThat(cliFail.output).contains("legacyMethod")
+
+    val cliSkip =
+      gradleRunner(
+          root,
+          emptyMap(),
+          ":mod-cli:japicmpCheck",
+          "-PABI_BASELINE_VERSION=none",
+          "--configuration-cache",
+          "-Dorg.gradle.unsafe.isolated-projects=true",
+          "--console=plain",
+        )
+        .build()
+    assertThat(cliSkip.task(":mod-cli:japicmpCheck")?.outcome).isEqualTo(TaskOutcome.SKIPPED)
+    assertThat(cliSkip.task(":mod-cli:jar")).isNull()
+    assertThat(cliSkip.output).contains("Skipping japicmpCheck for :mod-cli")
+  }
+
+  @Test
+  fun checkMetalavaApiTask_reportsActionableMissingFileError_andTracksExistingFileUnderConfigCache() {
+    fun setupMetalavaModule(folderName: String): Pair<File, File> {
+      val root = tempFolder.newFolder(folderName)
+      setupSyntheticSettings(root, ":mod")
+      val modDir = File(root, "mod").apply { mkdirs() }
+      File(modDir, "src/main/java/example").mkdirs()
+      File(modDir, "src/main/java/example/PublicApi.java")
+        .writeText(
+          """
+          package example;
+
+          public final class PublicApi {
+            public String hello() {
+              return "hello";
+            }
+          }
+          """
+            .trimIndent() + "\n"
+        )
+      File(modDir, "build.gradle.kts")
+        .writeText(
+          """
+          plugins {
+            id("glide.java.library")
+            id("glide.api.compat")
+          }
+
+          glideApiCompat {
+            enableMetalava.set(true)
+          }
+          """
+            .trimIndent() + "\n"
+        )
+      return root to modDir
+    }
+
+    // (a) Missing api/current.txt throws actionable message (never INPUT_FILE_DOES_NOT_EXIST)
+    val (missingRoot, missingModDir) = setupMetalavaModule("metalava-missing-fixture")
+    val apiFile = File(missingModDir, "api/current.txt")
+    val missingFail =
+      gradleRunner(missingRoot, emptyMap(), ":mod:checkApi", "--console=plain").buildAndFail()
+    assertThat(missingFail.task(":mod:checkApi")?.outcome).isEqualTo(TaskOutcome.FAILED)
+    assertThat(missingFail.output).contains("Missing or empty API signature file")
+    assertThat(missingFail.output).contains("Run ./gradlew updateApi to generate it.")
+    assertThat(missingFail.output).doesNotContain("INPUT_FILE_DOES_NOT_EXIST")
+
+    // (b) 0-byte api/current.txt fails identically
+    apiFile.parentFile.mkdirs()
+    apiFile.writeText("")
+    val emptyFail =
+      gradleRunner(missingRoot, emptyMap(), ":mod:checkApi", "--console=plain").buildAndFail()
+    assertThat(emptyFail.task(":mod:checkApi")?.outcome).isEqualTo(TaskOutcome.FAILED)
+    assertThat(emptyFail.output).contains("Missing or empty API signature file")
+    assertThat(emptyFail.output).contains("Run ./gradlew updateApi to generate it.")
+    assertThat(emptyFail.output).doesNotContain("INPUT_FILE_DOES_NOT_EXIST")
+
+    // (c) updateApi + checkApi in one invocation succeeds from missing state under CC
+    assertThat(apiFile.delete()).isTrue()
+    val updateAndCheck =
+      gradleRunner(
+          missingRoot,
+          emptyMap(),
+          ":mod:updateApi",
+          ":mod:checkApi",
+          "--configuration-cache",
+          "--console=plain",
+        )
+        .build()
+    assertThat(updateAndCheck.task(":mod:updateApi")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(updateAndCheck.task(":mod:checkApi")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(apiFile.isFile).isTrue()
+    assertThat(apiFile.length()).isGreaterThan(0L)
+
+    // (d) Fresh fixture with existing api/current.txt: CC store -> CC reuse UP_TO_DATE -> mismatch -> delete
+    val (ccRoot, ccModDir) = setupMetalavaModule("metalava-cc-fixture")
+    val ccApiFile = File(ccRoot, "mod/api/current.txt")
+    assertThat(ccModDir.isDirectory).isTrue()
+    gradleRunner(ccRoot, emptyMap(), ":mod:updateApi", "--console=plain").build()
+
+    val ccRun1 =
+      gradleRunner(ccRoot, emptyMap(), ":mod:checkApi", "--configuration-cache", "--console=plain")
+        .build()
+    assertThat(ccRun1.task(":mod:checkApi")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    assertThat(ccRun1.output).contains("Configuration cache entry stored.")
+
+    val ccRun2 =
+      gradleRunner(ccRoot, emptyMap(), ":mod:checkApi", "--configuration-cache", "--console=plain")
+        .build()
+    assertThat(ccRun2.task(":mod:checkApi")?.outcome).isEqualTo(TaskOutcome.UP_TO_DATE)
+    assertThat(ccRun2.output).contains("Reusing configuration cache.")
+
+    ccApiFile.writeText(ccApiFile.readText() + "\n// modified signature\n")
+    val mismatchFail =
+      gradleRunner(ccRoot, emptyMap(), ":mod:checkApi", "--configuration-cache", "--console=plain")
+        .buildAndFail()
+    assertThat(mismatchFail.task(":mod:checkApi")?.outcome).isEqualTo(TaskOutcome.FAILED)
+    assertThat(mismatchFail.output).contains("API signature mismatch")
+
+    assertThat(ccApiFile.delete()).isTrue()
+    val deletedFail =
+      gradleRunner(ccRoot, emptyMap(), ":mod:checkApi", "--configuration-cache", "--console=plain")
+        .buildAndFail()
+    assertThat(deletedFail.task(":mod:checkApi")?.outcome).isEqualTo(TaskOutcome.FAILED)
+    assertThat(deletedFail.output).contains("Missing or empty API signature file")
+    assertThat(deletedFail.output).contains("Run ./gradlew updateApi to generate it.")
+    assertThat(deletedFail.output).doesNotContain("INPUT_FILE_DOES_NOT_EXIST")
   }
 }

@@ -48,7 +48,7 @@ internal fun Project.resolveModuleProperty(key: String): Provider<String> {
         props.getProperty(key)?.trim().orEmpty()
       }
       .orElse("")
-  val rootProp = providers.gradleProperty(key).orElse("")
+  val rootProp = providers.gradleProperty(key).map { it.trim() }.orElse("")
   return localProp.zip(rootProp) { local, root -> local.ifEmpty { root } }
 }
 
@@ -60,6 +60,7 @@ abstract class JapicmpCheckTask : DefaultTask() {
   abstract val baselineArtifacts: ConfigurableFileCollection
 
   @get:InputFile
+  @get:Optional
   @get:PathSensitive(PathSensitivity.NONE)
   abstract val currentArtifact: RegularFileProperty
 
@@ -160,7 +161,9 @@ abstract class JapicmpCheckTask : DefaultTask() {
       )
     }
     val baselineArtifactFile = baselineFiles.single()
-    val currentArtifactFile = currentArtifact.get().asFile
+    val currentArtifactFile =
+      currentArtifact.orNull?.asFile
+        ?: throw GradleException("Missing current artifact for ${modulePath.get()}")
     val workDir = scratchDir.get().asFile
     workDir.deleteRecursively()
     workDir.mkdirs()
@@ -336,17 +339,22 @@ abstract class UpdateMetalavaApiTask : MetalavaApiBaseTask() {
   }
 }
 
+/** Verifies a module's Metalava API surface against its checked-in signature file. */
 abstract class CheckMetalavaApiTask : MetalavaApiBaseTask() {
+  /** Absolute path to the expected signature file so missing-file checks reach [check]. */
+  @get:Input abstract val expectedApiPath: Property<String>
+
+  /** Populated only when the signature file exists on disk so Gradle tracks content changes. */
   @get:InputFile
   @get:Optional
   @get:PathSensitive(PathSensitivity.NONE)
-  abstract val expectedApiFile: RegularFileProperty
+  abstract val existingExpectedApiFile: RegularFileProperty
 
   @get:OutputFile abstract val generatedApiFile: RegularFileProperty
 
   @TaskAction
   fun check() {
-    val expectedFile = expectedApiFile.get().asFile
+    val expectedFile = File(expectedApiPath.get())
     if (!expectedFile.isFile || expectedFile.length() == 0L) {
       throw GradleException(
         "Missing or empty API signature file ${expectedFile.absolutePath} for ${modulePath.get()}. " +

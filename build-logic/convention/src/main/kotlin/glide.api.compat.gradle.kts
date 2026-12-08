@@ -12,17 +12,27 @@ import com.bumptech.glide.buildlogic.convention.glideCatalogLibrary
 import com.bumptech.glide.buildlogic.convention.resolveModuleProperty
 import java.io.File
 import org.gradle.api.GradleException
+import org.gradle.api.artifacts.Dependency
 import org.gradle.api.attributes.Bundling
 import org.gradle.api.attributes.Category
 import org.gradle.api.attributes.LibraryElements
 import org.gradle.api.attributes.Usage
 import org.gradle.api.attributes.java.TargetJvmEnvironment
+import org.gradle.api.file.RegularFile
 import org.gradle.api.plugins.JavaPluginExtension
+import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.bundling.Jar
+
+val abiBaselineVersionProp = resolveModuleProperty("ABI_BASELINE_VERSION")
+val versionNameProp = resolveModuleProperty("VERSION_NAME")
+val groupProp = resolveModuleProperty("GROUP")
+val artifactIdProp = resolveModuleProperty("POM_ARTIFACT_ID")
 
 val apiCompatExt =
   extensions.create("glideApiCompat", GlideApiCompatExtension::class.java).apply {
+    enableJapicmp.convention(true)
     enableMetalava.convention(false)
+    baselineVersion.convention(abiBaselineVersionProp)
     japicmpExcludes.convention(emptyList())
     hideAnnotations.convention(listOf(INTERNAL_GLIDE_API_ANNOTATION, RESTRICT_TO_ANNOTATION))
     metalavaJavaSourceLevel.convention("1.8")
@@ -78,12 +88,47 @@ run {
   }
 }
 
-fun requiredModuleProperty(key: String): String =
-  resolveModuleProperty(key).get().takeIf { it.isNotBlank() }
-    ?: throw GradleException("Missing required property '$key' for project $path")
+val currentModulePath = path
 
-val baselineCoord =
-  "${requiredModuleProperty("GROUP")}:${requiredModuleProperty("POM_ARTIFACT_ID")}:${requiredModuleProperty("VERSION_NAME")}"
+val effectiveBaselineVersionProp: Provider<String> =
+  apiCompatExt.baselineVersion
+    .orElse("")
+    .zip(versionNameProp) { configured, versionName ->
+      configured.trim().ifEmpty { versionName.trim() }
+    }
+
+val japicmpSkipReasonProp: Provider<String> =
+  apiCompatExt.enableJapicmp.zip(effectiveBaselineVersionProp) { enabled, baseline ->
+    when {
+      !enabled -> "glideApiCompat.enableJapicmp is false"
+      baseline.equals("none", ignoreCase = true) -> "ABI_BASELINE_VERSION is 'none'"
+      else -> ""
+    }
+  }
+
+val japicmpEnabledProp: Provider<Boolean> = japicmpSkipReasonProp.map { it.isEmpty() }
+
+fun requireBaselineProp(value: String, label: String): String =
+  value.takeIf { it.isNotBlank() }
+    ?: throw GradleException("Missing required property $label for project $currentModulePath")
+
+val baselineCoordProvider: Provider<String> =
+  japicmpEnabledProp.zip(
+    groupProp.zip(artifactIdProp) { g, a -> g to a }.zip(effectiveBaselineVersionProp) {
+      (g, a),
+      v ->
+      Triple(g, a, v)
+    }
+  ) { enabled, (g, a, v) ->
+    if (!enabled) {
+      "none"
+    } else {
+      val groupValue = requireBaselineProp(g, "'GROUP'")
+      val artifactIdValue = requireBaselineProp(a, "'POM_ARTIFACT_ID'")
+      val versionValue = requireBaselineProp(v, "'VERSION_NAME' (or 'ABI_BASELINE_VERSION')")
+      "$groupValue:$artifactIdValue:$versionValue"
+    }
+  }
 
 val abiBaselineArchive =
   configurations.create("abiBaselineArchive").apply {
@@ -107,34 +152,52 @@ val abiBaselineClasspath =
     }
   }
 
-dependencies {
-  add(abiBaselineArchive.name, baselineCoord)
-  add(abiBaselineClasspath.name, baselineCoord)
+run {
+  // Wire baseline dependencies lazily so module glideApiCompat { ... } overrides apply before resolution.
+  val dependencyHandler = dependencies
+  val baselineDependenciesProvider: Provider<List<Dependency>> =
+    japicmpEnabledProp.zip(baselineCoordProvider) { enabled, coord ->
+      if (enabled) listOf(dependencyHandler.create(coord)) else emptyList()
+    }
+  abiBaselineArchive.dependencies.addAllLater(baselineDependenciesProvider)
+  abiBaselineClasspath.dependencies.addAllLater(baselineDependenciesProvider)
 }
 
 run {
-  val currentModulePath = path
-  val coord = baselineCoord
   val enableMetalavaProp = apiCompatExt.enableMetalava
   val japicmpExcludesProp = apiCompatExt.japicmpExcludes
   val hideAnnotationsProp = apiCompatExt.hideAnnotations
   val signatureFileProp = apiCompatExt.signatureFile
   val javaLevelProp = apiCompatExt.metalavaJavaSourceLevel
   val kotlinLevelProp = apiCompatExt.metalavaKotlinSourceLevel
-  val emptyFilesProvider = providers.provider { emptyList<File>() }
+  val emptyRegularFileProvider: Provider<RegularFile> =
+    layout.buildDirectory.file("tmp/japicmp/disabled").filter { false }
   val japicmpToolConfig = abiJapicmpTool
   val metalavaToolConfig = abiMetalavaTool
   val baselineArchiveConfig = abiBaselineArchive
   val baselineClasspathConfig = abiBaselineClasspath
 
   fun registerJapicmpAndMetalavaTasks(
-    configureJapicmp: JapicmpCheckTask.() -> Unit,
+    configureJapicmp: JapicmpCheckTask.(Provider<Boolean>, Provider<RegularFile>) -> Unit,
     configureMetalava: MetalavaApiBaseTask.() -> Unit,
   ) {
     val japicmpTask =
       tasks.register("japicmpCheck", JapicmpCheckTask::class.java) {
+        val enabledProp = japicmpEnabledProp
+        val skipReason = japicmpSkipReasonProp
+        val modPath = currentModulePath
         group = "verification"
-        description = "Checks binary ABI compatibility of $currentModulePath against $coord"
+        description =
+          "Checks binary ABI compatibility of $modPath against its configured baseline artifact"
+        onlyIf("Disabled when glideApiCompat.enableJapicmp=false or ABI_BASELINE_VERSION=none") {
+          task ->
+          val enabled = enabledProp.get()
+          if (!enabled) {
+            val reason = skipReason.get().ifEmpty { "disabled" }
+            task.logger.lifecycle("Skipping japicmpCheck for $modPath ($reason)")
+          }
+          enabled
+        }
         japicmpClasspath.from(japicmpToolConfig)
         baselineArtifacts.from(baselineArchiveConfig)
         oldClasspath.from(baselineClasspathConfig)
@@ -143,11 +206,11 @@ run {
           japicmpExcludesProp.map { extra -> (BASE_JAPICMP_EXCLUDES + extra).distinct() }
         )
         ignoreMissingClasses.set(true)
-        modulePath.set(currentModulePath)
-        baselineCoordinate.set(coord)
+        modulePath.set(modPath)
+        baselineCoordinate.set(baselineCoordProvider)
         reportFile.set(layout.buildDirectory.file("reports/abi-compat/japicmp.txt"))
         scratchDir.set(layout.buildDirectory.dir("tmp/japicmp"))
-        configureJapicmp()
+        configureJapicmp(enabledProp, emptyRegularFileProvider)
       }
 
     val updateTask =
@@ -176,7 +239,9 @@ run {
         hideAnnotations.set(hideAnnotationsProp)
         signatureFormat.set("4.0")
         modulePath.set(currentModulePath)
-        expectedApiFile.set(signatureFileProp)
+        // Separate path string from optional existing file so Gradle does not reject missing api/current.txt before check() runs.
+        expectedApiPath.set(signatureFileProp.map { it.asFile.absolutePath })
+        existingExpectedApiFile.set(signatureFileProp.filter { it.asFile.isFile })
         generatedApiFile.set(layout.buildDirectory.file("reports/abi-compat/metalava-current.txt"))
         javaSourceLevel.set(javaLevelProp)
         kotlinSourceLevel.set(kotlinLevelProp)
@@ -192,6 +257,19 @@ run {
     }
   }
 
+  fun Provider<Boolean>.whenEnabledFile(
+    provider: Provider<RegularFile>,
+    fallback: Provider<RegularFile>,
+  ): Provider<RegularFile> = flatMap { enabled -> if (enabled) provider else fallback }
+
+  fun <T : Any> Provider<Boolean>.whenEnabledCollection(
+    provider: Provider<out Collection<T>>
+  ): Provider<Collection<T>> =
+    flatMap { enabled -> if (enabled) provider else providers.provider { emptyList() } }
+
+  fun Provider<Boolean>.filesWhenEnabled(files: Iterable<File>): Provider<Iterable<File>> =
+    map { enabled -> if (enabled) files else emptyList() }
+
   pluginManager.withPlugin("com.android.library") {
     val androidComponents = extensions.getByType(LibraryAndroidComponentsExtension::class.java)
     val bootClasspathProvider = androidComponents.sdkComponents.bootClasspath
@@ -202,37 +280,21 @@ run {
       val kotlinStaticSources = variant.sources.kotlin?.static
 
       registerJapicmpAndMetalavaTasks(
-        configureJapicmp = {
-          currentArtifact.set(aarFileProvider)
-          oldClasspath.from(bootClasspathProvider)
-          newClasspath.from(bootClasspathProvider)
-          newClasspath.from(variantCompileClasspath)
+        configureJapicmp = { enabledProp, absentFile ->
+          currentArtifact.set(enabledProp.whenEnabledFile(aarFileProvider, absentFile))
+          oldClasspath.from(enabledProp.whenEnabledCollection(bootClasspathProvider))
+          newClasspath.from(enabledProp.whenEnabledCollection(bootClasspathProvider))
+          newClasspath.from(enabledProp.filesWhenEnabled(variantCompileClasspath))
         },
         configureMetalava = {
           javaStaticSources?.let { javaSrc ->
-            sourceDirs.from(
-              enableMetalavaProp.flatMap { enabled ->
-                if (enabled) javaSrc else emptyFilesProvider
-              }
-            )
+            sourceDirs.from(enableMetalavaProp.whenEnabledCollection(javaSrc))
           }
           kotlinStaticSources?.let { ktSrc ->
-            sourceDirs.from(
-              enableMetalavaProp.flatMap { enabled ->
-                if (enabled) ktSrc else emptyFilesProvider
-              }
-            )
+            sourceDirs.from(enableMetalavaProp.whenEnabledCollection(ktSrc))
           }
-          compileClasspath.from(
-            enableMetalavaProp.map { enabled ->
-              if (enabled) variantCompileClasspath else emptyList<File>()
-            }
-          )
-          bootClasspath.from(
-            enableMetalavaProp.flatMap { enabled ->
-              if (enabled) bootClasspathProvider else emptyFilesProvider
-            }
-          )
+          compileClasspath.from(enableMetalavaProp.filesWhenEnabled(variantCompileClasspath))
+          bootClasspath.from(enableMetalavaProp.whenEnabledCollection(bootClasspathProvider))
         },
       )
     }
@@ -245,21 +307,15 @@ run {
     val javaHomeProvider = providers.systemProperty("java.home")
 
     registerJapicmpAndMetalavaTasks(
-      configureJapicmp = {
-        currentArtifact.set(jarTask.flatMap { it.archiveFile })
-        newClasspath.from(mainSourceSet.compileClasspath)
+      configureJapicmp = { enabledProp, absentFile ->
+        currentArtifact.set(
+          enabledProp.whenEnabledFile(jarTask.flatMap { it.archiveFile }, absentFile)
+        )
+        newClasspath.from(enabledProp.filesWhenEnabled(mainSourceSet.compileClasspath))
       },
       configureMetalava = {
-        sourceDirs.from(
-          enableMetalavaProp.map { enabled ->
-            if (enabled) mainSourceSet.java.srcDirs else emptyList<File>()
-          }
-        )
-        compileClasspath.from(
-          enableMetalavaProp.map { enabled ->
-            if (enabled) mainSourceSet.compileClasspath else emptyList<File>()
-          }
-        )
+        sourceDirs.from(enableMetalavaProp.filesWhenEnabled(mainSourceSet.java.srcDirs))
+        compileClasspath.from(enableMetalavaProp.filesWhenEnabled(mainSourceSet.compileClasspath))
         jdkHome.set(javaHomeProvider)
       },
     )
