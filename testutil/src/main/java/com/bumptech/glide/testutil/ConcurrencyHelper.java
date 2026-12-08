@@ -25,7 +25,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -35,9 +34,36 @@ import java.util.concurrent.atomic.AtomicReference;
  * ApplicationProvider}.
  */
 public class ConcurrencyHelper {
-  private final Handler handler = new Handler(Looper.getMainLooper());
   private static final long TIMEOUT_SECONDS = 10;
   private static final TimeUnit TIMEOUT_UNIT = TimeUnit.SECONDS;
+  private static final Runnable NO_OP =
+      new Runnable() {
+        @Override
+        public void run() {
+          // Do nothing.
+        }
+      };
+
+  private final Handler handler;
+  @Nullable private final Thread handlerThread;
+  private final long timeout;
+  private final TimeUnit timeoutUnit;
+
+  public ConcurrencyHelper() {
+    this(new Handler(Looper.getMainLooper()), TIMEOUT_SECONDS, TIMEOUT_UNIT);
+  }
+
+  ConcurrencyHelper(@NonNull Handler handler) {
+    this(handler, TIMEOUT_SECONDS, TIMEOUT_UNIT);
+  }
+
+  ConcurrencyHelper(@NonNull Handler handler, long timeout, @NonNull TimeUnit timeoutUnit) {
+    this.handler = Preconditions.checkNotNull(handler);
+    Looper looper = handler.getLooper();
+    this.handlerThread = looper == null ? null : looper.getThread();
+    this.timeout = timeout;
+    this.timeoutUnit = Preconditions.checkNotNull(timeoutUnit);
+  }
 
   public <T> T get(final Future<T> future) {
     final AtomicReference<T> reference = new AtomicReference<>();
@@ -54,7 +80,9 @@ public class ConcurrencyHelper {
               return false;
             }
           }
-        });
+        },
+        timeout,
+        timeoutUnit);
     return reference.get();
   }
 
@@ -64,26 +92,14 @@ public class ConcurrencyHelper {
   }
 
   public void loadOnOtherThread(final Runnable runnable) {
-    final AtomicBoolean isDone = new AtomicBoolean();
-    final Thread thread =
-        new Thread(
-            new Runnable() {
-              @Override
-              public void run() {
-                runnable.run();
-                isDone.set(true);
-              }
-            });
+    Preconditions.checkNotNull(runnable);
+    final OtherThreadTask task = new OtherThreadTask(runnable);
+    final Thread thread = new Thread(task);
+    task.setThread(thread);
     thread.start();
 
-    wait(
-        new Waiter() {
-          @Override
-          public boolean await(long timeout, TimeUnit timeUnit) throws InterruptedException {
-            thread.join(timeUnit.toMillis(timeout));
-            return isDone.get();
-          }
-        });
+    wait(task, timeout, timeoutUnit);
+    task.rethrowIfFailed();
   }
 
   public void loadOnMainThread(final RequestBuilder<Drawable> builder, ImageView imageView) {
@@ -270,63 +286,74 @@ public class ConcurrencyHelper {
   }
 
   public void pokeMainThread() {
-    runOnMainThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            // Do nothing.
-          }
-        });
+    runOnMainThread(NO_OP);
   }
 
   public void runOnMainThread(final Runnable runnable) {
-    callOnMainThread(
-        new Callable<Void>() {
-          @Override
-          public Void call() {
-            runnable.run();
-            return null;
-          }
-        });
+    Preconditions.checkNotNull(runnable);
+    if (handlerThread == Thread.currentThread()) {
+      runnable.run();
+      return;
+    }
+    executeOnHandlerAndWait(new SyncTask(runnable));
   }
 
-  private <T> void callOnMainThread(final Callable<T> callable) {
-    final CountDownLatch latch = new CountDownLatch(1);
-    handler.post(
-        new Runnable() {
-          @Override
-          public void run() {
-            try {
-              callable.call();
-            } catch (Exception e) {
-              throw new RuntimeException(e);
-            }
-            latch.countDown();
-          }
-        });
-    waitOnLatch(latch);
+  <T> void callOnMainThread(final Callable<T> callable) {
+    Preconditions.checkNotNull(callable);
+    if (handlerThread == Thread.currentThread()) {
+      try {
+        callable.call();
+        return;
+      } catch (Throwable t) {
+        rethrow(t);
+      }
+    }
+    executeOnHandlerAndWait(new SyncTask(callable));
+  }
+
+  private void executeOnHandlerAndWait(SyncTask task) {
+    if (!handler.post(task)) {
+      throw new IllegalStateException("Failed to post task to Handler: " + handler);
+    }
+    wait(task, timeout, timeoutUnit);
+    task.rethrowIfFailed();
   }
 
   public static void waitOnLatch(final CountDownLatch latch) {
+    if (latch.getCount() == 0 && !Thread.currentThread().isInterrupted()) {
+      return;
+    }
     wait(
         new Waiter() {
           @Override
           public boolean await(long timeout, TimeUnit timeUnit) throws InterruptedException {
             return latch.await(timeout, timeUnit);
           }
-        });
+        },
+        TIMEOUT_SECONDS,
+        TIMEOUT_UNIT);
+  }
+
+  static void rethrow(Throwable t) {
+    if (t instanceof RuntimeException) {
+      throw (RuntimeException) t;
+    }
+    if (t instanceof Error) {
+      throw (Error) t;
+    }
+    throw new RuntimeException(t);
   }
 
   private interface Waiter {
     boolean await(long timeout, TimeUnit timeUnit) throws InterruptedException;
   }
 
-  private static void wait(Waiter waiter) {
+  private static void wait(Waiter waiter, long timeout, TimeUnit timeoutUnit) {
     boolean isFinished = false;
     do {
       try {
         try {
-          isFinished = waiter.await(TIMEOUT_SECONDS, TIMEOUT_UNIT);
+          isFinished = waiter.await(timeout, timeoutUnit);
           if (!isFinished) {
             throw new WaiterException("Timed out while waiting");
           }
@@ -340,6 +367,93 @@ public class ConcurrencyHelper {
         throw e;
       }
     } while (Debug.isDebuggerConnected() && !isFinished);
+  }
+
+  private static final class OtherThreadTask implements Runnable, Waiter {
+    private final Runnable runnable;
+    private Thread thread;
+    @Nullable private Throwable error;
+    private volatile boolean isDone;
+
+    OtherThreadTask(Runnable runnable) {
+      this.runnable = runnable;
+    }
+
+    void setThread(Thread thread) {
+      this.thread = thread;
+    }
+
+    @Override
+    public void run() {
+      try {
+        runnable.run();
+      } catch (Throwable t) {
+        error = t;
+      } finally {
+        isDone = true;
+      }
+    }
+
+    @Override
+    public boolean await(long timeout, TimeUnit timeUnit) throws InterruptedException {
+      long timeoutNanos = timeUnit.toNanos(timeout);
+      if (timeoutNanos <= 0L) {
+        return isDone;
+      }
+      thread.join(timeoutNanos / 1_000_000L, (int) (timeoutNanos % 1_000_000L));
+      return isDone;
+    }
+
+    void rethrowIfFailed() {
+      if (isDone && error != null) {
+        rethrow(error);
+      }
+    }
+  }
+
+  private static final class SyncTask extends CountDownLatch implements Runnable, Waiter {
+    @Nullable private final Runnable runnable;
+    @Nullable private final Callable<?> callable;
+    @Nullable private volatile Throwable error;
+
+    SyncTask(Runnable runnable) {
+      super(1);
+      this.runnable = runnable;
+      this.callable = null;
+    }
+
+    SyncTask(Callable<?> callable) {
+      super(1);
+      this.runnable = null;
+      this.callable = callable;
+    }
+
+    @Override
+    public void run() {
+      try {
+        if (runnable != null) {
+          runnable.run();
+        } else if (callable != null) {
+          callable.call();
+        }
+      } catch (Throwable t) {
+        error = t;
+      } finally {
+        countDown();
+      }
+    }
+
+    @Override
+    public boolean await(long timeout, TimeUnit timeUnit) throws InterruptedException {
+      return super.await(timeout, timeUnit);
+    }
+
+    void rethrowIfFailed() {
+      Throwable captured = error;
+      if (captured != null) {
+        rethrow(captured);
+      }
+    }
   }
 
   private static final class WaiterException extends RuntimeException {
