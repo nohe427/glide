@@ -87,11 +87,14 @@ public final class ExifOrientationStream extends FilterInputStream {
 
   @Override
   public int read() throws IOException {
+    if (position > ORIENTATION_POSITION) {
+      return super.read();
+    }
     final int result;
-    if (position < SEGMENT_START_POSITION || position > ORIENTATION_POSITION) {
+    if (position < SEGMENT_START_POSITION) {
       result = super.read();
     } else if (position == ORIENTATION_POSITION) {
-      result = orientation;
+      result = orientation & 0xFF;
     } else {
       result = EXIF_SEGMENT[position - SEGMENT_START_POSITION] & 0xFF;
     }
@@ -103,14 +106,21 @@ public final class ExifOrientationStream extends FilterInputStream {
 
   @Override
   public int read(@NonNull byte[] buffer, int byteOffset, int byteCount) throws IOException {
-    int read;
+    if (byteOffset < 0 || byteCount < 0 || byteCount > buffer.length - byteOffset) {
+      throw new IndexOutOfBoundsException();
+    }
+    if (byteCount == 0) {
+      return 0;
+    }
     if (position > ORIENTATION_POSITION) {
-      read = super.read(buffer, byteOffset, byteCount);
-    } else if (position == ORIENTATION_POSITION) {
+      return super.read(buffer, byteOffset, byteCount);
+    }
+    int read;
+    if (position == ORIENTATION_POSITION) {
       buffer[byteOffset] = orientation;
       read = 1;
     } else if (position < SEGMENT_START_POSITION) {
-      read = super.read(buffer, byteOffset, SEGMENT_START_POSITION - position);
+      read = super.read(buffer, byteOffset, Math.min(byteCount, SEGMENT_START_POSITION - position));
     } else {
       read = Math.min(ORIENTATION_POSITION - position, byteCount);
       System.arraycopy(EXIF_SEGMENT, position - SEGMENT_START_POSITION, buffer, byteOffset, read);
@@ -123,12 +133,36 @@ public final class ExifOrientationStream extends FilterInputStream {
 
   @Override
   public long skip(long byteCount) throws IOException {
-    long skipped = super.skip(byteCount);
-    if (skipped > 0) {
-      // See https://errorprone.info/bugpattern/NarrowingCompoundAssignment.
-      position = (int) (position + skipped);
+    if (position > ORIENTATION_POSITION) {
+      return super.skip(byteCount);
     }
-    return skipped;
+    if (byteCount <= 0) {
+      return 0L;
+    }
+    long totalSkipped = 0L;
+    if (position < SEGMENT_START_POSITION) {
+      long toSkip = Math.min(byteCount, (long) (SEGMENT_START_POSITION - position));
+      long skipped = super.skip(toSkip);
+      if (skipped > 0) {
+        int actualSkipped = (int) Math.min(skipped, toSkip);
+        position += actualSkipped;
+        totalSkipped += skipped;
+      }
+      if (skipped < toSkip || totalSkipped >= byteCount) {
+        return totalSkipped;
+      }
+    }
+    if (position <= ORIENTATION_POSITION) {
+      long remainingSegment = (long) (ORIENTATION_POSITION + 1 - position);
+      int skipped = (int) Math.min(byteCount - totalSkipped, remainingSegment);
+      position += skipped;
+      totalSkipped += skipped;
+      if (totalSkipped == byteCount) {
+        return totalSkipped;
+      }
+    }
+    long tailSkipped = super.skip(byteCount - totalSkipped);
+    return tailSkipped > 0 ? totalSkipped + tailSkipped : totalSkipped;
   }
 
   // No need for synchronized since all we do is throw.

@@ -86,8 +86,13 @@ public final class DataUrlLoader<Model, Data> implements ModelLoader<Model, Data
 
     @Override
     public void cleanup() {
+      Data localData = data;
+      if (localData == null) {
+        return;
+      }
+      data = null;
       try {
-        reader.close(data);
+        reader.close(localData);
       } catch (IOException e) {
         // Ignored.
       }
@@ -131,7 +136,9 @@ public final class DataUrlLoader<Model, Data> implements ModelLoader<Model, Data
 
             @Override
             public void close(InputStream inputStream) throws IOException {
-              inputStream.close();
+              if (inputStream != null) {
+                inputStream.close();
+              }
             }
 
             @Override

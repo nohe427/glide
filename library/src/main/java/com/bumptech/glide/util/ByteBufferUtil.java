@@ -1,7 +1,6 @@
 package com.bumptech.glide.util;
 
 import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -91,23 +90,33 @@ public final class ByteBufferUtil {
     }
   }
 
+  // We check the appropriate offsets, so this is a spurious warning.
+  @SuppressWarnings("ByteBufferBackingArray")
   public static void toStream(@NonNull ByteBuffer byteBuffer, @NonNull OutputStream os)
       throws IOException {
-    SafeArray safeArray = getSafeArray(byteBuffer);
-    if (safeArray != null) {
-      os.write(safeArray.data, safeArray.offset, safeArray.offset + safeArray.limit);
-    } else {
-      byte[] buffer = BUFFER_REF.getAndSet(null);
-      if (buffer == null) {
-        buffer = new byte[BUFFER_SIZE];
-      }
+    int remaining = byteBuffer.remaining();
+    if (remaining == 0) {
+      return;
+    }
+    if (!byteBuffer.isReadOnly() && byteBuffer.hasArray()) {
+      int position = byteBuffer.position();
+      os.write(byteBuffer.array(), byteBuffer.arrayOffset() + position, remaining);
+      byteBuffer.position(position + remaining);
+      return;
+    }
 
-      while (byteBuffer.remaining() > 0) {
-        int toRead = Math.min(byteBuffer.remaining(), buffer.length);
+    byte[] buffer = BUFFER_REF.getAndSet(null);
+    if (buffer == null) {
+      buffer = new byte[BUFFER_SIZE];
+    }
+    try {
+      while (remaining > 0) {
+        int toRead = Math.min(remaining, buffer.length);
         byteBuffer.get(buffer, 0 /*dstOffset*/, toRead /*byteCount*/);
         os.write(buffer, 0, toRead);
+        remaining -= toRead;
       }
-
+    } finally {
       BUFFER_REF.set(buffer);
     }
   }
@@ -117,8 +126,10 @@ public final class ByteBufferUtil {
   @NonNull
   public static byte[] toBytes(@NonNull ByteBuffer byteBuffer) {
     final byte[] result;
-    SafeArray safeArray = getSafeArray(byteBuffer);
-    if (safeArray != null && safeArray.offset == 0 && safeArray.limit == safeArray.data.length) {
+    if (!byteBuffer.isReadOnly()
+        && byteBuffer.hasArray()
+        && byteBuffer.arrayOffset() == 0
+        && byteBuffer.limit() == byteBuffer.array().length) {
       result = byteBuffer.array();
     } else {
       ByteBuffer toCopy = byteBuffer.asReadOnlyBuffer();
@@ -240,28 +251,6 @@ public final class ByteBufferUtil {
     return (ByteBuffer) buffer.position(0);
   }
 
-  @Nullable
-  private static SafeArray getSafeArray(@NonNull ByteBuffer byteBuffer) {
-    if (!byteBuffer.isReadOnly() && byteBuffer.hasArray()) {
-      return new SafeArray(byteBuffer.array(), byteBuffer.arrayOffset(), byteBuffer.limit());
-    }
-    return null;
-  }
-
-  static final class SafeArray {
-    @Synthetic final int offset;
-    @Synthetic final int limit;
-    @Synthetic final byte[] data;
-
-    // PMD.ArrayIsStoredDirectly Copying would be prohibitively expensive and/or lead to OOMs.
-    @SuppressWarnings("PMD.ArrayIsStoredDirectly")
-    SafeArray(@NonNull byte[] data, int offset, int limit) {
-      this.data = data;
-      this.offset = offset;
-      this.limit = limit;
-    }
-  }
-
   private static class ByteBufferStream extends InputStream {
     private static final int UNSET = -1;
     @NonNull private final ByteBuffer byteBuffer;
@@ -296,10 +285,17 @@ public final class ByteBufferUtil {
 
     @Override
     public int read(@NonNull byte[] buffer, int byteOffset, int byteCount) {
-      if (!byteBuffer.hasRemaining()) {
+      if (byteOffset < 0 || byteCount < 0 || byteCount > buffer.length - byteOffset) {
+        throw new IndexOutOfBoundsException();
+      }
+      if (byteCount == 0) {
+        return 0;
+      }
+      int remaining = byteBuffer.remaining();
+      if (remaining == 0) {
         return -1;
       }
-      int toRead = Math.min(byteCount, available());
+      int toRead = Math.min(byteCount, remaining);
       byteBuffer.get(buffer, byteOffset, toRead);
       return toRead;
     }
@@ -315,12 +311,15 @@ public final class ByteBufferUtil {
 
     @Override
     public long skip(long byteCount) {
-      if (!byteBuffer.hasRemaining()) {
-        return -1;
+      if (byteCount <= 0) {
+        return 0L;
       }
-
-      long toSkip = Math.min(byteCount, available());
-      byteBuffer.position((int) (byteBuffer.position() + toSkip));
+      int remaining = byteBuffer.remaining();
+      if (remaining == 0) {
+        return 0L;
+      }
+      int toSkip = (int) Math.min(byteCount, (long) remaining);
+      byteBuffer.position(byteBuffer.position() + toSkip);
       return toSkip;
     }
   }

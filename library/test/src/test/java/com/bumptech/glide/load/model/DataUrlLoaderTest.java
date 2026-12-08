@@ -121,6 +121,116 @@ public class DataUrlLoaderTest {
     assertNotNull(callback.exception);
   }
 
+  @Test
+  public void cleanup_afterFailedDecode_invalidScheme_doesNotThrow() {
+    fetcher = dataUrlLoader.buildLoadData(INVALID_URL_WRONG_SCHEME1, -1, -1, options).fetcher;
+    CallBack callback = new CallBack();
+    fetcher.loadData(Priority.HIGH, callback);
+    assertNotNull(callback.exception);
+    fetcher.cleanup();
+  }
+
+  @Test
+  public void cleanup_afterFailedDecode_missingComma_doesNotThrow() {
+    fetcher = dataUrlLoader.buildLoadData(INVALID_URL_MISSING_COMMA, -1, -1, options).fetcher;
+    CallBack callback = new CallBack();
+    fetcher.loadData(Priority.HIGH, callback);
+    assertNotNull(callback.exception);
+    fetcher.cleanup();
+  }
+
+  @Test
+  public void cleanup_afterFailedDecode_wrongEncoding_doesNotThrow() {
+    fetcher = dataUrlLoader.buildLoadData(INVALID_URL_WRONG_ENCODING, -1, -1, options).fetcher;
+    CallBack callback = new CallBack();
+    fetcher.loadData(Priority.HIGH, callback);
+    assertNotNull(callback.exception);
+    fetcher.cleanup();
+  }
+
+  @Test
+  public void cleanup_afterFailedDecode_invalidBase64_doesNotThrow() {
+    fetcher =
+        dataUrlLoader.buildLoadData("data:image/png;base64,!!!invalid!!!", -1, -1, options)
+            .fetcher;
+    CallBack callback = new CallBack();
+    fetcher.loadData(Priority.HIGH, callback);
+    assertTrue(callback.exception instanceof IllegalArgumentException);
+    fetcher.cleanup();
+  }
+
+  @Test
+  public void cleanup_beforeLoadData_doesNotThrow() {
+    fetcher.cleanup();
+  }
+
+  @Test
+  public void cleanup_afterSuccessAndRepeatedCleanup_closesDataOnce() {
+    final int[] closeCount = new int[1];
+    DataUrlLoader<String, InputStream> customLoader =
+        new DataUrlLoader<>(
+            new DataUrlLoader.DataDecoder<InputStream>() {
+              @Override
+              public InputStream decode(String uri) {
+                return new ByteArrayInputStream(new byte[] {1, 2, 3}) {
+                  @Override
+                  public void close() throws IOException {
+                    closeCount[0]++;
+                    super.close();
+                  }
+                };
+              }
+
+              @Override
+              public void close(InputStream data) throws IOException {
+                data.close();
+              }
+
+              @Override
+              public Class<InputStream> getDataClass() {
+                return InputStream.class;
+              }
+            });
+    DataFetcher<InputStream> customFetcher =
+        customLoader.buildLoadData(VALID_PNG, -1, -1, options).fetcher;
+    CallBack callback = new CallBack();
+    customFetcher.loadData(Priority.HIGH, callback);
+    assertNotNull(callback.data);
+
+    customFetcher.cleanup();
+    customFetcher.cleanup();
+    assertEquals(1, closeCount[0]);
+  }
+
+  @Test
+  public void cleanup_whenCustomDecoderReturnsNull_doesNotInvokeClose() {
+    final int[] closeCount = new int[1];
+    DataUrlLoader<String, InputStream> nullLoader =
+        new DataUrlLoader<>(
+            new DataUrlLoader.DataDecoder<InputStream>() {
+              @Override
+              public InputStream decode(String uri) {
+                return null;
+              }
+
+              @Override
+              public void close(InputStream data) {
+                closeCount[0]++;
+              }
+
+              @Override
+              public Class<InputStream> getDataClass() {
+                return InputStream.class;
+              }
+            });
+    DataFetcher<InputStream> nullFetcher =
+        nullLoader.buildLoadData(VALID_PNG, -1, -1, options).fetcher;
+    CallBack callback = new CallBack();
+    nullFetcher.loadData(Priority.HIGH, callback);
+    nullFetcher.cleanup();
+    assertEquals(0, closeCount[0]);
+  }
+
   private static final class CallBack implements DataFetcher.DataCallback<Object> {
 
     public Object data;
