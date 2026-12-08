@@ -18,6 +18,16 @@ import static org.mockito.Mockito.when;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.bumptech.glide.util.LruCache;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -409,6 +419,364 @@ public class LruCacheTest {
     assertEquals(SIZE, cache.getCurrentSize());
     cache.setSizeMultiplier(0.5f);
     assertEquals(SIZE / 2, cache.getCurrentSize());
+  }
+
+  @Test
+  public void externalSynchronizedBlock_excludesConcurrentOperations_onDirectCache()
+      throws Exception {
+    final LruCache<String, Object> directCache = new LruCache<>(SIZE);
+    directCache.put("seed", new Object());
+
+    assertExternalSynchronizedExcludes("get", directCache, () -> directCache.get("seed"));
+    assertExternalSynchronizedExcludes(
+        "put", directCache, () -> directCache.put("k-put", new Object()));
+    assertExternalSynchronizedExcludes("remove", directCache, () -> directCache.remove("seed"));
+    assertExternalSynchronizedExcludes("contains", directCache, () -> directCache.contains("seed"));
+    assertExternalSynchronizedExcludes(
+        "setSizeMultiplier", directCache, () -> directCache.setSizeMultiplier(1.0f));
+    assertExternalSynchronizedExcludes("clearMemory", directCache, directCache::clearMemory);
+    assertExternalSynchronizedExcludes("getMaxSize", directCache, directCache::getMaxSize);
+    assertExternalSynchronizedExcludes("getCurrentSize", directCache, directCache::getCurrentSize);
+  }
+
+  @Test
+  public void externalSynchronizedBlock_excludesConcurrentOperations_onSubclassCache()
+      throws Exception {
+    final ExposedLruCache subclassCache = new ExposedLruCache(SIZE);
+    subclassCache.put("seed", "value");
+
+    assertExternalSynchronizedExcludes("get", subclassCache, () -> subclassCache.get("seed"));
+    assertExternalSynchronizedExcludes(
+        "put", subclassCache, () -> subclassCache.put("k-put", "value"));
+    assertExternalSynchronizedExcludes(
+        "remove", subclassCache, () -> subclassCache.remove("seed"));
+    assertExternalSynchronizedExcludes(
+        "contains", subclassCache, () -> subclassCache.contains("seed"));
+    assertExternalSynchronizedExcludes(
+        "trimToSize", subclassCache, () -> subclassCache.callProtectedTrimToSize(0L));
+    assertExternalSynchronizedExcludes(
+        "setSizeMultiplier", subclassCache, () -> subclassCache.setSizeMultiplier(1.0f));
+    assertExternalSynchronizedExcludes("clearMemory", subclassCache, subclassCache::clearMemory);
+    assertExternalSynchronizedExcludes("getMaxSize", subclassCache, subclassCache::getMaxSize);
+    assertExternalSynchronizedExcludes(
+        "getCurrentSize", subclassCache, subclassCache::getCurrentSize);
+    assertExternalSynchronizedExcludes(
+        "getCount", subclassCache, subclassCache::callProtectedGetCount);
+  }
+
+  @Test
+  public void externalSynchronizedBlock_preservesCompoundInvariantUnderContention()
+      throws Exception {
+    final LruCache<String, String> compoundCache = new LruCache<>(SIZE);
+    final int iterations = 400;
+    final CyclicBarrier startBarrier = new CyclicBarrier(2);
+    final AtomicReference<Throwable> workerFailure = new AtomicReference<>();
+
+    Thread contender =
+        new Thread(
+            () -> {
+              try {
+                startBarrier.await(5, TimeUnit.SECONDS);
+                for (int i = 0; i < iterations; i++) {
+                  compoundCache.put("a", "contender-" + i);
+                  compoundCache.get("a");
+                  compoundCache.contains("b");
+                  compoundCache.remove("a");
+                  compoundCache.setSizeMultiplier(0f);
+                  compoundCache.clearMemory();
+                }
+              } catch (Throwable t) {
+                workerFailure.compareAndSet(null, t);
+              }
+            },
+            "lru-compound-contender");
+    contender.start();
+
+    startBarrier.await(5, TimeUnit.SECONDS);
+    for (int i = 0; i < iterations; i++) {
+      String expected = "owner-" + i;
+      synchronized (compoundCache) {
+        compoundCache.clearMemory();
+        compoundCache.setSizeMultiplier(1.0f);
+        compoundCache.put("a", expected);
+        compoundCache.put("b", expected);
+        assertThat(compoundCache.contains("a")).isTrue();
+        assertThat(compoundCache.contains("b")).isTrue();
+        assertThat(compoundCache.get("a")).isEqualTo(expected);
+        assertThat(compoundCache.get("b")).isEqualTo(expected);
+        assertThat(compoundCache.getCurrentSize()).isEqualTo(2L);
+      }
+    }
+
+    contender.join(TimeUnit.SECONDS.toMillis(10));
+    assertThat(contender.isAlive()).isFalse();
+    if (workerFailure.get() != null) {
+      throw new AssertionError("Contender thread failed", workerFailure.get());
+    }
+  }
+
+  @Test
+  public void callbacksFromCacheOperations_holdCacheMonitor() {
+    final List<String> lockChecks = new ArrayList<>();
+    LruCache<String, String> subclassCache =
+        new LruCache<String, String>(2L) {
+          @Override
+          protected int getSize(@Nullable String item) {
+            assertThat(Thread.holdsLock(this)).isTrue();
+            lockChecks.add("getSize");
+            return super.getSize(item);
+          }
+
+          @Override
+          protected void onItemEvicted(@NonNull String key, @Nullable String item) {
+            assertThat(Thread.holdsLock(this)).isTrue();
+            lockChecks.add("onItemEvicted");
+          }
+
+          @Override
+          protected void trimToSize(long size) {
+            assertThat(Thread.holdsLock(this)).isTrue();
+            lockChecks.add("trimToSize");
+            super.trimToSize(size);
+          }
+        };
+
+    subclassCache.put("k1", "v1");
+    subclassCache.put("k2", "v2");
+    subclassCache.put("k3", "v3");
+    subclassCache.setSizeMultiplier(0.5f);
+    subclassCache.clearMemory();
+
+    assertThat(lockChecks).containsAtLeast("getSize", "onItemEvicted", "trimToSize");
+  }
+
+  @Test
+  public void synchronizedSubclassOverrides_doNotDeadlockUnderConcurrentAccess()
+      throws Exception {
+    final SynchronizedSubclassLruCache subclassCache = new SynchronizedSubclassLruCache(4L);
+    final int threadCount = 4;
+    final int iterations = 400;
+    final CyclicBarrier startBarrier = new CyclicBarrier(threadCount);
+    ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+    List<Future<?>> futures = new ArrayList<>();
+
+    try {
+      futures.add(
+          executor.submit(
+              () -> {
+                startBarrier.await(5, TimeUnit.SECONDS);
+                for (int i = 0; i < iterations; i++) {
+                  subclassCache.put("k" + (i % 8), "val-" + i);
+                  if (i % 5 == 0) {
+                    subclassCache.setSizeMultiplier(i % 2 == 0 ? 1.0f : 0.5f);
+                  }
+                  if (i % 17 == 0) {
+                    subclassCache.clearMemory();
+                  }
+                }
+                return null;
+              }));
+
+      futures.add(
+          executor.submit(
+              () -> {
+                startBarrier.await(5, TimeUnit.SECONDS);
+                for (int i = 0; i < iterations; i++) {
+                  synchronized (subclassCache) {
+                    String key = "k" + (i % 8);
+                    subclassCache.put(key, "sync-" + i);
+                    subclassCache.contains(key);
+                    subclassCache.get(key);
+                    subclassCache.callProtectedTrimToSize(2L);
+                    assertThat(subclassCache.getCurrentSize())
+                        .isAtMost(Math.max(2L, subclassCache.getMaxSize()));
+                    assertThat(subclassCache.callProtectedGetCount()).isAtLeast(0);
+                    subclassCache.remove(key);
+                  }
+                }
+                return null;
+              }));
+
+      futures.add(
+          executor.submit(
+              () -> {
+                startBarrier.await(5, TimeUnit.SECONDS);
+                for (int i = 0; i < iterations; i++) {
+                  String key = "k" + (i % 8);
+                  subclassCache.callProtectedTrimToSize(1L);
+                  subclassCache.get(key);
+                  subclassCache.contains(key);
+                  subclassCache.remove(key);
+                  subclassCache.callGetSize("item-" + i);
+                  subclassCache.callOnItemEvicted("manual-" + i, "v");
+                }
+                return null;
+              }));
+
+      futures.add(
+          executor.submit(
+              () -> {
+                startBarrier.await(5, TimeUnit.SECONDS);
+                for (int i = 0; i < iterations; i++) {
+                  String key = "other-" + (i % 6);
+                  subclassCache.put(key, "value-" + i);
+                  subclassCache.get(key);
+                  if (i % 10 == 0) {
+                    subclassCache.setSizeMultiplier(1.0f);
+                    subclassCache.clearMemory();
+                  }
+                }
+                return null;
+              }));
+
+      for (Future<?> future : futures) {
+        future.get(10, TimeUnit.SECONDS);
+      }
+    } finally {
+      executor.shutdownNow();
+      assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+    }
+
+    assertThat(subclassCache.getMonitorViolations()).isEqualTo(0);
+    assertThat(subclassCache.getEvictionCount()).isGreaterThan(0);
+    assertThat(subclassCache.getTrimCount()).isGreaterThan(0);
+    assertThat(subclassCache.getCurrentSize()).isAtLeast(0L);
+  }
+
+  private static <T, Y> void assertExternalSynchronizedExcludes(
+      final String operationName, final LruCache<T, Y> targetCache, final Runnable operation)
+      throws Exception {
+    final CountDownLatch started = new CountDownLatch(1);
+    final CountDownLatch completed = new CountDownLatch(1);
+    final AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread worker =
+        new Thread(
+            () -> {
+              started.countDown();
+              try {
+                operation.run();
+              } catch (Throwable t) {
+                failure.set(t);
+              } finally {
+                completed.countDown();
+              }
+            },
+            "lru-exclusion-" + operationName);
+
+    synchronized (targetCache) {
+      worker.start();
+      assertTrue(
+          "Timed out waiting for worker to start: " + operationName,
+          started.await(5, TimeUnit.SECONDS));
+
+      long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (worker.getState() != Thread.State.BLOCKED) {
+        if (completed.getCount() == 0L) {
+          throw new AssertionError(
+              "Operation "
+                  + operationName
+                  + " completed while caller held synchronized(cache) monitor");
+        }
+        if (System.nanoTime() >= deadlineNanos) {
+          throw new AssertionError(
+              "Timed out waiting for worker to block on cache monitor for " + operationName);
+        }
+        Thread.yield();
+      }
+      assertEquals(
+          "Operation " + operationName + " must stay blocked while synchronized(cache) is held",
+          1L,
+          completed.getCount());
+    }
+
+    assertTrue(
+        "Worker failed to complete after releasing synchronized(cache): " + operationName,
+        completed.await(5, TimeUnit.SECONDS));
+    worker.join(TimeUnit.SECONDS.toMillis(5));
+    assertFalse(worker.isAlive());
+    assertNull("Unexpected failure for " + operationName + ": " + failure.get(), failure.get());
+  }
+
+  private static final class ExposedLruCache extends LruCache<String, String> {
+    ExposedLruCache(long size) {
+      super(size);
+    }
+
+    void callProtectedTrimToSize(long size) {
+      trimToSize(size);
+    }
+
+    int callProtectedGetCount() {
+      return getCount();
+    }
+  }
+
+  private static final class SynchronizedSubclassLruCache extends LruCache<String, String> {
+    private final AtomicInteger monitorViolations = new AtomicInteger();
+    private final AtomicInteger evictionCount = new AtomicInteger();
+    private final AtomicInteger trimCount = new AtomicInteger();
+
+    SynchronizedSubclassLruCache(long size) {
+      super(size);
+    }
+
+    @Override
+    protected synchronized int getSize(@Nullable String item) {
+      if (!Thread.holdsLock(this)) {
+        monitorViolations.incrementAndGet();
+      }
+      return item == null ? 1 : (item.length() % 3) + 1;
+    }
+
+    @Override
+    protected synchronized void onItemEvicted(@NonNull String key, @Nullable String item) {
+      if (!Thread.holdsLock(this)) {
+        monitorViolations.incrementAndGet();
+      }
+      evictionCount.incrementAndGet();
+      // Exercise re-entrant reads while holding both subclass and delegate monitors.
+      contains(key);
+      getMaxSize();
+      getCurrentSize();
+      getCount();
+    }
+
+    @Override
+    protected synchronized void trimToSize(long size) {
+      if (!Thread.holdsLock(this)) {
+        monitorViolations.incrementAndGet();
+      }
+      trimCount.incrementAndGet();
+      super.trimToSize(size);
+    }
+
+    void callProtectedTrimToSize(long size) {
+      trimToSize(size);
+    }
+
+    int callProtectedGetCount() {
+      return getCount();
+    }
+
+    int callGetSize(@Nullable String item) {
+      return getSize(item);
+    }
+
+    void callOnItemEvicted(@NonNull String key, @Nullable String item) {
+      onItemEvicted(key, item);
+    }
+
+    int getMonitorViolations() {
+      return monitorViolations.get();
+    }
+
+    int getEvictionCount() {
+      return evictionCount.get();
+    }
+
+    int getTrimCount() {
+      return trimCount.get();
+    }
   }
 
   private String getKey() {

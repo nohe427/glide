@@ -13,6 +13,9 @@ import com.bumptech.glide.core.util.CoreLruCache;
  * @param <Y> The type of the values.
  */
 public class LruCache<T, Y> {
+  // Synchronize delegating methods on `this` (LruCache.this) rather than relying solely on
+  // CoreLruCache's internal monitor so external `synchronized (cache)` blocks and subclass
+  // `synchronized` overrides share one monitor and never invert lock order with `delegate`.
   private final LruCacheDelegate<T, Y> delegate;
 
   /**
@@ -36,7 +39,7 @@ public class LruCache<T, Y> {
    *
    * @param multiplier The multiplier to apply.
    */
-  public void setSizeMultiplier(float multiplier) {
+  public synchronized void setSizeMultiplier(float multiplier) {
     delegate.setSizeMultiplier(multiplier);
   }
 
@@ -52,7 +55,7 @@ public class LruCache<T, Y> {
   }
 
   /** Returns the number of entries stored in cache. */
-  protected int getCount() {
+  protected synchronized int getCount() {
     return delegate.getCountDelegate();
   }
 
@@ -67,12 +70,12 @@ public class LruCache<T, Y> {
   }
 
   /** Returns the current maximum size of the cache in bytes. */
-  public long getMaxSize() {
+  public synchronized long getMaxSize() {
     return delegate.getMaxSize();
   }
 
   /** Returns the sum of the sizes of all items in the cache. */
-  public long getCurrentSize() {
+  public synchronized long getCurrentSize() {
     return delegate.getCurrentSize();
   }
 
@@ -81,7 +84,7 @@ public class LruCache<T, Y> {
    *
    * @param key The key to check.
    */
-  public boolean contains(@NonNull T key) {
+  public synchronized boolean contains(@NonNull T key) {
     return delegate.contains(key);
   }
 
@@ -91,7 +94,7 @@ public class LruCache<T, Y> {
    * @param key The key to check.
    */
   @Nullable
-  public Y get(@NonNull T key) {
+  public synchronized Y get(@NonNull T key) {
     return delegate.get(key);
   }
 
@@ -120,7 +123,7 @@ public class LruCache<T, Y> {
    * @param item The item to add.
    */
   @Nullable
-  public Y put(@NonNull T key, @Nullable Y item) {
+  public synchronized Y put(@NonNull T key, @Nullable Y item) {
     return delegate.put(key, item);
   }
 
@@ -130,12 +133,12 @@ public class LruCache<T, Y> {
    * @param key The key to remove the item at.
    */
   @Nullable
-  public Y remove(@NonNull T key) {
+  public synchronized Y remove(@NonNull T key) {
     return delegate.remove(key);
   }
 
   /** Clears all items in the cache. */
-  public void clearMemory() {
+  public synchronized void clearMemory() {
     trimToSize(0);
   }
 
@@ -145,7 +148,7 @@ public class LruCache<T, Y> {
    *
    * @param size The size the cache should be less than.
    */
-  protected void trimToSize(long size) {
+  protected synchronized void trimToSize(long size) {
     delegate.trimToSizeDelegate(size);
   }
 
