@@ -1,15 +1,18 @@
 package com.bumptech.glide.samples.flickr;
 
 import android.content.Intent;
+import android.content.res.Resources;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
+import android.util.DisplayMetrics;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -72,8 +75,10 @@ public class FlickrPhotoGrid extends Fragment implements PhotoViewer {
 
     final View result = inflater.inflate(R.layout.flickr_photo_grid, container, false);
 
-    final int gridMargin = getResources().getDimensionPixelOffset(R.dimen.grid_margin);
-    int spanCount = getResources().getDisplayMetrics().widthPixels / (photoSize + (2 * gridMargin));
+    final Resources resources = getResources();
+    final DisplayMetrics displayMetrics = resources.getDisplayMetrics();
+    final int gridMargin = resources.getDimensionPixelOffset(R.dimen.grid_margin);
+    int spanCount = calculateSpanCount(displayMetrics.widthPixels, photoSize, gridMargin);
     grid = result.findViewById(R.id.flickr_photo_grid);
     layoutManager = new GridLayoutManager(getActivity(), spanCount);
     grid.setLayoutManager(layoutManager);
@@ -95,7 +100,7 @@ public class FlickrPhotoGrid extends Fragment implements PhotoViewer {
           }
         });
 
-    int heightCount = getResources().getDisplayMetrics().heightPixels / photoSize;
+    int heightCount = calculateRowCount(displayMetrics.heightPixels, photoSize);
     grid.getRecycledViewPool().setMaxRecycledViews(0, spanCount * heightCount * 2);
     grid.setItemViewCacheSize(0);
     adapter = new PhotoAdapter();
@@ -118,6 +123,31 @@ public class FlickrPhotoGrid extends Fragment implements PhotoViewer {
     }
 
     return result;
+  }
+
+  @VisibleForTesting
+  static int calculateSpanCount(int availableWidthPx, int photoSizePx, int gridMarginPx) {
+    if (availableWidthPx <= 0 || photoSizePx <= 0) {
+      return 1;
+    }
+    long cellSizePx = (long) photoSizePx + 2L * gridMarginPx;
+    if (cellSizePx <= 0L) {
+      return 1;
+    }
+    return (int) Math.min(Integer.MAX_VALUE, Math.max(1L, availableWidthPx / cellSizePx));
+  }
+
+  @VisibleForTesting
+  static int calculateRowCount(int availableHeightPx, int photoSizePx) {
+    if (availableHeightPx <= 0 || photoSizePx <= 0) {
+      return 1;
+    }
+    return Math.max(1, availableHeightPx / photoSizePx);
+  }
+
+  @VisibleForTesting
+  GridLayoutManager getLayoutManagerForTest() {
+    return layoutManager;
   }
 
   @Override

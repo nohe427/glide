@@ -35,6 +35,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
@@ -136,6 +137,7 @@ public class FlickrSearchActivity extends AppCompatActivity
     pager.setPageMargin(res.getDimensionPixelOffset(R.dimen.page_margin));
     pager.setAdapter(new FlickrPagerAdapter(getSupportFragmentManager()));
 
+    Api.configureApiKey(BuildConfig.FLICKR_API_KEY);
     Api.get(this).registerSearchListener(queryListener);
     if (savedInstanceState != null) {
       Query savedQuery = savedInstanceState.getParcelable(STATE_QUERY);
@@ -210,12 +212,24 @@ public class FlickrSearchActivity extends AppCompatActivity
     return queryListener;
   }
 
-  private void executeSearch(String searchString) {
+  @VisibleForTesting
+  Query getCurrentQueryForTest() {
+    return currentQuery;
+  }
+
+  @VisibleForTesting
+  List<Photo> getCurrentPhotosForTest() {
+    return currentPhotos;
+  }
+
+  @VisibleForTesting
+  void executeSearch(String searchString) {
     Query query = TextUtils.isEmpty(searchString) ? null : new SearchQuery(searchString);
     executeQuery(query);
   }
 
-  private void executeQuery(Query query) {
+  @VisibleForTesting
+  void executeQuery(Query query) {
     currentQuery = query;
     if (query == null) {
       queryListener.onSearchCompleted(null, Collections.<Photo>emptyList());
@@ -236,13 +250,14 @@ public class FlickrSearchActivity extends AppCompatActivity
         return;
       }
 
+      List<Photo> resolvedPhotos = photos != null ? photos : Collections.<Photo>emptyList();
       if (Log.isLoggable(TAG, Log.DEBUG)) {
-        Log.d(TAG, "Search completed, got " + photos.size() + " results");
+        Log.d(TAG, "Search completed, got " + resolvedPhotos.size() + " results");
       }
       searching.setVisibility(View.INVISIBLE);
 
       for (PhotoViewer viewer : photoViewers) {
-        viewer.onPhotosUpdated(photos);
+        viewer.onPhotosUpdated(resolvedPhotos);
       }
 
       if (backgroundThumbnailFetcher != null) {
@@ -253,22 +268,22 @@ public class FlickrSearchActivity extends AppCompatActivity
         backgroundThumbnailFetcher = null;
       }
 
-      if (backgroundHandler != null) {
+      if (query != null && backgroundHandler != null) {
         backgroundThumbnailFetcher =
-            new BackgroundThumbnailFetcher(FlickrSearchActivity.this, photos);
+            new BackgroundThumbnailFetcher(FlickrSearchActivity.this, resolvedPhotos);
         backgroundHandler.post(backgroundThumbnailFetcher);
       }
 
-      currentPhotos = photos;
+      currentPhotos = resolvedPhotos;
     }
 
     private boolean isCurrentQuery(Query query) {
-      return currentQuery != null && currentQuery.equals(query);
+      return Objects.equals(currentQuery, query);
     }
 
     @Override
     public void onSearchFailed(Query query, Exception e) {
-      if (!isCurrentQuery(query)) {
+      if (query == null || !isCurrentQuery(query)) {
         return;
       }
 
@@ -277,7 +292,7 @@ public class FlickrSearchActivity extends AppCompatActivity
       }
       searching.setVisibility(View.VISIBLE);
       searchLoading.setVisibility(View.INVISIBLE);
-      searchTerm.setText(getString(R.string.search_failed, currentQuery.getDescription()));
+      searchTerm.setText(getString(R.string.search_failed, query.getDescription()));
     }
   }
 
@@ -354,7 +369,8 @@ public class FlickrSearchActivity extends AppCompatActivity
     BackgroundThumbnailFetcher(Context context, List<Photo> photos) {
       Context appContext = context.getApplicationContext();
       this.context = appContext != null ? appContext : context;
-      this.photos = new ArrayList<>(photos);
+      this.photos =
+          photos.isEmpty() ? Collections.<Photo>emptyList() : new ArrayList<>(photos);
     }
 
     void cancel() {

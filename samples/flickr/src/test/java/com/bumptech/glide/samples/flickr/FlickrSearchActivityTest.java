@@ -4,9 +4,12 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
+import android.os.Bundle;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.view.View;
 import androidx.annotation.NonNull;
+import androidx.fragment.app.Fragment;
 import androidx.test.core.app.ApplicationProvider;
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.Priority;
@@ -17,7 +20,9 @@ import com.bumptech.glide.load.model.GlideUrl;
 import com.bumptech.glide.load.model.ModelLoader;
 import com.bumptech.glide.load.model.ModelLoaderFactory;
 import com.bumptech.glide.load.model.MultiModelLoaderFactory;
+import com.bumptech.glide.samples.flickr.api.Api;
 import com.bumptech.glide.samples.flickr.api.Photo;
+import com.bumptech.glide.samples.flickr.api.Query;
 import com.bumptech.glide.samples.flickr.api.SearchQuery;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -170,6 +175,107 @@ public final class FlickrSearchActivityTest {
     }
   }
 
+  @Test
+  public void executeQuery_null_clearsResultsSearchingOverlayAndBackgroundFetcher()
+      throws JSONException {
+    ActivityController<FlickrSearchActivity> controller =
+        Robolectric.buildActivity(FlickrSearchActivity.class).create();
+    FlickrSearchActivity activity = controller.get();
+    RecordingPhotoViewerFragment viewer = new RecordingPhotoViewerFragment();
+    activity.getSupportFragmentManager().beginTransaction().add(viewer, "viewer").commitNow();
+    try {
+      List<Photo> initialPhotos = Arrays.asList(newPhoto("1"), newPhoto("2"));
+      activity
+          .getQueryListenerForTest()
+          .onSearchCompleted(new SearchQuery("airplane").requireSafeOverQuality(), initialPhotos);
+      assertThat(activity.getCurrentPhotosForTest()).isEqualTo(initialPhotos);
+      assertThat(viewer.lastPhotos).isEqualTo(initialPhotos);
+      assertThat(activity.getBackgroundThumbnailFetcherForTest()).isNotNull();
+      assertThat(activity.findViewById(R.id.searching).getVisibility()).isEqualTo(View.INVISIBLE);
+
+      activity.executeQuery(null);
+
+      assertThat(activity.getCurrentQueryForTest()).isNull();
+      assertThat(activity.getCurrentPhotosForTest()).isEmpty();
+      assertThat(viewer.lastPhotos).isEmpty();
+      assertThat(viewer.updateCount).isEqualTo(3);
+      assertThat(activity.getBackgroundThumbnailFetcherForTest()).isNull();
+      assertThat(activity.findViewById(R.id.searching).getVisibility()).isEqualTo(View.INVISIBLE);
+
+      // Late results for an older query after clearing must still be ignored.
+      activity.getQueryListenerForTest().onSearchCompleted(new SearchQuery("stale"), initialPhotos);
+      assertThat(activity.getCurrentPhotosForTest()).isEmpty();
+      assertThat(viewer.updateCount).isEqualTo(3);
+    } finally {
+      controller.destroy();
+    }
+  }
+
+  @Test
+  public void executeSearch_emptyString_clearsResultsAndIgnoresNullFailureCallback()
+      throws JSONException {
+    ActivityController<FlickrSearchActivity> controller =
+        Robolectric.buildActivity(FlickrSearchActivity.class).create();
+    FlickrSearchActivity activity = controller.get();
+    try {
+      List<Photo> initialPhotos = Collections.singletonList(newPhoto("99"));
+      activity
+          .getQueryListenerForTest()
+          .onSearchCompleted(new SearchQuery("airplane").requireSafeOverQuality(), initialPhotos);
+      assertThat(activity.getCurrentPhotosForTest()).hasSize(1);
+
+      activity.executeSearch("");
+
+      assertThat(activity.getCurrentQueryForTest()).isNull();
+      assertThat(activity.getCurrentPhotosForTest()).isEmpty();
+      assertThat(activity.findViewById(R.id.searching).getVisibility()).isEqualTo(View.INVISIBLE);
+
+      // Calling onSearchFailed with a null query must not throw NPE.
+      activity.getQueryListenerForTest().onSearchFailed(null, new RuntimeException("ignored"));
+      assertThat(activity.findViewById(R.id.searching).getVisibility()).isEqualTo(View.INVISIBLE);
+    } finally {
+      controller.destroy();
+    }
+  }
+
+  @Test
+  public void saveAndRestoreInstanceState_preservesSafeSearchQuery() {
+    ActivityController<FlickrSearchActivity> firstController =
+        Robolectric.buildActivity(FlickrSearchActivity.class).create();
+    Bundle savedState = new Bundle();
+    try {
+      firstController.saveInstanceState(savedState);
+    } finally {
+      firstController.destroy();
+    }
+
+    ActivityController<FlickrSearchActivity> restoredController =
+        Robolectric.buildActivity(FlickrSearchActivity.class).create(savedState);
+    try {
+      Query restoredQuery = restoredController.get().getCurrentQueryForTest();
+      assertThat(restoredQuery).isInstanceOf(SearchQuery.class);
+      SearchQuery restoredSearch = (SearchQuery) restoredQuery;
+      assertThat(restoredSearch.getDescription()).isEqualTo("airplane");
+      assertThat(restoredSearch.isSafeOverQualityRequired()).isTrue();
+      assertThat(restoredSearch.getUrl()).contains("&is_commons=1");
+    } finally {
+      restoredController.destroy();
+    }
+  }
+
+  @Test
+  public void onCreate_configuresApiKeyFromBuildConfigWithoutOverridingExplicitOverride() {
+    Api.setApiKey("explicit-test-key");
+    ActivityController<FlickrSearchActivity> controller =
+        Robolectric.buildActivity(FlickrSearchActivity.class).create();
+    try {
+      assertThat(Api.getApiKey()).isEqualTo("explicit-test-key");
+    } finally {
+      controller.destroy();
+      Api.resetApiKeyForTest();
+    }
+  }
+
   private static Photo newPhoto(String id) throws JSONException {
     return new Photo(
         new JSONObject()
@@ -222,6 +328,18 @@ public final class FlickrSearchActivityTest {
     @Override
     public DataSource getDataSource() {
       return DataSource.REMOTE;
+    }
+  }
+
+  /** Recording {@link PhotoViewer} fragment used to verify photo list updates. */
+  public static final class RecordingPhotoViewerFragment extends Fragment implements PhotoViewer {
+    private List<Photo> lastPhotos = Collections.emptyList();
+    private int updateCount;
+
+    @Override
+    public void onPhotosUpdated(List<Photo> photos) {
+      lastPhotos = photos;
+      updateCount++;
     }
   }
 }
