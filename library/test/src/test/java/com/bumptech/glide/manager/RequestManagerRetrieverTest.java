@@ -8,6 +8,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
@@ -16,15 +18,21 @@ import android.content.ContextWrapper;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.LayoutInflater;
+import androidx.annotation.NonNull;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
 import androidx.fragment.app.FragmentController;
 import androidx.fragment.app.FragmentHostCallback;
+import androidx.fragment.app.FragmentManager;
 import androidx.test.core.app.ApplicationProvider;
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.RequestManager;
+import com.bumptech.glide.manager.RequestManagerRetriever.RequestManagerFactory;
 import com.bumptech.glide.tests.BackgroundUtil.BackgroundTester;
 import com.bumptech.glide.tests.TearDownGlide;
+import java.util.Arrays;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -297,6 +305,112 @@ public class RequestManagerRetrieverTest {
 
     RequestManager afterAttachRequestManager = Glide.with(childFragment);
     assertThat(afterAttachRequestManager).isEqualTo(beforeAttachRequestManager);
+  }
+
+  @Test
+  public void lifecycleRetriever_getDescendants_skipsUnattachedAndNullChildFragments() {
+    FragmentActivity activity =
+        Robolectric.buildActivity(FragmentActivity.class).create().start().resume().get();
+    Fragment attachedChild = new Fragment();
+    activity.getSupportFragmentManager().beginTransaction().add(attachedChild, "attached").commitNow();
+    Fragment unattachedChild = new Fragment();
+
+    final AtomicReference<RequestManagerTreeNode> parentTreeNode = new AtomicReference<>();
+    LifecycleRequestManagerRetriever lifecycleRetriever =
+        new LifecycleRequestManagerRetriever(
+            new RequestManagerFactory() {
+              @NonNull
+              @Override
+              public RequestManager build(
+                  @NonNull Glide glide,
+                  @NonNull Lifecycle lifecycle,
+                  @NonNull RequestManagerTreeNode requestManagerTreeNode,
+                  @NonNull Context context) {
+                parentTreeNode.compareAndSet(null, requestManagerTreeNode);
+                return mock(RequestManager.class);
+              }
+            });
+
+    FragmentManager mockFragmentManager = mock(FragmentManager.class);
+    when(mockFragmentManager.getFragments())
+        .thenReturn(Arrays.asList(null, unattachedChild, attachedChild));
+
+    lifecycleRetriever.getOrCreate(
+        activity,
+        Glide.get(appContext),
+        activity.getLifecycle(),
+        mockFragmentManager,
+        /* isParentVisible= */ true);
+    RequestManager attachedChildManager =
+        lifecycleRetriever.getOrCreate(
+            activity,
+            Glide.get(appContext),
+            attachedChild.getLifecycle(),
+            attachedChild.getChildFragmentManager(),
+            /* isParentVisible= */ true);
+
+    Set<RequestManager> descendants = parentTreeNode.get().getDescendants();
+
+    assertThat(descendants).containsExactly(attachedChildManager);
+  }
+
+  @Test
+  public void lifecycleRetriever_getDescendants_withNestedAddedFragments_returnsChildManagers() {
+    FragmentActivity activity =
+        Robolectric.buildActivity(FragmentActivity.class).create().start().resume().get();
+    Fragment parentFragment = new Fragment();
+    activity
+        .getSupportFragmentManager()
+        .beginTransaction()
+        .add(parentFragment, PARENT_TAG)
+        .commitNow();
+    Fragment childFragment = new Fragment();
+    parentFragment
+        .getChildFragmentManager()
+        .beginTransaction()
+        .add(childFragment, "child")
+        .commitNow();
+
+    final AtomicReference<RequestManagerTreeNode> activityTreeNode = new AtomicReference<>();
+    LifecycleRequestManagerRetriever lifecycleRetriever =
+        new LifecycleRequestManagerRetriever(
+            new RequestManagerFactory() {
+              @NonNull
+              @Override
+              public RequestManager build(
+                  @NonNull Glide glide,
+                  @NonNull Lifecycle lifecycle,
+                  @NonNull RequestManagerTreeNode requestManagerTreeNode,
+                  @NonNull Context context) {
+                activityTreeNode.compareAndSet(null, requestManagerTreeNode);
+                return mock(RequestManager.class);
+              }
+            });
+
+    lifecycleRetriever.getOrCreate(
+        activity,
+        Glide.get(appContext),
+        activity.getLifecycle(),
+        activity.getSupportFragmentManager(),
+        /* isParentVisible= */ true);
+    RequestManager parentManager =
+        lifecycleRetriever.getOrCreate(
+            activity,
+            Glide.get(appContext),
+            parentFragment.getLifecycle(),
+            parentFragment.getChildFragmentManager(),
+            /* isParentVisible= */ true);
+    RequestManager childManager =
+        lifecycleRetriever.getOrCreate(
+            activity,
+            Glide.get(appContext),
+            childFragment.getLifecycle(),
+            childFragment.getChildFragmentManager(),
+            /* isParentVisible= */ true);
+
+    Set<RequestManager> descendants = activityTreeNode.get().getDescendants();
+
+    assertThat(descendants).containsExactly(parentManager, childManager);
   }
 
   /** Simple callback for creating an Activity-less Fragment host. */

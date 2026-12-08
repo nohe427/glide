@@ -38,10 +38,12 @@ public abstract class ThumbnailImageViewTarget<T> extends ImageViewTarget<T> {
 
   @Override
   protected void setResource(@Nullable T resource) {
-    ViewGroup.LayoutParams layoutParams = view.getLayoutParams();
-    Drawable result = getDrawable(resource);
-    if (layoutParams != null && layoutParams.width > 0 && layoutParams.height > 0) {
-      result = new FixedSizeDrawable(result, layoutParams.width, layoutParams.height);
+    Drawable result = resource != null ? getDrawable(resource) : null;
+    if (result != null) {
+      ViewGroup.LayoutParams layoutParams = view.getLayoutParams();
+      if (layoutParams != null && layoutParams.width > 0 && layoutParams.height > 0) {
+        result = new FixedSizeDrawable(result, layoutParams.width, layoutParams.height);
+      }
     }
 
     view.setImageDrawable(result);

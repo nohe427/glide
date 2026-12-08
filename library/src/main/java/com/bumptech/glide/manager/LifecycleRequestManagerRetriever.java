@@ -96,10 +96,18 @@ final class LifecycleRequestManagerRetriever {
 
     private void getChildFragmentsRecursive(
         FragmentManager fragmentManager, Set<RequestManager> requestManagers) {
+      if (fragmentManager == null) {
+        return;
+      }
       List<Fragment> children = fragmentManager.getFragments();
       for (int i = 0, size = children.size(); i < size; i++) {
         Fragment child = children.get(i);
-        getChildFragmentsRecursive(child.getChildFragmentManager(), requestManagers);
+        if (child == null) {
+          continue;
+        }
+        if (child.isAdded()) {
+          getChildFragmentsRecursive(child.getChildFragmentManager(), requestManagers);
+        }
         RequestManager fromChild = getOnly(child.getLifecycle());
         if (fromChild != null) {
           requestManagers.add(fromChild);

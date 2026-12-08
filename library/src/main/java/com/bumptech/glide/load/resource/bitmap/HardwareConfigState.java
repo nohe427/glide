@@ -73,6 +73,7 @@ public final class HardwareConfigState {
   private static volatile HardwareConfigState instance;
 
   private final int sdkBasedMaxFdCount;
+  private final File fdSizeList;
 
   @GuardedBy("this")
   private int decodesSinceLastFdCheck;
@@ -101,6 +102,12 @@ public final class HardwareConfigState {
 
   @VisibleForTesting
   HardwareConfigState() {
+    this(FD_SIZE_LIST);
+  }
+
+  @VisibleForTesting
+  HardwareConfigState(File fdSizeList) {
+    this.fdSizeList = fdSizeList;
     sdkBasedMaxFdCount = MAXIMUM_FDS_FOR_HARDWARE_CONFIGS_P;
   }
 
@@ -219,18 +226,28 @@ public final class HardwareConfigState {
   private synchronized boolean isFdSizeBelowHardwareLimit() {
     if (++decodesSinceLastFdCheck >= MINIMUM_DECODES_BETWEEN_FD_CHECKS) {
       decodesSinceLastFdCheck = 0;
-      int currentFds = FD_SIZE_LIST.list().length;
-      long maxFdCount = getMaxFdCount();
-      isFdSizeBelowHardwareLimit = currentFds < maxFdCount;
+      String[] fdFiles = fdSizeList.list();
+      if (fdFiles == null) {
+        isFdSizeBelowHardwareLimit = false;
+        if (Log.isLoggable(Downsampler.TAG, Log.WARN)) {
+          Log.w(
+              Downsampler.TAG,
+              "Excluding HARDWARE bitmap config because file descriptors could not be listed");
+        }
+      } else {
+        int currentFds = fdFiles.length;
+        long maxFdCount = getMaxFdCount();
+        isFdSizeBelowHardwareLimit = currentFds < maxFdCount;
 
-      if (!isFdSizeBelowHardwareLimit && Log.isLoggable(Downsampler.TAG, Log.WARN)) {
-        Log.w(
-            Downsampler.TAG,
-            "Excluding HARDWARE bitmap config because we're over the file descriptor limit"
-                + ", file descriptors "
-                + currentFds
-                + ", limit "
-                + maxFdCount);
+        if (!isFdSizeBelowHardwareLimit && Log.isLoggable(Downsampler.TAG, Log.WARN)) {
+          Log.w(
+              Downsampler.TAG,
+              "Excluding HARDWARE bitmap config because we're over the file descriptor limit"
+                  + ", file descriptors "
+                  + currentFds
+                  + ", limit "
+                  + maxFdCount);
+        }
       }
     }
 

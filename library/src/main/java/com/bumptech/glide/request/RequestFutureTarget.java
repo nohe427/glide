@@ -95,7 +95,7 @@ public class RequestFutureTarget<R> implements FutureTarget<R>, RequestListener<
   public boolean cancel(boolean mayInterruptIfRunning) {
     Request toClear = null;
     synchronized (this) {
-      if (isDone()) {
+      if (isDoneLocked()) {
         return false;
       }
 
@@ -121,13 +121,18 @@ public class RequestFutureTarget<R> implements FutureTarget<R>, RequestListener<
 
   @Override
   public synchronized boolean isDone() {
+    return isDoneLocked();
+  }
+
+  @GuardedBy("this")
+  private boolean isDoneLocked() {
     return isCancelled || resultReceived || loadFailed;
   }
 
   @Override
   public R get() throws InterruptedException, ExecutionException {
     try {
-      return doGet(null);
+      return doGet(/* waitForever= */ true, /* timeoutMillis= */ 0L);
     } catch (TimeoutException e) {
       throw new AssertionError(e);
     }
@@ -136,7 +141,7 @@ public class RequestFutureTarget<R> implements FutureTarget<R>, RequestListener<
   @Override
   public R get(long time, @NonNull TimeUnit timeUnit)
       throws InterruptedException, ExecutionException, TimeoutException {
-    return doGet(timeUnit.toMillis(time));
+    return doGet(/* waitForever= */ false, timeUnit.toMillis(time));
   }
 
   /** A callback that should never be invoked directly. */
@@ -186,9 +191,9 @@ public class RequestFutureTarget<R> implements FutureTarget<R>, RequestListener<
     // Ignored, synchronized for backwards compatibility.
   }
 
-  private synchronized R doGet(Long timeoutMillis)
+  private synchronized R doGet(boolean waitForever, long timeoutMillis)
       throws ExecutionException, InterruptedException, TimeoutException {
-    if (assertBackgroundThread && !isDone()) {
+    if (assertBackgroundThread && !isDoneLocked()) {
       Util.assertBackgroundThread();
     }
 
@@ -200,14 +205,27 @@ public class RequestFutureTarget<R> implements FutureTarget<R>, RequestListener<
       return resource;
     }
 
-    if (timeoutMillis == null) {
-      waiter.waitForTimeout(this, 0);
+    if (waitForever) {
+      while (!isDoneLocked() && !Thread.currentThread().isInterrupted()) {
+        waiter.waitForTimeout(this, 0);
+      }
     } else if (timeoutMillis > 0) {
-      long now = System.currentTimeMillis();
-      long deadline = now + timeoutMillis;
-      while (!isDone() && now < deadline) {
-        waiter.waitForTimeout(this, deadline - now);
-        now = System.currentTimeMillis();
+      long remainingMillis = timeoutMillis;
+      long lastNanos = System.nanoTime();
+      while (!isDoneLocked()
+          && !Thread.currentThread().isInterrupted()
+          && remainingMillis > 0) {
+        waiter.waitForTimeout(this, remainingMillis);
+        if (isDoneLocked() || Thread.currentThread().isInterrupted()) {
+          break;
+        }
+        long nowNanos = System.nanoTime();
+        long elapsedNanos = nowNanos - lastNanos;
+        if (elapsedNanos >= 1_000_000L) {
+          long elapsedMillis = elapsedNanos / 1_000_000L;
+          remainingMillis -= elapsedMillis;
+          lastNanos += elapsedMillis * 1_000_000L;
+        }
       }
     }
 

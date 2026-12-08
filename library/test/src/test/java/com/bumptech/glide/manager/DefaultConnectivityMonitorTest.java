@@ -9,6 +9,7 @@ import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Application;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.net.ConnectivityManager;
 import android.net.ConnectivityManager.NetworkCallback;
@@ -170,6 +171,64 @@ public class DefaultConnectivityMonitorTest {
     verify(listener, never()).onConnectivityChanged(anyBoolean());
   }
 
+  @Test
+  public void register_whenGetActiveNetworkThrows_doesNotThrowAndDoesNotRegister() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+      ConnectivityManager connectivityManager =
+          (ConnectivityManager)
+              ApplicationProvider.getApplicationContext()
+                  .getSystemService(Context.CONNECTIVITY_SERVICE);
+      PermissionConnectivityManager shadow = Shadow.extract(connectivityManager);
+      shadow.throwOnGetActiveNetwork = true;
+
+      monitor.onStart();
+
+      assertThat(harness.getRegisteredReceivers()).isEqualTo(0);
+    }
+  }
+
+  @Test
+  public void unregister_whenUnregisterNetworkCallbackThrows_doesNotThrow() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+      ConnectivityManager connectivityManager =
+          (ConnectivityManager)
+              ApplicationProvider.getApplicationContext()
+                  .getSystemService(Context.CONNECTIVITY_SERVICE);
+      PermissionConnectivityManager shadow = Shadow.extract(connectivityManager);
+      shadow.throwOnUnregisterNetworkCallback = true;
+
+      monitor.onStart();
+      monitor.onStop();
+    }
+  }
+
+  @Test
+  public void registerAndUnregister_whenConnectivityManagerIsNull_doesNotThrow() {
+    SingletonConnectivityReceiver.reset();
+    Context nullConnectivityContext =
+        new ContextWrapper(ApplicationProvider.getApplicationContext()) {
+          @Override
+          public Context getApplicationContext() {
+            return this;
+          }
+
+          @Override
+          public Object getSystemService(String name) {
+            if (Context.CONNECTIVITY_SERVICE.equals(name)) {
+              return null;
+            }
+            return super.getSystemService(name);
+          }
+        };
+    DefaultConnectivityMonitor nullCmMonitor =
+        new DefaultConnectivityMonitor(nullConnectivityContext, listener);
+
+    nullCmMonitor.onStart();
+    nullCmMonitor.onStop();
+
+    verify(listener, never()).onConnectivityChanged(anyBoolean());
+  }
+
   private interface ConnectivityHarness {
     void connect();
 
@@ -275,10 +334,15 @@ public class DefaultConnectivityMonitorTest {
   public static final class PermissionConnectivityManager extends ShadowConnectivityManager {
     private boolean isNetworkPermissionGranted = true;
     private boolean isConnected;
+    private boolean throwOnGetActiveNetwork;
+    private boolean throwOnUnregisterNetworkCallback;
 
     @Implementation
     @Override
     public Network getActiveNetwork() {
+      if (throwOnGetActiveNetwork) {
+        throw new SecurityException();
+      }
       if (isConnected) {
         return ShadowNetwork.newInstance(1);
       } else {
@@ -298,6 +362,15 @@ public class DefaultConnectivityMonitorTest {
       } else {
         networkCallback.onLost(null);
       }
+    }
+
+    @Implementation
+    @Override
+    protected void unregisterNetworkCallback(NetworkCallback networkCallback) {
+      if (throwOnUnregisterNetworkCallback) {
+        throw new IllegalArgumentException("Simulated unregister failure");
+      }
+      super.unregisterNetworkCallback(networkCallback);
     }
 
     @Implementation

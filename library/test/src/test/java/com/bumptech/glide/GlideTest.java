@@ -20,9 +20,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
+import android.content.ComponentCallbacks;
 import android.content.ComponentCallbacks2;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -32,6 +34,7 @@ import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.util.Log;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import androidx.annotation.NonNull;
@@ -94,6 +97,7 @@ import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.Resetter;
 import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowLog;
 
 /** Tests for the {@link Glide} interface and singleton. */
 @RunWith(RobolectricTestRunner.class)
@@ -818,6 +822,67 @@ public class GlideTest {
         .onResourceReady(ArgumentMatchers.<Drawable>notNull(), isA(Transition.class));
   }
 
+  @Test
+  @Config(
+      shadows = {
+        GlideTest.ShadowFileDescriptorContentResolver.class,
+        GlideTest.SuppressWarnLog.class,
+      })
+  public void init_withMemoryCategoryInBackgroundAndNonAppContextAndWarnSuppressed_noThrow() {
+    assertThat(Log.isLoggable("Glide", Log.WARN)).isFalse();
+    Context nonApplicationContext = newNonApplicationContext(context);
+
+    GlideExecutor executor = MockGlideExecutor.newMainThreadExecutor();
+    Glide.init(
+        nonApplicationContext,
+        new GlideBuilder()
+            .setMemoryCache(memoryCache)
+            .setDiskCache(diskCacheFactory)
+            .setSourceExecutor(executor)
+            .setDiskCacheExecutor(executor)
+            .setAnimationExecutor(executor)
+            .setMemoryCategoryInBackground(MemoryCategory.LOW));
+
+    assertThat(Glide.isInitialized()).isTrue();
+  }
+
+  @Test
+  public void init_withMemoryCategoryInBackgroundAndNonApplicationContext_doesNotThrow() {
+    Context nonApplicationContext = newNonApplicationContext(context);
+
+    GlideExecutor executor = MockGlideExecutor.newMainThreadExecutor();
+    Glide.init(
+        nonApplicationContext,
+        new GlideBuilder()
+            .setMemoryCache(memoryCache)
+            .setDiskCache(diskCacheFactory)
+            .setSourceExecutor(executor)
+            .setDiskCacheExecutor(executor)
+            .setAnimationExecutor(executor)
+            .setMemoryCategoryInBackground(MemoryCategory.LOW));
+
+    assertThat(Glide.isInitialized()).isTrue();
+  }
+
+  private static Context newNonApplicationContext(Context baseContext) {
+    return new ContextWrapper(baseContext) {
+      @Override
+      public Context getApplicationContext() {
+        return this;
+      }
+
+      @Override
+      public void registerComponentCallbacks(ComponentCallbacks callback) {
+        getBaseContext().registerComponentCallbacks(callback);
+      }
+
+      @Override
+      public void unregisterComponentCallbacks(ComponentCallbacks callback) {
+        getBaseContext().unregisterComponentCallbacks(callback);
+      }
+    };
+  }
+
   private <T, Z> void registerFailFactory(Class<T> failModel, Class<Z> failResource) {
     DataFetcher<Z> failFetcher = mock(DataFetcher.class);
     doAnswer(new Util.CallDataReady<>(null))
@@ -970,6 +1035,14 @@ public class GlideTest {
             "You must first register an AssetFileDescriptor for " + "uri: " + uri);
       }
       return URI_TO_FILE_DESCRIPTOR.get(uri);
+    }
+  }
+
+  @Implements(Log.class)
+  public static class SuppressWarnLog extends ShadowLog {
+    @Implementation
+    public static boolean isLoggable(String tag, int level) {
+      return false;
     }
   }
 }

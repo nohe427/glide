@@ -31,7 +31,7 @@ public class FixedSizeDrawable extends Drawable {
   // Public API.
   @SuppressWarnings("WeakerAccess")
   public FixedSizeDrawable(Drawable wrapped, int width, int height) {
-    this(new State(wrapped.getConstantState(), width, height), wrapped);
+    this(new State(Preconditions.checkNotNull(wrapped).getConstantState(), width, height), wrapped);
   }
 
   FixedSizeDrawable(State state, Drawable wrapped) {
@@ -196,11 +196,11 @@ public class FixedSizeDrawable extends Drawable {
 
   @Override
   public ConstantState getConstantState() {
-    return state;
+    return state.wrapped != null ? state : null;
   }
 
   static final class State extends ConstantState {
-    private final ConstantState wrapped;
+    @Synthetic final ConstantState wrapped;
     @Synthetic final int width;
     @Synthetic final int height;
 

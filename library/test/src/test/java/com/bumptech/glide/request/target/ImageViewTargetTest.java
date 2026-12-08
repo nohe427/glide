@@ -12,10 +12,12 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.Animatable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.view.ViewGroup;
 import android.widget.ImageView;
 import androidx.test.core.app.ApplicationProvider;
 import com.bumptech.glide.request.transition.Transition;
@@ -140,6 +142,101 @@ public class ImageViewTargetTest {
     target.onLoadCleared(/* placeholder= */ null);
 
     verify(animatedDrawable).stop();
+  }
+
+  @Test
+  public void drawableThumbnailImageViewTarget_onLoadStarted_withFixedSizeView_doesNotThrow() {
+    view.setLayoutParams(new ViewGroup.LayoutParams(100, 100));
+    DrawableThumbnailImageViewTarget thumbnailTarget = new DrawableThumbnailImageViewTarget(view);
+
+    thumbnailTarget.onLoadStarted(drawable);
+    assertThat(view.getDrawable()).isEqualTo(drawable);
+
+    thumbnailTarget.onLoadStarted(/* placeholder= */ null);
+    assertThat(view.getDrawable()).isNull();
+  }
+
+  @Test
+  public void drawableThumbnailImageViewTarget_onLoadFailed_withFixedSizeView_doesNotThrow() {
+    view.setLayoutParams(new ViewGroup.LayoutParams(100, 100));
+    DrawableThumbnailImageViewTarget thumbnailTarget = new DrawableThumbnailImageViewTarget(view);
+
+    thumbnailTarget.onLoadFailed(drawable);
+    assertThat(view.getDrawable()).isEqualTo(drawable);
+
+    thumbnailTarget.onLoadFailed(/* errorDrawable= */ null);
+    assertThat(view.getDrawable()).isNull();
+  }
+
+  @Test
+  public void drawableThumbnailImageViewTarget_onLoadCleared_withFixedSizeView_doesNotThrow() {
+    view.setLayoutParams(new ViewGroup.LayoutParams(100, 100));
+    DrawableThumbnailImageViewTarget thumbnailTarget = new DrawableThumbnailImageViewTarget(view);
+
+    thumbnailTarget.onResourceReady(drawable, /* transition= */ null);
+    assertThat(view.getDrawable()).isInstanceOf(FixedSizeDrawable.class);
+
+    thumbnailTarget.onLoadCleared(/* placeholder= */ null);
+    assertThat(view.getDrawable()).isNull();
+  }
+
+  @Test
+  public void thumbnailImageViewTarget_whenGetDrawableReturnsNull_setsNullDrawable() {
+    view.setLayoutParams(new ViewGroup.LayoutParams(100, 100));
+    ThumbnailImageViewTarget<Drawable> customTarget =
+        new ThumbnailImageViewTarget<Drawable>(view) {
+          @Override
+          protected Drawable getDrawable(Drawable resource) {
+            return null;
+          }
+        };
+
+    customTarget.onResourceReady(drawable, /* transition= */ null);
+    assertThat(view.getDrawable()).isNull();
+  }
+
+  @Test
+  public void bitmapThumbnailImageViewTarget_onLoadCleared_withFixedSizeView_clearsDrawable() {
+    view.setLayoutParams(new ViewGroup.LayoutParams(100, 100));
+    BitmapThumbnailImageViewTarget thumbnailTarget = new BitmapThumbnailImageViewTarget(view);
+    Bitmap bitmap = Bitmap.createBitmap(50, 50, Bitmap.Config.ARGB_8888);
+
+    thumbnailTarget.onResourceReady(bitmap, /* transition= */ null);
+    assertThat(view.getDrawable()).isInstanceOf(FixedSizeDrawable.class);
+
+    thumbnailTarget.onLoadCleared(/* placeholder= */ null);
+    assertThat(view.getDrawable()).isNull();
+  }
+
+  @Test
+  public void fixedSizeDrawable_whenWrappedConstantStateIsNull_returnsNullConstantState() {
+    Drawable noStateDrawable = mock(Drawable.class);
+    when(noStateDrawable.getConstantState()).thenReturn(null);
+
+    FixedSizeDrawable fixedSizeDrawable = new FixedSizeDrawable(noStateDrawable, 80, 120);
+
+    assertThat(fixedSizeDrawable.getConstantState()).isNull();
+    assertThat(fixedSizeDrawable.getIntrinsicWidth()).isEqualTo(80);
+    assertThat(fixedSizeDrawable.getIntrinsicHeight()).isEqualTo(120);
+  }
+
+  @Test
+  public void fixedSizeDrawable_withConstantState_newDrawablePreservesFixedSize() {
+    FixedSizeDrawable fixedSizeDrawable = new FixedSizeDrawable(drawable, 80, 120);
+
+    Drawable.ConstantState constantState = fixedSizeDrawable.getConstantState();
+    assertThat(constantState).isNotNull();
+
+    Drawable copy = constantState.newDrawable();
+    assertThat(copy).isInstanceOf(FixedSizeDrawable.class);
+    assertThat(copy.getIntrinsicWidth()).isEqualTo(80);
+    assertThat(copy.getIntrinsicHeight()).isEqualTo(120);
+
+    Drawable copyWithResources =
+        constantState.newDrawable(ApplicationProvider.getApplicationContext().getResources());
+    assertThat(copyWithResources).isInstanceOf(FixedSizeDrawable.class);
+    assertThat(copyWithResources.getIntrinsicWidth()).isEqualTo(80);
+    assertThat(copyWithResources.getIntrinsicHeight()).isEqualTo(120);
   }
 
   private abstract static class AnimatedDrawable extends Drawable implements Animatable {

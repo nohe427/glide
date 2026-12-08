@@ -18,7 +18,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import com.bumptech.glide.manager.ConnectivityMonitor.ConnectivityListener;
-import com.bumptech.glide.util.GlideSuppliers;
 import com.bumptech.glide.util.GlideSuppliers.GlideSupplier;
 import com.bumptech.glide.util.Synthetic;
 import com.bumptech.glide.util.Util;
@@ -46,7 +45,10 @@ final class SingletonConnectivityReceiver {
     if (instance == null) {
       synchronized (SingletonConnectivityReceiver.class) {
         if (instance == null) {
-          instance = new SingletonConnectivityReceiver(context.getApplicationContext());
+          Context applicationContext = context.getApplicationContext();
+          instance =
+              new SingletonConnectivityReceiver(
+                  applicationContext != null ? applicationContext : context);
         }
       }
     }
@@ -60,13 +62,25 @@ final class SingletonConnectivityReceiver {
 
   private SingletonConnectivityReceiver(final @NonNull Context context) {
     GlideSupplier<ConnectivityManager> connectivityManager =
-        GlideSuppliers.memorize(
-            new GlideSupplier<ConnectivityManager>() {
-              @Override
-              public ConnectivityManager get() {
-                return (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        new GlideSupplier<ConnectivityManager>() {
+          private volatile boolean initialized;
+          private ConnectivityManager instance;
+
+          @Override
+          public ConnectivityManager get() {
+            if (!initialized) {
+              synchronized (this) {
+                if (!initialized) {
+                  instance =
+                      (ConnectivityManager)
+                          context.getSystemService(Context.CONNECTIVITY_SERVICE);
+                  initialized = true;
+                }
               }
-            });
+            }
+            return instance;
+          }
+        };
     ConnectivityListener connectivityListener =
         new ConnectivityListener() {
           @Override
@@ -186,9 +200,13 @@ final class SingletonConnectivityReceiver {
     @SuppressLint("MissingPermission")
     @Override
     public boolean register() {
-      isConnected = connectivityManager.get().getActiveNetwork() != null;
       try {
-        connectivityManager.get().registerDefaultNetworkCallback(networkCallback);
+        ConnectivityManager manager = connectivityManager.get();
+        if (manager == null) {
+          return false;
+        }
+        isConnected = manager.getActiveNetwork() != null;
+        manager.registerDefaultNetworkCallback(networkCallback);
         return true;
         // See b/201664814, b/204226444: At least TooManyRequestsException is not public and
         // doesn't extend from any subclass :/.
@@ -202,7 +220,17 @@ final class SingletonConnectivityReceiver {
 
     @Override
     public void unregister() {
-      connectivityManager.get().unregisterNetworkCallback(networkCallback);
+      try {
+        ConnectivityManager manager = connectivityManager.get();
+        if (manager == null) {
+          return;
+        }
+        manager.unregisterNetworkCallback(networkCallback);
+      } catch (RuntimeException e) {
+        if (Log.isLoggable(TAG, Log.WARN)) {
+          Log.w(TAG, "Failed to unregister callback", e);
+        }
+      }
     }
   }
 
@@ -246,7 +274,8 @@ final class SingletonConnectivityReceiver {
         Context context,
         GlideSupplier<ConnectivityManager> connectivityManager,
         ConnectivityListener listener) {
-      this.context = context.getApplicationContext();
+      Context applicationContext = context.getApplicationContext();
+      this.context = applicationContext != null ? applicationContext : context;
       this.connectivityManager = connectivityManager;
       this.listener = listener;
     }
@@ -350,7 +379,11 @@ final class SingletonConnectivityReceiver {
     boolean isConnected() {
       NetworkInfo networkInfo;
       try {
-        networkInfo = connectivityManager.get().getActiveNetworkInfo();
+        ConnectivityManager manager = connectivityManager.get();
+        if (manager == null) {
+          return true;
+        }
+        networkInfo = manager.getActiveNetworkInfo();
       } catch (RuntimeException e) {
         // #1405 shows that this throws a SecurityException.
         // b/70869360 shows that this throws NullPointerException on APIs 22, 23, and 24.
