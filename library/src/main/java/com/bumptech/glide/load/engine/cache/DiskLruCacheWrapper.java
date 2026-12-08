@@ -27,7 +27,12 @@ public class DiskLruCacheWrapper implements DiskCache {
   private final File directory;
   private final long maxSize;
   private final DiskCacheWriteLocker writeLocker = new DiskCacheWriteLocker();
-  private DiskLruCache diskLruCache;
+  private final Object clearLock = new Object();
+  private volatile DiskLruCache diskLruCache;
+  private volatile long cacheEpoch;
+  private int activeOperations;
+  private int pendingClears;
+  private boolean clearing;
 
   /**
    * Get a DiskCache in the given directory and size. If a disk cache has already been created with
@@ -80,6 +85,83 @@ public class DiskLruCacheWrapper implements DiskCache {
     return diskLruCache;
   }
 
+  private DiskLruCache getOrOpenDiskCache() throws IOException {
+    DiskLruCache cache = diskLruCache;
+    if (cache != null) {
+      return cache;
+    }
+    return getDiskCache();
+  }
+
+  private void acquireOperation() {
+    boolean interrupted = false;
+    synchronized (clearLock) {
+      while (clearing || pendingClears > 0) {
+        try {
+          clearLock.wait();
+        } catch (InterruptedException e) {
+          interrupted = true;
+        }
+      }
+      activeOperations++;
+    }
+    if (interrupted) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  private void releaseOperation() {
+    synchronized (clearLock) {
+      activeOperations--;
+      if (activeOperations == 0 && pendingClears > 0) {
+        clearLock.notifyAll();
+      }
+    }
+  }
+
+  private void acquireClear() {
+    boolean interrupted = false;
+    boolean registered = false;
+    synchronized (clearLock) {
+      try {
+        while (clearing || activeOperations > 0) {
+          if (!registered) {
+            pendingClears++;
+            registered = true;
+          }
+          try {
+            clearLock.wait();
+          } catch (InterruptedException e) {
+            interrupted = true;
+          }
+        }
+        if (registered) {
+          pendingClears--;
+          registered = false;
+        }
+        clearing = true;
+        cacheEpoch++;
+      } finally {
+        if (registered) {
+          pendingClears--;
+          if (pendingClears == 0 && !clearing) {
+            clearLock.notifyAll();
+          }
+        }
+        if (interrupted) {
+          Thread.currentThread().interrupt();
+        }
+      }
+    }
+  }
+
+  private void releaseClear() {
+    synchronized (clearLock) {
+      clearing = false;
+      clearLock.notifyAll();
+    }
+  }
+
   @Override
   public File get(Key key) {
     String safeKey = safeKeyGenerator.getSafeKey(key);
@@ -87,11 +169,12 @@ public class DiskLruCacheWrapper implements DiskCache {
       GlideLogger.v(TAG, "Get: Obtained: " + safeKey + " for for Key: " + key);
     }
     File result = null;
+    acquireOperation();
     try {
       // It is possible that the there will be a put in between these two gets. If so that shouldn't
       // be a problem because we will always put the same value at the same key so our input streams
       // will still represent the same data.
-      final DiskLruCache.Value value = getDiskCache().get(safeKey);
+      final DiskLruCache.Value value = getOrOpenDiskCache().get(safeKey);
       if (value != null) {
         result = value.getFile();
       }
@@ -99,6 +182,8 @@ public class DiskLruCacheWrapper implements DiskCache {
       if (GlideLogger.isLoggable(TAG, GlideLogger.WARN)) {
         GlideLogger.w(TAG, "Unable to get from disk cache", e);
       }
+    } finally {
+      releaseOperation();
     }
     return result;
   }
@@ -114,26 +199,41 @@ public class DiskLruCacheWrapper implements DiskCache {
         GlideLogger.v(TAG, "Put: Obtained: " + safeKey + " for for Key: " + key);
       }
       try {
-        // We assume we only need to put once, so if data was written while we were trying to get
-        // the lock, we can simply abort.
-        DiskLruCache diskCache = getDiskCache();
-        Value current = diskCache.get(safeKey);
-        if (current != null) {
-          return;
+        DiskLruCache diskCache;
+        DiskLruCache.Editor editor;
+        File file;
+        long editEpoch;
+        // Release the clear gate before invoking writer.write(file) so slow or reentrant writers
+        // never block or deadlock concurrent clear() calls; commit/abort verifies cacheEpoch below.
+        acquireOperation();
+        try {
+          // We assume we only need to put once, so if data was written while we were trying to get
+          // the lock, we can simply abort.
+          diskCache = getOrOpenDiskCache();
+          Value current = diskCache.get(safeKey);
+          if (current != null) {
+            return;
+          }
+
+          editor = diskCache.edit(safeKey);
+          if (editor == null) {
+            throw new IllegalStateException("Had two simultaneous puts for: " + safeKey);
+          }
+          File dirtyFile = null;
+          try {
+            dirtyFile = editor.getFile();
+          } finally {
+            if (dirtyFile == null) {
+              editor.abortUnlessCommitted();
+            }
+          }
+          file = dirtyFile;
+          editEpoch = cacheEpoch;
+        } finally {
+          releaseOperation();
         }
 
-        DiskLruCache.Editor editor = diskCache.edit(safeKey);
-        if (editor == null) {
-          throw new IllegalStateException("Had two simultaneous puts for: " + safeKey);
-        }
-        try {
-          File file = editor.getFile();
-          if (writer.write(file)) {
-            editor.commit();
-          }
-        } finally {
-          editor.abortUnlessCommitted();
-        }
+        finishPutEdit(diskCache, editEpoch, editor, file, writer);
       } catch (IOException e) {
         if (GlideLogger.isLoggable(TAG, GlideLogger.WARN)) {
           GlideLogger.w(TAG, "Unable to put to disk cache", e);
@@ -144,31 +244,98 @@ public class DiskLruCacheWrapper implements DiskCache {
     }
   }
 
-  @Override
-  public void delete(Key key) {
-    String safeKey = safeKeyGenerator.getSafeKey(key);
+  private void finishPutEdit(
+      DiskLruCache diskCache,
+      long editEpoch,
+      DiskLruCache.Editor editor,
+      File file,
+      Writer writer)
+      throws IOException {
+    boolean handled = false;
     try {
-      getDiskCache().remove(safeKey);
-    } catch (IOException e) {
-      if (GlideLogger.isLoggable(TAG, GlideLogger.WARN)) {
-        GlideLogger.w(TAG, "Unable to delete from disk cache", e);
+      boolean written = writer.write(file);
+      handled = true;
+      completeOrAbortEdit(diskCache, editEpoch, editor, file, written);
+    } finally {
+      if (!handled) {
+        completeOrAbortEdit(diskCache, editEpoch, editor, file, /* commit= */ false);
       }
     }
   }
 
-  @Override
-  public synchronized void clear() {
+  private void completeOrAbortEdit(
+      DiskLruCache diskCache,
+      long editEpoch,
+      DiskLruCache.Editor editor,
+      File file,
+      boolean commit)
+      throws IOException {
+    acquireOperation();
     try {
-      getDiskCache().delete();
-    } catch (IOException e) {
-      if (GlideLogger.isLoggable(TAG, GlideLogger.WARN)) {
-        GlideLogger.w(TAG, "Unable to clear disk cache or disk cache cleared externally", e);
+      if (cacheEpoch == editEpoch && !diskCache.isClosed()) {
+        if (commit) {
+          editor.commit();
+        } else {
+          editor.abortUnlessCommitted();
+        }
+      } else {
+        deleteOrphanDirtyFile(file);
       }
     } finally {
-      // Delete can close the cache but still throw. If we don't null out the disk cache here, every
-      // subsequent request will try to act on a closed disk cache and fail. By nulling out the disk
-      // cache we at least allow for attempts to open the cache in the future. See #2465.
-      resetDiskCache();
+      releaseOperation();
+    }
+  }
+
+  private void deleteOrphanDirtyFile(File file) {
+    if (file.exists() && !file.delete() && GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
+      GlideLogger.v(TAG, "Unable to delete orphan dirty file: " + file);
+    }
+  }
+
+  @Override
+  public void delete(Key key) {
+    String safeKey = safeKeyGenerator.getSafeKey(key);
+    acquireOperation();
+    try {
+      getOrOpenDiskCache().remove(safeKey);
+    } catch (IOException e) {
+      if (GlideLogger.isLoggable(TAG, GlideLogger.WARN)) {
+        GlideLogger.w(TAG, "Unable to delete from disk cache", e);
+      }
+    } finally {
+      releaseOperation();
+    }
+  }
+
+  @Override
+  public void clear() {
+    acquireClear();
+    try {
+      DiskLruCache cache = null;
+      try {
+        cache = getOrOpenDiskCache();
+        cache.delete();
+      } catch (IOException e) {
+        if (GlideLogger.isLoggable(TAG, GlideLogger.WARN)) {
+          GlideLogger.w(TAG, "Unable to clear disk cache or disk cache cleared externally", e);
+        }
+      } finally {
+        // Delete can close the cache but still throw. If we don't null out the disk cache here,
+        // every subsequent request will try to act on a closed disk cache and fail. By nulling out
+        // the disk cache we at least allow for attempts to open the cache in the future. See #2465.
+        if (cache != null && !cache.isClosed()) {
+          try {
+            cache.close();
+          } catch (IOException e) {
+            if (GlideLogger.isLoggable(TAG, GlideLogger.VERBOSE)) {
+              GlideLogger.v(TAG, "Unable to close disk cache after failed clear", e);
+            }
+          }
+        }
+        resetDiskCache();
+      }
+    } finally {
+      releaseClear();
     }
   }
 

@@ -65,6 +65,7 @@ public class Glide implements ComponentCallbacks2 {
           + "returns null (which usually occurs when getActivity() is called before the Fragment "
           + "is attached or after the Fragment is destroyed).";
   private static final String TAG = "Glide";
+  private static final RequestManager[] EMPTY_MANAGERS = new RequestManager[0];
 
   @GuardedBy("Glide.class")
   private static volatile Glide glide;
@@ -553,11 +554,9 @@ public class Glide implements ComponentCallbacks2 {
     // Engine asserts this anyway when removing resources, fail faster and consistently
     Util.assertMainThread();
     // Request managers need to be trimmed before the caches and pools, in order for the latter to
-    // have the most benefit.
-    synchronized (managers) {
-      for (RequestManager manager : managers) {
-        manager.onTrimMemory(level);
-      }
+    // have the most benefit. Snapshot outside the lock to keep managers a leaf lock.
+    for (RequestManager manager : snapshotManagers()) {
+      manager.onTrimMemory(level);
     }
     // memory cache needs to be trimmed before bitmap pool to trim re-pooled Bitmaps too. See #687.
     memoryCache.trimMemory(level);
@@ -761,12 +760,20 @@ public class Glide implements ComponentCallbacks2 {
     return glideContext.getRegistry();
   }
 
-  boolean removeFromManagers(@NonNull Target<?> target) {
+  private RequestManager[] snapshotManagers() {
     synchronized (managers) {
-      for (RequestManager requestManager : managers) {
-        if (requestManager.untrack(target)) {
-          return true;
-        }
+      if (managers.isEmpty()) {
+        return EMPTY_MANAGERS;
+      }
+      return managers.toArray(EMPTY_MANAGERS);
+    }
+  }
+
+  boolean removeFromManagers(@NonNull Target<?> target) {
+    // Release managers before calling untrack() so RequestManager locks never nest inside managers.
+    for (RequestManager requestManager : snapshotManagers()) {
+      if (requestManager.untrack(target)) {
+        return true;
       }
     }
 

@@ -390,13 +390,17 @@ public class RequestManager
    * all completed requests.
    */
   @Override
-  public synchronized void onDestroy() {
-    targetTracker.onDestroy();
-    clearRequests();
-    requestTracker.clearRequests();
-    lifecycle.removeListener(this);
-    lifecycle.removeListener(connectivityMonitor);
-    Util.removeCallbacksOnUiThread(addSelfToLifecycle);
+  public void onDestroy() {
+    synchronized (this) {
+      targetTracker.onDestroy();
+      clearRequests();
+      requestTracker.clearRequests();
+      lifecycle.removeListener(this);
+      lifecycle.removeListener(connectivityMonitor);
+      Util.removeCallbacksOnUiThread(addSelfToLifecycle);
+    }
+    // Unregister outside synchronized(this) to shorten lock hold time and avoid lock inversion
+    // with Glide.managers.
     glide.unregisterRequestManager(this);
   }
 

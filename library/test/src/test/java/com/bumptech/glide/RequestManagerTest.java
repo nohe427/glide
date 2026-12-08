@@ -3,9 +3,11 @@ package com.bumptech.glide;
 import static com.bumptech.glide.RobolectricConstants.ROBOLECTRIC_SDK;
 import static com.bumptech.glide.tests.BackgroundUtil.testInBackground;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -23,7 +25,9 @@ import com.bumptech.glide.manager.ConnectivityMonitorFactory;
 import com.bumptech.glide.manager.Lifecycle;
 import com.bumptech.glide.manager.RequestManagerTreeNode;
 import com.bumptech.glide.manager.RequestTracker;
+import com.bumptech.glide.request.Request;
 import com.bumptech.glide.request.target.CustomTarget;
+import com.bumptech.glide.request.target.Target;
 import com.bumptech.glide.request.transition.Transition;
 import com.bumptech.glide.tests.BackgroundUtil;
 import com.bumptech.glide.tests.TearDownGlide;
@@ -31,10 +35,14 @@ import java.io.File;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentMatchers;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.mockito.invocation.InvocationOnMock;
@@ -295,5 +303,165 @@ public class RequestManagerTest {
 
     parent.load(file).into(target);
     child.clear(target);
+  }
+
+  @Test
+  public void onDestroy_concurrentWithClearFromAnotherManager_doesNotDeadlock() throws Exception {
+    Glide glide = Glide.get(context);
+    Lifecycle destroyLifecycle = mock(Lifecycle.class);
+    final RequestManager managerToDestroy =
+        new RequestManager(glide, destroyLifecycle, treeNode, context);
+    final RequestManager clearingManager =
+        new RequestManager(glide, mock(Lifecycle.class), treeNode, context);
+
+    @SuppressWarnings("unchecked")
+    final Target<Drawable> foreignTarget = mock(Target.class);
+    final Request foreignRequest = mock(Request.class);
+    when(foreignTarget.getRequest()).thenReturn(foreignRequest);
+
+    final CountDownLatch inManagerUntrack = new CountDownLatch(1);
+    final CountDownLatch allowUntrackFinish = new CountDownLatch(1);
+    when(requestTracker.clearAndRemove(foreignRequest))
+        .thenAnswer(
+            new Answer<Boolean>() {
+              @Override
+              public Boolean answer(InvocationOnMock invocation) throws Throwable {
+                inManagerUntrack.countDown();
+                assertTrue(allowUntrackFinish.await(5, TimeUnit.SECONDS));
+                return false;
+              }
+            });
+
+    final CountDownLatch inManagerDestroy = new CountDownLatch(1);
+    final CountDownLatch allowDestroyFinish = new CountDownLatch(1);
+    doAnswer(
+            new Answer<Void>() {
+              @Override
+              public Void answer(InvocationOnMock invocation) throws Throwable {
+                inManagerDestroy.countDown();
+                assertTrue(allowDestroyFinish.await(5, TimeUnit.SECONDS));
+                return null;
+              }
+            })
+        .when(destroyLifecycle)
+        .removeListener(managerToDestroy);
+
+    final AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread destroyThread =
+        new Thread(
+            new Runnable() {
+              @Override
+              public void run() {
+                try {
+                  managerToDestroy.onDestroy();
+                } catch (Throwable t) {
+                  failure.compareAndSet(null, t);
+                }
+              }
+            });
+    Thread clearThread =
+        new Thread(
+            new Runnable() {
+              @Override
+              public void run() {
+                try {
+                  clearingManager.clear(foreignTarget);
+                } catch (Throwable t) {
+                  failure.compareAndSet(null, t);
+                }
+              }
+            });
+
+    destroyThread.start();
+    clearThread.start();
+
+    assertTrue(inManagerDestroy.await(5, TimeUnit.SECONDS));
+    assertTrue(inManagerUntrack.await(5, TimeUnit.SECONDS));
+
+    allowDestroyFinish.countDown();
+    allowUntrackFinish.countDown();
+
+    destroyThread.join(5000);
+    clearThread.join(5000);
+
+    assertFalse("Potential deadlock in onDestroy()", destroyThread.isAlive());
+    assertFalse("Potential deadlock in clear()", clearThread.isAlive());
+    assertNull(failure.get());
+    verify(foreignTarget).setRequest(null);
+    verify(foreignRequest).clear();
+  }
+
+  @Test
+  public void onDestroy_andClearStressAcrossThreads_doesNotDeadlockOrThrow() throws Exception {
+    final Glide glide = Glide.get(context);
+    final int pairs = 20;
+    final AtomicReference<Throwable> failure = new AtomicReference<>();
+
+    for (int i = 0; i < pairs; i++) {
+      final RequestManager victim =
+          new RequestManager(glide, mock(Lifecycle.class), treeNode, context);
+      final RequestManager other =
+          new RequestManager(glide, mock(Lifecycle.class), treeNode, context);
+      @SuppressWarnings("unchecked")
+      final Target<Drawable> ownedTarget = mock(Target.class);
+      final Request ownedRequest = mock(Request.class);
+      final AtomicReference<Request> targetRequest = new AtomicReference<>(ownedRequest);
+      when(ownedTarget.getRequest())
+          .thenAnswer(
+              new Answer<Request>() {
+                @Override
+                public Request answer(InvocationOnMock invocation) {
+                  return targetRequest.get();
+                }
+              });
+      doAnswer(
+              new Answer<Void>() {
+                @Override
+                public Void answer(InvocationOnMock invocation) {
+                  targetRequest.set((Request) invocation.getArguments()[0]);
+                  return null;
+                }
+              })
+          .when(ownedTarget)
+          .setRequest(ArgumentMatchers.<Request>any());
+      victim.track(ownedTarget, ownedRequest);
+
+      final CountDownLatch pairStart = new CountDownLatch(1);
+      Thread destroyThread =
+          new Thread(
+              new Runnable() {
+                @Override
+                public void run() {
+                  try {
+                    assertTrue(pairStart.await(5, TimeUnit.SECONDS));
+                    victim.onDestroy();
+                  } catch (Throwable t) {
+                    failure.compareAndSet(null, t);
+                  }
+                }
+              });
+      Thread clearThread =
+          new Thread(
+              new Runnable() {
+                @Override
+                public void run() {
+                  try {
+                    assertTrue(pairStart.await(5, TimeUnit.SECONDS));
+                    other.clear(ownedTarget);
+                  } catch (Throwable t) {
+                    failure.compareAndSet(null, t);
+                  }
+                }
+              });
+      destroyThread.start();
+      clearThread.start();
+      pairStart.countDown();
+      destroyThread.join(5000);
+      clearThread.join(5000);
+      assertFalse("Deadlock in concurrent onDestroy", destroyThread.isAlive());
+      assertFalse("Deadlock in concurrent clear", clearThread.isAlive());
+      assertNull(targetRequest.get());
+    }
+    assertNull(failure.get());
   }
 }

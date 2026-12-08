@@ -20,6 +20,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
+import android.content.ComponentCallbacks2;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.res.AssetFileDescriptor;
@@ -73,6 +74,10 @@ import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -705,6 +710,93 @@ public class GlideTest {
     requestManager.clear(target);
 
     assertThat(target.getRequest()).isNull();
+  }
+
+  @Test
+  public void trimMemory_concurrentWithRequestManagerOnDestroy_doesNotDeadlockOrThrow()
+      throws Exception {
+    Glide glide = Glide.get(context);
+    final CountDownLatch inTrimDescendants = new CountDownLatch(1);
+    final CountDownLatch allowTrimContinue = new CountDownLatch(1);
+    RequestManager trimManager =
+        new RequestManager(
+            glide,
+            mock(Lifecycle.class),
+            new RequestManagerTreeNode() {
+              @NonNull
+              @Override
+              public Set<RequestManager> getDescendants() {
+                inTrimDescendants.countDown();
+                try {
+                  assertThat(allowTrimContinue.await(5, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new AssertionError(e);
+                }
+                return Collections.emptySet();
+              }
+            },
+            context);
+    trimManager.setPauseAllRequestsOnTrimMemoryModerate(true);
+
+    Lifecycle destroyLifecycle = mock(Lifecycle.class);
+    final RequestManager managerToDestroy =
+        new RequestManager(glide, destroyLifecycle, treeNode, context);
+    final CountDownLatch inDestroyLock = new CountDownLatch(1);
+    final CountDownLatch allowDestroyContinue = new CountDownLatch(1);
+    doAnswer(
+            new Answer<Void>() {
+              @Override
+              public Void answer(InvocationOnMock invocation) throws Throwable {
+                inDestroyLock.countDown();
+                assertThat(allowDestroyContinue.await(5, TimeUnit.SECONDS)).isTrue();
+                return null;
+              }
+            })
+        .when(destroyLifecycle)
+        .removeListener(managerToDestroy);
+
+    final AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread destroyThread =
+        new Thread(
+            new Runnable() {
+              @Override
+              public void run() {
+                try {
+                  managerToDestroy.onDestroy();
+                } catch (Throwable t) {
+                  failure.compareAndSet(null, t);
+                }
+              }
+            });
+    Thread coordinatorThread =
+        new Thread(
+            new Runnable() {
+              @Override
+              public void run() {
+                try {
+                  assertThat(inDestroyLock.await(5, TimeUnit.SECONDS)).isTrue();
+                  assertThat(inTrimDescendants.await(5, TimeUnit.SECONDS)).isTrue();
+                } catch (Throwable t) {
+                  failure.compareAndSet(null, t);
+                } finally {
+                  allowDestroyContinue.countDown();
+                  allowTrimContinue.countDown();
+                }
+              }
+            });
+
+    destroyThread.start();
+    coordinatorThread.start();
+
+    glide.trimMemory(ComponentCallbacks2.TRIM_MEMORY_MODERATE);
+
+    destroyThread.join(5000);
+    coordinatorThread.join(5000);
+
+    assertThat(destroyThread.isAlive()).isFalse();
+    assertThat(coordinatorThread.isAlive()).isFalse();
+    assertThat(failure.get()).isNull();
   }
 
   @Test
