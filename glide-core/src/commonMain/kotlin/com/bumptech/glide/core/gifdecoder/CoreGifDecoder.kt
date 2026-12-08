@@ -193,23 +193,25 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
 
     private fun validateFrameState(): CoreGifHeader? {
         val h = header
-        if (!hasValidFrameState(h)) {
-            if (CoreLogger.isLoggable(TAG, CoreLogger.DEBUG)) {
-                CoreLogger.d(
-                    TAG,
-                    "Unable to decode frame, frameCount=${h?.frameCount}," +
-                        " framePointer=$framePointer",
-                )
+        return when {
+            statusValue == STATUS_FORMAT_ERROR || statusValue == STATUS_OPEN_ERROR -> {
+                if (CoreLogger.isLoggable(TAG, CoreLogger.DEBUG)) {
+                    CoreLogger.d(TAG, "Unable to decode frame, status=$statusValue")
+                }
+                null
             }
-            statusValue = STATUS_FORMAT_ERROR
-        }
-        return if (statusValue == STATUS_FORMAT_ERROR || statusValue == STATUS_OPEN_ERROR) {
-            if (CoreLogger.isLoggable(TAG, CoreLogger.DEBUG)) {
-                CoreLogger.d(TAG, "Unable to decode frame, status=$statusValue")
+            !hasValidFrameState(h) -> {
+                if (CoreLogger.isLoggable(TAG, CoreLogger.DEBUG)) {
+                    CoreLogger.d(
+                        TAG,
+                        "Unable to decode frame, frameCount=${h?.frameCount}," +
+                            " framePointer=$framePointer",
+                    )
+                }
+                statusValue = STATUS_FORMAT_ERROR
+                null
             }
-            null
-        } else {
-            h
+            else -> h
         }
     }
 
@@ -264,13 +266,12 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
     @Suppress("UNUSED_PARAMETER")
     public fun read(source: BufferedSource?, contentLength: Int = 0): Int =
         lock.withLock {
+            var bytes: ByteArray? = null
             if (source != null) {
                 try {
-                    val bytes = source.readByteArray()
-                    readLocked(bytes)
+                    bytes = source.readByteArray()
                 } catch (e: IOException) {
                     CoreLogger.w(TAG, "Error reading data from source", e)
-                    statusValue = STATUS_OPEN_ERROR
                 } finally {
                     try {
                         source.close()
@@ -278,10 +279,8 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
                         CoreLogger.w(TAG, "Error closing source", e)
                     }
                 }
-            } else {
-                statusValue = STATUS_OPEN_ERROR
             }
-            statusValue
+            readLocked(bytes)
         }
 
     /**
@@ -293,13 +292,9 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
     public fun read(data: ByteArray?): Int = lock.withLock { readLocked(data) }
 
     private fun readLocked(data: ByteArray?): Int {
-        if (data == null) {
-            statusValue = STATUS_OPEN_ERROR
-            return statusValue
-        }
-        val parsedHeader = getHeaderParser().setData(data).parseHeader()
+        val parsedHeader = if (data != null) getHeaderParser().setData(data).parseHeader() else null
         header = parsedHeader
-        if (parsedHeader.status == STATUS_OK) {
+        if (data != null && parsedHeader != null && parsedHeader.status == STATUS_OK) {
             setDataLocked(
                 parsedHeader,
                 data,
@@ -307,8 +302,10 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
                 length = data.size,
                 requestedSampleSize = 1,
             )
+        } else {
+            resetDecodedState()
+            statusValue = parsedHeader?.status ?: STATUS_OPEN_ERROR
         }
-        statusValue = parsedHeader.status
         return statusValue
     }
 
@@ -316,11 +313,7 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
     public fun clear() {
         lock.withLock {
             header = null
-            releaseScratchArrays()
-            rawData = ByteArray(0)
-            rawDataOffset = 0
-            rawDataLimit = 0
-            isFirstFrameTransparent = null
+            resetDecodedState()
             block?.let(arrayPool::put)
             block = null
         }
@@ -409,6 +402,18 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
         mainScratch = arrayPool.getIntArray(downsampledPixels)
     }
 
+    private fun resetDecodedState() {
+        releaseScratchArrays()
+        rawData = ByteArray(0)
+        rawDataOffset = 0
+        rawDataLimit = 0
+        isFirstFrameTransparent = null
+        savePrevious = false
+        framePointer = INITIAL_FRAME_POINTER
+        downsampledWidth = 0
+        downsampledHeight = 0
+    }
+
     private fun releaseScratchArrays() {
         mainPixels?.let(arrayPool::put)
         mainPixels = null
@@ -416,6 +421,7 @@ public class CoreGifDecoder(private val arrayPool: CoreLruArrayPool = CoreLruArr
         mainScratch = null
         previousScratch?.let(arrayPool::put)
         previousScratch = null
+        act = null
     }
 
     private fun getHeaderParser(): CoreGifHeaderParser {

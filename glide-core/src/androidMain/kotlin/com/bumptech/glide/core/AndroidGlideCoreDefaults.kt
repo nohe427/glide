@@ -152,10 +152,15 @@ private class AndroidDefaultsGlideCoreModule(
         decoded: com.bumptech.glide.core.gifdecoder.DecodedGifFirstFrame
     ): AndroidPlatformImageResource {
         val firstFrame = AndroidGifBitmapBridge.toBitmap(decoded.firstFrame)
-        val drawable = CoreGifDrawable(decoded, firstFrame)
-        return AndroidPlatformImageResource(AndroidPlatformImage.DrawableImage(drawable)) { image ->
-            ((image as? AndroidPlatformImage.DrawableImage)?.drawable as? CoreGifDrawable)
-                ?.recycle()
+        return if (decoded.header.frameCount <= 1) {
+            decoded.decoder.clear()
+            AndroidPlatformImageResource(AndroidPlatformImage.BitmapImage(firstFrame))
+        } else {
+            val drawable = CoreGifDrawable(decoded, firstFrame)
+            AndroidPlatformImageResource(AndroidPlatformImage.DrawableImage(drawable)) { image ->
+                ((image as? AndroidPlatformImage.DrawableImage)?.drawable as? CoreGifDrawable)
+                    ?.recycle()
+            }
         }
     }
 }

@@ -8,7 +8,6 @@ import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.CoreResourceDecoder
 import com.bumptech.glide.core.load.engine.CoreResource
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
-import com.bumptech.glide.core.request.target.CoreTarget
 import kotlin.reflect.KClass
 import okio.BufferedSource
 import okio.FileSystem
@@ -89,6 +88,9 @@ internal object CoreGifDecodeSupport {
     fun isAnimationDisabled(options: CoreOptions): Boolean =
         options.get(CoreGifDecoder.DISABLE_ANIMATION_OPTION) == true
 
+    fun isUsableFrameStatus(status: Int): Boolean =
+        status == CoreGifDecoder.STATUS_OK || status == CoreGifDecoder.STATUS_PARTIAL_DECODE
+
     fun computeGifSampleSize(
         headerWidth: Int,
         headerHeight: Int,
@@ -96,8 +98,7 @@ internal object CoreGifDecodeSupport {
         targetHeight: Int,
     ): Int {
         val canDownsample =
-            hasPositiveExtent(headerWidth, headerHeight) &&
-                hasResolvableTargetExtent(targetWidth, targetHeight)
+            headerWidth > 0 && headerHeight > 0 && targetWidth > 0 && targetHeight > 0
         return if (!canDownsample) {
             1
         } else {
@@ -149,40 +150,46 @@ internal object CoreGifDecodeSupport {
         if (rawBytes.isNotEmpty()) {
             val safeBytes = if (copyBytes) rawBytes.copyOf() else rawBytes
             val header = CoreGifHeaderParser().setData(safeBytes).parseHeader()
-            if (header.status == CoreGifDecoder.STATUS_OK && header.frameCount > 0) {
-                val sampleSize =
-                    computeGifSampleSize(header.width, header.height, targetWidth, targetHeight)
-                val decoder = createDecoderAtFirstFrame(header, safeBytes, sampleSize, arrayPool)
-                val firstFrame = decoder?.getNextFrame()
-                if (
-                    decoder != null &&
-                        firstFrame != null &&
-                        decoder.status == CoreGifDecoder.STATUS_OK
-                ) {
-                    result =
-                        DecodedGifFirstFrame(safeBytes, header, sampleSize, firstFrame, decoder)
-                } else {
-                    decoder?.clear()
-                }
-            }
+            val sampleSize =
+                computeGifSampleSize(header.width, header.height, targetWidth, targetHeight)
+            result = decodeFirstFrame(header, safeBytes, sampleSize, arrayPool)
+        }
+        return result
+    }
+
+    fun decodeFirstFrame(
+        bytes: ByteArray,
+        sampleSize: Int,
+        arrayPool: CoreLruArrayPool = CoreLruArrayPool(),
+    ): DecodedGifFirstFrame? {
+        var result: DecodedGifFirstFrame? = null
+        if (bytes.isNotEmpty()) {
+            val header = CoreGifHeaderParser().setData(bytes).parseHeader()
+            result = decodeFirstFrame(header, bytes, sampleSize, arrayPool)
         }
         return result
     }
 
     fun createDecoderAtFirstFrame(
-        header: CoreGifHeader,
         bytes: ByteArray,
         sampleSize: Int,
         arrayPool: CoreLruArrayPool = CoreLruArrayPool(),
-    ): CoreGifDecoder? {
-        var initialized: CoreGifDecoder? = null
+    ): CoreGifDecoder? = decodeFirstFrame(bytes, sampleSize, arrayPool)?.decoder
+
+    private fun decodeFirstFrame(
+        header: CoreGifHeader,
+        bytes: ByteArray,
+        sampleSize: Int,
+        arrayPool: CoreLruArrayPool,
+    ): DecodedGifFirstFrame? {
+        var result: DecodedGifFirstFrame? = null
         if (header.status == CoreGifDecoder.STATUS_OK && header.frameCount > 0) {
             val decoder = CoreGifDecoder(header, bytes, sampleSize, arrayPool)
             if (decoder.status == CoreGifDecoder.STATUS_OK) {
                 decoder.advance()
                 val firstFrame = decoder.getNextFrame()
-                if (firstFrame != null && decoder.status == CoreGifDecoder.STATUS_OK) {
-                    initialized = decoder
+                if (firstFrame != null && isUsableFrameStatus(decoder.status)) {
+                    result = DecodedGifFirstFrame(bytes, header, sampleSize, firstFrame, decoder)
                 } else {
                     decoder.clear()
                 }
@@ -190,16 +197,7 @@ internal object CoreGifDecodeSupport {
                 decoder.clear()
             }
         }
-        return initialized
-    }
-
-    fun createDecoderAtFirstFrame(
-        bytes: ByteArray,
-        sampleSize: Int,
-        arrayPool: CoreLruArrayPool = CoreLruArrayPool(),
-    ): CoreGifDecoder? {
-        val header = CoreGifHeaderParser().setData(bytes).parseHeader()
-        return createDecoderAtFirstFrame(header, bytes, sampleSize, arrayPool)
+        return result
     }
 
     fun <R : Any> decodeWithBuilder(
@@ -227,11 +225,6 @@ internal object CoreGifDecodeSupport {
                 }
         }
     }
-
-    private fun hasPositiveExtent(w: Int, h: Int): Boolean = w > 0 && h > 0
-
-    private fun hasResolvableTargetExtent(w: Int, h: Int): Boolean =
-        hasPositiveExtent(w, h) && w != CoreTarget.SIZE_ORIGINAL && h != CoreTarget.SIZE_ORIGINAL
 }
 
 /** Generic [CoreRegistry.BUCKET_ANIMATION] decoder for GIF [ByteArray] inputs. */
@@ -276,7 +269,7 @@ internal class AnimatedGifBufferedSourceDecoder<R : Any>(
         options: CoreOptions,
     ): CoreResource<R>? =
         CoreGifDecodeSupport.decodeWithBuilder(
-            rawBytes = source.readByteArray(),
+            rawBytes = source.peek().readByteArray(),
             width = width,
             height = height,
             options = options,

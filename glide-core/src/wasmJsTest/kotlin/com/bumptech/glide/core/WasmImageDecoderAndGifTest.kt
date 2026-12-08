@@ -3,16 +3,24 @@
 
 package com.bumptech.glide.core
 
+import com.bumptech.glide.core.gifdecoder.AnimatedGifBufferedSourceDecoder
 import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
 import com.bumptech.glide.core.gifdecoder.CoreGifHeaderParser
+import com.bumptech.glide.core.gifdecoder.GifAnimationPayload
 import com.bumptech.glide.core.gifdecoder.GifBytesTestUtil
 import com.bumptech.glide.core.gifdecoder.GifFrameBuffer
 import com.bumptech.glide.core.gifdecoder.WasmGifImageAdapter
 import com.bumptech.glide.core.gifdecoder.toWasmPlatformImage
 import com.bumptech.glide.core.load.CoreOptions
+import com.bumptech.glide.core.load.data.CoreDataRewinderRegistry
+import com.bumptech.glide.core.load.engine.CoreDecodePath
+import com.bumptech.glide.core.load.engine.CoreResource
+import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
+import com.bumptech.glide.core.load.resource.bitmap.CoreDefaultImageHeaderParser
 import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
 import com.bumptech.glide.core.load.resource.bitmap.WasmByteArrayImageDecoder
 import com.bumptech.glide.core.load.resource.bitmap.WasmImageDecoder
+import com.bumptech.glide.core.load.resource.transcode.CoreUnitTranscoder
 import com.bumptech.glide.core.request.target.CoreTarget
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
@@ -29,6 +37,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import okio.Buffer
+import okio.BufferedSource
 
 private fun saveImageBitmapGlobals(): JsAny =
     js("({ createImageBitmap: globalThis.createImageBitmap, ImageData: globalThis.ImageData })")
@@ -642,6 +651,120 @@ public class WasmImageDecoderAndGifTest {
             assertEquals(2, imageMockCloseCount(state))
             fallbackRes.recycle()
             assertEquals(3, imageMockCloseCount(state))
+        } finally {
+            restoreImageBitmapGlobals(saved)
+        }
+    }
+
+    private fun buildWasmGifDecodePath():
+        CoreDecodePath<BufferedSource, WasmPlatformImage, WasmPlatformImage> {
+        val parsers = listOf(CoreDefaultImageHeaderParser())
+        val pool = CoreLruArrayPool()
+        val gifDecoder =
+            AnimatedGifBufferedSourceDecoder({ parsers }, pool) { decoded ->
+                decoded.decoder.clear()
+                val payload =
+                    if (decoded.header.frameCount > 1) {
+                        GifAnimationPayload(decoded.bytes, decoded.sampleSize)
+                    } else {
+                        null
+                    }
+                WasmPlatformImageResource(
+                    WasmPlatformImage.fromPixelsWithAnimation(
+                        width = decoded.firstFrame.width,
+                        height = decoded.firstFrame.height,
+                        pixels = decoded.firstFrame.pixels,
+                        hasAlpha = decoded.firstFrame.hasAlpha,
+                        animatedGif = payload,
+                    )
+                )
+            }
+        return CoreDecodePath(
+            dataClass = BufferedSource::class,
+            resourceClass = WasmPlatformImage::class,
+            transcodeClass = WasmPlatformImage::class,
+            decoders = listOf(gifDecoder, WasmImageDecoder({ parsers }, pool)),
+            transcoder = CoreUnitTranscoder.get(),
+        )
+    }
+
+    private fun passthroughDecodeCallback(): CoreDecodePath.DecodeCallback<WasmPlatformImage> =
+        object : CoreDecodePath.DecodeCallback<WasmPlatformImage> {
+            override fun onResourceDecoded(
+                resource: CoreResource<WasmPlatformImage>
+            ): CoreResource<WasmPlatformImage> = resource
+        }
+
+    @Test
+    public fun animatedGifBufferedSourceFallbackLeavesStreamUnconsumedOnWasm() = runTest {
+        val saved = saveImageBitmapGlobals()
+        try {
+            val state = installImageBitmapMock(defaultWidth = 120, defaultHeight = 80)
+            val decodePath = buildWasmGifDecodePath()
+            val zeroFrameOut = Buffer()
+            GifBytesTestUtil.writeHeaderAndLsd(zeroFrameOut, 120, 80, hasGct = true, 0)
+            GifBytesTestUtil.writeRgbColorTable(zeroFrameOut, intArrayOf(0xFF0000, 0x0000FF))
+            GifBytesTestUtil.writeTrailer(zeroFrameOut)
+            val options =
+                CoreOptions().set(CoreDownsampleStrategy.OPTION, CoreDownsampleStrategy.FIT_CENTER)
+            val fallbackRes =
+                assertNotNull(
+                    decodePath.decodeSuspending(
+                        rewinder = CoreDataRewinderRegistry().build<BufferedSource>(zeroFrameOut),
+                        width = 60,
+                        height = 60,
+                        options = options,
+                        callback = passthroughDecodeCallback(),
+                    )
+                )
+            assertEquals(1, imageMockCallCount(state))
+            assertEquals(60, imageMockResizeWidth(state))
+            assertEquals(40, imageMockResizeHeight(state))
+            fallbackRes.recycle()
+        } finally {
+            restoreImageBitmapGlobals(saved)
+        }
+    }
+
+    @Test
+    public fun animatedGifBufferedSourceDecodesPartialFrameZeroOnWasm() = runTest {
+        val saved = saveImageBitmapGlobals()
+        try {
+            val state = installImageBitmapMock(defaultWidth = 2, defaultHeight = 2)
+            val decodePath = buildWasmGifDecodePath()
+            val partialOut = Buffer()
+            GifBytesTestUtil.writeHeaderAndLsd(partialOut, 2, 2, hasGct = true, 1)
+            GifBytesTestUtil.writeRgbColorTable(
+                partialOut,
+                intArrayOf(0x000000, 0xFF0000, 0x0000FF, 0x00FF00),
+            )
+            GifBytesTestUtil.writeGraphicsControlExtension(
+                partialOut,
+                delayTime = 5,
+                hasTransparency = true,
+                transparentIndex = 0,
+            )
+            GifBytesTestUtil.writeImageDescriptor(partialOut, 0, 0, 2, 2, false, 0)
+            partialOut.writeByte(2)
+            partialOut.writeByte(2)
+            partialOut.writeByte(0xCC)
+            partialOut.writeByte(0x0B)
+            partialOut.writeByte(0x00)
+            GifBytesTestUtil.writeTrailer(partialOut)
+
+            val partialRes =
+                assertNotNull(
+                    decodePath.decodeSuspending(
+                        rewinder = CoreDataRewinderRegistry().build<BufferedSource>(partialOut),
+                        width = CoreTarget.SIZE_ORIGINAL,
+                        height = CoreTarget.SIZE_ORIGINAL,
+                        options = CoreOptions(),
+                        callback = passthroughDecodeCallback(),
+                    )
+                )
+            assertEquals(0, imageMockCallCount(state))
+            assertEquals(0xFFFF0000.toInt(), partialRes.get().pixels!![0])
+            partialRes.recycle()
         } finally {
             restoreImageBitmapGlobals(saved)
         }

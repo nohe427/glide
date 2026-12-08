@@ -18,8 +18,10 @@ import android.os.SystemClock
  */
 @Suppress("TooManyFunctions")
 internal class CoreGifDrawable
-private constructor(private val gifState: GifState, private var decoder: CoreGifDecoder?) :
-    Drawable(), Animatable {
+private constructor(
+    private val gifState: GifState,
+    @Volatile private var decoder: CoreGifDecoder?,
+) : Drawable(), Animatable {
     internal constructor(
         decoded: DecodedGifFirstFrame,
         firstFrameBitmap: Bitmap,
@@ -34,12 +36,17 @@ private constructor(private val gifState: GifState, private var decoder: CoreGif
                 height = firstFrameBitmap.height,
             ),
         decoder = decoded.decoder,
-    )
+    ) {
+        if (gifState.frameCount <= 1) {
+            decoder?.clear()
+            decoder = null
+        }
+    }
 
     private val paint: Paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private var currentBitmap: Bitmap = gifState.firstFrame
-    private var isRunningState: Boolean = false
-    private var isRecycled: Boolean = false
+    @Volatile private var isRunningState: Boolean = false
+    @Volatile private var isRecycled: Boolean = false
     private var completedLoops: Int = 0
     private val frameTickRunnable = Runnable { onFrameTick() }
 
@@ -70,19 +77,39 @@ private constructor(private val gifState: GifState, private var decoder: CoreGif
     override fun isRunning(): Boolean = isRunningState
 
     override fun start() {
+        val activeDecoder = startLocked()
         if (!isRecycled) {
             invalidateSelf()
-            if (gifState.frameCount > 1 && !isRunningState) {
-                completedLoops = 0
-                isRunningState = true
-                val activeDecoder = ensureDecoder()
-                if (activeDecoder != null) {
-                    scheduleNextTick(activeDecoder)
-                } else {
-                    isRunningState = false
-                }
+            if (activeDecoder != null) {
+                scheduleNextTick(activeDecoder)
             }
         }
+    }
+
+    @Synchronized
+    private fun startLocked(): CoreGifDecoder? {
+        var startedDecoder: CoreGifDecoder? = null
+        if (!isRecycled && gifState.frameCount > 1 && !isRunningState) {
+            val activeDecoder =
+                decoder
+                    ?: CoreGifDecodeSupport.createDecoderAtFirstFrame(
+                            gifState.bytes,
+                            gifState.sampleSize,
+                        )
+                        .also { decoder = it }
+            if (activeDecoder != null) {
+                completedLoops = 0
+                isRunningState = true
+                if (activeDecoder.currentFrameIndex >= gifState.frameCount - 1) {
+                    activeDecoder.resetFrameIndex()
+                    activeDecoder.advance()
+                    activeDecoder.getNextFrame()
+                    swapBitmapLocked(gifState.firstFrame)
+                }
+                startedDecoder = activeDecoder
+            }
+        }
+        return startedDecoder
     }
 
     override fun stop() {
@@ -91,17 +118,18 @@ private constructor(private val gifState: GifState, private var decoder: CoreGif
         mainHandler.removeCallbacksAndMessages(this)
     }
 
+    @Synchronized
     override fun draw(canvas: Canvas) {
-        if (isRecycled) {
-            return
-        }
         val bitmapToDraw =
             when {
+                isRecycled -> null
                 !currentBitmap.isRecycled -> currentBitmap
                 !gifState.firstFrame.isRecycled -> gifState.firstFrame
-                else -> return
+                else -> null
             }
-        canvas.drawBitmap(bitmapToDraw, null, bounds, paint)
+        if (bitmapToDraw != null) {
+            canvas.drawBitmap(bitmapToDraw, null, bounds, paint)
+        }
     }
 
     override fun setAlpha(alpha: Int) {
@@ -124,32 +152,37 @@ private constructor(private val gifState: GifState, private var decoder: CoreGif
     @Deprecated("Deprecated in Java") override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 
     internal fun recycle() {
-        if (isRecycled) {
-            return
-        }
-        isRecycled = true
-        stop()
-        decoder?.clear()
-        decoder = null
-        if (currentBitmap !== gifState.firstFrame && !currentBitmap.isRecycled) {
-            currentBitmap.recycle()
-        }
-        if (!gifState.firstFrame.isRecycled) {
-            gifState.firstFrame.recycle()
+        if (recycleLocked()) {
+            stop()
         }
     }
 
-    private fun ensureDecoder(): CoreGifDecoder? {
-        decoder?.let { existing ->
-            return existing
+    @Synchronized
+    private fun recycleLocked(): Boolean {
+        if (isRecycled) {
+            return false
         }
-        val created =
-            CoreGifDecodeSupport.createDecoderAtFirstFrame(gifState.bytes, gifState.sampleSize)
-        decoder = created
-        return created
+        isRecycled = true
+        isRunningState = false
+        decoder?.clear()
+        decoder = null
+        swapBitmapLocked(gifState.firstFrame)
+        gifState.accessFirstFrame(recycle = true)
+        return true
+    }
+
+    private fun swapBitmapLocked(nextBitmap: Bitmap) {
+        val previous = currentBitmap
+        currentBitmap = nextBitmap
+        if (previous !== gifState.firstFrame && !previous.isRecycled) {
+            previous.recycle()
+        }
     }
 
     private fun scheduleNextTick(activeDecoder: CoreGifDecoder) {
+        if (!isRunningState || isRecycled) {
+            return
+        }
         val delayMs = maxOf(MIN_FRAME_DELAY_MS, activeDecoder.getNextDelay().toLong())
         val triggerAt = SystemClock.uptimeMillis() + delayMs
         if (callback != null) {
@@ -157,31 +190,41 @@ private constructor(private val gifState: GifState, private var decoder: CoreGif
         } else {
             mainHandler.postAtTime(frameTickRunnable, this, triggerAt)
         }
+        if (!isRunningState || isRecycled) {
+            stop()
+        }
     }
 
     private fun onFrameTick() {
-        val activeDecoder = if (isRunningState && !isRecycled) ensureDecoder() else null
-        if (activeDecoder == null || hasFinishedLoops(activeDecoder)) {
-            isRunningState = false
-            return
-        }
-        activeDecoder.advance()
-        val nextFrame = activeDecoder.getNextFrame()
-        if (nextFrame != null && activeDecoder.status == CoreGifDecoder.STATUS_OK) {
-            val newBitmap = AndroidGifBitmapBridge.toBitmap(nextFrame)
-            val previous = currentBitmap
-            currentBitmap = newBitmap
-            if (previous !== gifState.firstFrame && !previous.isRecycled) {
-                previous.recycle()
-            }
+        val activeDecoder = advanceFrameLocked()
+        if (activeDecoder != null && !isRecycled) {
             invalidateSelf()
             scheduleNextTick(activeDecoder)
-        } else {
-            isRunningState = false
         }
     }
 
-    private fun hasFinishedLoops(activeDecoder: CoreGifDecoder): Boolean {
+    @Synchronized
+    private fun advanceFrameLocked(): CoreGifDecoder? {
+        var nextDecoder: CoreGifDecoder? = null
+        val activeDecoder = if (isRunningState && !isRecycled) decoder else null
+        if (activeDecoder == null || hasFinishedLoopsLocked(activeDecoder)) {
+            isRunningState = false
+        } else {
+            activeDecoder.advance()
+            val nextFrame = activeDecoder.getNextFrame()
+            if (
+                nextFrame == null || !CoreGifDecodeSupport.isUsableFrameStatus(activeDecoder.status)
+            ) {
+                isRunningState = false
+            } else {
+                swapBitmapLocked(AndroidGifBitmapBridge.toBitmap(nextFrame))
+                nextDecoder = activeDecoder
+            }
+        }
+        return nextDecoder
+    }
+
+    private fun hasFinishedLoopsLocked(activeDecoder: CoreGifDecoder): Boolean {
         if (activeDecoder.currentFrameIndex != gifState.frameCount - 1) {
             return false
         }
@@ -198,13 +241,19 @@ private constructor(private val gifState: GifState, private var decoder: CoreGif
         val width: Int,
         val height: Int,
     ) : ConstantState() {
-        override fun newDrawable(): Drawable {
-            val copiedFirst =
-                if (!firstFrame.isRecycled) {
-                    firstFrame.copy(Bitmap.Config.ARGB_8888, false)
-                } else {
+        @Synchronized
+        fun accessFirstFrame(recycle: Boolean): Bitmap? =
+            when {
+                firstFrame.isRecycled -> null
+                recycle -> {
+                    firstFrame.recycle()
                     null
                 }
+                else -> firstFrame.copy(Bitmap.Config.ARGB_8888, false)
+            }
+
+        override fun newDrawable(): Drawable {
+            val copiedFirst = accessFirstFrame(recycle = false)
             if (copiedFirst != null) {
                 return CoreGifDrawable(
                     gifState =
@@ -219,13 +268,11 @@ private constructor(private val gifState: GifState, private var decoder: CoreGif
                     decoder = null,
                 )
             }
-            val freshDecoder = CoreGifDecodeSupport.createDecoderAtFirstFrame(bytes, sampleSize)
-            val freshFrame = freshDecoder?.getNextFrame()
+            val decoded = CoreGifDecodeSupport.decodeFirstFrame(bytes, sampleSize)
             val fallbackBitmap =
-                if (freshFrame != null) {
-                    AndroidGifBitmapBridge.toBitmap(freshFrame)
+                if (decoded != null) {
+                    AndroidGifBitmapBridge.toBitmap(decoded.firstFrame)
                 } else {
-                    freshDecoder?.clear()
                     Bitmap.createBitmap(maxOf(1, width), maxOf(1, height), Bitmap.Config.ARGB_8888)
                 }
             return CoreGifDrawable(
@@ -234,12 +281,12 @@ private constructor(private val gifState: GifState, private var decoder: CoreGif
                         bytes = bytes,
                         sampleSize = sampleSize,
                         frameCount =
-                            freshDecoder?.frameCount?.coerceAtLeast(frameCount) ?: frameCount,
+                            decoded?.header?.frameCount?.coerceAtLeast(frameCount) ?: frameCount,
                         firstFrame = fallbackBitmap,
                         width = fallbackBitmap.width,
                         height = fallbackBitmap.height,
                     ),
-                decoder = if (freshFrame != null) freshDecoder else null,
+                decoder = decoded?.decoder,
             )
         }
 
@@ -250,6 +297,6 @@ private constructor(private val gifState: GifState, private var decoder: CoreGif
 
     private companion object {
         private const val MIN_FRAME_DELAY_MS = 16L
-        private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+        private val mainHandler: Handler = Handler(Looper.getMainLooper())
     }
 }

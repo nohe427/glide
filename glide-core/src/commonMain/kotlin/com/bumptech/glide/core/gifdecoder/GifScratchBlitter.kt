@@ -4,7 +4,7 @@ package com.bumptech.glide.core.gifdecoder
  * Internal bounds-checked canvas disposal and pixel-blitting helpers for [CoreGifDecoder].
  *
  * All frame rectangles and pixel coordinates are clamped to `[0, target.width) x [0,
- * target.height)` and `pixels.indices` using 64-bit arithmetic to prevent overflow or out-of-bounds
+ * target.height)` and `pixels.indices` using overflow-safe arithmetic to prevent out-of-bounds
  * access on malformed GIF frames.
  */
 internal object GifScratchBlitter {
@@ -18,14 +18,15 @@ internal object GifScratchBlitter {
     private const val SHIFT_16 = 16
     private const val SHIFT_24 = 24
     private const val INTERLACE_PASS_1_INC = 8
-    private const val INTERLACE_PASS_2 = 2
+    private const val INTERLACE_PASS_1_ROUND = 7
     private const val INTERLACE_PASS_2_START = 4
-    private const val INTERLACE_PASS_3 = 3
+    private const val INTERLACE_PASS_2_ROUND = 3
     private const val INTERLACE_PASS_3_START = 2
-    private const val INTERLACE_PASS_3_INC = 4
+    private const val INTERLACE_PASS_3_MASK = 3
     private const val INTERLACE_PASS_4 = 4
-    private const val INTERLACE_PASS_4_START = 1
-    private const val INTERLACE_PASS_4_INC = 2
+    private const val INTERLACE_GROUP_MASK = 7
+    private const val INTERLACE_SHIFT_8 = 3
+    private const val INTERLACE_SHIFT_4 = 2
 
     class Target(
         val dest: IntArray,
@@ -46,21 +47,19 @@ internal object GifScratchBlitter {
         val positiveInputs = width > 0 && height > 0 && sampleSize > 0
         val downsampledW = if (positiveInputs) width / sampleSize else 0
         val downsampledH = if (positiveInputs) height / sampleSize else 0
-        val valid =
-            if (downsampledW > 0 && downsampledH > 0) {
-                val requiredMainPixels = maxOf(width.toLong() * height.toLong(), maxFramePixels)
-                val downsampledPixels = downsampledW.toLong() * downsampledH.toLong()
-                val scratchMultiplier =
-                    if (savePrevious) SCRATCH_MULTIPLIER_WITH_PREVIOUS else SCRATCH_MULTIPLIER_BASE
-                val estimatedBytes =
-                    requiredMainPixels + downsampledPixels * BYTES_PER_INTEGER * scratchMultiplier
-                requiredMainPixels <= CoreGifHeaderParser.MAX_GIF_PIXEL_COUNT &&
-                    downsampledPixels <= CoreGifHeaderParser.MAX_GIF_PIXEL_COUNT &&
-                    estimatedBytes <= MAX_GIF_MEMORY_BUDGET_BYTES
-            } else {
-                false
-            }
-        return valid
+        return if (downsampledW > 0 && downsampledH > 0) {
+            val requiredMainPixels = maxOf(width.toLong() * height.toLong(), maxFramePixels)
+            val downsampledPixels = downsampledW.toLong() * downsampledH.toLong()
+            val scratchMultiplier =
+                if (savePrevious) SCRATCH_MULTIPLIER_WITH_PREVIOUS else SCRATCH_MULTIPLIER_BASE
+            val estimatedBytes =
+                requiredMainPixels + downsampledPixels * BYTES_PER_INTEGER * scratchMultiplier
+            requiredMainPixels <= CoreGifHeaderParser.MAX_GIF_PIXEL_COUNT &&
+                downsampledPixels <= CoreGifHeaderParser.MAX_GIF_PIXEL_COUNT &&
+                estimatedBytes <= MAX_GIF_MEMORY_BUDGET_BYTES
+        } else {
+            false
+        }
     }
 
     fun clearRectToBackground(
@@ -71,26 +70,29 @@ internal object GifScratchBlitter {
         fillColor: Int,
         previousFrame: CoreGifFrame,
     ) {
+        if (sampleSize <= 0) {
+            return
+        }
         val downsampledIH = previousFrame.ih / sampleSize
         val downsampledIY = previousFrame.iy / sampleSize
         val downsampledIW = previousFrame.iw / sampleSize
         val downsampledIX = previousFrame.ix / sampleSize
-        if (downsampledIW <= 0 || downsampledIH <= 0) {
-            return
-        }
         val startX = maxOf(0, downsampledIX)
         val startY = maxOf(0, downsampledIY)
         val endX = clampUpperBound(downsampledIX, downsampledIW, downsampledWidth)
         val endY = clampUpperBound(downsampledIY, downsampledIH, downsampledHeight)
-        if (startX >= endX || startY >= endY) {
-            return
-        }
-        for (y in startY until endY) {
-            val rowOffset = y * downsampledWidth
-            val fromIndex = rowOffset + startX
-            val toIndex = minOf(rowOffset + endX, dest.size)
-            if (fromIndex < toIndex) {
-                dest.fill(fillColor, fromIndex, toIndex)
+        if (startX < endX && startY < endY) {
+            var y = startY
+            var rowOffset = startY.toLong() * downsampledWidth.toLong()
+            val destLimit = dest.size.toLong()
+            while (y < endY && rowOffset < destLimit) {
+                val fromIndex = rowOffset + startX.toLong()
+                val toIndex = minOf(rowOffset + endX.toLong(), destLimit)
+                if (fromIndex < toIndex) {
+                    dest.fill(fillColor, fromIndex.toInt(), toIndex.toInt())
+                }
+                rowOffset += downsampledWidth.toLong()
+                y++
             }
         }
     }
@@ -101,63 +103,150 @@ internal object GifScratchBlitter {
         isFirstFrame: Boolean,
         isFirstFrameTransparent: Boolean?,
     ): Boolean {
-        val downsampledIH = currentFrame.ih
-        val downsampledIY = currentFrame.iy
-        val downsampledIW = currentFrame.iw
-        val downsampledIX = currentFrame.ix
-        val startX = maxOf(0, downsampledIX)
-        val endX = clampUpperBound(downsampledIX, downsampledIW, target.width)
+        val frameWidth = currentFrame.iw
+        val frameHeight = currentFrame.ih
+        val ix = currentFrame.ix
+        val iy = currentFrame.iy
+        val pixels = target.pixels
+        val dest = target.dest
+        val width = target.width
+        val startX = maxOf(0, ix)
+        val endX = clampUpperBound(ix, frameWidth, width)
+        val startY = maxOf(0, iy)
+        val endY = clampUpperBound(iy, frameHeight, target.height)
+        val colsToCopy = endX - startX
         var transparentColorIndex = -1
 
-        if (isPositiveRect(downsampledIW, downsampledIH, target.height) && startX < endX) {
-            val colsToCopy = endX - startX
-            val skippedLeftCols = startX.toLong() - downsampledIX.toLong()
-            for (i in 0 until downsampledIH) {
+        if (startX < endX && startY < endY) {
+            var sx = (startY - iy).toLong() * frameWidth.toLong() + (startX - ix).toLong()
+            var dx = startY.toLong() * width.toLong() + startX.toLong()
+            var y = startY
+            while (y < endY && sx < pixels.size.toLong() && dx < dest.size.toLong()) {
                 transparentColorIndex =
                     copyFastRow(
-                        target = target,
-                        frameWidth = currentFrame.iw,
-                        sourceRow = i,
-                        destLine = i.toLong() + downsampledIY.toLong(),
-                        startX = startX,
+                        pixels = pixels,
+                        colorTable = target.colorTable,
+                        dest = dest,
+                        sxInit = sx.toInt(),
+                        dxInit = dx.toInt(),
                         colsToCopy = colsToCopy,
-                        skippedLeftCols = skippedLeftCols,
                         transparentColorIndex = transparentColorIndex,
                     )
+                sx += frameWidth.toLong()
+                dx += width.toLong()
+                y++
             }
         }
 
-        val detectedFirstFrame =
-            isFirstFrameTransparent == null && isFirstFrame && transparentColorIndex != -1
-        return isFirstFrameTransparent == true || detectedFirstFrame
+        return isFirstFrameTransparent ?: (isFirstFrame && transparentColorIndex != -1)
+    }
+
+    fun copyIntoScratchRobust(
+        target: Target,
+        currentFrame: CoreGifFrame,
+        isFirstFrame: Boolean,
+        isFirstFrameTransparent: Boolean?,
+    ): Boolean =
+        when {
+            target.sampleSize <= 0 -> isFirstFrameTransparent ?: false
+            target.sampleSize == 1 ->
+                copySample1Robust(
+                    pixels = target.pixels,
+                    colorTable = target.colorTable,
+                    dest = target.dest,
+                    width = target.width,
+                    height = target.height,
+                    currentFrame = currentFrame,
+                    isFirstFrame = isFirstFrame,
+                    isFirstFrameTransparent = isFirstFrameTransparent,
+                )
+            else -> copyDownsampled(target, currentFrame, isFirstFrame, isFirstFrameTransparent)
+        }
+
+    private fun copySample1Robust(
+        pixels: ByteArray,
+        colorTable: IntArray,
+        dest: IntArray,
+        width: Int,
+        height: Int,
+        currentFrame: CoreGifFrame,
+        isFirstFrame: Boolean,
+        isFirstFrameTransparent: Boolean?,
+    ): Boolean {
+        val frameWidth = currentFrame.iw
+        val frameHeight = currentFrame.ih
+        val ix = currentFrame.ix
+        val iy = currentFrame.iy
+        val startX = maxOf(0, ix)
+        val endX = clampUpperBound(ix, frameWidth, width)
+        val startY = maxOf(0, iy)
+        val endY = clampUpperBound(iy, frameHeight, height)
+        val colsToCopy = endX - startX
+        val skippedLeftCols = startX - ix
+        val hasRect = startX < endX && startY < endY && dest.isNotEmpty()
+        val minLine = startY - iy
+        val maxLine = if (hasRect) minOf(endY, (dest.size - 1) / width + 1) - iy else minLine
+        var transparentColorIndex = -1
+
+        if (minLine < maxLine && pixels.size > skippedLeftCols) {
+            val maxRow = minOf(frameHeight, (pixels.size - 1 - skippedLeftCols) / frameWidth + 1)
+            val interlaced = currentFrame.interlace
+            var pass = 1
+            var inc = INTERLACE_PASS_1_INC
+            var iline = 0
+            var sx = skippedLeftCols
+            for (i in 0 until maxRow) {
+                var line = i
+                if (interlaced) {
+                    while (iline >= frameHeight && pass < INTERLACE_PASS_4) {
+                        iline = INTERLACE_PASS_1_INC ushr pass
+                        inc = INTERLACE_PASS_1_INC ushr (pass - 1)
+                        pass++
+                    }
+                    line = iline
+                    iline += inc
+                }
+                if (line in minLine until maxLine) {
+                    val dx = (line + iy) * width + startX
+                    transparentColorIndex =
+                        copyFastRow(
+                            pixels,
+                            colorTable,
+                            dest,
+                            sx,
+                            dx,
+                            colsToCopy,
+                            transparentColorIndex,
+                        )
+                }
+                sx += frameWidth
+            }
+        }
+
+        return isFirstFrameTransparent ?: (isFirstFrame && transparentColorIndex != -1)
     }
 
     private fun copyFastRow(
-        target: Target,
-        frameWidth: Int,
-        sourceRow: Int,
-        destLine: Long,
-        startX: Int,
+        pixels: ByteArray,
+        colorTable: IntArray,
+        dest: IntArray,
+        sxInit: Int,
+        dxInit: Int,
         colsToCopy: Int,
-        skippedLeftCols: Long,
         transparentColorIndex: Int,
     ): Int {
         var currentTransparent = transparentColorIndex
-        val sxStartLong = sourceRow.toLong() * frameWidth.toLong() + skippedLeftCols
-        val validRow =
-            destLine in 0L until target.height.toLong() &&
-                sxStartLong in 0L until target.pixels.size.toLong()
-        if (validRow) {
-            var sx = sxStartLong.toInt()
-            var dx = destLine.toInt() * target.width + startX
-            val count = minOf(colsToCopy, target.pixels.size - sx, target.dest.size - dx)
-            val dlim = if (count > 0) dx + count else dx
+        val count = minOf(colsToCopy, pixels.size - sxInit, dest.size - dxInit)
+        if (count > 0) {
+            var sx = sxInit
+            var dx = dxInit
+            val dlim = dx + count
             while (dx < dlim) {
-                val colorIndex = target.pixels[sx].toInt() and MASK_INT_LOWEST_BYTE
+                val colorIndex = pixels[sx].toInt() and MASK_INT_LOWEST_BYTE
                 if (colorIndex != currentTransparent) {
-                    val color = target.colorTable[colorIndex]
+                    val color = colorTable[colorIndex]
                     if (color != COLOR_TRANSPARENT_BLACK) {
-                        target.dest[dx] = color
+                        dest[dx] = color
                     } else {
                         currentTransparent = colorIndex
                     }
@@ -169,236 +258,136 @@ internal object GifScratchBlitter {
         return currentTransparent
     }
 
-    fun copyIntoScratchRobust(
+    private fun copyDownsampled(
         target: Target,
         currentFrame: CoreGifFrame,
         isFirstFrame: Boolean,
         isFirstFrameTransparent: Boolean?,
     ): Boolean {
-        val downsampledIH = currentFrame.ih / target.sampleSize
-        val downsampledIY = currentFrame.iy / target.sampleSize
-        val downsampledIW = currentFrame.iw / target.sampleSize
-        val downsampledIX = currentFrame.ix / target.sampleSize
-        if (!isPositiveRect(downsampledIW, downsampledIH, target.height) || target.width <= 0) {
+        val sampleSize = target.sampleSize
+        val frameWidth = currentFrame.iw
+        val frameHeight = currentFrame.ih
+        val downsampledIY = currentFrame.iy / sampleSize
+        val downsampledIX = currentFrame.ix / sampleSize
+        val startX = maxOf(0, downsampledIX)
+        val endX = clampUpperBound(downsampledIX, frameWidth / sampleSize, target.width)
+        val startY = maxOf(0, downsampledIY)
+        val endY = clampUpperBound(downsampledIY, frameHeight / sampleSize, target.height)
+        val colsToCopy = endX - startX
+        if (startX >= endX || startY >= endY || target.dest.isEmpty()) {
             return isFirstFrameTransparent ?: false
         }
 
-        val interlace = InterlaceStepper(downsampledIH)
-        var firstFrameTransparent = isFirstFrameTransparent
-        val trackTransparency = isFirstFrame && firstFrameTransparent == null
+        val skippedSourceCols = (startX - downsampledIX) * sampleSize
+        val framePixelCount =
+            minOf(target.pixels.size.toLong(), frameWidth.toLong() * frameHeight.toLong()).toInt()
+        val maxValidRow =
+            if (framePixelCount > skippedSourceCols) {
+                (framePixelCount - 1 - skippedSourceCols) / frameWidth
+            } else {
+                -1
+            }
+        val maxSpan = colsToCopy * sampleSize
+        val startRow = startY - downsampledIY
+        val endRow = minOf(endY, (target.dest.size - 1) / target.width + 1) - downsampledIY
+        var trackTransparency = isFirstFrame && isFirstFrameTransparent == null
+        var sawTransparent = false
 
-        for (i in 0 until downsampledIH) {
-            val line = if (currentFrame.interlace) interlace.nextLine() else i
-            val destLineLong = line.toLong() + downsampledIY.toLong()
-            if (destLineLong in 0L until target.height.toLong()) {
-                val foundTransparent =
-                    copyRobustLine(
-                        target = target,
-                        frameWidth = currentFrame.iw,
-                        sourceRow = i,
-                        destLine = destLineLong.toInt(),
-                        downsampledIX = downsampledIX,
-                        downsampledIW = downsampledIW,
-                        trackTransparency = trackTransparency && firstFrameTransparent == null,
-                    )
-                if (foundTransparent) {
-                    firstFrameTransparent = true
+        for (dy in startRow until endRow) {
+            val sy0 = dy * sampleSize
+            val r1 = sourceBufferRow(sy0, currentFrame.interlace, frameHeight)
+            val r2 = sourceBufferRow(sy0 + 1, currentFrame.interlace, frameHeight)
+            var row1Start =
+                if (r1 <= maxValidRow) r1 * frameWidth + skippedSourceCols else framePixelCount
+            var row2Start =
+                if (r2 <= maxValidRow) r2 * frameWidth + skippedSourceCols else framePixelCount
+            val row1Limit = row1Start + minOf(framePixelCount - row1Start, maxSpan)
+            val row2Limit = row2Start + minOf(framePixelCount - row2Start, maxSpan)
+
+            var dx = (dy + downsampledIY) * target.width + startX
+            val dlim = dx + minOf(colsToCopy, target.dest.size - dx)
+            while (dx < dlim) {
+                val avg = averageColorsNear(target, row1Start, row2Start, row1Limit, row2Limit)
+                if (avg != COLOR_TRANSPARENT_BLACK) {
+                    target.dest[dx] = avg
+                } else if (trackTransparency) {
+                    sawTransparent = true
+                    trackTransparency = false
                 }
+                row1Start += minOf(sampleSize, row1Limit - row1Start)
+                row2Start += minOf(sampleSize, row2Limit - row2Start)
+                dx++
             }
         }
 
-        return isFirstFrameTransparent ?: (firstFrameTransparent ?: false)
+        return isFirstFrameTransparent ?: sawTransparent
     }
 
-    private fun copyRobustLine(
-        target: Target,
-        frameWidth: Int,
-        sourceRow: Int,
-        destLine: Int,
-        downsampledIX: Int,
-        downsampledIW: Int,
-        trackTransparency: Boolean,
-    ): Boolean {
-        val startX = maxOf(0, downsampledIX)
-        val endX = clampUpperBound(downsampledIX, downsampledIW, target.width)
-        val skippedCols = startX.toLong() - downsampledIX.toLong()
-        val sxStartLong =
-            sourceRow.toLong() * target.sampleSize.toLong() * frameWidth.toLong() +
-                skippedCols * target.sampleSize.toLong()
-        val canCopy =
-            downsampledIW > 0 &&
-                startX < endX &&
-                sxStartLong in 0L until target.pixels.size.toLong()
-        return if (!canCopy) {
-            false
-        } else if (target.sampleSize == 1) {
-            copyRobustLineSample1(
-                target = target,
-                initialSx = sxStartLong.toInt(),
-                initialDx = destLine * target.width + startX,
-                cols = endX - startX,
-                trackTransparency = trackTransparency,
-            )
-        } else {
-            copyRobustLineDownsampled(
-                target = target,
-                frameWidth = frameWidth,
-                initialSx = sxStartLong.toInt(),
-                initialDx = destLine * target.width + startX,
-                cols = endX - startX,
-                trackTransparency = trackTransparency,
-            )
+    private fun sourceBufferRow(y: Int, interlaced: Boolean, frameHeight: Int): Int {
+        if (!interlaced) {
+            return y
         }
-    }
-
-    private fun copyRobustLineSample1(
-        target: Target,
-        initialSx: Int,
-        initialDx: Int,
-        cols: Int,
-        trackTransparency: Boolean,
-    ): Boolean {
-        var sx = initialSx
-        var dx = initialDx
-        val count = minOf(cols, target.pixels.size - sx, target.dest.size - dx)
-        val dlim = if (count > 0) dx + count else dx
-        var sawTransparent = false
-
-        while (dx < dlim) {
-            val averageColor = target.colorTable[target.pixels[sx].toInt() and MASK_INT_LOWEST_BYTE]
-            if (averageColor != COLOR_TRANSPARENT_BLACK) {
-                target.dest[dx] = averageColor
-            } else if (trackTransparency) {
-                sawTransparent = true
-            }
-            sx++
-            dx++
+        val pass1Rows = (frameHeight + INTERLACE_PASS_1_ROUND) ushr INTERLACE_SHIFT_8
+        val pass2Rows = (frameHeight + INTERLACE_PASS_2_ROUND) ushr INTERLACE_SHIFT_8
+        val pass3Rows = (frameHeight + 1) ushr INTERLACE_SHIFT_4
+        return when {
+            (y and INTERLACE_GROUP_MASK) == 0 -> y ushr INTERLACE_SHIFT_8
+            (y and INTERLACE_GROUP_MASK) == INTERLACE_PASS_2_START ->
+                pass1Rows + (y ushr INTERLACE_SHIFT_8)
+            (y and INTERLACE_PASS_3_MASK) == INTERLACE_PASS_3_START ->
+                pass1Rows + pass2Rows + (y ushr INTERLACE_SHIFT_4)
+            else -> pass1Rows + pass2Rows + pass3Rows + (y ushr 1)
         }
-        return sawTransparent
-    }
-
-    private fun copyRobustLineDownsampled(
-        target: Target,
-        frameWidth: Int,
-        initialSx: Int,
-        initialDx: Int,
-        cols: Int,
-        trackTransparency: Boolean,
-    ): Boolean {
-        var sx = initialSx
-        var dx = initialDx
-        val count = minOf(cols, target.dest.size - dx)
-        val dlim = if (count > 0) dx + count else dx
-        val maxPositionInSource =
-            minOf(
-                target.pixels.size.toLong(),
-                sx.toLong() + count.toLong() * target.sampleSize.toLong(),
-            )
-        var sawTransparent = false
-
-        while (dx < dlim) {
-            val averageColor = averageColorsNear(target, sx, maxPositionInSource, frameWidth)
-            if (averageColor != COLOR_TRANSPARENT_BLACK) {
-                target.dest[dx] = averageColor
-            } else if (trackTransparency) {
-                sawTransparent = true
-            }
-            sx += target.sampleSize
-            dx++
-        }
-        return sawTransparent
     }
 
     private fun averageColorsNear(
         target: Target,
-        positionInMainPixels: Int,
-        maxPositionInMainPixels: Long,
-        currentFrameIw: Int,
+        row1Start: Int,
+        row2Start: Int,
+        row1Limit: Int,
+        row2Limit: Int,
     ): Int {
-        val acc = ChannelAccumulator()
-        val firstRow = positionInMainPixels.toLong()
-        accumulateRow(target, firstRow, maxPositionInMainPixels, acc)
-        accumulateRow(target, firstRow + currentFrameIw.toLong(), maxPositionInMainPixels, acc)
-        return acc.toPackedArgb()
-    }
+        var alphaSum = 0
+        var redSum = 0
+        var greenSum = 0
+        var blueSum = 0
+        var totalAdded = 0
+        val sampleSize = target.sampleSize
+        val pixels = target.pixels
+        val colorTable = target.colorTable
 
-    private fun accumulateRow(
-        target: Target,
-        start: Long,
-        maxPositionInMainPixels: Long,
-        acc: ChannelAccumulator,
-    ) {
-        val upperLimit = minOf(target.pixels.size.toLong(), maxPositionInMainPixels)
-        if (start < 0L || start >= upperLimit) {
-            return
-        }
-        var idx = start.toInt()
-        val end = minOf(start + target.sampleSize.toLong(), upperLimit).toInt()
-        while (idx < end) {
-            val currentColor =
-                target.colorTable[target.pixels[idx].toInt() and MASK_INT_LOWEST_BYTE]
-            if (currentColor != 0) {
-                acc.add(currentColor)
-            }
-            idx++
-        }
-    }
-
-    private class InterlaceStepper(private val downsampledIH: Int) {
-        private var pass = 1
-        private var inc = INTERLACE_PASS_1_INC
-        private var iline = 0
-
-        fun nextLine(): Int {
-            if (iline >= downsampledIH) {
-                pass++
-                when (pass) {
-                    INTERLACE_PASS_2 -> iline = INTERLACE_PASS_2_START
-                    INTERLACE_PASS_3 -> {
-                        iline = INTERLACE_PASS_3_START
-                        inc = INTERLACE_PASS_3_INC
+        var start = row1Start
+        var limit = row1Limit
+        for (r in 0..1) {
+            if (start < limit) {
+                val end = start + minOf(sampleSize, limit - start)
+                var idx = start
+                while (idx < end) {
+                    val currentColor = colorTable[pixels[idx].toInt() and MASK_INT_LOWEST_BYTE]
+                    if (currentColor != 0) {
+                        alphaSum += currentColor ushr SHIFT_24
+                        redSum += (currentColor shr SHIFT_16) and MASK_INT_LOWEST_BYTE
+                        greenSum += (currentColor shr SHIFT_8) and MASK_INT_LOWEST_BYTE
+                        blueSum += currentColor and MASK_INT_LOWEST_BYTE
+                        totalAdded++
                     }
-                    INTERLACE_PASS_4 -> {
-                        iline = INTERLACE_PASS_4_START
-                        inc = INTERLACE_PASS_4_INC
-                    }
+                    idx++
                 }
             }
-            val line = iline
-            iline += inc
-            return line
+            start = row2Start
+            limit = row2Limit
+        }
+
+        return if (totalAdded == 0) {
+            COLOR_TRANSPARENT_BLACK
+        } else {
+            ((alphaSum / totalAdded) shl SHIFT_24) or
+                ((redSum / totalAdded) shl SHIFT_16) or
+                ((greenSum / totalAdded) shl SHIFT_8) or
+                (blueSum / totalAdded)
         }
     }
 
-    private class ChannelAccumulator {
-        private var alphaSum = 0
-        private var redSum = 0
-        private var greenSum = 0
-        private var blueSum = 0
-        private var totalAdded = 0
-
-        fun add(color: Int) {
-            alphaSum += (color shr SHIFT_24) and MASK_INT_LOWEST_BYTE
-            redSum += (color shr SHIFT_16) and MASK_INT_LOWEST_BYTE
-            greenSum += (color shr SHIFT_8) and MASK_INT_LOWEST_BYTE
-            blueSum += color and MASK_INT_LOWEST_BYTE
-            totalAdded++
-        }
-
-        fun toPackedArgb(): Int =
-            if (totalAdded == 0) {
-                COLOR_TRANSPARENT_BLACK
-            } else {
-                ((alphaSum / totalAdded) shl SHIFT_24) or
-                    ((redSum / totalAdded) shl SHIFT_16) or
-                    ((greenSum / totalAdded) shl SHIFT_8) or
-                    (blueSum / totalAdded)
-            }
-    }
+    private fun clampUpperBound(offset: Int, size: Int, limit: Int): Int =
+        if (size <= 0) 0 else minOf(limit.toLong(), offset.toLong() + size.toLong()).toInt()
 }
-
-private fun clampUpperBound(offset: Int, size: Int, limit: Int): Int =
-    minOf(limit.toLong(), offset.toLong() + size.toLong()).toInt()
-
-private fun isPositiveRect(width: Int, height: Int, targetHeight: Int): Boolean =
-    width > 0 && height > 0 && targetHeight > 0

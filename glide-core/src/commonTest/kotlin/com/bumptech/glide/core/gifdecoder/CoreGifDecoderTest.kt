@@ -9,6 +9,11 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import okio.Buffer
+import okio.BufferedSource
+import okio.IOException
+import okio.Source
+import okio.Timeout
+import okio.buffer
 
 @Suppress("TooManyFunctions")
 public class CoreGifDecoderTest {
@@ -315,6 +320,7 @@ public class CoreGifDecoderTest {
         assertEquals(CoreGifDecoder.STATUS_OPEN_ERROR, decoder.read(null as ByteArray?))
         assertEquals(CoreGifDecoder.STATUS_OPEN_ERROR, decoder.read(null as Buffer?))
         assertNull(decoder.getNextFrame())
+        assertEquals(CoreGifDecoder.STATUS_OPEN_ERROR, decoder.status)
 
         val invalidDecoder = CoreGifDecoder()
         assertEquals(
@@ -323,4 +329,219 @@ public class CoreGifDecoderTest {
         )
         assertNull(invalidDecoder.getNextFrame())
     }
+
+    @Test
+    public fun readPreservesFormatErrorForOverBudgetGif() {
+        val overBudgetGif = buildMinimalTestGif(width = 4096, height = 4096)
+        assertEquals(
+            CoreGifDecoder.STATUS_OK,
+            CoreGifHeaderParser().setData(overBudgetGif).parseHeader().status,
+        )
+
+        val pool = CoreLruArrayPool()
+        val byteDecoder = CoreGifDecoder(pool)
+        assertEquals(CoreGifDecoder.STATUS_FORMAT_ERROR, byteDecoder.read(overBudgetGif))
+        assertEquals(CoreGifDecoder.STATUS_FORMAT_ERROR, byteDecoder.status)
+        assertEquals(0, pool.currentSize)
+        byteDecoder.advance()
+        assertNull(byteDecoder.getNextFrame())
+        assertEquals(CoreGifDecoder.STATUS_FORMAT_ERROR, byteDecoder.status)
+
+        val overBudgetPreviousGif =
+            buildMinimalTestGif(
+                width = 3500,
+                height = 3500,
+                disposalMethod = CoreGifFrame.DISPOSAL_PREVIOUS,
+            )
+        assertEquals(
+            CoreGifDecoder.STATUS_OK,
+            CoreGifHeaderParser().setData(overBudgetPreviousGif).parseHeader().status,
+        )
+        val sourceDecoder = CoreGifDecoder(pool)
+        assertEquals(
+            CoreGifDecoder.STATUS_FORMAT_ERROR,
+            sourceDecoder.read(Buffer().write(overBudgetPreviousGif), overBudgetPreviousGif.size),
+        )
+        assertEquals(CoreGifDecoder.STATUS_FORMAT_ERROR, sourceDecoder.status)
+        sourceDecoder.advance()
+        assertNull(sourceDecoder.getNextFrame())
+        assertEquals(CoreGifDecoder.STATUS_FORMAT_ERROR, sourceDecoder.status)
+    }
+
+    @Test
+    public fun failedReadReleasesPriorScratchBuffersOnReuse() {
+        val validGif = buildTwoFramePreviousDisposalTestGif()
+        val overBudgetGif = buildMinimalTestGif(width = 4096, height = 4096)
+        val pool = CoreLruArrayPool()
+        val decoder = CoreGifDecoder(pool)
+
+        // Decode frame 0 so mainPixels, mainScratch, and previousScratch are all active.
+        assertEquals(CoreGifDecoder.STATUS_OK, decoder.read(validGif))
+        decoder.advance()
+        assertNotNull(decoder.getNextFrame())
+        assertEquals(0, pool.currentSize)
+
+        // Over-budget read() releases prior scratch buffers and preserves STATUS_FORMAT_ERROR.
+        assertEquals(CoreGifDecoder.STATUS_FORMAT_ERROR, decoder.read(overBudgetGif))
+        assertEquals(CoreGifDecoder.STATUS_FORMAT_ERROR, decoder.status)
+        assertEquals(16 + 16 * 4 + 16 * 4, pool.currentSize)
+        assertEquals(overBudgetGif.size, decoder.getByteSize())
+        assertEquals(-1, decoder.currentFrameIndex)
+
+        // Corrupt read() releases prior scratch buffers and clears stale rawData.
+        assertEquals(CoreGifDecoder.STATUS_OK, decoder.read(validGif))
+        decoder.advance()
+        assertNotNull(decoder.getNextFrame())
+        pool.clearMemory()
+        assertEquals(CoreGifDecoder.STATUS_FORMAT_ERROR, decoder.read("bad".encodeToByteArray()))
+        assertEquals(CoreGifDecoder.STATUS_FORMAT_ERROR, decoder.status)
+        assertEquals(16 + 16 * 4 + 16 * 4, pool.currentSize)
+        assertEquals(0, decoder.getByteSize())
+        assertEquals(-1, decoder.currentFrameIndex)
+
+        // Null byte[] and failing BufferedSource read() release prior buffers and clear state.
+        assertEquals(CoreGifDecoder.STATUS_OK, decoder.read(validGif))
+        decoder.advance()
+        assertNotNull(decoder.getNextFrame())
+        pool.clearMemory()
+        assertEquals(CoreGifDecoder.STATUS_OPEN_ERROR, decoder.read(null as ByteArray?))
+        assertEquals(16 + 16 * 4 + 16 * 4, pool.currentSize)
+        assertEquals(0, decoder.getByteSize())
+        assertEquals(0, decoder.width)
+        assertEquals(0, decoder.height)
+        assertEquals(0, decoder.frameCount)
+
+        assertEquals(CoreGifDecoder.STATUS_OK, decoder.read(validGif))
+        decoder.advance()
+        assertNotNull(decoder.getNextFrame())
+        pool.clearMemory()
+        assertEquals(CoreGifDecoder.STATUS_OPEN_ERROR, decoder.read(failingBufferedSource(), 0))
+        assertEquals(CoreGifDecoder.STATUS_OPEN_ERROR, decoder.status)
+        assertEquals(16 + 16 * 4 + 16 * 4, pool.currentSize)
+        assertEquals(0, decoder.getByteSize())
+        assertNull(decoder.getNextFrame())
+        assertEquals(CoreGifDecoder.STATUS_OPEN_ERROR, decoder.status)
+
+        // Decoder remains reusable after failures.
+        assertEquals(CoreGifDecoder.STATUS_OK, decoder.read(validGif))
+        decoder.advance()
+        assertNotNull(decoder.getNextFrame())
+        assertEquals(CoreGifDecoder.STATUS_OK, decoder.status)
+    }
+
+    @Test
+    public fun getNextFramePreservesStatusOpenError() {
+        val nullByteDecoder = CoreGifDecoder()
+        assertEquals(CoreGifDecoder.STATUS_OPEN_ERROR, nullByteDecoder.read(null as ByteArray?))
+        nullByteDecoder.advance()
+        assertNull(nullByteDecoder.getNextFrame())
+        assertEquals(CoreGifDecoder.STATUS_OPEN_ERROR, nullByteDecoder.status)
+        assertNull(nullByteDecoder.getNextFrame())
+        assertEquals(CoreGifDecoder.STATUS_OPEN_ERROR, nullByteDecoder.status)
+
+        val nullSourceDecoder = CoreGifDecoder()
+        assertEquals(
+            CoreGifDecoder.STATUS_OPEN_ERROR,
+            nullSourceDecoder.read(null as BufferedSource?),
+        )
+        assertNull(nullSourceDecoder.getNextFrame())
+        assertEquals(CoreGifDecoder.STATUS_OPEN_ERROR, nullSourceDecoder.status)
+
+        val ioErrorDecoder = CoreGifDecoder()
+        assertEquals(
+            CoreGifDecoder.STATUS_OPEN_ERROR,
+            ioErrorDecoder.read(failingBufferedSource(), 0),
+        )
+        assertNull(ioErrorDecoder.getNextFrame())
+        assertEquals(CoreGifDecoder.STATUS_OPEN_ERROR, ioErrorDecoder.status)
+
+        val openErrorHeader =
+            CoreGifHeader().apply {
+                status = CoreGifDecoder.STATUS_OPEN_ERROR
+                width = 2
+                height = 2
+                frameCount = 1
+                frames.add(
+                    CoreGifFrame().apply {
+                        iw = 2
+                        ih = 2
+                    }
+                )
+            }
+        val headerDecoder = CoreGifDecoder(openErrorHeader, ByteArray(4))
+        assertEquals(CoreGifDecoder.STATUS_OPEN_ERROR, headerDecoder.status)
+        headerDecoder.advance()
+        assertNull(headerDecoder.getNextFrame())
+        assertEquals(CoreGifDecoder.STATUS_OPEN_ERROR, headerDecoder.status)
+
+        val noAdvanceDecoder = CoreGifDecoder()
+        assertEquals(
+            CoreGifDecoder.STATUS_OK,
+            noAdvanceDecoder.read(loadGifFixture("white_black_row.gif")),
+        )
+        assertNull(noAdvanceDecoder.getNextFrame())
+        assertEquals(CoreGifDecoder.STATUS_FORMAT_ERROR, noAdvanceDecoder.status)
+    }
+
+    private fun buildMinimalTestGif(
+        width: Int,
+        height: Int,
+        disposalMethod: Int? = null,
+    ): ByteArray {
+        val buf = Buffer()
+        GifBytesTestUtil.writeHeaderAndLsd(buf, width, height, hasGct = true, gctSizeExponent = 0)
+        GifBytesTestUtil.writeColorTable(buf, 2)
+        if (disposalMethod != null) {
+            GifBytesTestUtil.writeGraphicsControlExtension(
+                buf,
+                delayTime = 10,
+                disposalMethod = disposalMethod,
+            )
+        }
+        GifBytesTestUtil.writeImageDescriptor(
+            buf,
+            0,
+            0,
+            width,
+            height,
+            hasLct = false,
+            numColors = 0,
+        )
+        GifBytesTestUtil.writeFakeImageData(buf, lzwMinCodeSize = 2)
+        GifBytesTestUtil.writeTrailer(buf)
+        return buf.readByteArray()
+    }
+
+    private fun buildTwoFramePreviousDisposalTestGif(): ByteArray {
+        val buf = Buffer()
+        GifBytesTestUtil.writeHeaderAndLsd(buf, 4, 4, hasGct = true, gctSizeExponent = 0)
+        GifBytesTestUtil.writeColorTable(buf, 2)
+        GifBytesTestUtil.writeGraphicsControlExtension(
+            buf,
+            delayTime = 10,
+            disposalMethod = CoreGifFrame.DISPOSAL_NONE,
+        )
+        GifBytesTestUtil.writeImageDescriptor(buf, 0, 0, 4, 4, hasLct = false, numColors = 0)
+        GifBytesTestUtil.writeLzwImageData(buf, minCodeSize = 2, ByteArray(16))
+        GifBytesTestUtil.writeGraphicsControlExtension(
+            buf,
+            delayTime = 10,
+            disposalMethod = CoreGifFrame.DISPOSAL_PREVIOUS,
+        )
+        GifBytesTestUtil.writeImageDescriptor(buf, 0, 0, 4, 4, hasLct = false, numColors = 0)
+        GifBytesTestUtil.writeLzwImageData(buf, minCodeSize = 2, ByteArray(16) { 1 })
+        GifBytesTestUtil.writeTrailer(buf)
+        return buf.readByteArray()
+    }
+
+    private fun failingBufferedSource(): BufferedSource =
+        object : Source {
+                override fun read(sink: Buffer, byteCount: Long): Long =
+                    throw IOException("Simulated stream read failure")
+
+                override fun timeout(): Timeout = Timeout.NONE
+
+                override fun close() = Unit
+            }
+            .buffer()
 }
