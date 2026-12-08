@@ -40,7 +40,7 @@ public final class AvifByteBufferBitmapDecoder implements ResourceDecoder<ByteBu
     this.bitmapPool = Preconditions.checkNotNull(bitmapPool);
   }
 
-  private ByteBuffer maybeCopyBuffer(ByteBuffer source) {
+  private static ByteBuffer maybeCopyBuffer(ByteBuffer source) {
     // Native calls can only access ByteBuffer if isDirect() is true and read from base address 0.
     // Slice direct buffers with non-zero position so JNI receives the offset base address, and copy
     // remaining bytes for non-direct buffers.
@@ -48,38 +48,49 @@ public final class AvifByteBufferBitmapDecoder implements ResourceDecoder<ByteBu
       return source.position() == 0 ? source : source.slice();
     }
     ByteBuffer sourceCopy = ByteBuffer.allocateDirect(source.remaining());
-    sourceCopy.put(source.slice());
+    if (source.hasArray()) {
+      sourceCopy.put(source.array(), source.arrayOffset() + source.position(), source.remaining());
+    } else {
+      sourceCopy.put(source.slice());
+    }
     sourceCopy.flip();
     return sourceCopy;
+  }
+
+  private static Bitmap.Config selectConfig(Info info, Options options) {
+    if (!info.alphaPresent
+        && options.get(Downsampler.DECODE_FORMAT) == DecodeFormat.PREFER_RGB_565) {
+      return Config.RGB_565;
+    }
+    if (info.depth == 8 || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      return Config.ARGB_8888;
+    }
+    return Config.RGBA_F16;
   }
 
   @Override
   @Nullable
   public Resource<Bitmap> decode(ByteBuffer source, int width, int height, Options options) {
     ByteBuffer sourceCopy = maybeCopyBuffer(source);
+    int length = sourceCopy.remaining();
     Info info = new Info();
-    if (!AvifDecoder.getInfo(sourceCopy, sourceCopy.remaining(), info)) {
+    if (!AvifDecoder.getInfo(sourceCopy, length, info)) {
       if (Log.isLoggable(TAG, Log.ERROR)) {
         Log.e(TAG, "Requested to decode byte buffer which cannot be handled by AvifDecoder");
       }
       return null;
     }
-    Bitmap.Config config;
-    if (options.get(Downsampler.DECODE_FORMAT) == DecodeFormat.PREFER_RGB_565) {
-      config = Config.RGB_565;
-    } else {
-      config =
-          (info.depth == 8 || Build.VERSION.SDK_INT < Build.VERSION_CODES.O)
-              ? Config.ARGB_8888
-              : Config.RGBA_F16;
-    }
+    Bitmap.Config config = selectConfig(info, options);
     Bitmap bitmap = bitmapPool.get(info.width, info.height, config);
-    if (!AvifDecoder.decode(sourceCopy, sourceCopy.remaining(), bitmap)) {
+    if (!AvifDecoder.decode(sourceCopy, length, bitmap)) {
       if (Log.isLoggable(TAG, Log.ERROR)) {
         Log.e(TAG, "Failed to decode ByteBuffer as Avif.");
       }
       bitmapPool.put(bitmap);
       return null;
+    }
+    if (config != Config.RGB_565) {
+      bitmap.setHasAlpha(info.alphaPresent);
     }
     return BitmapResource.obtain(bitmap, bitmapPool);
   }

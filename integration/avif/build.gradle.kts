@@ -15,4 +15,9 @@ dependencies {
     implementation(libs.androidx.annotation)
 
     annotationProcessor(project(":annotation:compiler"))
+
+    testImplementation(libs.junit)
+    testImplementation(libs.truth)
+    testImplementation(libs.mockito.core)
+    testImplementation(libs.robolectric)
 }
