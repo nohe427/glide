@@ -6,29 +6,48 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import android.os.Looper;
 import android.os.SystemClock;
 import androidx.test.core.app.ApplicationProvider;
+import com.android.volley.ExecutorDelivery;
+import com.android.volley.NetworkResponse;
+import com.android.volley.Request;
 import com.android.volley.RequestQueue;
+import com.android.volley.Response;
 import com.android.volley.VolleyError;
+import com.android.volley.toolbox.BasicNetwork;
+import com.android.volley.toolbox.DiskBasedCache;
+import com.android.volley.toolbox.HurlStack;
 import com.android.volley.toolbox.Volley;
 import com.bumptech.glide.Priority;
 import com.bumptech.glide.load.data.DataFetcher;
 import com.bumptech.glide.load.model.GlideUrl;
 import com.bumptech.glide.load.model.Headers;
+import com.bumptech.glide.load.model.LazyHeaders;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -36,6 +55,7 @@ import org.mockito.MockitoAnnotations;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
@@ -51,6 +71,8 @@ import org.robolectric.shadows.ShadowSystemClock;
     shadows = VolleyStreamFetcherServerTest.FakeSystemClock.class)
 public class VolleyStreamFetcherServerTest {
   private static final String DEFAULT_PATH = "/fakepath";
+
+  @Rule public final TemporaryFolder tempFolder = new TemporaryFolder();
 
   @Mock private DataFetcher.DataCallback<InputStream> callback;
 
@@ -204,6 +226,435 @@ public class VolleyStreamFetcherServerTest {
     waitForResponseLatch.await();
 
     assertThat(mockWebServer.takeRequest().getHeader(headerField)).isEqualTo(headerValue);
+  }
+
+  @Test
+  public void defaultGlideRequest_disablesVolleyCacheAndDoesNotWriteDiskCache() throws Exception {
+    mockWebServer.enqueue(
+        new MockResponse()
+            .setResponseCode(200)
+            .setHeader("Cache-Control", "max-age=0, stale-while-revalidate=60")
+            .setBody("first"));
+    mockWebServer.enqueue(
+        new MockResponse()
+            .setResponseCode(200)
+            .setHeader("Cache-Control", "max-age=0, stale-while-revalidate=60")
+            .setBody("second"));
+
+    URL url = mockWebServer.url(DEFAULT_PATH).url();
+    GlideUrl glideUrl = new GlideUrl(url.toString(), Headers.DEFAULT);
+
+    CountDownLatch firstFinished = new CountDownLatch(1);
+    RequestQueue.RequestFinishedListener<byte[]> firstListener =
+        request -> firstFinished.countDown();
+    requestQueue.addRequestFinishedListener(firstListener);
+    getFetcher().loadData(Priority.HIGH, callback);
+    assertThat(waitForResponseLatch.await(5, TimeUnit.SECONDS)).isTrue();
+    awaitDelivery(firstFinished);
+    requestQueue.removeRequestFinishedListener(firstListener);
+
+    verify(callback).onDataReady(streamCaptor.capture());
+    assertStreamOf("first", streamCaptor.getValue());
+    assertThat(requestQueue.getCache().get(glideUrl.toStringUrl())).isNull();
+
+    @SuppressWarnings("unchecked")
+    DataFetcher.DataCallback<InputStream> secondCallback = mock(DataFetcher.DataCallback.class);
+    CountDownLatch secondLatch = new CountDownLatch(1);
+    doAnswer(
+            invocation -> {
+              secondLatch.countDown();
+              return null;
+            })
+        .when(secondCallback)
+        .onDataReady(any(InputStream.class));
+
+    CountDownLatch secondFinished = new CountDownLatch(1);
+    RequestQueue.RequestFinishedListener<byte[]> secondListener =
+        request -> secondFinished.countDown();
+    requestQueue.addRequestFinishedListener(secondListener);
+    new VolleyStreamFetcher(requestQueue, glideUrl).loadData(Priority.HIGH, secondCallback);
+    assertThat(secondLatch.await(5, TimeUnit.SECONDS)).isTrue();
+    awaitDelivery(secondFinished);
+    requestQueue.removeRequestFinishedListener(secondListener);
+
+    ArgumentCaptor<InputStream> secondCaptor = ArgumentCaptor.forClass(InputStream.class);
+    verify(secondCallback, times(1)).onDataReady(secondCaptor.capture());
+    verify(secondCallback, never()).onLoadFailed(any(Exception.class));
+    assertStreamOf("second", secondCaptor.getValue());
+    assertThat(requestQueue.getCache().get(glideUrl.toStringUrl())).isNull();
+    assertThat(mockWebServer.getRequestCount()).isEqualTo(2);
+  }
+
+  @Test
+  public void defaultGlideRequest_doesNotServeCrossHeaderResponsesFromVolleyCache()
+      throws Exception {
+    mockWebServer.enqueue(
+        new MockResponse()
+            .setResponseCode(200)
+            .setHeader("Cache-Control", "public, max-age=3600")
+            .setBody("user-a-secret"));
+    mockWebServer.enqueue(
+        new MockResponse()
+            .setResponseCode(200)
+            .setHeader("Cache-Control", "public, max-age=3600")
+            .setBody("user-b-secret"));
+
+    Headers headersA = new LazyHeaders.Builder().addHeader("Authorization", "Bearer A").build();
+    Headers headersB = new LazyHeaders.Builder().addHeader("Authorization", "Bearer B").build();
+
+    CountDownLatch firstFinished = new CountDownLatch(1);
+    RequestQueue.RequestFinishedListener<byte[]> listener =
+        request -> firstFinished.countDown();
+    requestQueue.addRequestFinishedListener(listener);
+    getFetcher(headersA).loadData(Priority.HIGH, callback);
+    assertThat(waitForResponseLatch.await(5, TimeUnit.SECONDS)).isTrue();
+    awaitDelivery(firstFinished);
+    requestQueue.removeRequestFinishedListener(listener);
+
+    verify(callback).onDataReady(streamCaptor.capture());
+    assertStreamOf("user-a-secret", streamCaptor.getValue());
+
+    @SuppressWarnings("unchecked")
+    DataFetcher.DataCallback<InputStream> callbackB = mock(DataFetcher.DataCallback.class);
+    CountDownLatch latchB = new CountDownLatch(1);
+    doAnswer(
+            invocation -> {
+              latchB.countDown();
+              return null;
+            })
+        .when(callbackB)
+        .onDataReady(any(InputStream.class));
+
+    getFetcher(headersB).loadData(Priority.HIGH, callbackB);
+    assertThat(latchB.await(5, TimeUnit.SECONDS)).isTrue();
+
+    ArgumentCaptor<InputStream> captorB = ArgumentCaptor.forClass(InputStream.class);
+    verify(callbackB).onDataReady(captorB.capture());
+    assertStreamOf("user-b-secret", captorB.getValue());
+    assertThat(mockWebServer.takeRequest().getHeader("Authorization")).isEqualTo("Bearer A");
+    assertThat(mockWebServer.takeRequest().getHeader("Authorization")).isEqualTo("Bearer B");
+  }
+
+  @Test
+  public void glideRequest_withCachingReEnabled_isolatesCacheEntriesByHeaders() throws Exception {
+    mockWebServer.enqueue(
+        new MockResponse()
+            .setResponseCode(200)
+            .setHeader("Cache-Control", "public, max-age=3600")
+            .setBody("cached-a"));
+    mockWebServer.enqueue(
+        new MockResponse()
+            .setResponseCode(200)
+            .setHeader("Cache-Control", "public, max-age=3600")
+            .setBody("cached-b"));
+
+    DiskBasedCache diskCache = new DiskBasedCache(tempFolder.newFolder("volley-header-cache"));
+    RequestQueue cachingQueue = newCachingRequestQueue(diskCache);
+    cachingQueue.start();
+    try {
+      URL url = mockWebServer.url(DEFAULT_PATH).url();
+      VolleyRequestFactory cachingFactory = newCachingRequestFactory();
+
+      Headers headersA = new LazyHeaders.Builder().addHeader("Authorization", "Bearer A").build();
+      Headers headersB = new LazyHeaders.Builder().addHeader("Authorization", "Bearer B").build();
+
+      CountDownLatch finishedA = new CountDownLatch(1);
+      RequestQueue.RequestFinishedListener<byte[]> listenerA =
+          request -> finishedA.countDown();
+      cachingQueue.addRequestFinishedListener(listenerA);
+      new VolleyStreamFetcher(cachingQueue, new GlideUrl(url.toString(), headersA), cachingFactory)
+          .loadData(Priority.HIGH, callback);
+      assertThat(waitForResponseLatch.await(5, TimeUnit.SECONDS)).isTrue();
+      assertThat(finishedA.await(5, TimeUnit.SECONDS)).isTrue();
+      cachingQueue.removeRequestFinishedListener(listenerA);
+      verify(callback).onDataReady(streamCaptor.capture());
+      assertStreamOf("cached-a", streamCaptor.getValue());
+
+      @SuppressWarnings("unchecked")
+      DataFetcher.DataCallback<InputStream> callbackB = mock(DataFetcher.DataCallback.class);
+      CountDownLatch latchB = new CountDownLatch(1);
+      doAnswer(
+              invocation -> {
+                latchB.countDown();
+                return null;
+              })
+          .when(callbackB)
+          .onDataReady(any(InputStream.class));
+      CountDownLatch finishedB = new CountDownLatch(1);
+      cachingQueue.addRequestFinishedListener(request -> finishedB.countDown());
+      new VolleyStreamFetcher(cachingQueue, new GlideUrl(url.toString(), headersB), cachingFactory)
+          .loadData(Priority.HIGH, callbackB);
+      assertThat(latchB.await(5, TimeUnit.SECONDS)).isTrue();
+      assertThat(finishedB.await(5, TimeUnit.SECONDS)).isTrue();
+
+      ArgumentCaptor<InputStream> captorB = ArgumentCaptor.forClass(InputStream.class);
+      verify(callbackB, times(1)).onDataReady(captorB.capture());
+      assertStreamOf("cached-b", captorB.getValue());
+      assertThat(mockWebServer.getRequestCount()).isEqualTo(2);
+    } finally {
+      cachingQueue.stop();
+    }
+  }
+
+  @Test
+  public void glideRequest_withCachingReEnabled_invokesCallbackOnceOnSoftTtlRefreshSuccess()
+      throws Exception {
+    verifySoftTtlSingleCallback(
+        new MockResponse().setResponseCode(200).setBody("fresh-data"), "stale-data");
+  }
+
+  @Test
+  public void glideRequest_withCachingReEnabled_invokesCallbackOnceOnSoftTtlRefreshFailure()
+      throws Exception {
+    verifySoftTtlSingleCallback(
+        new MockResponse().setResponseCode(500).setBody("server-error"), "stale-data");
+  }
+
+  @Test
+  public void glideRequest_getCacheKey_incorporatesHeadersDeterministically() {
+    String url = "https://example.com/image.png";
+    VolleyStreamFetcher.GlideRequest emptyHeadersReq =
+        new VolleyStreamFetcher.GlideRequest(
+            url, callback, Request.Priority.NORMAL, Collections.<String, String>emptyMap());
+    VolleyStreamFetcher.GlideRequest nullHeadersReq =
+        new VolleyStreamFetcher.GlideRequest(url, callback, Request.Priority.NORMAL, null);
+    assertThat(emptyHeadersReq.getCacheKey()).isEqualTo(url);
+    assertThat(nullHeadersReq.getCacheKey()).isEqualTo(url);
+
+    VolleyStreamFetcher.GlideRequest userAReq =
+        new VolleyStreamFetcher.GlideRequest(
+            url,
+            callback,
+            Request.Priority.NORMAL,
+            Collections.singletonMap("Authorization", "Bearer token-a"));
+    VolleyStreamFetcher.GlideRequest userBReq =
+        new VolleyStreamFetcher.GlideRequest(
+            url,
+            callback,
+            Request.Priority.NORMAL,
+            Collections.singletonMap("Authorization", "Bearer token-b"));
+    assertThat(userAReq.getCacheKey()).isNotEqualTo(url);
+    assertThat(userAReq.getCacheKey()).isNotEqualTo(userBReq.getCacheKey());
+
+    Map<String, String> orderOne = new LinkedHashMap<>();
+    orderOne.put("Authorization", "Bearer X");
+    orderOne.put("Cookie", "sid=123");
+    Map<String, String> orderTwo = new LinkedHashMap<>();
+    orderTwo.put("Cookie", "sid=123");
+    orderTwo.put("Authorization", "Bearer X");
+    VolleyStreamFetcher.GlideRequest reqOrderOne =
+        new VolleyStreamFetcher.GlideRequest(url, callback, Request.Priority.NORMAL, orderOne);
+    VolleyStreamFetcher.GlideRequest reqOrderTwo =
+        new VolleyStreamFetcher.GlideRequest(url, callback, Request.Priority.NORMAL, orderTwo);
+    assertThat(reqOrderOne.getCacheKey()).isEqualTo(reqOrderTwo.getCacheKey());
+
+    VolleyStreamFetcher.GlideRequest boundaryOne =
+        new VolleyStreamFetcher.GlideRequest(
+            url, callback, Request.Priority.NORMAL, Collections.singletonMap("a", "bc"));
+    VolleyStreamFetcher.GlideRequest boundaryTwo =
+        new VolleyStreamFetcher.GlideRequest(
+            url, callback, Request.Priority.NORMAL, Collections.singletonMap("ab", "c"));
+    assertThat(boundaryOne.getCacheKey()).isNotEqualTo(boundaryTwo.getCacheKey());
+  }
+
+  @Test
+  public void glideRequest_enforcesOneShotCallbackAndCancellationGuards() throws Exception {
+    byte[] payload = "payload".getBytes(StandardCharsets.UTF_8);
+    Map<String, String> responseHeaders =
+        Collections.singletonMap("Cache-Control", "max-age=60, stale-while-revalidate=60");
+    NetworkResponse networkResponse =
+        new NetworkResponse(
+            200, payload, /* notModified= */ false, 0L, Collections.emptyList());
+    NetworkResponse cacheableResponse =
+        new NetworkResponse(
+            200, payload, responseHeaders, /* notModified= */ false, /* networkTimeMs= */ 0L);
+
+    VolleyStreamFetcher.GlideRequest reqSuccessThenDup =
+        new VolleyStreamFetcher.GlideRequest(
+            "https://example.com/1", callback, Request.Priority.NORMAL);
+    Response<byte[]> parsedDefault = reqSuccessThenDup.parseNetworkResponse(cacheableResponse);
+    assertThat(parsedDefault.cacheEntry).isNull();
+    reqSuccessThenDup.parseNetworkResponse(networkResponse);
+    reqSuccessThenDup.parseNetworkError(new VolleyError("late-error"));
+
+    verify(callback, times(1)).onDataReady(streamCaptor.capture());
+    verify(callback, never()).onLoadFailed(any(Exception.class));
+    assertStreamOf("payload", streamCaptor.getValue());
+
+    @SuppressWarnings("unchecked")
+    DataFetcher.DataCallback<InputStream> errorFirstCallback = mock(DataFetcher.DataCallback.class);
+    VolleyStreamFetcher.GlideRequest reqErrorThenSuccess =
+        new VolleyStreamFetcher.GlideRequest(
+            "https://example.com/2", errorFirstCallback, Request.Priority.NORMAL);
+    reqErrorThenSuccess.setShouldCache(true);
+    reqErrorThenSuccess.parseNetworkError(new VolleyError("boom"));
+    Response<byte[]> parsedCached = reqErrorThenSuccess.parseNetworkResponse(cacheableResponse);
+    assertThat(parsedCached.cacheEntry).isNotNull();
+
+    verify(errorFirstCallback, times(1)).onLoadFailed(isA(VolleyError.class));
+    verify(errorFirstCallback, never()).onDataReady(any(InputStream.class));
+
+    @SuppressWarnings("unchecked")
+    DataFetcher.DataCallback<InputStream> canceledCallback = mock(DataFetcher.DataCallback.class);
+    VolleyStreamFetcher.GlideRequest canceledReq =
+        new VolleyStreamFetcher.GlideRequest(
+            "https://example.com/3", canceledCallback, Request.Priority.NORMAL);
+    canceledReq.cancel();
+    canceledReq.parseNetworkResponse(networkResponse);
+    canceledReq.parseNetworkError(new VolleyError("after-cancel"));
+    verifyNoMoreInteractions(canceledCallback);
+  }
+
+  @Test
+  public void glideRequest_concurrentCallbacksDeliverAtMostOnce() throws Exception {
+    byte[] payload = "concurrent".getBytes(StandardCharsets.UTF_8);
+    NetworkResponse networkResponse =
+        new NetworkResponse(
+            200, payload, /* notModified= */ false, 0L, Collections.emptyList());
+
+    for (int iter = 0; iter < 50; iter++) {
+      AtomicInteger callbackCount = new AtomicInteger();
+      DataFetcher.DataCallback<InputStream> countingCallback =
+          new DataFetcher.DataCallback<InputStream>() {
+            @Override
+            public void onDataReady(InputStream data) {
+              callbackCount.incrementAndGet();
+            }
+
+            @Override
+            public void onLoadFailed(Exception e) {
+              callbackCount.incrementAndGet();
+            }
+          };
+      VolleyStreamFetcher.GlideRequest req =
+          new VolleyStreamFetcher.GlideRequest(
+              "https://example.com/race", countingCallback, Request.Priority.NORMAL);
+
+      CountDownLatch startGate = new CountDownLatch(1);
+      CountDownLatch doneGate = new CountDownLatch(2);
+      Thread t1 =
+          new Thread(
+              () -> {
+                try {
+                  startGate.await();
+                  req.parseNetworkResponse(networkResponse);
+                } catch (InterruptedException ignored) {
+                  Thread.currentThread().interrupt();
+                } finally {
+                  doneGate.countDown();
+                }
+              });
+      Thread t2 =
+          new Thread(
+              () -> {
+                try {
+                  startGate.await();
+                  req.parseNetworkError(new VolleyError("race"));
+                } catch (InterruptedException ignored) {
+                  Thread.currentThread().interrupt();
+                } finally {
+                  doneGate.countDown();
+                }
+              });
+      t1.start();
+      t2.start();
+      startGate.countDown();
+      assertThat(doneGate.await(5, TimeUnit.SECONDS)).isTrue();
+      t1.join(1000);
+      t2.join(1000);
+      assertThat(callbackCount.get()).isEqualTo(1);
+    }
+  }
+
+  private void verifySoftTtlSingleCallback(MockResponse refreshResponse, String staleBody)
+      throws Exception {
+    mockWebServer.enqueue(
+        new MockResponse()
+            .setResponseCode(200)
+            .setHeader("Cache-Control", "max-age=0, stale-while-revalidate=60")
+            .setBody(staleBody));
+    mockWebServer.enqueue(refreshResponse);
+
+    DiskBasedCache diskCache = new DiskBasedCache(tempFolder.newFolder("volley-cache"));
+    RequestQueue cachingQueue = newCachingRequestQueue(diskCache);
+    cachingQueue.start();
+    try {
+      URL url = mockWebServer.url(DEFAULT_PATH).url();
+      GlideUrl glideUrl = new GlideUrl(url.toString(), Headers.DEFAULT);
+      VolleyRequestFactory cachingFactory = newCachingRequestFactory();
+
+      CountDownLatch firstFinished = new CountDownLatch(1);
+      RequestQueue.RequestFinishedListener<byte[]> listener =
+          new RequestQueue.RequestFinishedListener<byte[]>() {
+            @Override
+            public void onRequestFinished(Request<byte[]> request) {
+              firstFinished.countDown();
+            }
+          };
+      cachingQueue.addRequestFinishedListener(listener);
+
+      @SuppressWarnings("unchecked")
+      DataFetcher.DataCallback<InputStream> warmCallback = mock(DataFetcher.DataCallback.class);
+      new VolleyStreamFetcher(cachingQueue, glideUrl, cachingFactory)
+          .loadData(Priority.NORMAL, warmCallback);
+      assertThat(firstFinished.await(5, TimeUnit.SECONDS)).isTrue();
+      cachingQueue.removeRequestFinishedListener(listener);
+
+      com.android.volley.Cache.Entry entry = diskCache.get(glideUrl.toStringUrl());
+      assertThat(entry).isNotNull();
+      while (System.currentTimeMillis() <= entry.softTtl) {
+        Thread.sleep(2);
+      }
+
+      CountDownLatch secondFinished = new CountDownLatch(1);
+      RequestQueue.RequestFinishedListener<byte[]> secondListener =
+          new RequestQueue.RequestFinishedListener<byte[]>() {
+            @Override
+            public void onRequestFinished(Request<byte[]> request) {
+              secondFinished.countDown();
+            }
+          };
+      cachingQueue.addRequestFinishedListener(secondListener);
+
+      new VolleyStreamFetcher(cachingQueue, glideUrl, cachingFactory)
+          .loadData(Priority.NORMAL, callback);
+      assertThat(waitForResponseLatch.await(5, TimeUnit.SECONDS)).isTrue();
+      assertThat(secondFinished.await(5, TimeUnit.SECONDS)).isTrue();
+
+      verify(callback, times(1)).onDataReady(streamCaptor.capture());
+      verify(callback, never()).onLoadFailed(any(Exception.class));
+      assertStreamOf(staleBody, streamCaptor.getValue());
+      assertThat(mockWebServer.getRequestCount()).isEqualTo(2);
+    } finally {
+      cachingQueue.stop();
+    }
+  }
+
+  private static void awaitDelivery(CountDownLatch finishedLatch) throws InterruptedException {
+    long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (!finishedLatch.await(1, TimeUnit.MILLISECONDS)) {
+      Shadows.shadowOf(Looper.getMainLooper()).idle();
+      if (System.nanoTime() > deadlineNanos) {
+        throw new AssertionError("Timed out waiting for Volley response delivery");
+      }
+    }
+  }
+
+  private static RequestQueue newCachingRequestQueue(DiskBasedCache diskCache) {
+    return new RequestQueue(
+        diskCache,
+        new BasicNetwork(new HurlStack()),
+        /* threadPoolSize= */ 1,
+        new ExecutorDelivery(Runnable::run));
+  }
+
+  private static VolleyRequestFactory newCachingRequestFactory() {
+    return (reqUrl, reqCallback, priority, headers) -> {
+      VolleyStreamFetcher.GlideRequest request =
+          new VolleyStreamFetcher.GlideRequest(reqUrl, reqCallback, priority, headers);
+      request.setShouldCache(true);
+      return request;
+    };
   }
 
   private DataFetcher<InputStream> getFetcher() {

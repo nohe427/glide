@@ -2,6 +2,8 @@ package com.bumptech.glide.integration.volley;
 
 import android.util.Log;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import com.android.volley.Cache;
 import com.android.volley.NetworkResponse;
 import com.android.volley.Request;
 import com.android.volley.RequestQueue;
@@ -14,7 +16,9 @@ import com.bumptech.glide.load.data.DataFetcher;
 import com.bumptech.glide.load.model.GlideUrl;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Map;
 
 /**
@@ -112,7 +116,21 @@ public class VolleyStreamFetcher implements DataFetcher<InputStream> {
   // Public API.
   @SuppressWarnings("unused")
   public static class GlideRequest extends Request<byte[]> {
-    private final DataCallback<? super InputStream> callback;
+    private static final Comparator<String> NULL_SAFE_STRING_COMPARATOR =
+        new Comparator<String>() {
+          @Override
+          public int compare(String left, String right) {
+            if (left == null) {
+              return right == null ? 0 : -1;
+            }
+            if (right == null) {
+              return 1;
+            }
+            return left.compareTo(right);
+          }
+        };
+
+    private volatile DataCallback<? super InputStream> callback;
     private final Priority priority;
     private final Map<String, String> headers;
 
@@ -120,6 +138,9 @@ public class VolleyStreamFetcher implements DataFetcher<InputStream> {
       this(url, callback, priority, Collections.<String, String>emptyMap());
     }
 
+    // setShouldCache(boolean) is final on Request and only mutates mShouldCache before returning
+    // this; no overridable method is called.
+    @SuppressWarnings("this-escape")
     public GlideRequest(
         String url,
         DataCallback<? super InputStream> callback,
@@ -129,6 +150,10 @@ public class VolleyStreamFetcher implements DataFetcher<InputStream> {
       this.callback = callback;
       this.priority = priority;
       this.headers = headers;
+      // Glide manages disk/memory caching via DiskCacheStrategy and GlideUrl; disable Volley's
+      // URL-only cache by default to prevent double disk caching, header-blind hits, and
+      // soft-TTL re-dispatching.
+      setShouldCache(false);
     }
 
     @Override
@@ -137,8 +162,26 @@ public class VolleyStreamFetcher implements DataFetcher<InputStream> {
     }
 
     @Override
+    public String getCacheKey() {
+      String baseKey = super.getCacheKey();
+      Map<String, String> requestHeaders = getHeaders();
+      if (requestHeaders == null || requestHeaders.isEmpty()) {
+        return baseKey;
+      }
+      return buildCacheKey(baseKey, requestHeaders);
+    }
+
+    @Override
     public Priority getPriority() {
       return priority;
+    }
+
+    @Override
+    public void cancel() {
+      super.cancel();
+      synchronized (this) {
+        callback = null;
+      }
     }
 
     @Override
@@ -146,23 +189,84 @@ public class VolleyStreamFetcher implements DataFetcher<InputStream> {
       if (Log.isLoggable(TAG, Log.DEBUG)) {
         Log.d(TAG, "Volley failed to retrieve response", volleyError);
       }
-      if (!isCanceled()) {
-        callback.onLoadFailed(volleyError);
+      DataCallback<? super InputStream> localCallback = takeCallback();
+      if (localCallback != null) {
+        localCallback.onLoadFailed(volleyError);
       }
       return super.parseNetworkError(volleyError);
     }
 
     @Override
     protected Response<byte[]> parseNetworkResponse(NetworkResponse response) {
-      if (!isCanceled()) {
-        callback.onDataReady(new ByteArrayInputStream(response.data));
+      DataCallback<? super InputStream> localCallback = takeCallback();
+      if (localCallback != null) {
+        localCallback.onDataReady(new ByteArrayInputStream(response.data));
       }
-      return Response.success(response.data, HttpHeaderParser.parseCacheHeaders(response));
+      Cache.Entry cacheEntry = shouldCache() ? HttpHeaderParser.parseCacheHeaders(response) : null;
+      return Response.success(response.data, cacheEntry);
     }
 
     @Override
     protected void deliverResponse(byte[] response) {
       // Do nothing.
+    }
+
+    @Nullable
+    private DataCallback<? super InputStream> takeCallback() {
+      if (callback == null) {
+        return null;
+      }
+      synchronized (this) {
+        DataCallback<? super InputStream> local = callback;
+        if (local == null || isCanceled()) {
+          callback = null;
+          return null;
+        }
+        callback = null;
+        return local;
+      }
+    }
+
+    private static String buildCacheKey(String baseKey, Map<String, String> requestHeaders) {
+      int size = requestHeaders.size();
+      if (size == 1) {
+        Map.Entry<String, String> entry = requestHeaders.entrySet().iterator().next();
+        String key = entry.getKey();
+        String value = entry.getValue();
+        StringBuilder sb =
+            new StringBuilder(
+                baseKey.length()
+                    + (key != null ? key.length() : 4)
+                    + (value != null ? value.length() : 4)
+                    + 16);
+        sb.append(baseKey);
+        appendHeader(sb, key, value);
+        return sb.toString();
+      }
+      String[] keys = requestHeaders.keySet().toArray(new String[size]);
+      Arrays.sort(keys, NULL_SAFE_STRING_COMPARATOR);
+      StringBuilder sb = new StringBuilder(baseKey.length() + size * 32);
+      sb.append(baseKey);
+      for (String key : keys) {
+        appendHeader(sb, key, requestHeaders.get(key));
+      }
+      return sb.toString();
+    }
+
+    private static void appendHeader(
+        StringBuilder sb, @Nullable String key, @Nullable String value) {
+      sb.append('\0');
+      if (key == null) {
+        sb.append("null");
+      } else {
+        sb.append(key.length()).append(':').append(key);
+      }
+      sb.append('=');
+      if (value == null) {
+        sb.append("null");
+      } else {
+        sb.append(value.length()).append(':').append(value);
+      }
     }
   }
 }
