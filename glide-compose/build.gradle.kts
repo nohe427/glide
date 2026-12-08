@@ -380,8 +380,10 @@ abstract class UnpackSkikoWasmTask : DefaultTask() {
                                 val nodeShim =
                                     """
                                     |
+                                    |// Browser tests using Skia directly (e.g. ColorFilter.tint inside runTest) also
+                                    |// require loadedWasm._ to be initialized before startUnitTests() runs.
+                                    |await awaitSkiko;
                                     |if (_nodeSkikoWasm) {
-                                    |  await awaitSkiko;
                                     |  if (typeof globalThis.window === 'undefined') {
                                     |    const _listeners = new Map();
                                     |    const _addL = (t, fn) => {
