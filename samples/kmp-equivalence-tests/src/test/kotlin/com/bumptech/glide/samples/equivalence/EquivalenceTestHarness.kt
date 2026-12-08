@@ -3,7 +3,9 @@ package com.bumptech.glide.samples.equivalence
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Looper
@@ -202,6 +204,11 @@ object EquivalenceGlide {
      * returns it. Call [tearDownLegacyGlide] in `@After`.
      */
     fun initLegacyGlide(context: Context, configure: (GlideBuilder) -> Unit = {}): Glide {
+        // Pre-warm Paint and Typeface on the Robolectric main thread so legacy Glide's background
+        // executor threads never trigger ShadowNativeTypeface.<clinit> off-thread under NATIVE
+        // mode.
+        Paint()
+        Typeface.DEFAULT
         val appContext = context.applicationContext ?: context
         Glide.tearDown()
         val builder = GlideBuilder()

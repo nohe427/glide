@@ -34,8 +34,11 @@ import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
 import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.engine.DiskCacheStrategy
+import com.bumptech.glide.load.engine.GlideException
 import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
+import com.bumptech.glide.request.RequestListener
 import com.bumptech.glide.request.target.CustomTarget
+import com.bumptech.glide.request.target.Target
 import com.bumptech.glide.request.transition.Transition
 import com.bumptech.glide.samples.equivalence.EquivalenceGlide
 import com.bumptech.glide.samples.equivalence.EquivalencePixels.asAndroidBitmap
@@ -155,8 +158,37 @@ class FlickrProgressiveAndErrorEquivalenceTest {
                 .diskCacheStrategy(DiskCacheStrategy.DATA)
                 .downsample(DownsampleStrategy.CENTER_INSIDE)
                 .dontTransform()
-        builder.preload(THUMB_OVERRIDE_PX, THUMB_OVERRIDE_PX)
-        EquivalenceGlide.awaitCondition { legacyFactory.records.size == 1 }
+        val preloadDone = CountDownLatch(1)
+        builder
+            .clone()
+            .addListener(
+                object : RequestListener<Bitmap> {
+                    override fun onLoadFailed(
+                        e: GlideException?,
+                        model: Any?,
+                        target: Target<Bitmap>,
+                        isFirstResource: Boolean,
+                    ): Boolean {
+                        preloadDone.countDown()
+                        return false
+                    }
+
+                    override fun onResourceReady(
+                        resource: Bitmap,
+                        model: Any,
+                        target: Target<Bitmap>,
+                        dataSource: DataSource,
+                        isFirstResource: Boolean,
+                    ): Boolean {
+                        preloadDone.countDown()
+                        return false
+                    }
+                }
+            )
+            .preload(THUMB_OVERRIDE_PX, THUMB_OVERRIDE_PX)
+        EquivalenceGlide.awaitCondition {
+            preloadDone.count == 0L && legacyFactory.records.size == 1
+        }
         EquivalenceGlide.drainMainLooper()
         val memHit =
             awaitLegacyBitmap(

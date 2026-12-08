@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -80,6 +81,11 @@ class GiphyLifecycleEquivalenceTest {
     fun kmpFullscreenGifPlayerPauseResume_matchesLegacyToggleBehavior() = runComposeUiTest {
         mainClock.autoAdvance = false
         val neon = GiphyApi.defaultTrendingCatalog().first { it.id == "neon-pulse" }
+        val neonBytes =
+            assertNotNull(GiphyGifBytes.payloadForUrlPath("/gifs/neon-pulse/original.gif")).first
+
+        verifyLegacyGifPauseResume(neonBytes)
+
         val harness = createKmpGiphyHarness(context)
         try {
             setContent {
@@ -101,18 +107,38 @@ class GiphyLifecycleEquivalenceTest {
             onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS)
                 .assertIsDisplayed()
                 .assertTextContains("Playing", substring = true)
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_PAUSE_RESUME_BUTTON)
+                .assertTextContains("Pause")
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_FRAME_INDICATOR)
+                .assertTextContains("Frame 1 / 3")
+
+            advanceKmpFullscreenToFrameIndicator("Frame 2 / 3")
 
             onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_PAUSE_RESUME_BUTTON).performClick()
             mainClock.advanceTimeByFrame()
             waitForIdle()
             onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS)
                 .assertTextContains("Paused", substring = true)
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_PAUSE_RESUME_BUTTON)
+                .assertTextContains("Resume")
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_FRAME_INDICATOR)
+                .assertTextContains("Frame 2 / 3")
+
+            mainClock.advanceTimeBy(PAUSED_FREEZE_MS)
+            waitForIdle()
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS)
+                .assertTextContains("Paused", substring = true)
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_FRAME_INDICATOR)
+                .assertTextContains("Frame 2 / 3")
 
             onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_PAUSE_RESUME_BUTTON).performClick()
             mainClock.advanceTimeByFrame()
             waitForIdle()
             onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS)
                 .assertTextContains("Playing", substring = true)
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_PAUSE_RESUME_BUTTON)
+                .assertTextContains("Pause")
+            advanceKmpFullscreenToFrameIndicator("Frame 3 / 3")
         } finally {
             harness.close()
         }
@@ -415,12 +441,37 @@ class GiphyLifecycleEquivalenceTest {
         }
     }
 
+    private fun ComposeUiTest.advanceKmpFullscreenToFrameIndicator(expectedText: String) {
+        var attempts = 0
+        while (
+            !hasFullscreenText(KmpGiphyTestTags.FULLSCREEN_FRAME_INDICATOR, expectedText) &&
+                attempts < MAX_FULLSCREEN_CLOCK_STEPS
+        ) {
+            mainClock.advanceTimeBy(FULLSCREEN_CLOCK_STEP_MS)
+            waitForIdle()
+            attempts++
+        }
+        assertTrue(
+            hasFullscreenText(KmpGiphyTestTags.FULLSCREEN_FRAME_INDICATOR, expectedText),
+            "Timed out advancing Compose clock to '$expectedText'",
+        )
+    }
+
+    private fun ComposeUiTest.hasFullscreenText(tag: String, expectedSubstring: String): Boolean =
+        onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().any { node ->
+            node.config.getOrNull(SemanticsProperties.Text)?.any {
+                it.text.contains(expectedSubstring)
+            } == true
+        }
+
     private companion object {
         private const val VIEW_SIZE_PX = 96
         private const val NEON_DELAY_MS = 120L
         private const val PAUSE_PUMP_STEPS = 5
         private const val STEP_ADVANCE_MS = 500L
         private const val PAUSED_FREEZE_MS = 1_000L
+        private const val FULLSCREEN_CLOCK_STEP_MS = 40L
+        private const val MAX_FULLSCREEN_CLOCK_STEPS = 80
         private const val MAX_LOOP_PUMP_STEPS = 40
         private const val EXPECTED_FINITE_ITERATIONS = 2
         private const val FINITE_COMPLETION_ADVANCE_MS = 1_000L

@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.test.core.app.ApplicationProvider
 import com.bumptech.glide.Glide
+import com.bumptech.glide.compose.DisplayedImageKey
+import com.bumptech.glide.core.AndroidPlatformImage
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
 import com.bumptech.glide.core.PlatformImage
@@ -66,6 +68,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -74,6 +77,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -527,7 +531,8 @@ private object LegacyFullscreenRunner {
     }
 
     fun verifyFailures(context: Context, broken: GiphyResult, httpError: GiphyResult) {
-        val server = LegacyErrorServer.start(GiphyGifBytes.corruptGifBytes)
+        val servedCodes = Collections.synchronizedList(mutableListOf<Pair<String, Int>>())
+        val server = LegacyErrorServer.start(GiphyGifBytes.corruptGifBytes, servedCodes)
         EquivalenceGlide.initLegacyGlide(context)
         val (activity, imageView) = createAttachedImageView(FULLSCREEN_TARGET_SIZE_PX)
         try {
@@ -540,6 +545,12 @@ private object LegacyFullscreenRunner {
                 activity,
                 imageView,
                 server.url("/gifs/${httpError.id}/original.gif").toString(),
+            )
+            assertTrue(
+                servedCodes.any { (path, code) ->
+                    path.contains(GiphyApi.HTTP_ERROR_GIF_ID) && code == HTTP_ERROR
+                },
+                "Expected legacy error server to return HTTP $HTTP_ERROR, got $servedCodes",
             )
         } finally {
             activity.finish()
@@ -846,43 +857,106 @@ private object KmpFullscreenRunner {
                     lifecycleDriver = lifecycleDriver,
                 )
                 awaitComposeCondition { harness.tracker.totalRequests > 0 }
-                onNodeWithTag(KmpGiphyTestTags.feedItem(neon.id)).performClick()
-                awaitComposeCondition { hasNode(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS) }
-                assertNodeTextContains(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS, "Playing")
-
-                lifecycleDriver.stop()
-                awaitComposeCondition {
-                    hasNode(KmpGiphyTestTags.FULLSCREEN_STATE_LOADING) &&
-                        nodes(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS).isEmpty()
-                }
-                lifecycleDriver.start()
-                awaitComposeCondition { hasNode(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS) }
-                assertNodeTextContains(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS, "Playing")
-
-                onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_BACK_BUTTON).performClick()
-                awaitComposeCondition { hasNode(KmpGiphyTestTags.CLEAR_ON_STOP_TOGGLE) }
-                onNodeWithTag(KmpGiphyTestTags.CLEAR_ON_STOP_TOGGLE).performClick()
-                mainClock.advanceTimeByFrame()
-                waitForIdle()
-                onNodeWithTag(KmpGiphyTestTags.feedItem(neon.id)).performClick()
-                awaitComposeCondition { hasNode(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS) }
-                assertNodeTextContains(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS, "Playing")
-
-                lifecycleDriver.stop()
-                awaitComposeCondition {
-                    hasText(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS, "Paused")
-                }
-                assertTrue(nodes(KmpGiphyTestTags.FULLSCREEN_STATE_LOADING).isEmpty())
-                onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATED_IMAGE).assertIsDisplayed()
-
-                lifecycleDriver.start()
-                awaitComposeCondition {
-                    hasText(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS, "Playing")
-                }
+                verifyClearOnStopEnabledCycle(neon, lifecycleDriver)
+                verifyClearOnStopDisabledCycle(harness, neon, lifecycleDriver)
             } finally {
                 harness.close()
             }
         }
+
+    private fun ComposeUiTest.verifyClearOnStopEnabledCycle(
+        neon: GiphyResult,
+        lifecycleDriver: RobolectricLifecycleDriver,
+    ) {
+        onNodeWithTag(KmpGiphyTestTags.feedItem(neon.id)).performClick()
+        awaitComposeCondition { hasNode(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS) }
+        assertNodeTextContains(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS, "Playing")
+        assertNodeTextContains(KmpGiphyTestTags.FULLSCREEN_FRAME_INDICATOR, "Frame 1 / 3")
+
+        val initialFrame0 =
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATED_IMAGE)
+                .captureToImage()
+                .toPixelBuffer()
+        advanceKmpToFrameIndicator("Frame 2 / 3")
+        val initialFrame1 =
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATED_IMAGE)
+                .captureToImage()
+                .toPixelBuffer()
+        assertNotEquals(initialFrame0, initialFrame1)
+
+        lifecycleDriver.stop()
+        awaitComposeCondition {
+            hasNode(KmpGiphyTestTags.FULLSCREEN_STATE_LOADING) &&
+                nodes(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS).isEmpty()
+        }
+        mainClock.advanceTimeBy(PAUSED_FREEZE_MS)
+        waitForIdle()
+        assertTrue(nodes(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS).isEmpty())
+
+        lifecycleDriver.start()
+        awaitComposeCondition { hasNode(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS) }
+        assertNodeTextContains(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS, "Playing")
+        assertNodeTextContains(KmpGiphyTestTags.FULLSCREEN_FRAME_INDICATOR, "Frame 1 / 3")
+        advanceKmpToFrameIndicator("Frame 2 / 3")
+        val reloadedFrame1 =
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATED_IMAGE)
+                .captureToImage()
+                .toPixelBuffer()
+        assertNotEquals(initialFrame0, reloadedFrame1)
+    }
+
+    private fun ComposeUiTest.verifyClearOnStopDisabledCycle(
+        harness: KmpGiphyTestHarness,
+        neon: GiphyResult,
+        lifecycleDriver: RobolectricLifecycleDriver,
+    ) {
+        onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_BACK_BUTTON).performClick()
+        awaitComposeCondition { hasNode(KmpGiphyTestTags.CLEAR_ON_STOP_TOGGLE) }
+        onNodeWithTag(KmpGiphyTestTags.CLEAR_ON_STOP_TOGGLE).performClick()
+        mainClock.advanceTimeByFrame()
+        waitForIdle()
+        onNodeWithTag(KmpGiphyTestTags.feedItem(neon.id)).performClick()
+        awaitComposeCondition { hasNode(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS) }
+        assertNodeTextContains(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS, "Playing")
+        assertNodeTextContains(KmpGiphyTestTags.FULLSCREEN_FRAME_INDICATOR, "Frame 1 / 3")
+
+        advanceKmpToFrameIndicator("Frame 2 / 3")
+        val pausedFrameBuffer =
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATED_IMAGE)
+                .captureToImage()
+                .toPixelBuffer()
+        val requestsBeforeStop = harness.tracker.totalRequests
+        assertFullscreenAnimatableQuiescent()
+
+        lifecycleDriver.stop()
+        awaitComposeCondition { hasText(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS, "Paused") }
+        assertTrue(nodes(KmpGiphyTestTags.FULLSCREEN_STATE_LOADING).isEmpty())
+        onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATED_IMAGE).assertIsDisplayed()
+        assertNodeTextContains(KmpGiphyTestTags.FULLSCREEN_FRAME_INDICATOR, "Frame 2 / 3")
+        mainClock.advanceTimeBy(PAUSED_FREEZE_MS)
+        waitForIdle()
+        assertNodeTextContains(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS, "Paused")
+        assertNodeTextContains(KmpGiphyTestTags.FULLSCREEN_FRAME_INDICATOR, "Frame 2 / 3")
+        assertEquals(
+            pausedFrameBuffer,
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATED_IMAGE)
+                .captureToImage()
+                .toPixelBuffer(),
+        )
+        assertFullscreenAnimatableQuiescent()
+
+        lifecycleDriver.start()
+        awaitComposeCondition { hasText(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS, "Playing") }
+        assertEquals(requestsBeforeStop, harness.tracker.totalRequests)
+        assertFullscreenAnimatableQuiescent()
+        advanceKmpToFrameIndicator("Frame 3 / 3")
+        val resumedFrameBuffer =
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATED_IMAGE)
+                .captureToImage()
+                .toPixelBuffer()
+        assertNotEquals(pausedFrameBuffer, resumedFrameBuffer)
+        assertFullscreenAnimatableQuiescent()
+    }
 
     suspend fun verifyFailures(
         test: ComposeUiTest,
@@ -892,7 +966,12 @@ private object KmpFullscreenRunner {
         httpError: GiphyResult,
     ) =
         with(test) {
-            val harness = createKmpGiphyHarness(context)
+            val observedStatuses =
+                Collections.synchronizedList(mutableListOf<Pair<String, HttpStatusCode>>())
+            val harness =
+                createKmpGiphyHarness(context) { url, status ->
+                    observedStatuses.add(url to status)
+                }
             try {
                 setFullscreenHostContent(harness = harness, initialFeed = catalog)
                 onNodeWithTag(KmpGiphyTestTags.filterPill("Broken")).performClick()
@@ -912,6 +991,17 @@ private object KmpFullscreenRunner {
                 awaitComposeCondition { hasNode(KmpGiphyTestTags.FULLSCREEN_STATE_FAILURE) }
                 onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_FAILURE).assertIsDisplayed()
                 assertTrue(harness.tracker.failedRequests > 0)
+                assertTrue(
+                    observedStatuses.any { (url, status) ->
+                        url.contains(GiphyApi.HTTP_ERROR_GIF_ID) &&
+                            status == HttpStatusCode.InternalServerError
+                    },
+                    "Expected HTTP 500 for ${GiphyApi.HTTP_ERROR_GIF_ID}, got $observedStatuses",
+                )
+                assertTrue(
+                    observedStatuses.none { (_, status) -> status == HttpStatusCode.NotFound },
+                    "Unexpected HTTP 404 in catalog routes: $observedStatuses",
+                )
             } finally {
                 harness.close()
             }
@@ -964,21 +1054,31 @@ private class LegacyFullscreenServer(private val server: MockWebServer) {
 }
 
 private object LegacyErrorServer {
-    fun start(corruptBytes: ByteArray): MockWebServer =
+    fun start(
+        corruptBytes: ByteArray,
+        servedCodes: MutableList<Pair<String, Int>>? = null,
+    ): MockWebServer =
         MockWebServer().apply {
             setDispatcher(
                 object : Dispatcher() {
                     override fun dispatch(request: RecordedRequest): MockResponse {
                         val path = request.path ?: ""
                         return when {
-                            path.contains(GiphyApi.BROKEN_GIF_ID) ->
+                            path.contains(GiphyApi.BROKEN_GIF_ID) -> {
+                                servedCodes?.add(path to HTTP_OK)
                                 MockResponse()
                                     .setResponseCode(HTTP_OK)
                                     .addHeader("Content-Type", "image/gif")
                                     .setBody(Buffer().write(corruptBytes))
-                            path.contains(GiphyApi.HTTP_ERROR_GIF_ID) ->
+                            }
+                            path.contains(GiphyApi.HTTP_ERROR_GIF_ID) -> {
+                                servedCodes?.add(path to HTTP_ERROR)
                                 MockResponse().setResponseCode(HTTP_ERROR)
-                            else -> MockResponse().setResponseCode(HTTP_NOT_FOUND)
+                            }
+                            else -> {
+                                servedCodes?.add(path to HTTP_NOT_FOUND)
+                                MockResponse().setResponseCode(HTTP_NOT_FOUND)
+                            }
                         }
                     }
                 }
@@ -1083,6 +1183,21 @@ private fun ComposeUiTest.hasText(tag: String, expectedSubstring: String): Boole
 
 private fun ComposeUiTest.assertNodeTextContains(tag: String, expected: String) {
     onNodeWithTag(tag, useUnmergedTree = true).assertTextContains(expected, substring = true)
+}
+
+private fun ComposeUiTest.assertFullscreenAnimatableQuiescent() {
+    val node = assertNotNull(nodes(KmpGiphyTestTags.FULLSCREEN_ANIMATED_IMAGE).firstOrNull())
+    val displayedImageState = node.config.getOrNull(DisplayedImageKey)
+    if (displayedImageState != null) {
+        val platformImage = assertNotNull(displayedImageState.value)
+        val drawableImage = assertIs<AndroidPlatformImage.DrawableImage>(platformImage)
+        val animatable = assertIs<Animatable>(drawableImage.drawable)
+        assertFalse(
+            animatable.isRunning,
+            "Underlying CoreGifDrawable delegate must remain quiescent " +
+                "while AnimatedImagePainter plays",
+        )
+    }
 }
 
 private fun ComposeUiTest.advanceKmpToFrameIndicator(expectedText: String) {

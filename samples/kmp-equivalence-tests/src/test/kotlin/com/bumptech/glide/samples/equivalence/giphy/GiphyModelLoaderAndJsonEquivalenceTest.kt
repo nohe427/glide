@@ -4,11 +4,14 @@ import android.content.Context
 import android.graphics.Bitmap
 import androidx.test.core.app.ApplicationProvider
 import com.bumptech.glide.Glide
+import com.bumptech.glide.core.CorePriority
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
+import com.bumptech.glide.core.load.CoreOption
 import com.bumptech.glide.core.load.CoreOptions
+import com.bumptech.glide.core.load.data.CoreDataFetcher
 import com.bumptech.glide.core.load.model.CoreGlideUrl
 import com.bumptech.glide.core.load.model.CoreModelLoader
 import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
@@ -38,9 +41,11 @@ import com.bumptech.glide.samples.kmpgiphy.data.GiphyResult
 import com.bumptech.glide.samples.kmpgiphy.data.GiphySearchResult
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyUrlSet
 import com.bumptech.glide.util.pool.FactoryPools
-import com.google.gson.Gson
-import com.google.gson.annotations.SerializedName
 import java.io.InputStream
+import java.io.Reader
+import java.io.StringReader
+import java.lang.reflect.InvocationTargetException
+import kotlin.reflect.KClass
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -48,6 +53,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
@@ -76,47 +82,113 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
         EquivalenceGlide.tearDownLegacyGlide(context)
     }
 
+    /**
+     * Verifies field-for-field model equality and cache-key `equals`/`hashCode` parity between
+     * legacy [Api.parseSearchResult] (`Api.GifResult`) and KMP [GiphyResult] / [GiphyUrlSet].
+     *
+     * `:samples:kmp-giphy` is an offline fixture-backed sample without a runtime JSON parser
+     * ([GiphyApi.defaultTrendingCatalog]), so KMP models are constructed directly rather than
+     * deserialized through a test-local DTO, while legacy parsing is exercised via
+     * `Api.parseSearchResult`.
+     */
     @Test
     fun giphyJsonParsing_producesEquivalentModelsAndCacheKeys() {
-        val searchJson = buildSampleSearchJson(baseUrl = "https://media.giphy.test")
-        val legacySearchResult = Gson().fromJson(searchJson, Api.SearchResult::class.java)
-        assertNotNull(legacySearchResult)
-        assertNotNull(legacySearchResult.data)
-        assertEquals(EXPECTED_JSON_ITEMS, legacySearchResult.data.size)
+        val baseUrl = "https://media.giphy.test"
+        val searchJson = buildSampleSearchJson(baseUrl = baseUrl)
+        val legacySearchResult = LegacyGiphyBridge.parseSearchResult(searchJson)
+        val legacyData = assertNotNull(legacySearchResult.data)
+        assertEquals(EXPECTED_JSON_ITEMS, legacyData.size)
 
-        val kmpSearchResult = parseJsonToKmpSearchResult(searchJson)
-        assertEquals(legacySearchResult.data.size, kmpSearchResult.data.size)
+        val kmpSearchResult = GiphySearchResult(data = buildSampleKmpItems(baseUrl = baseUrl))
+        assertEquals(legacyData.size, kmpSearchResult.data.size)
 
-        for (index in legacySearchResult.data.indices) {
-            assertEquals(legacySearchResult.data[index].id, kmpSearchResult.data[index].id)
+        val legacyLoader = createLegacyGiphyLoader()
+        val kmpLoader = createKmpGiphyLoader()
+        for (index in legacyData.indices) {
+            val legacyItem = legacyData[index]
+            val kmpItem = kmpSearchResult.data[index]
+            assertEquals(legacyItem.id, kmpItem.id)
+            assertEquals(
+                LegacyGiphyBridge.toGiphyUrlSet(legacyItem),
+                kmpItem.images,
+                "Mapped image URLs/dimensions mismatch at index=$index",
+            )
+            assertEquals(
+                selectLegacyUrl(legacyLoader, legacyItem, WIDE_TARGET_W, WIDE_TARGET_H),
+                selectKmpUrl(kmpLoader, kmpItem, WIDE_TARGET_W, WIDE_TARGET_H),
+                "ModelLoader buildLoadData sourceKey mismatch at index=$index",
+            )
         }
 
-        // Cache-key equality: identical id + images must produce equal models and hashCodes.
-        val legacyReparsed = Gson().fromJson(searchJson, Api.SearchResult::class.java)
-        assertEquals(legacySearchResult.data[0], legacyReparsed.data[0])
-        assertEquals(legacySearchResult.data[0].hashCode(), legacyReparsed.data[0].hashCode())
-        assertNotEquals(legacySearchResult.data[0], legacySearchResult.data[1])
+        assertCacheKeyAndMutationParity(
+            searchJson = searchJson,
+            baseUrl = baseUrl,
+            legacyFirst = legacyData[0],
+            legacySecond = legacyData[1],
+            kmpFirst = kmpSearchResult.data[0],
+            kmpSecond = kmpSearchResult.data[1],
+        )
+    }
 
-        val firstKmp = kmpSearchResult.data[0]
+    private fun assertCacheKeyAndMutationParity(
+        searchJson: String,
+        baseUrl: String,
+        legacyFirst: Api.GifResult,
+        legacySecond: Api.GifResult,
+        kmpFirst: GiphyResult,
+        kmpSecond: GiphyResult,
+    ) {
+        // Cache-key equality: identical id + images must produce equal models and hashCodes.
+        val legacyReparsed = LegacyGiphyBridge.parseSearchResult(searchJson).data[0]
+        assertEquals(legacyFirst, legacyReparsed)
+        assertEquals(legacyFirst.hashCode(), legacyReparsed.hashCode())
+        assertNotEquals(legacyFirst, legacySecond)
+
         val kmpSameKeyDifferentMeta =
             GiphyResult(
-                id = firstKmp.id,
+                id = kmpFirst.id,
                 title = "Mutated display title",
                 tags = listOf("different-tag"),
-                images = firstKmp.images.copy(),
+                images = kmpFirst.images.copy(),
                 isBroken = true,
             )
-        assertEquals(firstKmp, kmpSameKeyDifferentMeta)
-        assertEquals(firstKmp.hashCode(), kmpSameKeyDifferentMeta.hashCode())
-        assertNotEquals(firstKmp, kmpSearchResult.data[1])
+        assertEquals(kmpFirst, kmpSameKeyDifferentMeta)
+        assertEquals(kmpFirst.hashCode(), kmpSameKeyDifferentMeta.hashCode())
+        assertNotEquals(kmpFirst, kmpSecond)
+
+        // Single-field mutations (id, url, width, height) must break equality on both models.
+        val mutatedKmpVariants =
+            listOf(
+                kmpFirst.copyWith(id = "item-0-other"),
+                kmpFirst.copyWith(
+                    original = kmpFirst.images.original.copy(url = "$baseUrl/item-0/other.gif")
+                ),
+                kmpFirst.copyWith(
+                    fixedWidth =
+                        kmpFirst.images.fixedWidth.copy(
+                            width = kmpFirst.images.fixedWidth.width + 1
+                        )
+                ),
+                kmpFirst.copyWith(
+                    fixedHeight =
+                        kmpFirst.images.fixedHeight.copy(
+                            height = kmpFirst.images.fixedHeight.height + 1
+                        )
+                ),
+            )
+        for (mutatedKmp in mutatedKmpVariants) {
+            assertNotEquals(kmpFirst, mutatedKmp)
+            val mutatedLegacy = LegacyGiphyBridge.parseGifResult(buildSingleItemJson(mutatedKmp))
+            assertNotEquals(legacyFirst, mutatedLegacy)
+        }
     }
 
     @Test
     fun sizeBucketUrlSelection_matchesAcrossWideTallTieAndFallbackTargets() {
         val baseUrl = "https://media.giphy.test"
         val json = buildSampleSearchJson(baseUrl = baseUrl)
-        val legacyModels = Gson().fromJson(json, Api.SearchResult::class.java).data
-        val kmpModels = parseJsonToKmpSearchResult(json).data
+        val legacyModels = LegacyGiphyBridge.parseSearchResult(json).data
+        val kmpModels = buildSampleKmpItems(baseUrl = baseUrl)
 
         val legacyLoader = createLegacyGiphyLoader()
         val kmpLoader = createKmpGiphyLoader()
@@ -125,8 +197,10 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
         val legacyPrimary = legacyModels[0]
         val kmpPrimary = kmpModels[0]
         assertTrue(legacyLoader.handles(legacyPrimary))
-        assertTrue(kmpLoader.handles(kmpPrimary))
+        assertTrue(kmpLoader.loader.handles(kmpPrimary))
 
+        val forwardedOptions =
+            CoreOptions().set(CoreOption.memory("equiv.test.marker", "marker"), "value")
         val positiveTargets =
             listOf(
                 WIDE_TARGET_W to WIDE_TARGET_H,
@@ -137,7 +211,8 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
             )
         for ((targetW, targetH) in positiveTargets) {
             val legacyUrl = selectLegacyUrl(legacyLoader, legacyPrimary, targetW, targetH)
-            val kmpUrl = selectKmpUrl(kmpLoader, kmpPrimary, targetW, targetH)
+            val kmpUrl =
+                selectKmpUrl(kmpLoader, kmpPrimary, targetW, targetH, options = forwardedOptions)
             assertNotNull(legacyUrl, "Legacy selected null for ${targetW}x$targetH")
             assertNotNull(kmpUrl, "KMP selected null for ${targetW}x$targetH")
             assertEquals(legacyUrl, kmpUrl, "URL mismatch for ${targetW}x$targetH")
@@ -146,18 +221,35 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
         // Verify expected bucket choices explicitly.
         assertEquals(
             "$baseUrl/item-0/fixed_width.gif",
-            selectLegacyUrl(legacyLoader, legacyPrimary, WIDE_TARGET_W, WIDE_TARGET_H),
+            selectKmpUrl(kmpLoader, kmpPrimary, WIDE_TARGET_W, WIDE_TARGET_H),
         )
         assertEquals(
             "$baseUrl/item-0/fixed_height.gif",
-            selectLegacyUrl(legacyLoader, legacyPrimary, TALL_TARGET_W, TALL_TARGET_H),
+            selectKmpUrl(kmpLoader, kmpPrimary, TALL_TARGET_W, TALL_TARGET_H),
         )
         assertEquals(
             "$baseUrl/item-0/fixed_width.gif",
-            selectLegacyUrl(legacyLoader, legacyPrimary, TIE_TARGET_SIZE, TIE_TARGET_SIZE),
+            selectKmpUrl(kmpLoader, kmpPrimary, TIE_TARGET_SIZE, TIE_TARGET_SIZE),
         )
 
-        // Item 1: only original URL populated -> both fall back to original.
+        // Item 1 & Item 2 + asymmetric missing-variant fallbacks.
+        assertBucketFallbackCases(
+            baseUrl = baseUrl,
+            legacyModels = legacyModels,
+            kmpModels = kmpModels,
+            legacyLoader = legacyLoader,
+            kmpLoader = kmpLoader,
+        )
+    }
+
+    private fun assertBucketFallbackCases(
+        baseUrl: String,
+        legacyModels: Array<Api.GifResult>,
+        kmpModels: List<GiphyResult>,
+        legacyLoader: LegacyGiphyModelLoader,
+        kmpLoader: CapturingKmpGiphyLoader,
+    ) {
+        // Item 1: only original URL populated -> both fall back to original via buildLoadData.
         val legacyOnlyOrig = legacyModels[1]
         val kmpOnlyOrig = kmpModels[1]
         assertEquals(
@@ -169,19 +261,65 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
             selectKmpUrl(kmpLoader, kmpOnlyOrig, TALL_TARGET_W, TALL_TARGET_H),
         )
 
-        // Item 2: empty URLs -> both return null LoadData.
+        // Asymmetric missing URLs: missing fixed_height falls back to fixed_width on tall target;
+        // missing fixed_width on wide target falls back to original (matching GiphyModelLoader).
+        assertPartialFallbackParity(
+            baseUrl = baseUrl,
+            legacyLoader = legacyLoader,
+            kmpLoader = kmpLoader,
+        )
+
+        // Item 2: empty URLs -> both return null LoadData without invoking urlLoader.
         val legacyEmpty = legacyModels[2]
         val kmpEmpty = kmpModels[2]
         assertNull(selectLegacyUrl(legacyLoader, legacyEmpty, WIDE_TARGET_W, WIDE_TARGET_H))
         assertNull(selectKmpUrl(kmpLoader, kmpEmpty, WIDE_TARGET_W, WIDE_TARGET_H))
     }
 
+    private fun assertPartialFallbackParity(
+        baseUrl: String,
+        legacyLoader: LegacyGiphyModelLoader,
+        kmpLoader: CapturingKmpGiphyLoader,
+    ) {
+        val noFixedHeightKmp =
+            buildSampleKmpItems(baseUrl)[0].copyWith(
+                id = "no-fh",
+                fixedHeight = GiphyImage("", EXACT_FH_W, EXACT_FH_H),
+            )
+        val noFixedHeightLegacy =
+            LegacyGiphyBridge.parseGifResult(buildSingleItemJson(noFixedHeightKmp))
+        assertEquals(
+            "$baseUrl/item-0/fixed_width.gif",
+            selectLegacyUrl(legacyLoader, noFixedHeightLegacy, TALL_TARGET_W, TALL_TARGET_H),
+        )
+        assertEquals(
+            selectLegacyUrl(legacyLoader, noFixedHeightLegacy, TALL_TARGET_W, TALL_TARGET_H),
+            selectKmpUrl(kmpLoader, noFixedHeightKmp, TALL_TARGET_W, TALL_TARGET_H),
+        )
+
+        val noFixedWidthKmp =
+            buildSampleKmpItems(baseUrl)[0].copyWith(
+                id = "no-fw",
+                fixedWidth = GiphyImage("", EXACT_FW_W, EXACT_FW_H),
+            )
+        val noFixedWidthLegacy =
+            LegacyGiphyBridge.parseGifResult(buildSingleItemJson(noFixedWidthKmp))
+        assertEquals(
+            "$baseUrl/item-0/original.gif",
+            selectLegacyUrl(legacyLoader, noFixedWidthLegacy, WIDE_TARGET_W, WIDE_TARGET_H),
+        )
+        assertEquals(
+            selectLegacyUrl(legacyLoader, noFixedWidthLegacy, WIDE_TARGET_W, WIDE_TARGET_H),
+            selectKmpUrl(kmpLoader, noFixedWidthKmp, WIDE_TARGET_W, WIDE_TARGET_H),
+        )
+    }
+
     @Test
     fun sizeOriginalAndNonPositiveDimensions_matchBetweenKmpAndLegacy() {
         val baseUrl = "https://media.giphy.test"
         val json = buildSampleSearchJson(baseUrl = baseUrl)
-        val legacyItem = Gson().fromJson(json, Api.SearchResult::class.java).data[0]
-        val kmpItem = parseJsonToKmpSearchResult(json).data[0]
+        val legacyItem = LegacyGiphyBridge.parseSearchResult(json).data[0]
+        val kmpItem = buildSampleKmpItems(baseUrl = baseUrl)[0]
 
         val legacyLoader = createLegacyGiphyLoader()
         val kmpLoader = createKmpGiphyLoader()
@@ -240,8 +378,7 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
                             ),
                     ),
             )
-        val legacyLargeItem =
-            Gson().fromJson(buildSingleItemJson(baseUrl, kmpLargeItem), Api.GifResult::class.java)
+        val legacyLargeItem = LegacyGiphyBridge.parseGifResult(buildSingleItemJson(kmpLargeItem))
         val legacyLargeUrl =
             selectLegacyUrl(legacyLoader, legacyLargeItem, Int.MAX_VALUE, Int.MAX_VALUE)
         val kmpLargeUrl = selectKmpUrl(kmpLoader, kmpLargeItem, Int.MAX_VALUE, Int.MAX_VALUE)
@@ -305,9 +442,8 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
                 recordedPaths = legacyRequestedPaths,
             )
         val serverBase = server.url("").toString().trimEnd('/')
-        val legacyModel =
-            Gson().fromJson(buildSingleItemJson(serverBase, neonItem), Api.GifResult::class.java)
         val kmpModel = neonItem.withBaseUrl(serverBase)
+        val legacyModel = LegacyGiphyBridge.parseGifResult(buildSingleItemJson(kmpModel))
         val kmpRoutes =
             mapOf(
                 kmpModel.images.fixedWidth.url to HttpFixtureResponse(fwBytes, "image/gif"),
@@ -477,7 +613,8 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
         return LegacyGiphyModelLoader.Factory().build(multiFactory) as LegacyGiphyModelLoader
     }
 
-    private fun createKmpGiphyLoader(): KmpGiphyModelLoader {
+    private fun createKmpGiphyLoader(): CapturingKmpGiphyLoader {
+        val capturedRequests = mutableListOf<CapturedUrlRequest>()
         val multiFactory = CoreMultiModelLoaderFactory()
         multiFactory.append(
             CoreGlideUrl::class,
@@ -494,13 +631,17 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
                             width: Int,
                             height: Int,
                             options: CoreOptions,
-                        ): CoreModelLoader.LoadData<BufferedSource>? = null
+                        ): CoreModelLoader.LoadData<BufferedSource> {
+                            capturedRequests.add(CapturedUrlRequest(model, width, height, options))
+                            return CoreModelLoader.LoadData(model, DummyBufferedSourceFetcher())
+                        }
                     }
 
                 override fun teardown() = Unit
             },
         )
-        return KmpGiphyModelLoader.Factory().build(multiFactory) as KmpGiphyModelLoader
+        val loader = KmpGiphyModelLoader.Factory().build(multiFactory) as KmpGiphyModelLoader
+        return CapturingKmpGiphyLoader(loader = loader, capturedRequests = capturedRequests)
     }
 
     private fun selectLegacyUrl(
@@ -514,47 +655,88 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
     }
 
     private fun selectKmpUrl(
-        loader: KmpGiphyModelLoader,
+        kmp: CapturingKmpGiphyLoader,
         model: GiphyResult,
         width: Int,
         height: Int,
+        options: CoreOptions = CoreOptions(),
     ): String? {
-        // KMP stub returns null LoadData from urlLoader, so verify selectUrl matches buildLoadData.
-        return loader.selectUrl(model, width, height)
+        val beforeCount = kmp.capturedRequests.size
+        val data = kmp.loader.buildLoadData(model, width, height, options)
+        val expectedSelected = kmp.loader.selectUrl(model, width, height)
+        if (data == null) {
+            assertNull(expectedSelected)
+            assertEquals(beforeCount, kmp.capturedRequests.size)
+            return null
+        }
+        assertEquals(beforeCount + 1, kmp.capturedRequests.size)
+        val captured = kmp.capturedRequests.last()
+        val sourceKey = assertIs<CoreGlideUrl>(data.sourceKey)
+        assertEquals(captured.url, sourceKey)
+        assertEquals(width, captured.width)
+        assertEquals(height, captured.height)
+        assertSame(options, captured.options)
+        val url = sourceKey.toStringUrl()
+        assertEquals(expectedSelected, url)
+        return url
     }
 
-    private fun parseJsonToKmpSearchResult(json: String): GiphySearchResult {
-        val parsed = Gson().fromJson(json, JsonSearchResponse::class.java)
-        val items =
-            parsed.data.map { item ->
-                GiphyResult(
-                    id = item.id,
-                    title = item.id,
-                    images =
-                        GiphyUrlSet(
-                            original =
-                                GiphyImage(
-                                    url = item.images.original.url,
-                                    width = item.images.original.width,
-                                    height = item.images.original.height,
-                                ),
-                            fixedWidth =
-                                GiphyImage(
-                                    url = item.images.fixedWidth.url,
-                                    width = item.images.fixedWidth.width,
-                                    height = item.images.fixedWidth.height,
-                                ),
-                            fixedHeight =
-                                GiphyImage(
-                                    url = item.images.fixedHeight.url,
-                                    width = item.images.fixedHeight.width,
-                                    height = item.images.fixedHeight.height,
-                                ),
-                        ),
-                )
-            }
-        return GiphySearchResult(data = items)
-    }
+    private fun buildSampleKmpItems(baseUrl: String): List<GiphyResult> =
+        listOf(
+            GiphyResult(
+                id = "item-0",
+                title = "item-0",
+                images =
+                    GiphyUrlSet(
+                        original =
+                            GiphyImage("$baseUrl/item-0/original.gif", LARGE_ORIG_W, LARGE_ORIG_H),
+                        fixedWidth =
+                            GiphyImage("$baseUrl/item-0/fixed_width.gif", EXACT_FW_W, EXACT_FW_H),
+                        fixedHeight =
+                            GiphyImage("$baseUrl/item-0/fixed_height.gif", EXACT_FH_W, EXACT_FH_H),
+                    ),
+            ),
+            GiphyResult(
+                id = "item-1",
+                title = "item-1",
+                images =
+                    GiphyUrlSet(
+                        original =
+                            GiphyImage("$baseUrl/item-1/original.gif", ITEM1_ORIG_W, ITEM1_ORIG_H),
+                        fixedWidth = GiphyImage("", ITEM1_FW_W, ITEM1_FW_H),
+                        fixedHeight = GiphyImage("", ITEM1_FH_W, ITEM1_FH_H),
+                    ),
+            ),
+            GiphyResult(
+                id = "item-2",
+                title = "item-2",
+                images =
+                    GiphyUrlSet(
+                        original = GiphyImage("", EMPTY_DIM, EMPTY_DIM),
+                        fixedWidth = GiphyImage("", EMPTY_DIM, EMPTY_DIM),
+                        fixedHeight = GiphyImage("", EMPTY_DIM, EMPTY_DIM),
+                    ),
+            ),
+        )
+
+    private fun GiphyResult.copyWith(
+        id: String = this.id,
+        original: GiphyImage = this.images.original,
+        fixedWidth: GiphyImage = this.images.fixedWidth,
+        fixedHeight: GiphyImage = this.images.fixedHeight,
+    ): GiphyResult =
+        GiphyResult(
+            id = id,
+            title = title,
+            tags = tags,
+            images =
+                GiphyUrlSet(
+                    original = original,
+                    fixedWidth = fixedWidth,
+                    fixedHeight = fixedHeight,
+                ),
+            isBroken = isBroken,
+        )
 
     private fun buildSampleSearchJson(baseUrl: String): String =
         """
@@ -589,23 +771,23 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
         """
             .trimIndent()
 
-    private fun buildSingleItemJson(baseUrl: String, item: GiphyResult): String =
+    private fun buildSingleItemJson(item: GiphyResult): String =
         """
         {
           "id": "${item.id}",
           "images": {
             "original": {
-              "url": "$baseUrl/gifs/${item.id}/original.gif",
+              "url": "${item.images.original.url}",
               "width": ${item.images.original.width},
               "height": ${item.images.original.height}
             },
             "fixed_width": {
-              "url": "$baseUrl/gifs/${item.id}/fixed_width.gif",
+              "url": "${item.images.fixedWidth.url}",
               "width": ${item.images.fixedWidth.width},
               "height": ${item.images.fixedWidth.height}
             },
             "fixed_height": {
-              "url": "$baseUrl/gifs/${item.id}/fixed_height.gif",
+              "url": "${item.images.fixedHeight.url}",
               "width": ${item.images.fixedHeight.width},
               "height": ${item.images.fixedHeight.height}
             }
@@ -614,17 +796,88 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
         """
             .trimIndent()
 
-    private data class JsonSearchResponse(val data: List<JsonGifItem>)
-
-    private data class JsonGifItem(val id: String, val images: JsonUrlSet)
-
-    private data class JsonUrlSet(
-        val original: JsonImage,
-        @SerializedName("fixed_width") val fixedWidth: JsonImage,
-        @SerializedName("fixed_height") val fixedHeight: JsonImage,
+    private data class CapturedUrlRequest(
+        val url: CoreGlideUrl,
+        val width: Int,
+        val height: Int,
+        val options: CoreOptions,
     )
 
-    private data class JsonImage(val url: String, val width: Int, val height: Int)
+    private class CapturingKmpGiphyLoader(
+        val loader: KmpGiphyModelLoader,
+        val capturedRequests: MutableList<CapturedUrlRequest>,
+    )
+
+    private class DummyBufferedSourceFetcher : CoreDataFetcher<BufferedSource> {
+        override val dataClass: KClass<BufferedSource> = BufferedSource::class
+        override val dataSource: CoreDataSource = CoreDataSource.REMOTE
+
+        override fun loadData(
+            priority: CorePriority,
+            callback: CoreDataFetcher.DataCallback<in BufferedSource>,
+        ) = Unit
+
+        override fun cleanup() = Unit
+
+        override fun cancel() = Unit
+    }
+
+    private object LegacyGiphyBridge {
+        private val parseSearchResultMethod =
+            Api::class.java.getDeclaredMethod("parseSearchResult", Reader::class.java).apply {
+                isAccessible = true
+            }
+        private val parseGifResultMethod =
+            Api::class.java.getDeclaredMethod("parseGifResult", String::class.java).apply {
+                isAccessible = true
+            }
+        private val imagesField =
+            Api.GifResult::class.java.getDeclaredField("images").apply { isAccessible = true }
+        private val urlSetClass = Class.forName("com.bumptech.glide.samples.giphy.Api\$GifUrlSet")
+        private val originalField =
+            urlSetClass.getDeclaredField("original").apply { isAccessible = true }
+        private val fixedWidthField =
+            urlSetClass.getDeclaredField("fixed_width").apply { isAccessible = true }
+        private val fixedHeightField =
+            urlSetClass.getDeclaredField("fixed_height").apply { isAccessible = true }
+        private val gifImageClass = Class.forName("com.bumptech.glide.samples.giphy.Api\$GifImage")
+        private val urlField = gifImageClass.getDeclaredField("url").apply { isAccessible = true }
+        private val widthField =
+            gifImageClass.getDeclaredField("width").apply { isAccessible = true }
+        private val heightField =
+            gifImageClass.getDeclaredField("height").apply { isAccessible = true }
+
+        fun parseSearchResult(json: String): Api.SearchResult = invokeUnwrapping {
+            parseSearchResultMethod.invoke(null, StringReader(json)) as Api.SearchResult
+        }
+
+        fun parseGifResult(json: String): Api.GifResult = invokeUnwrapping {
+            parseGifResultMethod.invoke(null, json) as Api.GifResult
+        }
+
+        fun toGiphyUrlSet(result: Api.GifResult): GiphyUrlSet {
+            val urlSet = requireNotNull(imagesField.get(result))
+            return GiphyUrlSet(
+                original = toGiphyImage(requireNotNull(originalField.get(urlSet))),
+                fixedWidth = toGiphyImage(requireNotNull(fixedWidthField.get(urlSet))),
+                fixedHeight = toGiphyImage(requireNotNull(fixedHeightField.get(urlSet))),
+            )
+        }
+
+        private fun toGiphyImage(image: Any): GiphyImage =
+            GiphyImage(
+                url = urlField.get(image) as String,
+                width = widthField.getInt(image),
+                height = heightField.getInt(image),
+            )
+
+        private inline fun <T> invokeUnwrapping(block: () -> T): T =
+            try {
+                block()
+            } catch (e: InvocationTargetException) {
+                throw e.targetException ?: e
+            }
+    }
 
     private companion object {
         private const val EXPECTED_JSON_ITEMS = 3
@@ -637,6 +890,13 @@ class GiphyModelLoaderAndJsonEquivalenceTest {
         private const val EXACT_FW_H = 100
         private const val EXACT_FH_W = 100
         private const val EXACT_FH_H = 200
+        private const val ITEM1_ORIG_W = 320
+        private const val ITEM1_ORIG_H = 240
+        private const val ITEM1_FW_W = 200
+        private const val ITEM1_FW_H = 150
+        private const val ITEM1_FH_W = 150
+        private const val ITEM1_FH_H = 200
+        private const val EMPTY_DIM = 100
         private const val WIDE_NEON_TARGET_W = 70
         private const val WIDE_NEON_TARGET_H = 44
         private const val TALL_NEON_TARGET_W = 44

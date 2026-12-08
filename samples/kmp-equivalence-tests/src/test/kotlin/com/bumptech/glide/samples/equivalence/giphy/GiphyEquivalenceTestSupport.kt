@@ -39,6 +39,9 @@ import com.bumptech.glide.samples.kmpgiphy.data.GiphyRequestTracker
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyResult
 import com.google.gson.Gson
 import io.ktor.client.HttpClient
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.Url
+import io.ktor.http.isSuccess
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertTrue
@@ -66,11 +69,15 @@ internal class KmpGiphyTestHarness(
 internal fun createKmpGiphyHarness(
     context: Context,
     routes: Map<String, HttpFixtureResponse> = buildCatalogRoutes(),
+    onResponseStatus: ((String, HttpStatusCode) -> Unit)? = null,
 ): KmpGiphyTestHarness {
     val tracker = GiphyRequestTracker()
     val kmpClient =
         EquivalenceGlide.createKmpHttpClient(routes) { url ->
-            tracker.record(url, succeeded = url in routes)
+            val match = routes[url] ?: routes[Url(url).encodedPath]
+            val status = match?.status ?: HttpStatusCode.NotFound
+            onResponseStatus?.invoke(url, status)
+            tracker.record(url, succeeded = status.isSuccess())
         }
     return createKmpGiphyHarness(context = context, httpClient = kmpClient, tracker = tracker)
 }
@@ -100,6 +107,16 @@ internal fun buildCatalogRoutes(): Map<String, HttpFixtureResponse> {
             val payload = GiphyGifBytes.payloadForUrlPath(path)
             if (payload != null) {
                 routes[image.url] = HttpFixtureResponse(payload.first, payload.second)
+            } else if (
+                item.id == GiphyApi.HTTP_ERROR_GIF_ID ||
+                    path.contains(GiphyApi.HTTP_ERROR_GIF_ID, ignoreCase = true)
+            ) {
+                routes[image.url] =
+                    HttpFixtureResponse(
+                        bytes = "Simulated offline HTTP 500 error for $path".encodeToByteArray(),
+                        contentType = "text/plain",
+                        status = HttpStatusCode.InternalServerError,
+                    )
             }
         }
     }
