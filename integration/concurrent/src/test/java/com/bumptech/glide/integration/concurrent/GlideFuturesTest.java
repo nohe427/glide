@@ -872,6 +872,8 @@ public final class GlideFuturesTest {
               MoreExecutors.directExecutor());
 
       assertThat(future.get(5, TimeUnit.SECONDS)).isNull();
+      // Wait for bgService to finish unwinding EngineJob.notifyCallbacksOfResult() after set(null).
+      bgService.submit(() -> {}).get(5, TimeUnit.SECONDS);
       assertThat(acted.get()).isSameInstanceAs(expected);
       assertThat(recycledCount.get()).isEqualTo(1);
     } finally {
