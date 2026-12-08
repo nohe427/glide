@@ -274,13 +274,16 @@ public final class GlideCoreIntegrationHookTest {
 
     Glide glide = Glide.get(context);
     GlideCore core = glide.getGlideCore();
-    int sixMib = 6 * 1024 * 1024;
-    core.getMemoryCache().put(new CoreObjectKey("k1"), fixedSizeCoreResource(sixMib));
-    core.getMemoryCache().put(new CoreObjectKey("k2"), fixedSizeCoreResource(sixMib));
-    assertThat(core.getMemoryCache().getCurrentSize()).isEqualTo(2L * sixMib);
+    long initialMax = core.getMemoryCache().getMaxSize();
+    assertThat(initialMax).isGreaterThan(0L);
+    int entrySize = (int) (initialMax / 3L);
+    assertThat(entrySize).isGreaterThan(0);
+    core.getMemoryCache().put(new CoreObjectKey("k1"), fixedSizeCoreResource(entrySize));
+    core.getMemoryCache().put(new CoreObjectKey("k2"), fixedSizeCoreResource(entrySize));
+    assertThat(core.getMemoryCache().getCurrentSize()).isEqualTo(2L * entrySize);
 
     glide.trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
-    assertThat(core.getMemoryCache().getCurrentSize()).isEqualTo(sixMib);
+    assertThat(core.getMemoryCache().getCurrentSize()).isEqualTo(entrySize);
 
     InOrder uiHiddenOrder = inOrder(memoryCache, bitmapPool);
     uiHiddenOrder.verify(memoryCache, times(1)).trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
@@ -319,19 +322,33 @@ public final class GlideCoreIntegrationHookTest {
 
     GlideCore core = glide.getGlideCore();
     assertThat(core.getMemoryCategory()).isEqualTo(CoreMemoryCategory.LOW);
-    assertThat(core.getMemoryCache().getMaxSize())
-        .isEqualTo(GlideCore.DEFAULT_MEMORY_CACHE_BYTES / 2L);
+    long lowMaxSize = core.getMemoryCache().getMaxSize();
+    assertThat(lowMaxSize).isGreaterThan(0L);
     // Initial sync must not double-resize BitmapPool.
     verify(bitmapPool, times(1)).setSizeMultiplier(MemoryCategory.LOW.getMultiplier());
 
     assertThat(glide.setMemoryCategory(MemoryCategory.HIGH)).isEqualTo(MemoryCategory.LOW);
     assertThat(core.getMemoryCategory()).isEqualTo(CoreMemoryCategory.HIGH);
-    assertThat(core.getMemoryCache().getMaxSize())
-        .isEqualTo(Math.round(GlideCore.DEFAULT_MEMORY_CACHE_BYTES * 1.5f));
+    long highMaxSize = core.getMemoryCache().getMaxSize();
 
     InOrder afterInitOrder = inOrder(memoryCache, bitmapPool);
     afterInitOrder.verify(memoryCache, times(1)).setSizeMultiplier(MemoryCategory.HIGH.getMultiplier());
     afterInitOrder.verify(bitmapPool, times(1)).setSizeMultiplier(MemoryCategory.HIGH.getMultiplier());
+
+    assertThat(glide.setMemoryCategory(MemoryCategory.NORMAL)).isEqualTo(MemoryCategory.HIGH);
+    assertThat(core.getMemoryCategory()).isEqualTo(CoreMemoryCategory.NORMAL);
+    long normalMaxSize = core.getMemoryCache().getMaxSize();
+    assertThat(normalMaxSize).isGreaterThan(0L);
+    assertThat(lowMaxSize)
+        .isEqualTo(Math.round((double) normalMaxSize * MemoryCategory.LOW.getMultiplier()));
+    assertThat(highMaxSize)
+        .isEqualTo(Math.round((double) normalMaxSize * MemoryCategory.HIGH.getMultiplier()));
+    afterInitOrder
+        .verify(memoryCache, times(1))
+        .setSizeMultiplier(MemoryCategory.NORMAL.getMultiplier());
+    afterInitOrder
+        .verify(bitmapPool, times(1))
+        .setSizeMultiplier(MemoryCategory.NORMAL.getMultiplier());
   }
 
   @Test
