@@ -4,10 +4,8 @@ import static com.bumptech.glide.gifdecoder.GifDecoder.STATUS_FORMAT_ERROR;
 import static com.bumptech.glide.gifdecoder.GifFrame.DISPOSAL_NONE;
 import static com.bumptech.glide.gifdecoder.GifFrame.DISPOSAL_UNSPECIFIED;
 
-import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
@@ -19,8 +17,6 @@ import java.util.Arrays;
  * @see <a href="https://www.w3.org/Graphics/GIF/spec-gif89a.txt">GIF 89a Specification</a>
  */
 public class GifHeaderParser {
-  private static final String TAG = "GifHeaderParser";
-
   private static final int MASK_INT_LOWEST_BYTE = 0x000000FF;
 
   /** Identifies the beginning of an Image Descriptor. */
@@ -117,12 +113,22 @@ public class GifHeaderParser {
   static final int DEFAULT_FRAME_DELAY = 10;
 
   private static final int MAX_BLOCK_SIZE = 256;
+  private static final int COLOR_TABLE_ENTRY_BYTES = 3;
+  private static final int NETSCAPE_APP_ID_LENGTH = 11;
+  private static final int NETSCAPE_SUB_BLOCK_SIZE = 3;
+  private static final long MAX_GIF_PIXEL_COUNT = 16L * 1024L * 1024L;
+  private static final byte[] NETSCAPE_APP_ID_BYTES =
+      new byte[] {'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0'};
+
   // Raw data read working array.
   private final byte[] block = new byte[MAX_BLOCK_SIZE];
+  // Reusable scratch buffer for reading 3-byte RGB color tables without per-header allocations.
+  private byte[] colorTableScratch;
 
   private ByteBuffer rawData;
   private GifHeader header;
   private int blockSize = 0;
+  private boolean blockDirty = false;
 
   public GifHeaderParser setData(@NonNull ByteBuffer data) {
     reset();
@@ -136,7 +142,7 @@ public class GifHeaderParser {
     if (data != null) {
       setData(ByteBuffer.wrap(data));
     } else {
-      rawData = null;
+      reset();
       header.status = GifDecoder.STATUS_OPEN_ERROR;
     }
     return this;
@@ -149,7 +155,14 @@ public class GifHeaderParser {
 
   private void reset() {
     rawData = null;
-    Arrays.fill(block, (byte) 0);
+    resetParseState();
+  }
+
+  private void resetParseState() {
+    if (blockDirty) {
+      Arrays.fill(block, (byte) 0);
+      blockDirty = false;
+    }
     header = new GifHeader();
     blockSize = 0;
   }
@@ -179,6 +192,11 @@ public class GifHeaderParser {
    * This method re-parses the data even if the header has already been read.
    */
   public boolean isAnimated() {
+    if (rawData == null) {
+      throw new IllegalStateException("You must call setData() before isAnimated()");
+    }
+    rawData.position(0);
+    resetParseState();
     readHeader();
     if (!err()) {
       readContents(2 /* maxFrames */);
@@ -222,15 +240,13 @@ public class GifHeaderParser {
               break;
             case LABEL_APPLICATION_EXTENSION:
               readBlock();
-              StringBuilder app = new StringBuilder();
-              for (int i = 0; i < 11; i++) {
-                app.append((char) block[i]);
-              }
-              if (app.toString().equals("NETSCAPE2.0")) {
-                readNetscapeExt();
-              } else {
-                // Don't care.
-                skip();
+              if (!err()) {
+                if (isNetscapeApplicationExtension()) {
+                  readNetscapeExt();
+                } else {
+                  // Don't care.
+                  skip();
+                }
               }
               break;
             case LABEL_COMMENT_EXTENSION:
@@ -319,9 +335,12 @@ public class GifHeaderParser {
      */
     int packed = read();
     boolean lctFlag = (packed & DESCRIPTOR_MASK_LCT_FLAG) != 0;
-    int lctSize = (int) Math.pow(2, (packed & DESCRIPTOR_MASK_LCT_SIZE) + 1);
+    int lctSize = 1 << ((packed & DESCRIPTOR_MASK_LCT_SIZE) + 1);
     header.currentFrame.interlace = (packed & DESCRIPTOR_MASK_INTERLACE_FLAG) != 0;
-    if (lctFlag) {
+    if (!err() && !isValidImageDimensions(header.currentFrame.iw, header.currentFrame.ih)) {
+      header.status = STATUS_FORMAT_ERROR;
+    }
+    if (lctFlag && !err()) {
       header.currentFrame.lct = readColorTable(lctSize);
     } else {
       // No local color table.
@@ -341,6 +360,7 @@ public class GifHeaderParser {
     header.frameCount++;
     // Add image to frame.
     header.frames.add(header.currentFrame);
+    header.currentFrame = null;
   }
 
   /**
@@ -349,7 +369,7 @@ public class GifHeaderParser {
   private void readNetscapeExt() {
     do {
       readBlock();
-      if (block[0] == 1) {
+      if (!err() && blockSize >= NETSCAPE_SUB_BLOCK_SIZE && block[0] == 1) {
         // Loop count sub-block.
         int b1 = ((int) block[1]) & MASK_INT_LOWEST_BYTE;
         int b2 = ((int) block[2]) & MASK_INT_LOWEST_BYTE;
@@ -358,23 +378,40 @@ public class GifHeaderParser {
     } while (blockSize > 0 && !err());
   }
 
+  private boolean isNetscapeApplicationExtension() {
+    if (blockSize < NETSCAPE_APP_ID_LENGTH) {
+      return false;
+    }
+    for (int i = 0; i < NETSCAPE_APP_ID_LENGTH; i++) {
+      if (block[i] != NETSCAPE_APP_ID_BYTES[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
 
   /**
    * Reads GIF file header information.
    */
   private void readHeader() {
-    StringBuilder id = new StringBuilder();
-    for (int i = 0; i < 6; i++) {
-      id.append((char) read());
-    }
-    if (!id.toString().startsWith("GIF")) {
+    if (read() != 'G' || read() != 'I' || read() != 'F') {
       header.status = STATUS_FORMAT_ERROR;
+      return;
+    }
+    // Skip the 3-byte version ("87a" or "89a").
+    read();
+    read();
+    read();
+    if (err()) {
       return;
     }
     readLSD();
     if (header.gctFlag && !err()) {
       header.gct = readColorTable(header.gctSize);
-      header.bgColor = header.gct[header.bgIndex];
+      if (header.gct != null) {
+        header.bgColor = header.gct[header.bgIndex];
+      }
     }
   }
 
@@ -398,11 +435,14 @@ public class GifHeaderParser {
      */
     int packed = read();
     header.gctFlag = (packed & LSD_MASK_GCT_FLAG) != 0;
-    header.gctSize = (int) Math.pow(2, (packed & LSD_MASK_GCT_SIZE) + 1);
+    header.gctSize = 1 << ((packed & LSD_MASK_GCT_SIZE) + 1);
     // Background color index.
     header.bgIndex = read();
     // Pixel aspect ratio
     header.pixelAspect = read();
+    if (!err() && !isValidImageDimensions(header.width, header.height)) {
+      header.status = STATUS_FORMAT_ERROR;
+    }
   }
 
   /**
@@ -413,31 +453,29 @@ public class GifHeaderParser {
    */
   @Nullable
   private int[] readColorTable(int nColors) {
-    int nBytes = 3 * nColors;
-    int[] tab = null;
-    byte[] c = new byte[nBytes];
-
-    try {
-      rawData.get(c);
-
-      // TODO: what bounds checks are we avoiding if we know the number of colors?
-      // Max size to avoid bounds checks.
-      tab = new int[MAX_BLOCK_SIZE];
-      int i = 0;
-      int j = 0;
-      while (i < nColors) {
-        int r = ((int) c[j++]) & MASK_INT_LOWEST_BYTE;
-        int g = ((int) c[j++]) & MASK_INT_LOWEST_BYTE;
-        int b = ((int) c[j++]) & MASK_INT_LOWEST_BYTE;
-        tab[i++] = 0xFF000000 | (r << 16) | (g << 8) | b;
-      }
-    } catch (BufferUnderflowException e) {
-      if (Log.isLoggable(TAG, Log.DEBUG)) {
-        Log.d(TAG, "Format Error Reading Color Table", e);
-      }
+    int nBytes = COLOR_TABLE_ENTRY_BYTES * nColors;
+    if (rawData.remaining() < nBytes) {
       header.status = STATUS_FORMAT_ERROR;
+      return null;
     }
 
+    byte[] c = colorTableScratch;
+    if (c == null || c.length < nBytes) {
+      c = new byte[Math.max(COLOR_TABLE_ENTRY_BYTES * MAX_BLOCK_SIZE, nBytes)];
+      colorTableScratch = c;
+    }
+    rawData.get(c, 0, nBytes);
+
+    // Max size to avoid bounds checks.
+    int[] tab = new int[MAX_BLOCK_SIZE];
+    int i = 0;
+    int j = 0;
+    while (i < nColors) {
+      int r = ((int) c[j++]) & MASK_INT_LOWEST_BYTE;
+      int g = ((int) c[j++]) & MASK_INT_LOWEST_BYTE;
+      int b = ((int) c[j++]) & MASK_INT_LOWEST_BYTE;
+      tab[i++] = 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
     return tab;
   }
 
@@ -455,12 +493,12 @@ public class GifHeaderParser {
    * Skips variable length blocks up to and including next zero length block.
    */
   private void skip() {
-    int blockSize;
+    int size;
     do {
-      blockSize = read();
-      int newPosition = Math.min(rawData.position() + blockSize, rawData.limit());
-      rawData.position(newPosition);
-    } while (blockSize > 0);
+      size = read();
+      int advance = Math.min(size, rawData.remaining());
+      rawData.position(rawData.position() + advance);
+    } while (size > 0);
   }
 
   /**
@@ -468,22 +506,21 @@ public class GifHeaderParser {
    */
   private void readBlock() {
     blockSize = read();
-    int n = 0;
     if (blockSize > 0) {
-      int count = 0;
-      try {
-        while (n < blockSize) {
-          count = blockSize - n;
-          rawData.get(block, n, count);
-
-          n += count;
-        }
-      } catch (Exception e) {
-        if (Log.isLoggable(TAG, Log.DEBUG)) {
-          Log.d(TAG,
-              "Error Reading Block n: " + n + " count: " + count + " blockSize: " + blockSize, e);
-        }
+      int remaining = rawData.remaining();
+      if (remaining < blockSize) {
         header.status = STATUS_FORMAT_ERROR;
+        if (blockDirty) {
+          Arrays.fill(block, (byte) 0);
+          blockDirty = false;
+        }
+        blockSize = 0;
+      } else {
+        rawData.get(block, 0, blockSize);
+        if (blockDirty && blockSize < MAX_BLOCK_SIZE) {
+          Arrays.fill(block, blockSize, MAX_BLOCK_SIZE, (byte) 0);
+        }
+        blockDirty = true;
       }
     }
   }
@@ -492,21 +529,28 @@ public class GifHeaderParser {
    * Reads a single byte from the input stream.
    */
   private int read() {
-    int currByte = 0;
-    try {
-      currByte = rawData.get() & MASK_INT_LOWEST_BYTE;
-    } catch (Exception e) {
+    if (!rawData.hasRemaining()) {
       header.status = STATUS_FORMAT_ERROR;
+      return 0;
     }
-    return currByte;
+    return rawData.get() & MASK_INT_LOWEST_BYTE;
   }
 
   /**
-   * Reads next 16-bit value, LSB first.
+   * Reads next 16-bit value, LSB first, as an unsigned integer (0..65535).
    */
   private int readShort() {
-    // Read 16-bit value.
-    return rawData.getShort();
+    if (rawData.remaining() < 2) {
+      header.status = STATUS_FORMAT_ERROR;
+      return 0;
+    }
+    return rawData.getShort() & 0xFFFF;
+  }
+
+  private static boolean isValidImageDimensions(int width, int height) {
+    return width > 0
+        && height > 0
+        && (long) width * height <= MAX_GIF_PIXEL_COUNT;
   }
 
   private boolean err() {
