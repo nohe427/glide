@@ -15,7 +15,11 @@ import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.cio.CIO
 import okio.BufferedSource
 
-actual fun createPlatformHttpClientEngine(): HttpClientEngine = CIO.create()
+internal fun createAndroidLiveHttpClientEngine(
+    delegate: HttpClientEngine = CIO.create()
+): HttpClientEngine = delegate.requireHttpsEngine()
+
+actual fun createPlatformHttpClientEngine(): HttpClientEngine = createAndroidLiveHttpClientEngine()
 
 /** Android [FlickrPlatformContext] wrapping an application [Context] and disk cache directory. */
 class AndroidFlickrPlatformContext(

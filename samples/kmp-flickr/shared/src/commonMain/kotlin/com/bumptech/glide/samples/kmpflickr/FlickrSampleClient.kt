@@ -15,7 +15,17 @@ import com.bumptech.glide.samples.kmpflickr.api.FlickrRequestTracker
 import com.bumptech.glide.samples.kmpflickr.api.createOfflineFlickrMockEngine
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.engine.HttpClientEngineCapability
+import io.ktor.client.engine.HttpClientEngineConfig
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
+import io.ktor.utils.io.InternalAPI
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import okio.IOException
+
+private const val HTTPS_SCHEME = "https"
 
 /** Platform context required to initialize platform-default [GlideCore] pipelines. */
 interface FlickrPlatformContext
@@ -36,6 +46,46 @@ expect fun createPlatformHttpClientEngine(): HttpClientEngine
 
 /** Creates a live platform-native Ktor [HttpClient]. */
 fun createPlatformHttpClient(): HttpClient = HttpClient(createPlatformHttpClientEngine())
+
+/**
+ * Wraps this [HttpClientEngine] so non-HTTPS requests (including initial `http://` URLs and
+ * `https://` -> `http://` redirects) are rejected before invoking [HttpClientEngine.execute].
+ */
+internal fun HttpClientEngine.requireHttpsEngine(): HttpClientEngine =
+    HttpsOnlyHttpClientEngine(this)
+
+private class HttpsOnlyHttpClientEngine(private val delegate: HttpClientEngine) : HttpClientEngine {
+    override val dispatcher: CoroutineDispatcher
+        get() = delegate.dispatcher
+
+    override val config: HttpClientEngineConfig
+        get() = delegate.config
+
+    override val supportedCapabilities: Set<HttpClientEngineCapability<*>>
+        get() = delegate.supportedCapabilities
+
+    override val coroutineContext: CoroutineContext
+        get() = delegate.coroutineContext
+
+    @InternalAPI
+    override suspend fun execute(data: HttpRequestData): HttpResponseData {
+        val protocol = data.url.protocol.name
+        if (!protocol.equals(HTTPS_SCHEME, ignoreCase = true)) {
+            throw IOException(
+                "Cleartext or non-HTTPS traffic ($protocol) to ${data.url.host} is not " +
+                    "permitted: HTTPS is required"
+            )
+        }
+        if (data.url.host.isBlank()) {
+            throw IOException("Non-HTTPS or hostless URL is not permitted: HTTPS host required")
+        }
+        return delegate.execute(data)
+    }
+
+    override fun close() {
+        delegate.close()
+    }
+}
 
 /** Creates an offline Ktor [HttpClient] backed by [createOfflineFlickrMockEngine]. */
 @Suppress("LongParameterList")

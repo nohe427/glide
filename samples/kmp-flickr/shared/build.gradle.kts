@@ -7,16 +7,20 @@ import org.gradle.api.GradleException
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.file.Directory
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.JavaExec
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.testing.Test
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.gradle.jvm.toolchain.JavaToolchainService
+import org.gradle.process.CommandLineArgumentProvider
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
@@ -165,7 +169,21 @@ tasks.withType<KotlinJvmCompile>().configureEach {
 
 compose.resources { packageOfResClass = "com.bumptech.glide.samples.kmpflickr.resources" }
 
-tasks.named<Test>("desktopTest").configure { systemProperty("java.awt.headless", "true") }
+class DesktopTestTmpDirArgsProvider(@get:Internal val tmpDir: Provider<Directory>) :
+    CommandLineArgumentProvider {
+    override fun asArguments(): Iterable<String> {
+        val dir = tmpDir.get().asFile
+        dir.mkdirs()
+        return listOf("-Djava.io.tmpdir=${dir.absolutePath}")
+    }
+}
+
+val desktopTestTmpDir = layout.buildDirectory.dir("tmp/desktopTest")
+
+tasks.named<Test>("desktopTest").configure {
+    systemProperty("java.awt.headless", "true")
+    jvmArgumentProviders.add(DesktopTestTmpDirArgsProvider(desktopTestTmpDir))
+}
 
 val runDesktop =
     tasks.register<JavaExec>("runDesktop") {

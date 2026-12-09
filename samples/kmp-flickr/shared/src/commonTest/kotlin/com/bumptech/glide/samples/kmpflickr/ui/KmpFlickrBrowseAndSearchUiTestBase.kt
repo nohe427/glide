@@ -338,7 +338,7 @@ abstract class KmpFlickrBrowseAndSearchUiTestBase : FlickrUiTestDriver {
     }
 
     @Test
-    fun togglingOfflineAndLiveModesIsolatesCachesReusesClientsAndClearsOldPhotos() =
+    open fun togglingOfflineAndLiveModesIsolatesCachesReusesClientsAndClearsOldPhotos() =
         runComposeUiTest {
             val liveGate = CompletableDeferred<Unit>()
             val offlineTracker = FlickrRequestTracker()

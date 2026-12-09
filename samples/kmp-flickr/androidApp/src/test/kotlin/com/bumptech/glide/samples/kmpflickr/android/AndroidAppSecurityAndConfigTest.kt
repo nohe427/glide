@@ -4,11 +4,13 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import androidx.test.core.app.ApplicationProvider
 import com.bumptech.glide.samples.kmpflickr.api.FlickrApi
+import com.bumptech.glide.samples.kmpflickr.api.FlickrFixtures
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -29,6 +31,7 @@ class AndroidAppSecurityAndConfigTest {
         FlickrApi.resetApiKeyForTest()
     }
 
+    @Config(sdk = [23, 34])
     @Test
     fun manifestDisallowsCleartextTrafficAndDropsNetworkSecurityConfig() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -38,6 +41,10 @@ class AndroidAppSecurityAndConfigTest {
             0,
             context.resources.getIdentifier("network_security_config", "xml", context.packageName),
         )
+        assertTrue(FlickrApi.getRecentUrl().startsWith("https://"))
+        assertTrue(FlickrApi.getSearchUrl("airplane").startsWith("https://"))
+        assertTrue(FlickrFixtures.PRIMARY_PHOTO.thumbnailUrl.startsWith("https://"))
+        assertTrue(FlickrFixtures.PRIMARY_PHOTO.fullUrl.startsWith("https://"))
     }
 
     @Test

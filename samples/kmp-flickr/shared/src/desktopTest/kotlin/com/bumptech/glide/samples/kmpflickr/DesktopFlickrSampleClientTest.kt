@@ -9,6 +9,18 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import okio.Path.Companion.toOkioPath
 
+/** Executes [HttpsPolicyHttpClientEngineTest] on Desktop JVM. */
+class DesktopHttpsPolicyHttpClientEngineTest : HttpsPolicyHttpClientEngineTest() {
+    override fun createPlatformContext(): FlickrPlatformContext {
+        val tempDir = Files.createTempDirectory("kmp-flickr-https-desktop-").toFile()
+        return DesktopFlickrPlatformContext(cacheDirectory = tempDir.toOkioPath())
+    }
+
+    override fun cleanupPlatformContext(context: FlickrPlatformContext) {
+        (context as? DesktopFlickrPlatformContext)?.cacheDirectory?.toFile()?.deleteRecursively()
+    }
+}
+
 /**
  * Desktop JVM implementation of [FlickrSampleClientTestBase] validating [FlickrSampleClient],
  * [DesktopFlickrPlatformContext], and CIO engine creation.
