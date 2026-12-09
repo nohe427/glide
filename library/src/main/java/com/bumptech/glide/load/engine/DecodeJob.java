@@ -48,6 +48,9 @@ class DecodeJob<R>
         Comparable<DecodeJob<?>>,
         Poolable {
   private static final String TAG = "DecodeJob";
+  private static final Object RESCHEDULING_MARKER = new Object();
+  private static final ThreadLocal<Object> RUN_STATE = new ThreadLocal<>();
+  private static final ThreadLocal<Throwable> HANDLED_NESTED_THROWABLE = new ThreadLocal<>();
 
   /**
    * {@link com.bumptech.glide.load.Option} to override the OS thread priority of the thread
@@ -224,11 +227,13 @@ class DecodeJob<R>
     currentGenerator = null;
     currentThread = null;
     currentSourceKey = null;
+    currentAttemptingKey = null;
     currentData = null;
     currentDataSource = null;
     currentFetcher = null;
     startFetchTime = 0L;
     isCancelled = false;
+    isLoadingFromAlternateCacheKey = false;
     glideThreadPriorityOverride = null;
     isThreadPriorityOverridden = false;
     model = null;
@@ -254,7 +259,7 @@ class DecodeJob<R>
   }
 
   // We need to rethrow only CallbackException, but not other types of Throwables.
-  @SuppressWarnings("PMD.AvoidRethrowingException")
+  @SuppressWarnings({"PMD.AvoidRethrowingException", "PMD.CompareObjectsWithEquals"})
   @Override
   public void run() {
     // This should be much more fine grained, but since Java's thread pool implementation silently
@@ -265,6 +270,8 @@ class DecodeJob<R>
     // ensure that the fetcher is cleaned up either way.
     DataFetcher<?> localFetcher = currentFetcher;
     DataFetcherGenerator localGenerator = currentGenerator;
+    Object previousRunState = RUN_STATE.get();
+    RUN_STATE.set(this);
     try {
       if (isCancelled) {
         cleanupPendingGeneratorData(localGenerator);
@@ -273,10 +280,26 @@ class DecodeJob<R>
       }
       runWrapped();
     } catch (CallbackException e) {
+      if (HANDLED_NESTED_THROWABLE.get() == e) {
+        if (previousRunState != RESCHEDULING_MARKER) {
+          HANDLED_NESTED_THROWABLE.remove();
+        }
+        throw e;
+      }
       // If a callback not controlled by Glide throws an exception, we should avoid the Glide
       // specific debug logic below.
+      markTerminalCompletionAfterException();
+      if (previousRunState == RESCHEDULING_MARKER) {
+        HANDLED_NESTED_THROWABLE.set(e);
+      }
       throw e;
     } catch (Throwable t) {
+      if (HANDLED_NESTED_THROWABLE.get() == t) {
+        if (previousRunState != RESCHEDULING_MARKER) {
+          HANDLED_NESTED_THROWABLE.remove();
+        }
+        throw t;
+      }
       // Catch Throwable and not Exception to handle OOMs. Throwables are swallowed by our
       // usage of .submit() in GlideExecutor so we're not silently hiding crashes by doing this. We
       // are however ensuring that our callbacks are always notified when a load fails. Without this
@@ -289,17 +312,38 @@ class DecodeJob<R>
             "DecodeJob threw unexpectedly" + ", isCancelled: " + isCancelled + ", stage: " + stage,
             t);
       }
-      // When we're encoding we've already notified our callback and it isn't safe to do so again.
-      if (stage != Stage.ENCODE) {
+      // When we're encoding or have already notified our callback, it isn't safe to notify again.
+      if (stage != Stage.ENCODE && !isCallbackNotified) {
         cleanupPendingGeneratorData(localGenerator);
+        deferredEncodeManager.recycleAndUnlockIfPending();
         throwables.add(t);
-        notifyFailed();
+        boolean failedCallbackCompleted = false;
+        try {
+          notifyFailed();
+          failedCallbackCompleted = true;
+        } catch (Throwable notifyThrowable) {
+          if (previousRunState == RESCHEDULING_MARKER) {
+            HANDLED_NESTED_THROWABLE.set(notifyThrowable);
+          }
+          throw notifyThrowable;
+        } finally {
+          if (!failedCallbackCompleted) {
+            onLoadFailed();
+          }
+        }
+      } else {
+        markTerminalCompletionAfterException();
       }
-      if (!isCancelled) {
-        throw t;
+      if (previousRunState == RESCHEDULING_MARKER) {
+        HANDLED_NESTED_THROWABLE.set(t);
       }
       throw t;
     } finally {
+      if (previousRunState == null) {
+        RUN_STATE.remove();
+      } else {
+        RUN_STATE.set(previousRunState);
+      }
       // Keeping track of the fetcher here and calling cleanup is excessively paranoid, we call
       // close in all cases anyway.
       if (localFetcher != null) {
@@ -419,6 +463,14 @@ class DecodeJob<R>
     }
   }
 
+  private void markTerminalCompletionAfterException() {
+    if (stage == Stage.ENCODE) {
+      onEncodeComplete();
+    } else {
+      onLoadFailed();
+    }
+  }
+
   private void notifyFailed() {
     restoreThreadPriority();
     setNotifiedOrThrow();
@@ -464,9 +516,19 @@ class DecodeJob<R>
     }
   }
 
+  @SuppressWarnings("PMD.CompareObjectsWithEquals")
   private void reschedule(RunReason runReason) {
     this.runReason = runReason;
-    callback.reschedule(this);
+    if (RUN_STATE.get() != this) {
+      callback.reschedule(this);
+      return;
+    }
+    RUN_STATE.set(RESCHEDULING_MARKER);
+    try {
+      callback.reschedule(this);
+    } finally {
+      RUN_STATE.set(this);
+    }
   }
 
   // This is used by SourceGenerator to ask us to switch back to our thread. Internal methods in
@@ -536,6 +598,7 @@ class DecodeJob<R>
       if (resource != null) {
         notifyEncodeAndRelease(resource, currentDataSource, isLoadingFromAlternateCacheKey);
       } else {
+        deferredEncodeManager.recycleAndUnlockIfPending();
         // Restore before runGenerators() so rescheduling to Stage.SOURCE or starting an async
         // fetcher cannot race or leak the overridden OS thread priority.
         restoreThreadPriority();
@@ -549,37 +612,43 @@ class DecodeJob<R>
   private void notifyEncodeAndRelease(
       Resource<R> resource, DataSource dataSource, boolean isLoadedFromAlternateCacheKey) {
     GlideTrace.beginSection("DecodeJob.notifyEncodeAndRelease");
+    LockedResource<R> lockedResource = null;
+    boolean notified = false;
     try {
       if (resource instanceof Initializable) {
         ((Initializable) resource).initialize();
       }
 
       Resource<R> result = resource;
-      LockedResource<R> lockedResource = null;
       if (deferredEncodeManager.hasResourceToEncode()) {
         lockedResource = LockedResource.obtain(resource);
         result = lockedResource;
       }
 
+      notified = true;
       notifyComplete(result, dataSource, isLoadedFromAlternateCacheKey);
 
       stage = Stage.ENCODE;
-      try {
-        if (deferredEncodeManager.hasResourceToEncode()) {
-          deferredEncodeManager.encode(diskCacheProvider, options);
-        }
-      } finally {
-        if (lockedResource != null) {
-          lockedResource.unlock();
-        }
+      if (deferredEncodeManager.hasResourceToEncode()) {
+        deferredEncodeManager.encode(diskCacheProvider, options);
       }
-      // Call onEncodeComplete outside the finally block so that it's not called if the encode
-      // process
-      // throws.
-      onEncodeComplete();
     } finally {
+      if (!notified && resource != null) {
+        resource.recycle();
+      }
+      if (lockedResource != null) {
+        lockedResource.unlock();
+      }
+      if (notified) {
+        deferredEncodeManager.unlockIfPending();
+      } else {
+        deferredEncodeManager.recycleAndUnlockIfPending();
+      }
       GlideTrace.endSection();
     }
+    // Call onEncodeComplete outside the finally block so that it's not called before DecodeJob.run()
+    // finishes handling any exception thrown above.
+    onEncodeComplete();
   }
 
   private <Data> Resource<R> decodeFromData(
@@ -816,6 +885,7 @@ class DecodeJob<R>
     // We just need the encoder and resource type to match, which this will enforce.
     @SuppressWarnings("unchecked")
     <X> void init(Key key, ResourceEncoder<X> encoder, LockedResource<X> toEncode) {
+      recycleAndUnlockIfPending();
       this.key = key;
       this.encoder = (ResourceEncoder<Z>) encoder;
       this.toEncode = (LockedResource<Z>) toEncode;
@@ -828,8 +898,25 @@ class DecodeJob<R>
             .getDiskCache()
             .put(key, new DataCacheWriter<>(encoder, toEncode, options));
       } finally {
-        toEncode.unlock();
+        unlockIfPending();
         GlideTrace.endSection();
+      }
+    }
+
+    void unlockIfPending() {
+      LockedResource<Z> pending = toEncode;
+      if (pending != null) {
+        clear();
+        pending.unlock();
+      }
+    }
+
+    void recycleAndUnlockIfPending() {
+      LockedResource<Z> pending = toEncode;
+      if (pending != null) {
+        clear();
+        pending.recycle();
+        pending.unlock();
       }
     }
 

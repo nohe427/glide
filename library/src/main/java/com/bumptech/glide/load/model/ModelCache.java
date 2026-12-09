@@ -47,9 +47,11 @@ public class ModelCache<A, B> {
   @Nullable
   public B get(A model, int width, int height) {
     ModelKey<A> key = ModelKey.get(model, width, height);
-    B result = cache.get(key);
-    key.release();
-    return result;
+    try {
+      return cache.get(key);
+    } finally {
+      key.release();
+    }
   }
 
   /**
@@ -101,6 +103,7 @@ public class ModelCache<A, B> {
     }
 
     public void release() {
+      this.model = null;
       synchronized (KEY_QUEUE) {
         KEY_QUEUE.offer(this);
       }
@@ -111,7 +114,13 @@ public class ModelCache<A, B> {
       if (o instanceof ModelKey) {
         @SuppressWarnings("unchecked")
         ModelKey<A> other = (ModelKey<A>) o;
-        return width == other.width && height == other.height && model.equals(other.model);
+        if (width != other.width || height != other.height) {
+          return false;
+        }
+        if (model == other.model) {
+          return true;
+        }
+        return model != null && model.equals(other.model);
       }
       return false;
     }
@@ -120,7 +129,7 @@ public class ModelCache<A, B> {
     public int hashCode() {
       int result = height;
       result = 31 * result + width;
-      result = 31 * result + model.hashCode();
+      result = 31 * result + (model != null ? model.hashCode() : 0);
       return result;
     }
   }

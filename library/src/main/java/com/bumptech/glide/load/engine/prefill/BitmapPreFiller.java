@@ -6,6 +6,7 @@ import com.bumptech.glide.load.DecodeFormat;
 import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
 import com.bumptech.glide.load.engine.cache.MemoryCache;
 import com.bumptech.glide.util.Util;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -54,26 +55,57 @@ public final class BitmapPreFiller {
   PreFillQueue generateAllocationOrder(PreFillType... preFillSizes) {
     final long maxSize =
         memoryCache.getMaxSize() - memoryCache.getCurrentSize() + bitmapPool.getMaxSize();
-
-    int totalWeight = 0;
-    for (PreFillType size : preFillSizes) {
-      totalWeight += size.getWeight();
+    if (maxSize <= 0 || preFillSizes.length == 0) {
+      return new PreFillQueue(Collections.<PreFillType, Integer>emptyMap());
     }
 
-    final float bytesPerWeight = maxSize / (float) totalWeight;
-
-    Map<PreFillType, Integer> attributeToCount = new HashMap<>();
+    long totalWeight = 0;
     for (PreFillType size : preFillSizes) {
-      int bytesForSize = Math.round(bytesPerWeight * size.getWeight());
-      int bytesPerBitmap = getSizeInBytes(size);
-      int bitmapsForSize = bytesForSize / bytesPerBitmap;
-      attributeToCount.put(size, bitmapsForSize);
+      if (size.getWeight() > 0) {
+        totalWeight += size.getWeight();
+      }
+    }
+    if (totalWeight <= 0) {
+      return new PreFillQueue(Collections.<PreFillType, Integer>emptyMap());
+    }
+
+    Map<PreFillType, Integer> attributeToCount = new HashMap<>(preFillSizes.length);
+    for (PreFillType size : preFillSizes) {
+      int weight = size.getWeight();
+      int width = size.getWidth();
+      int height = size.getHeight();
+      if (weight <= 0 || width <= 0 || height <= 0) {
+        continue;
+      }
+
+      long bytesForSize = computeWeightedBytes(maxSize, weight, totalWeight);
+      int bytesPerPixel = Util.getBytesPerPixel(size.getConfig());
+      long pixelCount = (long) width * height;
+      // Avoid 32-bit/64-bit multiplication overflow when dimensions are very large.
+      if (bytesForSize <= 0 || pixelCount > bytesForSize / bytesPerPixel) {
+        continue;
+      }
+
+      long bytesPerBitmap = pixelCount * bytesPerPixel;
+      long bitmapsForSizeLong = bytesForSize / bytesPerBitmap;
+      if (bitmapsForSizeLong > 0) {
+        int bitmapsForSize = (int) Math.min(bitmapsForSizeLong, Integer.MAX_VALUE);
+        Integer existingCount = attributeToCount.get(size);
+        if (existingCount != null) {
+          long combined = (long) existingCount + bitmapsForSize;
+          bitmapsForSize = (int) Math.min(combined, Integer.MAX_VALUE);
+        }
+        attributeToCount.put(size, bitmapsForSize);
+      }
     }
 
     return new PreFillQueue(attributeToCount);
   }
 
-  private static int getSizeInBytes(PreFillType size) {
-    return Util.getBitmapByteSize(size.getWidth(), size.getHeight(), size.getConfig());
+  private static long computeWeightedBytes(long maxSize, int weight, long totalWeight) {
+    if (maxSize <= Long.MAX_VALUE / weight) {
+      return (maxSize * weight) / totalWeight;
+    }
+    return Math.min(maxSize, (long) ((double) maxSize * ((double) weight / (double) totalWeight)));
   }
 }

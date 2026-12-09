@@ -254,8 +254,8 @@ public class DiskLruCacheWrapper implements DiskCache {
     boolean handled = false;
     try {
       boolean written = writer.write(file);
-      handled = true;
       completeOrAbortEdit(diskCache, editEpoch, editor, file, written);
+      handled = true;
     } finally {
       if (!handled) {
         completeOrAbortEdit(diskCache, editEpoch, editor, file, /* commit= */ false);

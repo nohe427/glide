@@ -82,9 +82,10 @@ public class BitmapEncoder implements ResourceEncoder<Bitmap> {
         if (arrayPool != null) {
           os = new BufferedOutputStream(os, arrayPool);
         }
-        bitmap.compress(format, quality, os);
+        boolean compressed = bitmap.compress(format, quality, os);
         os.close();
-        success = true;
+        os = null;
+        success = compressed;
       } catch (IOException e) {
         if (Log.isLoggable(TAG, Log.DEBUG)) {
           Log.d(TAG, "Failed to encode Bitmap", e);

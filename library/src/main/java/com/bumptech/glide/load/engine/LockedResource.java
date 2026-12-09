@@ -87,8 +87,11 @@ final class LockedResource<Z> implements Resource<Z>, FactoryPools.Poolable {
 
     this.isRecycled = true;
     if (!isLocked) {
-      toWrap.recycle();
-      release();
+      try {
+        toWrap.recycle();
+      } finally {
+        release();
+      }
     }
   }
 

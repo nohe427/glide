@@ -4,7 +4,12 @@ import static com.bumptech.glide.RobolectricConstants.ROBOLECTRIC_SDK;
 import static com.bumptech.glide.tests.Util.mockResource;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.graphics.Bitmap;
@@ -91,6 +96,29 @@ public class BitmapEncoderTest {
   public void encodeStrategy_alwaysReturnsTransformed() {
     BitmapEncoder encoder = new BitmapEncoder(harness.arrayPool);
     assertEquals(EncodeStrategy.TRANSFORMED, encoder.getEncodeStrategy(harness.options));
+  }
+
+  @Test
+  public void encode_whenCompressReturnsFalse_returnsFalseAndReleasesBuffer() {
+    Bitmap failingBitmap = mock(Bitmap.class);
+    when(failingBitmap.getWidth()).thenReturn(16);
+    when(failingBitmap.getHeight()).thenReturn(16);
+    when(failingBitmap.getConfig()).thenReturn(Bitmap.Config.ARGB_8888);
+    when(failingBitmap.compress(any(CompressFormat.class), anyInt(), any())).thenReturn(false);
+
+    Resource<Bitmap> resource = mockResource();
+    when(resource.get()).thenReturn(failingBitmap);
+
+    ArrayPool trackingPool = mock(ArrayPool.class);
+    when(trackingPool.get(ArrayPool.STANDARD_BUFFER_SIZE_BYTES, byte[].class))
+        .thenReturn(new byte[ArrayPool.STANDARD_BUFFER_SIZE_BYTES]);
+
+    BitmapEncoder encoderWithPool = new BitmapEncoder(trackingPool);
+    assertFalse(encoderWithPool.encode(resource, harness.file, harness.options));
+    verify(trackingPool).put(any(byte[].class));
+
+    BitmapEncoder encoderWithoutPool = new BitmapEncoder();
+    assertFalse(encoderWithoutPool.encode(resource, harness.file, harness.options));
   }
 
   private static class EncoderHarness {

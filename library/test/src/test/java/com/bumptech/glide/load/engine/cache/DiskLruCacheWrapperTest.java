@@ -401,6 +401,32 @@ public class DiskLruCacheWrapperTest {
     assertArrayEquals(data, Util.readFile(cache.get(finalKey), data.length));
   }
 
+  @Test
+  public void put_whenCommitRenameFailsWithIoException_abortsEditAndAllowsSubsequentPut()
+      throws IOException {
+    // Ensure DiskLruCache is initialized before creating a conflicting directory at the clean path.
+    assertNull(cache.get(key));
+
+    String safeKey = new SafeKeyGenerator().getSafeKey(key);
+    File cleanFile = new File(dir, safeKey + ".0");
+    assertTrue(cleanFile.mkdirs());
+    File blocker = new File(cleanFile, "non-empty");
+    assertTrue(blocker.createNewFile());
+
+    // Write succeeds, but DiskLruCache.Editor.commit() fails in dirty.renameTo(clean).
+    putBytes(key, data);
+
+    assertNull(cache.get(key));
+    assertFalse(new File(dir, safeKey + ".0.tmp").exists());
+
+    deleteRecursive(cleanFile);
+
+    // Subsequent put for the same key must succeed instead of throwing IllegalStateException.
+    putBytes(key, data);
+    byte[] received = Util.readFile(cache.get(key), data.length);
+    assertArrayEquals(data, received);
+  }
+
   private void putBytes(Key targetKey, final byte[] bytes) {
     cache.put(
         targetKey,
