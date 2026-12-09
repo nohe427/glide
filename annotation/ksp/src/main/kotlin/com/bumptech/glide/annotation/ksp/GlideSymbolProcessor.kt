@@ -31,10 +31,9 @@ class GlideSymbolProcessor(private val environment: SymbolProcessorEnvironment) 
     override fun process(resolver: Resolver): List<KSAnnotated> {
         val symbols = resolver.getSymbolsWithAnnotation("com.bumptech.glide.annotation.GlideModule")
         val (rawValidSymbols, rawInvalidSymbols) = symbols.partition { it.validate() }
-        val validSymbols = rawValidSymbols.sortedDeterministically()
         val invalidSymbols = rawInvalidSymbols.sortedDeterministically()
         return try {
-            processChecked(resolver, validSymbols, invalidSymbols)
+            processChecked(resolver, rawValidSymbols, invalidSymbols)
         } catch (e: InvalidGlideSourceException) {
             environment.logger.error(e.userMessage)
             invalidSymbols
@@ -109,24 +108,37 @@ class GlideSymbolProcessor(private val environment: SymbolProcessorEnvironment) 
             )
             invalidSymbols + appGlideModules
         } else {
-            val processableLibraries = mutableListOf<KSClassDeclaration>()
+            val modulesByName =
+                LinkedHashMap<LibraryGlideModuleData.LibraryModuleName, LibraryGlideModuleData>(
+                    libraryGlideModules.size
+                )
+            var duplicateNames: MutableSet<String>? = null
             val deferredInternalLibraries = mutableListOf<KSClassDeclaration>()
             for (libraryModule in libraryGlideModules) {
-                validateLibraryGlideModule(
-                    libraryModule = libraryModule,
-                    allowInternal = true,
-                    allowSamePackageJava = false,
-                )
-                if (libraryModule.requiresSameModuleInternal()) {
+                val qualifiedName =
+                    validateLibraryGlideModule(
+                        libraryModule = libraryModule,
+                        allowInternal = true,
+                        allowSamePackageJava = true,
+                        deferIfSameModule = true,
+                    )
+                if (qualifiedName == null) {
                     deferredInternalLibraries.add(libraryModule)
                 } else {
-                    processableLibraries.add(libraryModule)
+                    duplicateNames =
+                        recordLibraryModule(
+                            modulesByName,
+                            duplicateNames,
+                            LibraryGlideModuleData(
+                                LibraryGlideModuleData.LibraryModuleName(qualifiedName),
+                                libraryModule.containingFile,
+                            ),
+                        )
                 }
             }
-            if (processableLibraries.isNotEmpty()) {
-                parseLibraryModulesAndWriteIndex(
-                    processableLibraries,
-                    allowSameModuleInternal = false,
+            if (modulesByName.isNotEmpty()) {
+                writeLibraryModulesIndex(
+                    finishLibraryModules(environment, modulesByName, duplicateNames)
                 )
             }
             invalidSymbols + appGlideModules + deferredInternalLibraries
@@ -161,12 +173,11 @@ class GlideSymbolProcessor(private val environment: SymbolProcessorEnvironment) 
             AppGlideModuleParser(environment, resolver, appGlideModule).parseAppGlideModule()
         val appGlideModuleGenerator = AppGlideModuleGenerator(appGlideModuleData)
         val appGlideModuleFileSpec: FileSpec = appGlideModuleGenerator.generateAppGlideModule()
-        val sources =
-            buildList {
-                    addAll(appGlideModuleData.sources.mapNotNull { it.containingFile })
-                    appGlideModule.containingFile?.let { add(it) }
-                }
-                .distinct()
+        val sources = LinkedHashSet<KSFile>(appGlideModuleData.sources.size + 1)
+        for (source in appGlideModuleData.sources) {
+            source.containingFile?.let(sources::add)
+        }
+        appGlideModule.containingFile?.let(sources::add)
         writeFile(appGlideModuleFileSpec, sources, aggregating = true)
         generatedAppGlideModuleName = appGlideModule.toString()
     }
@@ -181,16 +192,22 @@ class GlideSymbolProcessor(private val environment: SymbolProcessorEnvironment) 
                 libraryGlideModuleClassDeclarations,
                 allowSameModuleInternal = allowSameModuleInternal,
             )
-        val uniqueLibraryGlideModules = libraryGlideModulesParser.parseUnique()
-        val index: FileSpec = IndexGenerator.generate(uniqueLibraryGlideModules.map { it.name })
-        writeFile(
-            index,
-            uniqueLibraryGlideModules.mapNotNull { it.containingFile }.distinct(),
-            aggregating = true,
-        )
+        writeLibraryModulesIndex(libraryGlideModulesParser.parseUnique())
     }
 
-    private fun writeFile(file: FileSpec, sources: List<KSFile>, aggregating: Boolean) {
+    private fun writeLibraryModulesIndex(uniqueLibraryGlideModules: List<LibraryGlideModuleData>) {
+        val moduleNames =
+            ArrayList<LibraryGlideModuleData.LibraryModuleName>(uniqueLibraryGlideModules.size)
+        val sourceFiles = LinkedHashSet<KSFile>(uniqueLibraryGlideModules.size)
+        for (module in uniqueLibraryGlideModules) {
+            moduleNames.add(module.name)
+            module.containingFile?.let(sourceFiles::add)
+        }
+        val index: FileSpec = IndexGenerator.generate(moduleNames)
+        writeFile(index, sourceFiles, aggregating = true)
+    }
+
+    private fun writeFile(file: FileSpec, sources: Collection<KSFile>, aggregating: Boolean) {
         environment.codeGenerator
             .createNewFile(
                 Dependencies(aggregating = aggregating, sources = sources.toTypedArray()),

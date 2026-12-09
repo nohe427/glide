@@ -28,47 +28,58 @@ internal class LibraryGlideModulesParser(
     }
 
     fun parseUnique(): List<LibraryGlideModuleData> {
-        val allLibraryGlideModules =
-            libraryGlideModules.map { libraryModule ->
+        val modulesByName =
+            LinkedHashMap<LibraryModuleName, LibraryGlideModuleData>(libraryGlideModules.size)
+        var duplicateNames: MutableSet<String>? = null
+        for (libraryModule in libraryGlideModules) {
+            val qualifiedName =
                 validateLibraryGlideModule(
                     libraryModule = libraryModule,
                     allowInternal = allowSameModuleInternal,
                     allowSamePackageJava = allowSameModuleInternal,
+                )!!
+            duplicateNames =
+                recordLibraryModule(
+                    modulesByName,
+                    duplicateNames,
+                    LibraryGlideModuleData(
+                        LibraryModuleName(qualifiedName),
+                        libraryModule.containingFile,
+                    ),
                 )
-                val qualifiedName =
-                    libraryModule.qualifiedName?.asString()
-                        ?: throw InvalidGlideSourceException(
-                            "LibraryGlideModule ${libraryModule.simpleName.asString()} at " +
-                                "${libraryModule.location} must have a qualified name."
-                        )
-                LibraryGlideModuleData(
-                    LibraryModuleName(qualifiedName),
-                    libraryModule.containingFile,
-                )
-            }
-        val uniqueLibraryGlideModules =
-            allLibraryGlideModules.associateBy { it.name }.values.sortedBy { it.name.qualifiedName }
-        if (uniqueLibraryGlideModules.size != libraryGlideModules.size) {
-            // Find the set of modules that have been included more than once by mapping the
-            // qualified
-            // name of the module to a count of the number of times it's been seen. Duplicates are
-            // then
-            // any keys that have a value > 1.
-            val duplicateModules: List<String> =
-                allLibraryGlideModules
-                    .groupingBy { it.name.qualifiedName }
-                    .eachCount()
-                    .filter { it.value > 1 }
-                    .keys
-                    .sorted()
-            environment.logger.warn(
-                GlideSymbolProcessorConstants.DUPLICATE_LIBRARY_MODULE_ERROR.format(
-                    duplicateModules
-                )
-            )
         }
+        return finishLibraryModules(environment, modulesByName, duplicateNames)
+    }
+}
 
-        return uniqueLibraryGlideModules
+internal fun recordLibraryModule(
+    modulesByName: MutableMap<LibraryModuleName, LibraryGlideModuleData>,
+    duplicateNames: MutableSet<String>?,
+    module: LibraryGlideModuleData,
+): MutableSet<String>? {
+    if (modulesByName.put(module.name, module) == null) {
+        return duplicateNames
+    }
+    val duplicates = duplicateNames ?: sortedSetOf()
+    duplicates.add(module.name.qualifiedName)
+    return duplicates
+}
+
+internal fun finishLibraryModules(
+    environment: SymbolProcessorEnvironment,
+    modulesByName: Map<LibraryModuleName, LibraryGlideModuleData>,
+    duplicateNames: Set<String>?,
+): List<LibraryGlideModuleData> {
+    duplicateNames?.let { duplicates ->
+        environment.logger.warn(
+            GlideSymbolProcessorConstants.DUPLICATE_LIBRARY_MODULE_ERROR.format(duplicates.toList())
+        )
+    }
+    val unique = modulesByName.values
+    return if (unique.size <= 1) {
+        unique.toList()
+    } else {
+        unique.sortedBy { it.name.qualifiedName }
     }
 }
 

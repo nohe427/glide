@@ -499,6 +499,153 @@ class Ksp2RegressionTests {
     assertThat(result.messages).doesNotContain("FileAlreadyExistsException")
   }
 
+  @Test
+  fun compile_withDeferredAppAndPkgPrivateJavaLibsInGlidePkg_succeeds() {
+    val baseGenerator = deferredBaseAppGenerator()
+    val appModule = deferredAppSource()
+    val pkgPrivateClassLib =
+      pkgPrivateJavaLibSource("PkgPrivateLib", "com.bumptech.glide", publicClass = false)
+    val pkgPrivateCtorLib =
+      pkgPrivateJavaLibSource("PkgPrivateCtorLib", "com.bumptech.glide", publicClass = true)
+
+    val result =
+      compileWithKsp(
+        sourceFiles = listOf(appModule, pkgPrivateClassLib, pkgPrivateCtorLib),
+        additionalSymbolProcessorProviders = listOf(baseGenerator),
+      )
+
+    assertThat(result.exitCode).isEqualTo(ExitCode.OK)
+    assertThat(result.messages).doesNotContainMatch("[we]: \\[ksp] .*")
+    val generated = result.generatedAppGlideModuleContents()
+    assertThat(generated)
+      .contains("PkgPrivateCtorLib().registerComponents(context, glide, registry)")
+    assertThat(generated)
+      .contains("PkgPrivateLib().registerComponents(context, glide, registry)")
+    assertThat(generated).contains("appGlideModule = AppModule()")
+  }
+
+  @Test
+  fun compile_withDeferredLibAndPkgPrivateJavaLibInGlidePkgWithoutApp_fails() {
+    val baseGenerator = deferredBaseLibGenerator()
+    val deferredLib = deferredLibSource()
+    val pkgPrivateClassLib =
+      pkgPrivateJavaLibSource("PkgPrivateLib", "com.bumptech.glide", publicClass = false)
+
+    val result =
+      compileWithKsp(
+        sourceFiles = listOf(deferredLib, pkgPrivateClassLib),
+        additionalSymbolProcessorProviders = listOf(baseGenerator),
+      )
+
+    assertThat(result.exitCode).isEqualTo(ExitCode.COMPILATION_ERROR)
+    assertThat(result.messages).contains("package-private")
+  }
+
+  @Test
+  fun compile_withDeferredLibAndPkgPrivateCtorInGlidePkgWithoutApp_fails() {
+    val baseGenerator = deferredBaseLibGenerator()
+    val deferredLib = deferredLibSource()
+    val pkgPrivateCtorLib =
+      pkgPrivateJavaLibSource("PkgPrivateCtorLib", "com.bumptech.glide", publicClass = true)
+
+    val result =
+      compileWithKsp(
+        sourceFiles = listOf(deferredLib, pkgPrivateCtorLib),
+        additionalSymbolProcessorProviders = listOf(baseGenerator),
+      )
+
+    assertThat(result.exitCode).isEqualTo(ExitCode.COMPILATION_ERROR)
+    assertThat(result.messages).contains("zero-argument constructor")
+  }
+
+  @Test
+  fun compile_withDeferredAppAndPkgPrivateJavaLibOutsideGlidePkg_fails() {
+    val baseGenerator = deferredBaseAppGenerator()
+    val appModule = deferredAppSource()
+    val outsidePkgLib =
+      pkgPrivateJavaLibSource("PkgPrivateLib", "com.example", publicClass = false)
+
+    val result =
+      compileWithKsp(
+        sourceFiles = listOf(appModule, outsidePkgLib),
+        additionalSymbolProcessorProviders = listOf(baseGenerator),
+      )
+
+    assertThat(result.exitCode).isEqualTo(ExitCode.COMPILATION_ERROR)
+    assertThat(result.messages).contains("package-private")
+  }
+
+  private fun deferredBaseAppGenerator(): SymbolProcessorProvider =
+    singleRoundKotlinGenerator(
+      packageName = "com.example.generated",
+      fileName = "GeneratedBaseApp",
+      content =
+        """
+        package com.example.generated
+
+        import com.bumptech.glide.module.AppGlideModule
+
+        open class GeneratedBaseApp : AppGlideModule()
+        """,
+    )
+
+  private fun deferredAppSource(): SourceFile =
+    SourceFile.kotlin(
+      "AppModule.kt",
+      """
+      import com.bumptech.glide.annotation.GlideModule
+      import com.example.generated.GeneratedBaseApp
+
+      @GlideModule class AppModule : GeneratedBaseApp()
+      """,
+    )
+
+  private fun deferredBaseLibGenerator(): SymbolProcessorProvider =
+    singleRoundKotlinGenerator(
+      packageName = "com.example.generated",
+      fileName = "GeneratedBaseLib",
+      content =
+        """
+        package com.example.generated
+
+        import com.bumptech.glide.module.LibraryGlideModule
+
+        open class GeneratedBaseLib : LibraryGlideModule()
+        """,
+    )
+
+  private fun deferredLibSource(): SourceFile =
+    SourceFile.kotlin(
+      "DeferredLib.kt",
+      """
+      import com.bumptech.glide.annotation.GlideModule
+      import com.example.generated.GeneratedBaseLib
+
+      @GlideModule class DeferredLib : GeneratedBaseLib()
+      """,
+    )
+
+  private fun pkgPrivateJavaLibSource(
+    name: String,
+    pkg: String,
+    publicClass: Boolean,
+  ): SourceFile {
+    val visibility = if (publicClass) "public " else ""
+    val body = if (publicClass) "{\n  $name() {}\n}" else "{}"
+    return SourceFile.java(
+      "$name.java",
+      """
+      package $pkg;
+
+      import com.bumptech.glide.annotation.GlideModule;
+      import com.bumptech.glide.module.LibraryGlideModule;
+
+      @GlideModule
+      ${visibility}class $name extends LibraryGlideModule $body
+      """,
+    )
+  }
+
   private fun singleRoundKotlinGenerator(
     packageName: String,
     fileName: String,

@@ -219,6 +219,142 @@ class GlideSymbolProcessorRegressionTest {
     }
 
     @Test
+    fun process_pkgPrivateGlideJavaLibWithDeferredApp_defersThenSucceeds() {
+        val codeGenerator = FakeCodeGenerator()
+        val logger = FakeKSPLogger()
+        val pkgPrivateLib = pkgPrivateJavaLibraryModule("com.bumptech.glide.PkgPrivateLib")
+        val pkgPrivateCtorLib =
+            pkgPrivateJavaLibraryModule(
+                "com.bumptech.glide.PkgPrivateCtorLib",
+                classModifiers = setOf(Modifier.PUBLIC),
+            )
+        var appResolved = false
+        val deferredApp = deferredAppModule("com.example.AppModule") { appResolved }
+        val processor = GlideSymbolProcessor(KspFixtures.createEnvironment(codeGenerator, logger))
+
+        val round1Deferred =
+            processor.process(
+                FakeResolver(
+                    symbolsProvider = { sequenceOf(pkgPrivateLib, pkgPrivateCtorLib, deferredApp) }
+                )
+            )
+        assertThat(round1Deferred).containsExactly(deferredApp, pkgPrivateCtorLib, pkgPrivateLib)
+        assertThat(codeGenerator.files).isEmpty()
+        assertThat(logger.errorMessages).isEmpty()
+
+        appResolved = true
+        val round2Deferred =
+            processor.process(
+                FakeResolver(
+                    symbolsProvider = { sequenceOf(pkgPrivateLib, pkgPrivateCtorLib, deferredApp) }
+                )
+            )
+        assertThat(round2Deferred).containsExactly(deferredApp)
+        assertThat(codeGenerator.files).hasSize(1)
+        assertThat(logger.errorMessages).isEmpty()
+
+        val indexerDecl =
+            kspIndexerDeclaration(
+                codeGenerator.files.single().fileName,
+                "com.bumptech.glide.PkgPrivateCtorLib",
+                "com.bumptech.glide.PkgPrivateLib",
+            )
+        val round3Deferred =
+            processor.process(
+                FakeResolver(
+                    symbolsProvider = { sequenceOf(deferredApp) },
+                    declarationsByPackage =
+                        mapOf(GlideSymbolProcessorConstants.PACKAGE_NAME to listOf(indexerDecl)),
+                )
+            )
+        assertThat(round3Deferred).isEmpty()
+        assertThat(logger.errorMessages).isEmpty()
+        assertThat(codeGenerator.files).hasSize(2)
+        val generated = codeGenerator.files[1].content
+        assertThat(generated).contains("PkgPrivateCtorLib().registerComponents")
+        assertThat(generated).contains("PkgPrivateLib().registerComponents")
+    }
+
+    @Test
+    fun process_pkgPrivateGlideJavaLibWhenNoAppResolves_rejectsOnFinalRound() {
+        val codeGenerator = FakeCodeGenerator()
+        val logger = FakeKSPLogger()
+        val pkgPrivateLib = pkgPrivateJavaLibraryModule("com.bumptech.glide.PkgPrivateLib")
+        var libResolved = false
+        val deferredLib = deferredLibraryModule("com.example.DeferredLib") { libResolved }
+        val processor = GlideSymbolProcessor(KspFixtures.createEnvironment(codeGenerator, logger))
+
+        val round1Deferred =
+            processor.process(
+                FakeResolver(symbolsProvider = { sequenceOf(pkgPrivateLib, deferredLib) })
+            )
+        assertThat(round1Deferred).containsExactly(deferredLib, pkgPrivateLib)
+        assertThat(codeGenerator.files).isEmpty()
+        assertThat(logger.errorMessages).isEmpty()
+
+        libResolved = true
+        val round2Deferred =
+            processor.process(
+                FakeResolver(symbolsProvider = { sequenceOf(pkgPrivateLib, deferredLib) })
+            )
+        assertThat(round2Deferred).isEmpty()
+        assertThat(codeGenerator.files).isEmpty()
+        assertThat(logger.errorMessages).hasSize(1)
+        assertThat(logger.errorMessages.single()).contains("package-private")
+    }
+
+    @Test
+    fun process_pkgPrivateCtorGlideJavaLibWhenNoAppResolves_rejectsOnFinalRound() {
+        val codeGenerator = FakeCodeGenerator()
+        val logger = FakeKSPLogger()
+        val pkgPrivateCtorLib =
+            pkgPrivateJavaLibraryModule(
+                "com.bumptech.glide.PkgPrivateCtorLib",
+                classModifiers = setOf(Modifier.PUBLIC),
+            )
+        var libResolved = false
+        val deferredLib = deferredLibraryModule("com.example.DeferredLib") { libResolved }
+        val processor = GlideSymbolProcessor(KspFixtures.createEnvironment(codeGenerator, logger))
+
+        val round1Deferred =
+            processor.process(
+                FakeResolver(symbolsProvider = { sequenceOf(pkgPrivateCtorLib, deferredLib) })
+            )
+        assertThat(round1Deferred).containsExactly(deferredLib, pkgPrivateCtorLib)
+        assertThat(codeGenerator.files).isEmpty()
+        assertThat(logger.errorMessages).isEmpty()
+
+        libResolved = true
+        val round2Deferred =
+            processor.process(
+                FakeResolver(symbolsProvider = { sequenceOf(pkgPrivateCtorLib, deferredLib) })
+            )
+        assertThat(round2Deferred).isEmpty()
+        assertThat(codeGenerator.files).isEmpty()
+        assertThat(logger.errorMessages).hasSize(1)
+        assertThat(logger.errorMessages.single()).contains("zero-argument constructor")
+    }
+
+    @Test
+    fun process_pkgPrivateOtherPkgJavaLibWithDeferredApp_rejectsImmediately() {
+        val codeGenerator = FakeCodeGenerator()
+        val logger = FakeKSPLogger()
+        val otherPkgLib = pkgPrivateJavaLibraryModule("com.example.PkgPrivateLib")
+        val deferredApp = deferredAppModule("com.example.AppModule") { false }
+        val processor = GlideSymbolProcessor(KspFixtures.createEnvironment(codeGenerator, logger))
+
+        val round1Deferred =
+            processor.process(
+                FakeResolver(symbolsProvider = { sequenceOf(otherPkgLib, deferredApp) })
+            )
+
+        assertThat(round1Deferred).containsExactly(deferredApp)
+        assertThat(codeGenerator.files).isEmpty()
+        assertThat(logger.errorMessages).hasSize(1)
+        assertThat(logger.errorMessages.single()).contains("package-private")
+    }
+
+    @Test
     fun process_nestedClassInsidePrivateEnclosingClass_logsError() {
         val codeGenerator = FakeCodeGenerator()
         val logger = FakeKSPLogger()
@@ -240,6 +376,50 @@ class GlideSymbolProcessorRegressionTest {
         assertThat(codeGenerator.files).isEmpty()
         assertThat(logger.errorMessages).hasSize(1)
         assertThat(logger.errorMessages.single()).contains("enclosing class")
+    }
+
+    private fun pkgPrivateJavaLibraryModule(
+        qualifiedName: String,
+        classModifiers: Set<Modifier> = emptySet(),
+    ): FakeKSClassDeclaration {
+        val decl =
+            KspFixtures.libraryGlideModuleDeclaration(
+                qualifiedName = qualifiedName,
+                containingFile = FakeKSFile("${qualifiedName.substringAfterLast('.')}.java"),
+                constructors = emptyList(),
+                modifiers = classModifiers,
+                origin = Origin.JAVA,
+            )
+        decl.declarationList = listOf(KspFixtures.noArgConstructor(decl, origin = Origin.JAVA))
+        return decl
+    }
+
+    private fun deferredAppModule(
+        qualifiedName: String,
+        isResolved: () -> Boolean,
+    ): FakeKSClassDeclaration {
+        val decl =
+            FakeKSClassDeclaration(
+                simpleName = qualifiedName.substringAfterLast('.'),
+                qualifiedName = qualifiedName,
+                containingFile = FakeKSFile("${qualifiedName.substringAfterLast('.')}.kt"),
+                superTypeRefs =
+                    listOf(
+                        FakeKSTypeReference {
+                            if (isResolved()) {
+                                FakeKSType(KspFixtures.appGlideModuleClass, isError = false)
+                            } else {
+                                FakeKSType(
+                                    FakeKSClassDeclaration("MissingAppBase", "MissingAppBase"),
+                                    isError = true,
+                                )
+                            }
+                        }
+                    ),
+                annotationList = listOf(KspFixtures.glideModuleAnnotation()),
+            )
+        decl.declarationList = listOf(KspFixtures.noArgConstructor(decl))
+        return decl
     }
 
     private fun deferredLibraryModule(
@@ -272,7 +452,7 @@ class GlideSymbolProcessorRegressionTest {
 
     private fun kspIndexerDeclaration(
         indexerName: String,
-        moduleQualifiedName: String,
+        vararg moduleQualifiedNames: String,
     ): FakeKSDeclaration =
         FakeKSDeclaration(
             simpleName = indexerName,
@@ -285,7 +465,7 @@ class GlideSymbolProcessorRegressionTest {
                             listOf(
                                 FakeKSValueArgument(
                                     IndexGenerator.INDEX_MODULES_NAME,
-                                    listOf(moduleQualifiedName),
+                                    moduleQualifiedNames.toList(),
                                 )
                             )
                     )

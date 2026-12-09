@@ -1,6 +1,5 @@
 package com.bumptech.glide.annotation.ksp
 
-import com.bumptech.glide.annotation.Excludes
 import com.google.devtools.ksp.KspExperimental
 import com.google.devtools.ksp.getConstructors
 import com.google.devtools.ksp.processing.Resolver
@@ -17,7 +16,6 @@ import com.squareup.kotlinpoet.FunSpec
 import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.ParameterSpec
 import com.squareup.kotlinpoet.TypeSpec
-import kotlin.reflect.KClass
 
 // This class is visible only for testing
 // TODO(b/174783094): Add @VisibleForTesting when internal is supported.
@@ -44,6 +42,8 @@ object AppGlideModuleConstants {
     internal const val GENERATED_ROOT_MODULE_PACKAGE_NAME = GLIDE_PACKAGE_NAME
     internal const val INDEX_EXTENSIONS_NAME = "extensions"
     internal const val JAVA_INDEX_QUALIFIED_NAME = "com.bumptech.glide.annotation.compiler.Index"
+    internal const val KSP_INDEX_QUALIFIED_NAME = "com.bumptech.glide.annotation.ksp.Index"
+    internal const val EXCLUDES_QUALIFIED_NAME = "com.bumptech.glide.annotation.Excludes"
 
     internal val CONTEXT_CLASS_NAME = ClassName(CONTEXT_PACKAGE, CONTEXT_NAME)
 }
@@ -254,15 +254,21 @@ internal class AppGlideModuleParser(
 
     @OptIn(KspExperimental::class)
     private fun getIndexesAndLibraryGlideModuleNames(): IndexFilesAndLibraryModuleNames {
-        val allIndexFiles: MutableList<KSDeclaration> = mutableListOf()
+        val indexFilesByKey = LinkedHashMap<Any, KSDeclaration>()
         val allLibraryGlideModuleNames = sortedSetOf<String>()
 
-        val allIndexesAndLibraryModules =
-            getAllLibraryNamesFromJavaIndexes() + getAllLibraryNamesFromKspIndexes()
-        for ((index, libraryGlideModuleNames) in allIndexesAndLibraryModules) {
-            allIndexFiles.add(index)
-            allLibraryGlideModuleNames.addAll(libraryGlideModuleNames)
-        }
+        collectLibraryNamesFromIndexes(
+            packageName = GlideSymbolProcessorConstants.JAVA_ANNOTATION_PACKAGE_NAME,
+            isJavaCompilerIndex = true,
+            indexFilesByKey = indexFilesByKey,
+            libraryModuleNames = allLibraryGlideModuleNames,
+        )
+        collectLibraryNamesFromIndexes(
+            packageName = GlideSymbolProcessorConstants.PACKAGE_NAME,
+            isJavaCompilerIndex = false,
+            indexFilesByKey = indexFilesByKey,
+            libraryModuleNames = allLibraryGlideModuleNames,
+        )
 
         // Deduplicate and sort globally by ASCII/UTF-16 lexicographical order (String.compareTo)
         // for exact deterministic parity with APT's AppModuleGenerator.java (Collections.sort),
@@ -271,58 +277,36 @@ internal class AppGlideModuleParser(
         // lowercase package prefixes (e.g.,
         // "com.bumptech.glide.integration.okhttp3.OkHttpLibraryGlideModule", 'c').
         return IndexFilesAndLibraryModuleNames(
-            indexFiles =
-                allIndexFiles.sortedDeterministically().distinctBy {
-                    it.qualifiedName?.asString() ?: it
-                },
+            indexFiles = indexFilesByKey.values.sortedDeterministically(),
             libraryModuleNames = allLibraryGlideModuleNames.toList(),
         )
     }
 
-    internal data class IndexAndLibraryModuleNames(
-        val index: KSDeclaration,
-        val libraryModuleNames: List<String>,
-    )
-
-    private fun getAllLibraryNamesFromKspIndexes(): List<IndexAndLibraryModuleNames> =
-        getAllLibraryNamesFromIndexes(GlideSymbolProcessorConstants.PACKAGE_NAME) { index ->
-            extractGlideModulesFromKspIndexAnnotation(index)
-        }
-
-    private fun getAllLibraryNamesFromJavaIndexes(): List<IndexAndLibraryModuleNames> =
-        getAllLibraryNamesFromIndexes(GlideSymbolProcessorConstants.JAVA_ANNOTATION_PACKAGE_NAME) {
-            index ->
-            extractGlideModulesFromJavaIndexAnnotation(index)
-        }
-
     @OptIn(KspExperimental::class)
-    private fun getAllLibraryNamesFromIndexes(
+    private fun collectLibraryNamesFromIndexes(
         packageName: String,
-        extractLibraryModuleNamesFromIndex: (KSDeclaration) -> List<String>,
-    ) = buildList {
+        isJavaCompilerIndex: Boolean,
+        indexFilesByKey: MutableMap<Any, KSDeclaration>,
+        libraryModuleNames: MutableSet<String>,
+    ) {
+        val indexAnnotationName =
+            if (isJavaCompilerIndex) {
+                AppGlideModuleConstants.JAVA_INDEX_QUALIFIED_NAME
+            } else {
+                AppGlideModuleConstants.KSP_INDEX_QUALIFIED_NAME
+            }
         val declarations =
-            resolver.getDeclarationsFromPackage(packageName).toList().sortedDeterministically()
-        declarations.forEach { index: KSDeclaration ->
-            val libraryGlideModuleNames = extractLibraryModuleNamesFromIndex(index)
-            if (libraryGlideModuleNames.isNotEmpty()) {
-                environment.logger.info(
-                    "Found index annotation: $index with modules: $libraryGlideModuleNames"
-                )
-                add(IndexAndLibraryModuleNames(index, libraryGlideModuleNames))
+            resolver.getDeclarationsFromPackage(packageName).sortedDeterministically()
+        for (index in declarations) {
+            val indexAnnotation = index.atMostOneAnnotation(indexAnnotationName) ?: continue
+            val modules =
+                indexAnnotation.getModuleArgumentValues(isJavaCompilerIndex = isJavaCompilerIndex)
+            if (modules.isNotEmpty()) {
+                environment.logger.info("Found index annotation: $index with modules: $modules")
+                indexFilesByKey.putIfAbsent(index.qualifiedName?.asString() ?: index, index)
+                libraryModuleNames.addAll(modules)
             }
         }
-    }
-
-    private fun extractGlideModulesFromJavaIndexAnnotation(index: KSDeclaration): List<String> {
-        val indexAnnotation: KSAnnotation =
-            index.atMostOneJavaIndexAnnotation() ?: return emptyList()
-        return indexAnnotation.getModuleArgumentValues(isJavaCompilerIndex = true)
-    }
-
-    private fun extractGlideModulesFromKspIndexAnnotation(index: KSDeclaration): List<String> {
-        val indexAnnotation: KSAnnotation =
-            index.atMostOneKspIndexAnnotation() ?: return emptyList()
-        return indexAnnotation.getModuleArgumentValues(isJavaCompilerIndex = false)
     }
 
     private fun KSAnnotation.getModuleArgumentValues(isJavaCompilerIndex: Boolean): List<String> {
@@ -360,36 +344,29 @@ internal class AppGlideModuleParser(
         }
     }
 
-    private fun KSDeclaration.atMostOneJavaIndexAnnotation() =
-        atMostOneAnnotation(AppGlideModuleConstants.JAVA_INDEX_QUALIFIED_NAME)
+    private fun KSDeclaration.atMostOneExcludesAnnotation() =
+        atMostOneAnnotation(AppGlideModuleConstants.EXCLUDES_QUALIFIED_NAME)
 
-    private fun KSDeclaration.atMostOneKspIndexAnnotation() = atMostOneAnnotation(Index::class)
-
-    private fun KSDeclaration.atMostOneExcludesAnnotation() = atMostOneAnnotation(Excludes::class)
-
-    private fun KSDeclaration.atMostOneAnnotation(
-        annotation: KClass<out Annotation>
-    ): KSAnnotation? = atMostOneAnnotation(annotation.qualifiedName)
-
-    private fun KSDeclaration.atMostOneAnnotation(annotationQualifiedName: String?): KSAnnotation? {
-        if (annotationQualifiedName == null) {
-            return null
-        }
-        val matchingAnnotations: List<KSAnnotation> =
-            annotations
-                .filter {
-                    val annotationDeclaration =
-                        it.annotationType.resolve().declaration.unwrapTypeAlias()
-                    annotationQualifiedName == annotationDeclaration.qualifiedName?.asString()
+    private fun KSDeclaration.atMostOneAnnotation(annotationQualifiedName: String): KSAnnotation? {
+        var match: KSAnnotation? = null
+        var matchCount = 0
+        for (annotation in annotations) {
+            val annotationDeclaration =
+                annotation.annotationType.resolve().declaration.unwrapTypeAlias()
+            if (annotationQualifiedName == annotationDeclaration.qualifiedName?.asString()) {
+                if (matchCount == 0) {
+                    match = annotation
                 }
-                .toList()
-        if (matchingAnnotations.size > 1) {
+                matchCount++
+            }
+        }
+        if (matchCount > 1) {
             throw InvalidGlideSourceException(
                 """Expected 0 or 1 $annotationQualifiedName annotations on $qualifiedName, but found: 
-          ${matchingAnnotations.size}"""
+          $matchCount"""
             )
         }
-        return matchingAnnotations.singleOrNull()
+        return match
     }
 }
 

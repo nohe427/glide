@@ -223,7 +223,75 @@ class Ksp2IntegrationRegressionTests {
     assertThat(okhttpIdx).isGreaterThan(deferredIdx)
   }
 
-  private fun singleRoundBaseGenerator(): SymbolProcessorProvider =
+  @Test
+  fun compile_withOkHttpDeferredAppAndPkgPrivateGlideJavaLibs_includesAllDeterministically() {
+    val baseGeneratorProvider =
+      singleRoundBaseGenerator(
+        fileName = "GeneratedBaseApp",
+        content =
+          """
+          package com.example.gen
+          import com.bumptech.glide.module.AppGlideModule
+          open class GeneratedBaseApp : AppGlideModule()
+          """,
+      )
+    val pkgPrivateLib = pkgPrivateGlideLib("PkgPrivateLib", publicClass = false)
+    val pkgPrivateCtorLib = pkgPrivateGlideLib("PkgPrivateCtorLib", publicClass = true)
+    val appModule =
+      SourceFile.kotlin(
+        "AppModule.kt",
+        """
+        import com.bumptech.glide.annotation.GlideModule
+        import com.example.gen.GeneratedBaseApp
+        @GlideModule class AppModule : GeneratedBaseApp()
+        """,
+      )
+
+    val result =
+      compileWithKsp(
+        sourceFiles = listOf(appModule, pkgPrivateLib, pkgPrivateCtorLib),
+        additionalSymbolProcessorProviders = listOf(baseGeneratorProvider),
+      )
+
+    assertThat(result.exitCode).isEqualTo(ExitCode.OK)
+    assertThat(result.messages).doesNotContainMatch("[we]: \\[ksp] .*")
+    val generated = result.generatedAppGlideModuleContents()
+    val ctorLibIdx = generated.indexOf("PkgPrivateCtorLib().registerComponents")
+    val pkgLibIdx = generated.indexOf("PkgPrivateLib().registerComponents")
+    val okhttpIdx = generated.indexOf("OkHttpLibraryGlideModule().registerComponents")
+    assertThat(ctorLibIdx).isGreaterThan(-1)
+    assertThat(pkgLibIdx).isGreaterThan(ctorLibIdx)
+    assertThat(okhttpIdx).isGreaterThan(pkgLibIdx)
+    assertThat(generated).contains("appGlideModule = AppModule()")
+  }
+
+  private fun pkgPrivateGlideLib(name: String, publicClass: Boolean): SourceFile {
+    val visibility = if (publicClass) "public " else ""
+    val body = if (publicClass) "{\n  $name() {}\n}" else "{}"
+    return SourceFile.java(
+      "$name.java",
+      """
+      package com.bumptech.glide;
+      import com.bumptech.glide.annotation.GlideModule;
+      import com.bumptech.glide.module.LibraryGlideModule;
+      @GlideModule
+      ${visibility}class $name extends LibraryGlideModule $body
+      """,
+    )
+  }
+
+  private fun singleRoundBaseGenerator(
+    fileName: String = "GeneratedBaseLib",
+    content: String =
+      """
+      package com.example.gen
+
+      import com.bumptech.glide.module.LibraryGlideModule
+
+      open class GeneratedBaseLib : LibraryGlideModule()
+      typealias GeneratedBaseAlias = GeneratedBaseLib
+      """,
+  ): SymbolProcessorProvider =
     SymbolProcessorProvider { env ->
       object : SymbolProcessor {
         private var generated = false
@@ -232,21 +300,9 @@ class Ksp2IntegrationRegressionTests {
           if (!generated) {
             generated = true
             env.codeGenerator
-              .createNewFile(Dependencies.ALL_FILES, "com.example.gen", "GeneratedBaseLib")
+              .createNewFile(Dependencies.ALL_FILES, "com.example.gen", fileName)
               .writer()
-              .use {
-                it.write(
-                  """
-                  package com.example.gen
-
-                  import com.bumptech.glide.module.LibraryGlideModule
-
-                  open class GeneratedBaseLib : LibraryGlideModule()
-                  typealias GeneratedBaseAlias = GeneratedBaseLib
-                  """
-                    .trimIndent()
-                )
-              }
+              .use { it.write(content.trimIndent()) }
           }
           return emptyList()
         }

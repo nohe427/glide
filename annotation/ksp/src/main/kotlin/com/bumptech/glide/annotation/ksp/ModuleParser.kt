@@ -90,7 +90,8 @@ object ModuleParser {
                     detectedKind = ModuleKind.LIBRARY
                 superQualifiedName == "kotlin.Any" || superQualifiedName == "java.lang.Object" ->
                     Unit
-                superDeclaration is KSClassDeclaration -> {
+                superDeclaration is KSClassDeclaration &&
+                    superDeclaration.classKind == ClassKind.CLASS -> {
                     val nestedKind = superDeclaration.resolveSuperModuleKind(visited)
                     if (nestedKind != null) {
                         detectedKind = nestedKind
@@ -128,156 +129,155 @@ internal fun KSDeclaration.unwrapTypeAlias(): KSDeclaration {
 internal fun KSClassDeclaration.isInSameModule(): Boolean =
     containingFile != null && origin != Origin.KOTLIN_LIB && origin != Origin.JAVA_LIB
 
+private const val REQUIRES_SAME_MODULE_VISIBILITY = ""
+
 internal fun validateGlideModuleClass(
     classDeclaration: KSClassDeclaration,
     moduleKindLabel: String,
     allowInternal: Boolean,
     allowSamePackageJava: Boolean,
 ) {
-    val displayName =
-        classDeclaration.qualifiedName?.asString()
-            ?: throw InvalidGlideSourceException(
-                "$moduleKindLabel ${classDeclaration.simpleName.asString()} at " +
-                    "${classDeclaration.location} must have a qualified name."
-            )
-    val errorMessage =
-        classDeclaration.validationErrorMessage(
-            displayName = displayName,
-            allowInternal = allowInternal,
-            allowSamePackageJava = allowSamePackageJava,
-        )
-    if (errorMessage != null) {
-        throw InvalidGlideSourceException(errorMessage)
-    }
-}
-
-private fun KSClassDeclaration.validationErrorMessage(
-    displayName: String,
-    allowInternal: Boolean,
-    allowSamePackageJava: Boolean,
-): String? {
-    val invalidModifierReason = invalidClassReason()
-    if (invalidModifierReason != null) {
-        return "@GlideModule annotated class $displayName at $location " +
-            "must be a concrete, non-inner class (found $invalidModifierReason)."
-    }
-    val visibilityReason =
-        inaccessibleReason(
-            allowInternal = allowInternal,
-            allowSamePackageJava = allowSamePackageJava,
-        )
-    return visibilityReason?.let { reason ->
-        "@GlideModule annotated class $displayName at $location " +
-            "must be accessible from ${AppGlideModuleConstants.GLIDE_PACKAGE_NAME}." +
-            "GeneratedAppGlideModuleImpl ($reason)."
-    }
+    val displayName = classDeclaration.requireModuleNameAndModifiers(moduleKindLabel)
+    classDeclaration.validateClassVisibility(
+        displayName = displayName,
+        allowInternal = allowInternal,
+        allowSamePackageJava = allowSamePackageJava,
+    )
 }
 
 internal fun validateLibraryGlideModule(
     libraryModule: KSClassDeclaration,
     allowInternal: Boolean,
     allowSamePackageJava: Boolean,
-) {
-    validateGlideModuleClass(
-        classDeclaration = libraryModule,
-        moduleKindLabel = "LibraryGlideModule",
-        allowInternal = allowInternal,
-        allowSamePackageJava = allowSamePackageJava,
-    )
-    val hasAccessibleNoArgConstructor =
-        libraryModule.getConstructors().any { constructor ->
-            constructor.parameters.isEmpty() &&
-                constructor.isAccessibleFromGeneratedModule(
-                    owner = libraryModule,
+    deferIfSameModule: Boolean = false,
+): String? {
+    val qualifiedName = libraryModule.requireModuleNameAndModifiers("LibraryGlideModule")
+    val classRequiresSameModule =
+        libraryModule.validateClassVisibility(
+            displayName = qualifiedName,
+            allowInternal = allowInternal,
+            allowSamePackageJava = allowSamePackageJava,
+        )
+    var hasAccessibleNoArgConstructor = false
+    var hasCrossModuleNoArgConstructor = false
+    val constructors = libraryModule.getConstructors().iterator()
+    while (constructors.hasNext() && !hasCrossModuleNoArgConstructor) {
+        val constructor = constructors.next()
+        if (constructor.parameters.isEmpty()) {
+            val issue =
+                constructor.declarationVisibilityIssue(
                     allowInternal = allowInternal,
                     allowSamePackageJava = allowSamePackageJava,
+                    packageOwner = libraryModule,
                 )
+            if (issue == null) {
+                hasAccessibleNoArgConstructor = true
+                hasCrossModuleNoArgConstructor = true
+            } else if (issue.isEmpty()) {
+                hasAccessibleNoArgConstructor = true
+            }
         }
+    }
     if (!hasAccessibleNoArgConstructor) {
-        val displayName =
-            libraryModule.qualifiedName?.asString() ?: libraryModule.simpleName.asString()
         throw InvalidGlideSourceException(
-            "LibraryGlideModule $displayName at ${libraryModule.location} " +
+            "LibraryGlideModule $qualifiedName at ${libraryModule.location} " +
                 "must have an accessible zero-argument constructor."
         )
     }
-}
-
-internal fun KSClassDeclaration.requiresSameModuleInternal(): Boolean {
-    val classRequiresInternal =
-        inaccessibleReason(allowInternal = false, allowSamePackageJava = false) != null
-    val constructorRequiresInternal =
-        getConstructors().none { constructor ->
-            constructor.parameters.isEmpty() &&
-                constructor.isAccessibleFromGeneratedModule(
-                    owner = this,
-                    allowInternal = false,
-                    allowSamePackageJava = false,
-                )
-        }
-    return classRequiresInternal || constructorRequiresInternal
+    val requiresSameModule = classRequiresSameModule || !hasCrossModuleNoArgConstructor
+    return if (deferIfSameModule && requiresSameModule) null else qualifiedName
 }
 
 internal fun KSFunctionDeclaration.isAccessibleFromGeneratedModule(
     owner: KSClassDeclaration,
     allowInternal: Boolean,
     allowSamePackageJava: Boolean,
-): Boolean =
-    when (getVisibility()) {
-        Visibility.PUBLIC -> true
-        Visibility.INTERNAL -> allowInternal
-        Visibility.JAVA_PACKAGE ->
-            allowSamePackageJava &&
-                owner.packageName.asString() == AppGlideModuleConstants.GLIDE_PACKAGE_NAME
-        Visibility.PRIVATE,
-        Visibility.PROTECTED,
-        Visibility.LOCAL -> false
-    }
+): Boolean {
+    val issue =
+        declarationVisibilityIssue(
+            allowInternal = allowInternal,
+            allowSamePackageJava = allowSamePackageJava,
+            packageOwner = owner,
+        )
+    return issue == null || issue.isEmpty()
+}
 
-private fun KSClassDeclaration.invalidClassReason(): String? =
-    when {
-        isCompanionObject -> "companion object"
-        classKind != ClassKind.CLASS -> classKind.name.lowercase().replace('_', ' ')
-        Modifier.INNER in modifiers -> "inner class"
-        Modifier.ABSTRACT in modifiers -> "abstract class"
-        Modifier.SEALED in modifiers -> "sealed class"
-        else -> null
+private fun KSClassDeclaration.requireModuleNameAndModifiers(moduleKindLabel: String): String {
+    val displayName =
+        qualifiedName?.asString()
+            ?: throw InvalidGlideSourceException(
+                "$moduleKindLabel ${simpleName.asString()} at $location " +
+                    "must have a qualified name."
+            )
+    val invalidModifierReason =
+        when {
+            isCompanionObject -> "companion object"
+            classKind != ClassKind.CLASS -> classKind.name.lowercase().replace('_', ' ')
+            Modifier.INNER in modifiers -> "inner class"
+            Modifier.ABSTRACT in modifiers -> "abstract class"
+            Modifier.SEALED in modifiers -> "sealed class"
+            else -> null
+        }
+    if (invalidModifierReason != null) {
+        throw InvalidGlideSourceException(
+            "@GlideModule annotated class $displayName at $location " +
+                "must be a concrete, non-inner class (found $invalidModifierReason)."
+        )
     }
+    return displayName
+}
 
-private fun KSClassDeclaration.inaccessibleReason(
+/**
+ * Validates that this class and its enclosing declarations are accessible from
+ * `GeneratedAppGlideModuleImpl`, returning `true` when accessibility relies on same-module
+ * visibility.
+ */
+private fun KSClassDeclaration.validateClassVisibility(
+    displayName: String,
     allowInternal: Boolean,
     allowSamePackageJava: Boolean,
-): String? {
+): Boolean {
+    var requiresSameModule = false
+    var errorReason: String? = null
     var current: KSDeclaration? = this
-    while (current is KSClassDeclaration) {
-        val reason = current.declarationVisibilityIssue(allowInternal, allowSamePackageJava)
-        if (reason != null) {
-            return if (current === this) {
-                reason
-            } else {
+    while (current is KSClassDeclaration && errorReason == null) {
+        val issue = current.declarationVisibilityIssue(allowInternal, allowSamePackageJava)
+        when {
+            issue == null -> Unit
+            issue.isEmpty() -> requiresSameModule = true
+            current === this -> errorReason = issue
+            else -> {
                 val enclosingName =
                     current.qualifiedName?.asString() ?: current.simpleName.asString()
-                "enclosing class $enclosingName is $reason"
+                errorReason = "enclosing class $enclosingName is $issue"
             }
         }
         current = current.parentDeclaration
     }
-    return if (current != null) "local or non-top-level declaration" else null
+    if (errorReason == null && current != null) {
+        errorReason = "local or non-top-level declaration"
+    }
+    if (errorReason != null) {
+        throw InvalidGlideSourceException(
+            "@GlideModule annotated class $displayName at $location " +
+                "must be accessible from ${AppGlideModuleConstants.GLIDE_PACKAGE_NAME}." +
+                "GeneratedAppGlideModuleImpl ($errorReason)."
+        )
+    }
+    return requiresSameModule
 }
 
 private fun KSDeclaration.declarationVisibilityIssue(
     allowInternal: Boolean,
     allowSamePackageJava: Boolean,
+    packageOwner: KSDeclaration = this,
 ): String? =
     when (getVisibility()) {
         Visibility.PUBLIC -> null
-        Visibility.INTERNAL -> if (allowInternal) null else "internal"
+        Visibility.INTERNAL -> if (allowInternal) REQUIRES_SAME_MODULE_VISIBILITY else "internal"
         Visibility.JAVA_PACKAGE ->
-            if (
-                allowSamePackageJava &&
-                    packageName.asString() == AppGlideModuleConstants.GLIDE_PACKAGE_NAME
-            ) {
-                null
+            if (packageOwner.packageName.asString() == AppGlideModuleConstants.GLIDE_PACKAGE_NAME) {
+                if (allowSamePackageJava) REQUIRES_SAME_MODULE_VISIBILITY else "package-private"
             } else {
                 "package-private"
             }
@@ -302,4 +302,16 @@ private val KS_ANNOTATED_COMPARATOR: Comparator<KSAnnotated> =
  * path, and source location so KSP symbol iteration order cannot cause nondeterminism.
  */
 internal fun <T : KSAnnotated> Iterable<T>.sortedDeterministically(): List<T> =
-    sortedWith(KS_ANNOTATED_COMPARATOR)
+    when {
+        this is Collection<T> && isEmpty() -> emptyList()
+        this is Collection<T> && size == 1 -> listOf(first())
+        else -> sortedWith(KS_ANNOTATED_COMPARATOR)
+    }
+
+internal fun <T : KSAnnotated> Sequence<T>.sortedDeterministically(): List<T> {
+    val list = toMutableList()
+    if (list.size > 1) {
+        list.sortWith(KS_ANNOTATED_COMPARATOR)
+    }
+    return list
+}
