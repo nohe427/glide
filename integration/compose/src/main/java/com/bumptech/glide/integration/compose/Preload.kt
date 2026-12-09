@@ -437,6 +437,8 @@ private class PreloadController<DataT : Any>(
     private fun flush() {
         val maxPreloadChanged = pendingMaxPreload != maxPreload
         val prevIncreasing = preloaderIsIncreasing
+        val prevLastFirstVisible = preloaderLastFirstVisible
+        val prevTotalCount = preloaderTotalCount
         maxPreload = pendingMaxPreload
         fixedVisibleItemCount = pendingFixedVisibleItemCount
         val effectiveDataSize = clampDataSize(pendingDataSize, pendingLiveDataSizeProvider)
@@ -468,7 +470,8 @@ private class PreloadController<DataT : Any>(
         val visibleCount =
             (fixedVisibleItemCount ?: (activeTracker.maxValidIndex(dataSize) - firstVisible + 1))
                 .coerceAtLeast(0)
-        if (maxPreloadChanged && !prevIncreasing) {
+        val grewAtZero = firstVisible == 0 && prevLastFirstVisible == 0 && dataSize > prevTotalCount
+        if (maxPreloadChanged && !prevIncreasing && !grewAtZero) {
             suppressListPreloaderOnce = true
             preloader.onScroll(/* absListView= */ null, firstVisible + 1, 0, dataSize)
             suppressListPreloaderOnce = false
@@ -478,7 +481,21 @@ private class PreloadController<DataT : Any>(
         }
 
         val newIncreasing =
-            resolveDirection(firstVisible, preloaderLastFirstVisible, preloaderIsIncreasing)
+            resolveDirection(
+                firstVisible = firstVisible,
+                lastFirstVisible = preloaderLastFirstVisible,
+                currentIncreasing = preloaderIsIncreasing,
+                dataGrew = dataSize > preloaderTotalCount,
+            )
+        reconcilePreloadWindow(firstVisible, visibleCount, dataSize, newIncreasing)
+    }
+
+    private fun reconcilePreloadWindow(
+        firstVisible: Int,
+        visibleCount: Int,
+        dataSize: Int,
+        newIncreasing: Boolean,
+    ) {
         if (newIncreasing != preloaderIsIncreasing) {
             windowCache.clearAll(requestManager)
         }
@@ -903,10 +920,12 @@ private fun resolveDirection(
     firstVisible: Int,
     lastFirstVisible: Int,
     currentIncreasing: Boolean,
+    dataGrew: Boolean,
 ): Boolean =
     when {
         firstVisible > lastFirstVisible -> true
         firstVisible < lastFirstVisible -> false
+        firstVisible == 0 && dataGrew -> true
         else -> currentIncreasing
     }
 
