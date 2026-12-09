@@ -191,12 +191,14 @@ class GifFrameLoader {
     }
     if (next != null) {
       requestManager.clear(next);
+      handler.removeMessages(FrameLoaderCallback.MSG_DELAY, next);
       next = null;
     }
     if (pendingTarget != null) {
       requestManager.clear(pendingTarget);
       pendingTarget = null;
     }
+    isLoadPending = false;
     gifDecoder.clear();
     isCleared = true;
   }
@@ -246,6 +248,12 @@ class GifFrameLoader {
       requestManager.clear(pendingTarget);
       pendingTarget = null;
     }
+    if (next != null) {
+      requestManager.clear(next);
+      handler.removeMessages(FrameLoaderCallback.MSG_DELAY, next);
+      next = null;
+    }
+    isLoadPending = false;
   }
 
   @VisibleForTesting
@@ -259,8 +267,18 @@ class GifFrameLoader {
       onEveryFrameListener.onFrameReady();
     }
     isLoadPending = false;
+    if (next != null && next.equals(delayTarget)) {
+      next = null;
+    }
     if (isCleared) {
       handler.obtainMessage(FrameLoaderCallback.MSG_CLEAR, delayTarget).sendToTarget();
+      return;
+    }
+    if (startFromFirstFrame) {
+      handler.obtainMessage(FrameLoaderCallback.MSG_CLEAR, delayTarget).sendToTarget();
+      if (isRunning) {
+        loadNextFrame();
+      }
       return;
     }
     // If we're not running, notifying here will recycle the frame that we might currently be
@@ -268,11 +286,7 @@ class GifFrameLoader {
     // already incremented the frame pointer and can't decode the same frame again. Instead we'll
     // just hang on to this next frame until start() or clear() are called.
     if (!isRunning) {
-      if (startFromFirstFrame) {
-        handler.obtainMessage(FrameLoaderCallback.MSG_CLEAR, delayTarget).sendToTarget();
-      } else {
-        pendingTarget = delayTarget;
-      }
+      pendingTarget = delayTarget;
       return;
     }
 
@@ -343,6 +357,7 @@ class GifFrameLoader {
     @Override
     public void onLoadCleared(@Nullable Drawable placeholder) {
       this.resource = null;
+      handler.removeMessages(FrameLoaderCallback.MSG_DELAY, this);
     }
   }
 

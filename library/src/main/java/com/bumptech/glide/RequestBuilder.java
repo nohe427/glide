@@ -914,43 +914,7 @@ public class RequestBuilder<TranscodeType> extends BaseRequestOptions<RequestBui
    */
   @NonNull
   public ViewTarget<ImageView, TranscodeType> into(@NonNull ImageView view) {
-    Util.assertMainThread();
-    Preconditions.checkNotNull(view);
-
-    BaseRequestOptions<?> requestOptions = this;
-    if (!requestOptions.isTransformationSet()
-        && requestOptions.isTransformationAllowed()
-        && view.getScaleType() != null) {
-      // Clone in this method so that if we use this RequestBuilder to load into a View and then
-      // into a different target, we don't retain the transformation applied based on the previous
-      // View's scale type.
-      switch (view.getScaleType()) {
-        case CENTER_CROP:
-          requestOptions = requestOptions.clone().optionalCenterCrop();
-          break;
-        case CENTER_INSIDE:
-          requestOptions = requestOptions.clone().optionalCenterInside();
-          break;
-        case FIT_CENTER:
-        case FIT_START:
-        case FIT_END:
-          requestOptions = requestOptions.clone().optionalFitCenter();
-          break;
-        case FIT_XY:
-          requestOptions = requestOptions.clone().optionalCenterInside();
-          break;
-        case CENTER:
-        case MATRIX:
-        default:
-          // Do nothing.
-      }
-    }
-
-    return into(
-        glideContext.buildImageViewTarget(view, transcodeClass),
-        /* targetListener= */ null,
-        requestOptions,
-        Executors.mainThreadExecutor());
+    return into(view, Executors.mainThreadExecutor());
   }
 
   /**
@@ -965,6 +929,11 @@ public class RequestBuilder<TranscodeType> extends BaseRequestOptions<RequestBui
    */
   @NonNull
   public ViewTarget<ImageView, TranscodeType> experimentalIntoFront(@NonNull ImageView view) {
+    return into(view, Executors.mainThreadExecutorFront());
+  }
+
+  private ViewTarget<ImageView, TranscodeType> into(
+      @NonNull ImageView view, Executor callbackExecutor) {
     Util.assertMainThread();
     Preconditions.checkNotNull(view);
 
@@ -1001,7 +970,7 @@ public class RequestBuilder<TranscodeType> extends BaseRequestOptions<RequestBui
         glideContext.buildImageViewTarget(view, transcodeClass),
         /* targetListener= */ null,
         requestOptions,
-        Executors.mainThreadExecutorFront());
+        callbackExecutor);
   }
 
   /**
@@ -1236,8 +1205,8 @@ public class RequestBuilder<TranscodeType> extends BaseRequestOptions<RequestBui
     int errorOverrideWidth = errorBuilder.getOverrideWidth();
     int errorOverrideHeight = errorBuilder.getOverrideHeight();
     if (Util.isValidDimensions(overrideWidth, overrideHeight) && !errorBuilder.isValidOverride()) {
-      errorOverrideWidth = requestOptions.getOverrideWidth();
-      errorOverrideHeight = requestOptions.getOverrideHeight();
+      errorOverrideWidth = overrideWidth;
+      errorOverrideHeight = overrideHeight;
     }
 
     Request errorRequest =
@@ -1293,8 +1262,8 @@ public class RequestBuilder<TranscodeType> extends BaseRequestOptions<RequestBui
       int thumbOverrideHeight = thumbnailBuilder.getOverrideHeight();
       if (Util.isValidDimensions(overrideWidth, overrideHeight)
           && !thumbnailBuilder.isValidOverride()) {
-        thumbOverrideWidth = requestOptions.getOverrideWidth();
-        thumbOverrideHeight = requestOptions.getOverrideHeight();
+        thumbOverrideWidth = overrideWidth;
+        thumbOverrideHeight = overrideHeight;
       }
 
       ThumbnailRequestCoordinator coordinator =

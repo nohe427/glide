@@ -16,6 +16,7 @@ import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.URLConnection;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -98,6 +99,10 @@ public class HttpUrlFetcher implements DataFetcher<InputStream> {
 
   private InputStream loadDataWithRedirects(
       URL url, int redirects, URL lastUrl, Map<String, String> headers) throws HttpException {
+    if (isCancelled) {
+      return null;
+    }
+    validateHttpProtocol(url, INVALID_STATUS_CODE);
     if (redirects >= MAXIMUM_REDIRECTS) {
       throw new HttpException(
           "Too many (> " + MAXIMUM_REDIRECTS + ") redirects!", INVALID_STATUS_CODE);
@@ -141,11 +146,13 @@ public class HttpUrlFetcher implements DataFetcher<InputStream> {
       try {
         redirectUrl = new URL(url, redirectUrlString);
       } catch (MalformedURLException e) {
+        cleanup();
         throw new HttpException("Bad redirect url: " + redirectUrlString, statusCode, e);
       }
       // Closing the stream specifically is required to avoid leaking ResponseBodys in addition
       // to disconnecting the url connection below. See #2352.
       cleanup();
+      validateHttpProtocol(redirectUrl, statusCode);
       Map<String, String> redirectHeaders =
           stripSensitiveHeadersOnCrossOriginRedirects
               ? getRedirectHeaders(url, redirectUrl, headers)
@@ -159,6 +166,14 @@ public class HttpUrlFetcher implements DataFetcher<InputStream> {
       } catch (IOException e) {
         throw new HttpException("Failed to get a response message", statusCode, e);
       }
+    }
+  }
+
+  @Synthetic
+  static void validateHttpProtocol(URL url, int statusCode) throws HttpException {
+    String protocol = url.getProtocol();
+    if (!"http".equalsIgnoreCase(protocol) && !"https".equalsIgnoreCase(protocol)) {
+      throw new HttpException("Unsupported URL protocol: " + protocol, statusCode);
     }
   }
 
@@ -263,6 +278,7 @@ public class HttpUrlFetcher implements DataFetcher<InputStream> {
       } catch (IOException e) {
         // Ignore
       }
+      stream = null;
     }
     if (urlConnection != null) {
       urlConnection.disconnect();
@@ -300,7 +316,14 @@ public class HttpUrlFetcher implements DataFetcher<InputStream> {
 
     @Override
     public HttpURLConnection build(URL url) throws IOException {
-      return (HttpURLConnection) url.openConnection();
+      validateHttpProtocol(url, INVALID_STATUS_CODE);
+      URLConnection connection = url.openConnection();
+      if (!(connection instanceof HttpURLConnection)) {
+        throw new HttpException(
+            "Expected HttpURLConnection, got " + connection.getClass().getName(),
+            INVALID_STATUS_CODE);
+      }
+      return (HttpURLConnection) connection;
     }
   }
 }

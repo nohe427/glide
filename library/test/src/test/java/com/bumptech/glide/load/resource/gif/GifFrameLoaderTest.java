@@ -8,6 +8,8 @@ import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -36,10 +38,12 @@ import com.bumptech.glide.tests.TearDownGlide;
 import com.bumptech.glide.tests.Util.ReturnsSelfAnswer;
 import com.bumptech.glide.util.Util;
 import java.nio.ByteBuffer;
+import java.util.concurrent.TimeUnit;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -374,6 +378,77 @@ public class GifFrameLoaderTest {
 
     loader.subscribe(callback);
     verify(callback, times(1)).onFrameReady();
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void startFromFirstFrame_withInFlightNextFrame_clearsNextAndStartsFromFirstFrame() {
+    clearInvocations(requestBuilder, gifDecoder, requestManager);
+    loader = createGifFrameLoader(/* handler= */ null);
+    when(gifDecoder.getNextDelay()).thenReturn(100);
+
+    ArgumentCaptor<Target<Bitmap>> targetCaptor = ArgumentCaptor.forClass(Target.class);
+    verify(requestBuilder).into(targetCaptor.capture());
+    DelayTarget preRestartNext = (DelayTarget) targetCaptor.getValue();
+
+    Bitmap staleBitmap = Bitmap.createBitmap(50, 50, Bitmap.Config.ARGB_8888);
+    preRestartNext.onResourceReady(staleBitmap, /* transition= */ null);
+
+    loader.unsubscribe(callback);
+    loader.setNextStartFromFirstFrame();
+    verify(requestManager).clear(preRestartNext);
+
+    loader.subscribe(callback);
+    verify(gifDecoder).resetFrameIndex();
+    verify(requestBuilder, times(2)).into(aTarget());
+
+    shadowOf(Looper.getMainLooper()).idleFor(1000, TimeUnit.MILLISECONDS);
+    verify(callback, never()).onFrameReady();
+    assertThat(loader.getCurrentFrame()).isEqualTo(firstFrame);
+  }
+
+  @Test
+  public void startFromFirstFrame_withPendingLoadBeforeResourceReady_resetsIndexOnStart() {
+    clearInvocations(requestBuilder, gifDecoder, requestManager);
+    loader = createGifFrameLoader(/* handler= */ null);
+    loader.unsubscribe(callback);
+    loader.setNextStartFromFirstFrame();
+    loader.subscribe(callback);
+
+    InOrder order = inOrder(gifDecoder, requestBuilder);
+    order.verify(gifDecoder).resetFrameIndex();
+    order.verify(gifDecoder).advance();
+    order.verify(requestBuilder).into(aTarget());
+    verify(requestBuilder, times(2)).into(aTarget());
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void setNextStartFromFirstFrame_afterStopInsideOnFrameReady_doesNotClearCurrentFrame() {
+    clearInvocations(requestBuilder, gifDecoder, requestManager);
+    loader = createGifFrameLoader(/* handler= */ null);
+    ArgumentCaptor<Target<Bitmap>> targetCaptor = ArgumentCaptor.forClass(Target.class);
+    verify(requestBuilder).into(targetCaptor.capture());
+    DelayTarget realTarget = (DelayTarget) targetCaptor.getValue();
+
+    Bitmap displayedFrame = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888);
+    doAnswer(
+            invocation -> {
+              loader.unsubscribe(callback);
+              return null;
+            })
+        .when(callback)
+        .onFrameReady();
+
+    realTarget.onResourceReady(displayedFrame, /* transition= */ null);
+    shadowOf(Looper.getMainLooper()).runToEndOfTasks();
+
+    assertThat(loader.getCurrentFrame()).isEqualTo(displayedFrame);
+
+    loader.setNextStartFromFirstFrame();
+
+    verify(requestManager, never()).clear(realTarget);
+    assertThat(loader.getCurrentFrame()).isEqualTo(displayedFrame);
   }
 
   private DelayTarget newDelayTarget() {

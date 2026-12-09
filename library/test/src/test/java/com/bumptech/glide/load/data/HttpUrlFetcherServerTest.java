@@ -3,10 +3,12 @@ package com.bumptech.glide.load.data;
 import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.bumptech.glide.Priority;
+import com.bumptech.glide.load.HttpException;
 import com.bumptech.glide.load.model.GlideUrl;
 import com.bumptech.glide.load.model.Headers;
 import com.bumptech.glide.testutil.TestUtil;
@@ -309,6 +311,25 @@ public class HttpUrlFetcherServerTest {
     TestUtil.assertStreamOf("fakedata", streamCaptor.getValue());
     assertThat(mockWebServer.takeRequest().getHeader("Authorization")).isEqualTo("hunter2");
     assertThat(mockWebServer.takeRequest().getHeader("Authorization")).isEqualTo("hunter2");
+  }
+
+  @Test
+  public void failsOnRedirectToNonHttpSchemes() {
+    String[] nonHttpTargets = {
+      "file:///tmp/test", "ftp://example.com/a.jpg", "jar:file:///tmp/a.jar!/b",
+    };
+    for (String location : nonHttpTargets) {
+      mockWebServer.enqueue(new MockResponse().setResponseCode(302).setHeader("Location", location));
+      getFetcher().loadData(Priority.HIGH, callback);
+    }
+
+    ArgumentCaptor<Exception> exceptionCaptor = ArgumentCaptor.forClass(Exception.class);
+    verify(callback, times(nonHttpTargets.length)).onLoadFailed(exceptionCaptor.capture());
+    for (Exception exception : exceptionCaptor.getAllValues()) {
+      assertThat(exception).isInstanceOf(HttpException.class);
+      assertThat(((HttpException) exception).getStatusCode()).isEqualTo(302);
+    }
+    assertThat(mockWebServer.getRequestCount()).isEqualTo(nonHttpTargets.length);
   }
 
   private HttpUrlFetcher getFetcher() {

@@ -13,6 +13,7 @@ import static org.mockito.Mockito.when;
 
 import android.graphics.Bitmap;
 import android.media.MediaDataSource;
+import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.os.Build;
 import android.os.Build.VERSION_CODES;
@@ -269,6 +270,92 @@ public class VideoDecoderTest {
   @Config(sdk = VERSION_CODES.S)
   public void isHdr180RotationFixRequired_androidS_returnsTrue() {
     assertThat(VideoDecoder.isHdr180RotationFixRequired()).isTrue();
+  }
+
+  @Test
+  @Config(sdk = VERSION_CODES.R)
+  public void decode_nullFrameWithHdr180MetadataOnApiR_throwsVideoDecoderExceptionNotNpe() {
+    when(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER))
+        .thenReturn(String.valueOf(MediaFormat.COLOR_TRANSFER_HLG));
+    when(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_STANDARD))
+        .thenReturn(String.valueOf(MediaFormat.COLOR_STANDARD_BT2020));
+    when(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION))
+        .thenReturn("-180");
+
+    RuntimeException thrown =
+        assertThrows(
+            RuntimeException.class,
+            () -> decoder.decode(resource, Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL, options));
+
+    assertThat(thrown).isNotInstanceOf(NullPointerException.class);
+    assertThat(thrown)
+        .hasMessageThat()
+        .contains("MediaMetadataRetriever failed to retrieve a frame");
+    verify(retriever, never())
+        .extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER);
+  }
+
+  @Test
+  @Config(sdk = VERSION_CODES.R)
+  public void decode_hdr180RotationOnApiR_returnsRotatedBitmapAndPoolsOriginal()
+      throws IOException {
+    Bitmap unrotated = Bitmap.createBitmap(100, 200, Bitmap.Config.ARGB_8888);
+    when(retriever.getFrameAtTime(VideoDecoder.DEFAULT_FRAME, VideoDecoder.DEFAULT_FRAME_OPTION))
+        .thenReturn(unrotated);
+    when(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER))
+        .thenReturn(String.valueOf(MediaFormat.COLOR_TRANSFER_HLG));
+    when(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_STANDARD))
+        .thenReturn(String.valueOf(MediaFormat.COLOR_STANDARD_BT2020));
+    when(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION))
+        .thenReturn("-180");
+
+    Resource<Bitmap> decoded =
+        Preconditions.checkNotNull(
+            decoder.decode(resource, Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL, options));
+
+    assertThat(decoded.get()).isNotSameInstanceAs(unrotated);
+    verify(bitmapPool).put(unrotated);
+  }
+
+  @Test
+  @Config(sdk = VERSION_CODES.S)
+  public void decode_pqHdrPositive180RotationOnApiS_returnsRotatedBitmapAndPoolsOriginal()
+      throws IOException {
+    Bitmap unrotated = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888);
+    when(retriever.getFrameAtTime(VideoDecoder.DEFAULT_FRAME, VideoDecoder.DEFAULT_FRAME_OPTION))
+        .thenReturn(unrotated);
+    when(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER))
+        .thenReturn(String.valueOf(MediaFormat.COLOR_TRANSFER_ST2084));
+    when(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_STANDARD))
+        .thenReturn(String.valueOf(MediaFormat.COLOR_STANDARD_BT2020));
+    when(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION))
+        .thenReturn("180");
+
+    Resource<Bitmap> decoded =
+        Preconditions.checkNotNull(
+            decoder.decode(resource, Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL, options));
+
+    assertThat(decoded.get()).isNotSameInstanceAs(unrotated);
+    verify(bitmapPool).put(unrotated);
+  }
+
+  @Test
+  @Config(sdk = VERSION_CODES.R)
+  public void decode_sdr180RotationOnApiR_doesNotRotateOrPoolOriginal() throws IOException {
+    Bitmap unrotated = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888);
+    when(retriever.getFrameAtTime(VideoDecoder.DEFAULT_FRAME, VideoDecoder.DEFAULT_FRAME_OPTION))
+        .thenReturn(unrotated);
+    when(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER))
+        .thenReturn(String.valueOf(MediaFormat.COLOR_TRANSFER_SDR_VIDEO));
+    when(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION))
+        .thenReturn("180");
+
+    Resource<Bitmap> decoded =
+        Preconditions.checkNotNull(
+            decoder.decode(resource, Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL, options));
+
+    assertThat(decoded.get()).isSameInstanceAs(unrotated);
+    verify(bitmapPool, never()).put(any());
   }
 
   @Test

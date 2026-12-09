@@ -1,10 +1,12 @@
 package com.bumptech.glide.load.data;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -179,5 +181,51 @@ public class HttpUrlFetcherTest {
     InOrder order = inOrder(stream, urlConnection);
     order.verify(stream).close();
     order.verify(urlConnection).disconnect();
+  }
+
+  @Test
+  public void loadData_nonHttpUrls_failWithHttpExceptionWithoutBuildingConnection()
+      throws IOException {
+    String[] nonHttpUrls = {
+      "file:///etc/passwd", "ftp://example.com/a.jpg", "jar:file:///tmp/a.jar!/b",
+    };
+    for (int i = 0; i < nonHttpUrls.length; i++) {
+      when(glideUrl.toURL()).thenReturn(new URL(nonHttpUrls[i]));
+
+      fetcher.loadData(Priority.HIGH, callback);
+    }
+
+    ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
+    verify(callback, times(nonHttpUrls.length)).onLoadFailed(captor.capture());
+    for (Exception exception : captor.getAllValues()) {
+      assertThat(exception).isInstanceOf(HttpException.class);
+      assertThat(((HttpException) exception).getStatusCode())
+          .isEqualTo(HttpUrlFetcher.INVALID_STATUS_CODE);
+    }
+    verify(connectionFactory, never()).build(ArgumentMatchers.<URL>any());
+  }
+
+  @Test
+  public void loadData_redirectToNonHttpUrl_failsWithHttpExceptionWithoutOpeningRedirect()
+      throws IOException {
+    int statusCode = 302;
+    when(urlConnection.getResponseCode()).thenReturn(statusCode);
+    when(urlConnection.getHeaderField(eq(HttpUrlFetcher.REDIRECT_HEADER_FIELD)))
+        .thenReturn("file:///etc/passwd");
+
+    fetcher.loadData(Priority.HIGH, callback);
+
+    HttpException exception = (HttpException) getCallbackException();
+    assertThat(exception.getStatusCode()).isEqualTo(statusCode);
+    verify(connectionFactory, times(1)).build(ArgumentMatchers.<URL>any());
+  }
+
+  @Test
+  public void defaultConnectionFactory_nonHttpUrl_throwsHttpException() throws IOException {
+    URL fileUrl = new URL("file:///tmp/test");
+    HttpException exception =
+        assertThrows(
+            HttpException.class, () -> HttpUrlFetcher.DEFAULT_CONNECTION_FACTORY.build(fileUrl));
+    assertThat(exception.getStatusCode()).isEqualTo(HttpUrlFetcher.INVALID_STATUS_CODE);
   }
 }

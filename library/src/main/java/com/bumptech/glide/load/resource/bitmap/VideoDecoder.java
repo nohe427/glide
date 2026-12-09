@@ -30,6 +30,7 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Decodes video data to Bitmaps from {@link ParcelFileDescriptor}s and {@link
@@ -128,6 +129,8 @@ public class VideoDecoder<T> implements ResourceDecoder<T, Bitmap> {
       Collections.unmodifiableList(Arrays.asList("TP1A", "TD1A.220804.031"));
 
   private static final String WEBM_MIME_TYPE = "video/webm";
+  private static final Pattern CHROMEOS_ARC_DEVICE_PATTERN =
+      Pattern.compile(".+_cheets|cheets_.+");
 
   private final MediaInitializer<T> initializer;
   private final BitmapPool bitmapPool;
@@ -244,11 +247,6 @@ public class VideoDecoder<T> implements ResourceDecoder<T, Bitmap> {
       result = decodeOriginalFrame(mediaMetadataRetriever, frameTimeMicros, frameOption);
     }
 
-    // MediaMetadataRetriever has a bug where HDR videos with 180 deg rotations are rotated twice,
-    // causing the output frame to appear upside. This needs to be corrected for all versions of
-    // Android until a platform fix lands.
-    result = correctHdr180DegVideoFrameOrientation(mediaMetadataRetriever, result);
-
     // Throwing an exception works better in our error logging than returning null. It shouldn't
     // be expensive because video decoders are attempted after image loads. Video errors are often
     // logged by the framework, so we can also use this error to suggest callers look for the
@@ -257,7 +255,10 @@ public class VideoDecoder<T> implements ResourceDecoder<T, Bitmap> {
       throw new VideoDecoderException();
     }
 
-    return result;
+    // MediaMetadataRetriever has a bug where HDR videos with 180 deg rotations are rotated twice,
+    // causing the output frame to appear upside. This needs to be corrected for all versions of
+    // Android until a platform fix lands.
+    return correctHdr180DegVideoFrameOrientation(mediaMetadataRetriever, result);
   }
 
   /**
@@ -274,10 +275,11 @@ public class VideoDecoder<T> implements ResourceDecoder<T, Bitmap> {
    *   <li>The video has a rotation angle of +/- 180 degrees.
    * </ul>
    */
+  @Nullable
   @TargetApi(Build.VERSION_CODES.R)
-  private static Bitmap correctHdr180DegVideoFrameOrientation(
-      MediaMetadataRetriever mediaMetadataRetriever, Bitmap frame) {
-    if (!isHdr180RotationFixRequired()) {
+  private Bitmap correctHdr180DegVideoFrameOrientation(
+      MediaMetadataRetriever mediaMetadataRetriever, @Nullable Bitmap frame) {
+    if (frame == null || !isHdr180RotationFixRequired()) {
       return frame;
     }
     boolean requiresHdr180RotationFix = false;
@@ -286,8 +288,10 @@ public class VideoDecoder<T> implements ResourceDecoder<T, Bitmap> {
         String rotationString =
             mediaMetadataRetriever.extractMetadata(
                 MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
-        int rotation = Integer.parseInt(rotationString);
-        requiresHdr180RotationFix = Math.abs(rotation) == 180;
+        if (rotationString != null) {
+          int rotation = Integer.parseInt(rotationString);
+          requiresHdr180RotationFix = Math.abs(rotation) == 180;
+        }
       }
     } catch (NumberFormatException e) {
       if (Log.isLoggable(TAG, Log.DEBUG)) {
@@ -305,14 +309,19 @@ public class VideoDecoder<T> implements ResourceDecoder<T, Bitmap> {
     Matrix rotationMatrix = new Matrix();
     rotationMatrix.postRotate(
         /* degrees= */ 180, frame.getWidth() / 2.0f, frame.getHeight() / 2.0f);
-    return Bitmap.createBitmap(
-        frame,
-        /* x= */ 0,
-        /* y= */ 0,
-        frame.getWidth(),
-        frame.getHeight(),
-        rotationMatrix,
-        /* filter= */ true);
+    Bitmap rotated =
+        Bitmap.createBitmap(
+            frame,
+            /* x= */ 0,
+            /* y= */ 0,
+            frame.getWidth(),
+            frame.getHeight(),
+            rotationMatrix,
+            /* filter= */ true);
+    if (!frame.equals(rotated)) {
+      bitmapPool.put(frame);
+    }
+    return rotated;
   }
 
   @RequiresApi(VERSION_CODES.R)
@@ -320,15 +329,23 @@ public class VideoDecoder<T> implements ResourceDecoder<T, Bitmap> {
       throws NumberFormatException {
     String colorTransferString =
         mediaMetadataRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER);
+    if (colorTransferString == null) {
+      return false;
+    }
+    int colorTransfer = Integer.parseInt(colorTransferString);
+    if (colorTransfer != MediaFormat.COLOR_TRANSFER_HLG
+        && colorTransfer != MediaFormat.COLOR_TRANSFER_ST2084) {
+      return false;
+    }
     String colorStandardString =
         mediaMetadataRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_STANDARD);
-    int colorTransfer = Integer.parseInt(colorTransferString);
+    if (colorStandardString == null) {
+      return false;
+    }
     int colorStandard = Integer.parseInt(colorStandardString);
     // This check needs to match the isHDR check in
     // frameworks/av/media/libstagefright/FrameDecoder.cpp.
-    return (colorTransfer == MediaFormat.COLOR_TRANSFER_HLG
-            || colorTransfer == MediaFormat.COLOR_TRANSFER_ST2084)
-        && colorStandard == MediaFormat.COLOR_STANDARD_BT2020;
+    return colorStandard == MediaFormat.COLOR_STANDARD_BT2020;
   }
 
   /** Returns true if the build requires a fix for the HDR 180 degree rotation bug. */
@@ -418,7 +435,10 @@ public class VideoDecoder<T> implements ResourceDecoder<T, Bitmap> {
   private boolean isUnsupportedFormat(
       @NonNull T resource, MediaMetadataRetriever mediaMetadataRetriever) {
     // The primary known problem is vp8 video on ChromeOS (ARC) devices.
-    boolean isArc = Build.DEVICE != null && Build.DEVICE.matches(".+_cheets|cheets_.+");
+    boolean isArc =
+        Build.DEVICE != null
+            && Build.DEVICE.contains("cheets")
+            && CHROMEOS_ARC_DEVICE_PATTERN.matcher(Build.DEVICE).matches();
     if (!isArc) {
       return false;
     }
