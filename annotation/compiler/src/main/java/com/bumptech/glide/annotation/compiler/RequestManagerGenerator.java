@@ -2,11 +2,6 @@ package com.bumptech.glide.annotation.compiler;
 
 import com.bumptech.glide.annotation.GlideExtension;
 import com.bumptech.glide.annotation.GlideType;
-import com.google.common.base.Function;
-import com.google.common.base.Predicate;
-import com.google.common.base.Predicates;
-import com.google.common.collect.FluentIterable;
-import com.google.common.collect.Lists;
 import com.squareup.javapoet.AnnotationSpec;
 import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.MethodSpec;
@@ -15,7 +10,7 @@ import com.squareup.javapoet.ParameterSpec;
 import com.squareup.javapoet.ParameterizedTypeName;
 import com.squareup.javapoet.TypeSpec;
 import com.squareup.javapoet.TypeVariableName;
-import java.util.Collections;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import javax.annotation.Nullable;
@@ -96,32 +91,32 @@ final class RequestManagerGenerator {
       TypeSpec requestBuilder,
       Set<String> glideExtensions) {
     generatedRequestBuilderClassName = ClassName.get(generatedCodePackageName, requestBuilder.name);
-    return TypeSpec.classBuilder(GENERATED_REQUEST_MANAGER_SIMPLE_NAME)
-        .superclass(requestManagerClassName)
-        .addJavadoc(
-            "Includes all additions from methods in {@link $T}s\n"
-                + "annotated with {@link $T}\n"
-                + "\n"
-                + "<p>Generated code, do not modify\n",
-            GlideExtension.class,
-            GlideType.class)
-        .addAnnotation(
-            AnnotationSpec.builder(SuppressWarnings.class)
-                .addMember("value", "$S", "deprecation")
-                .build())
-        .addModifiers(Modifier.PUBLIC)
-        .addMethod(generateAsMethod(generatedCodePackageName, requestBuilder))
-        .addMethod(generateCallSuperConstructor())
-        .addMethods(generateExtensionRequestManagerMethods(glideExtensions))
-        .addMethods(generateRequestManagerRequestManagerMethodOverrides(generatedCodePackageName))
-        .addMethods(generateRequestManagerRequestBuilderMethodOverrides())
-        .addMethods(
-            FluentIterable.from(
-                    Collections.singletonList(
-                        generateOverrideSetRequestOptions(
-                            generatedCodePackageName, requestOptions)))
-                .filter(Predicates.<MethodSpec>notNull()))
-        .build();
+    TypeSpec.Builder classBuilder =
+        TypeSpec.classBuilder(GENERATED_REQUEST_MANAGER_SIMPLE_NAME)
+            .superclass(requestManagerClassName)
+            .addJavadoc(
+                "Includes all additions from methods in {@link $T}s\n"
+                    + "annotated with {@link $T}\n"
+                    + "\n"
+                    + "<p>Generated code, do not modify\n",
+                GlideExtension.class,
+                GlideType.class)
+            .addAnnotation(
+                AnnotationSpec.builder(SuppressWarnings.class)
+                    .addMember("value", "$S", "deprecation")
+                    .build())
+            .addModifiers(Modifier.PUBLIC)
+            .addMethod(generateAsMethod(generatedCodePackageName, requestBuilder))
+            .addMethod(generateCallSuperConstructor())
+            .addMethods(generateExtensionRequestManagerMethods(glideExtensions))
+            .addMethods(generateRequestManagerRequestManagerMethodOverrides(generatedCodePackageName))
+            .addMethods(generateRequestManagerRequestBuilderMethodOverrides());
+    MethodSpec overrideSetRequestOptions =
+        generateOverrideSetRequestOptions(generatedCodePackageName, requestOptions);
+    if (overrideSetRequestOptions != null) {
+      classBuilder.addMethod(overrideSetRequestOptions);
+    }
+    return classBuilder.build();
   }
 
   private MethodSpec generateCallSuperConstructor() {
@@ -177,31 +172,29 @@ final class RequestManagerGenerator {
   /** Generates the list of overrides of methods that return {@code RequestManager}. */
   private List<MethodSpec> generateRequestManagerRequestManagerMethodOverrides(
       final String generatedPackageName) {
-    return FluentIterable.from(
-            processorUtil.findInstanceMethodsReturning(requestManagerType, requestManagerType))
-        .transform(
-            new Function<ExecutableElement, MethodSpec>() {
-              @Override
-              public MethodSpec apply(@Nullable ExecutableElement input) {
-                return generateRequestManagerRequestManagerMethodOverride(
-                    generatedPackageName, input);
-              }
-            })
-        .toList();
+    List<ExecutableElement> methods =
+        processorUtil.findInstanceMethodsReturning(requestManagerType, requestManagerType);
+    List<MethodSpec> result = new ArrayList<>(methods.size());
+    for (ExecutableElement method : methods) {
+      result.add(generateRequestManagerRequestManagerMethodOverride(generatedPackageName, method));
+    }
+    return result;
   }
 
   private MethodSpec generateRequestManagerRequestManagerMethodOverride(
       String generatedPackageName, ExecutableElement method) {
     ClassName generatedRequestManagerName =
         ClassName.get(generatedPackageName, GENERATED_REQUEST_MANAGER_SIMPLE_NAME);
+    List<ParameterSpec> parameters = processorUtil.getParameters(method);
     Builder returns =
         processorUtil
-            .overriding(method)
+            .overriding(method, parameters)
             .addAnnotation(processorUtil.nonNull())
             .returns(generatedRequestManagerName);
     return returns
         .addCode(
-            ProcessorUtil.generateCastingSuperCall(generatedRequestManagerName, returns.build()))
+            ProcessorUtil.generateCastingSuperCall(
+                generatedRequestManagerName, method.getSimpleName().toString(), parameters))
         .build();
   }
 
@@ -213,24 +206,16 @@ final class RequestManagerGenerator {
     TypeMirror rawRequestBuilder =
         processingEnv.getTypeUtils().erasure(requestBuilderType.asType());
 
-    return FluentIterable.from(
-            processorUtil.findInstanceMethodsReturning(requestManagerType, rawRequestBuilder))
-        .filter(
-            new Predicate<ExecutableElement>() {
-              @Override
-              public boolean apply(ExecutableElement input) {
-                // Skip the <T> as(Class<T>) method.
-                return !input.getSimpleName().toString().equals("as");
-              }
-            })
-        .transform(
-            new Function<ExecutableElement, MethodSpec>() {
-              @Override
-              public MethodSpec apply(ExecutableElement input) {
-                return generateRequestManagerRequestBuilderMethodOverride(input);
-              }
-            })
-        .toList();
+    List<ExecutableElement> methods =
+        processorUtil.findInstanceMethodsReturning(requestManagerType, rawRequestBuilder);
+    List<MethodSpec> result = new ArrayList<>(methods.size());
+    for (ExecutableElement method : methods) {
+      // Skip the <T> as(Class<T>) method.
+      if (!method.getSimpleName().contentEquals("as")) {
+        result.add(generateRequestManagerRequestBuilderMethodOverride(method));
+      }
+    }
+    return result;
   }
 
   /**
@@ -247,10 +232,16 @@ final class RequestManagerGenerator {
     ParameterizedTypeName generatedRequestBuilderOfType =
         ParameterizedTypeName.get(generatedRequestBuilderClassName, ClassName.get(typeArgument));
 
+    List<ParameterSpec> parameters = processorUtil.getParameters(methodToOverride);
     MethodSpec.Builder builder =
-        processorUtil.overriding(methodToOverride).returns(generatedRequestBuilderOfType);
+        processorUtil
+            .overriding(methodToOverride, parameters)
+            .returns(generatedRequestBuilderOfType);
     builder.addCode(
-        ProcessorUtil.generateCastingSuperCall(generatedRequestBuilderOfType, builder.build()));
+        ProcessorUtil.generateCastingSuperCall(
+            generatedRequestBuilderOfType,
+            methodToOverride.getSimpleName().toString(),
+            parameters));
 
     for (AnnotationMirror mirror : methodToOverride.getAnnotationMirrors()) {
       builder.addAnnotation(AnnotationSpec.get(mirror));
@@ -261,15 +252,11 @@ final class RequestManagerGenerator {
   private List<MethodSpec> generateExtensionRequestManagerMethods(Set<String> glideExtensions) {
     List<ExecutableElement> requestManagerExtensionMethods =
         processorUtil.findAnnotatedElementsInClasses(glideExtensions, GlideType.class);
-
-    return Lists.transform(
-        requestManagerExtensionMethods,
-        new Function<ExecutableElement, MethodSpec>() {
-          @Override
-          public MethodSpec apply(ExecutableElement input) {
-            return generateAdditionalRequestManagerMethod(input);
-          }
-        });
+    List<MethodSpec> result = new ArrayList<>(requestManagerExtensionMethods.size());
+    for (ExecutableElement extensionMethod : requestManagerExtensionMethods) {
+      result.add(generateAdditionalRequestManagerMethod(extensionMethod));
+    }
+    return result;
   }
 
   // Generates methods added to RequestManager via GlideExtensions.

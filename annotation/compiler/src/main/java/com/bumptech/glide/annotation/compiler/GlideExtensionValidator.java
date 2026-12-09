@@ -1,10 +1,7 @@
 package com.bumptech.glide.annotation.compiler;
 
-import static com.bumptech.glide.annotation.compiler.ProcessorUtil.nonNulls;
-
 import com.bumptech.glide.annotation.GlideOption;
 import com.bumptech.glide.annotation.GlideType;
-import com.squareup.javapoet.ClassName;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -525,10 +522,8 @@ final class GlideExtensionValidator {
   private void validateAnnotatedNonNull(ExecutableElement executableElement) {
     for (AnnotationMirror annotationMirror : executableElement.getAnnotationMirrors()) {
       String annotationName = annotationMirror.getAnnotationType().asElement().toString();
-      for (ClassName nonNull : nonNulls()) {
-        if (annotationName.equals(nonNull.reflectionName())) {
-          return;
-        }
+      if (ProcessorUtil.isNonNullAnnotation(annotationName)) {
+        return;
       }
     }
     processingEnvironment

@@ -10,6 +10,7 @@ import com.squareup.javapoet.MethodSpec;
 import com.squareup.javapoet.ParameterSpec;
 import com.squareup.javapoet.TypeName;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import javax.lang.model.element.ExecutableElement;
@@ -51,9 +52,15 @@ final class RequestOptionsExtensionGenerator {
    * methods in the classes that correspond to the given extension class names.
    */
   List<MethodSpec> generateInstanceMethodsForExtensions(Set<String> glideExtensionClassNames) {
-    List<ExecutableElement> requestOptionExtensionMethods =
-        getRequestOptionExtensionMethods(glideExtensionClassNames);
+    return generateInstanceMethodsForExtensions(
+        getRequestOptionExtensionMethods(glideExtensionClassNames));
+  }
 
+  List<MethodSpec> generateInstanceMethodsForExtensions(
+      List<ExecutableElement> requestOptionExtensionMethods) {
+    if (requestOptionExtensionMethods.isEmpty()) {
+      return Collections.emptyList();
+    }
     List<MethodSpec> result = new ArrayList<>(requestOptionExtensionMethods.size());
     for (ExecutableElement requestOptionsExtensionMethod : requestOptionExtensionMethods) {
       result.add(generateMethodsForRequestOptionsExtension(requestOptionsExtensionMethod));
@@ -119,8 +126,7 @@ final class RequestOptionsExtensionGenerator {
           methodLiterals.append("$L, ");
           methodArgs.add(parameter.name);
         }
-        methodLiterals =
-            new StringBuilder(methodLiterals.substring(0, methodLiterals.length() - 2));
+        methodLiterals.setLength(methodLiterals.length() - 2);
       }
       extensionRequestOptionsArgument =
           CodeBlock.builder()
@@ -143,7 +149,7 @@ final class RequestOptionsExtensionGenerator {
         args.add(parameter.name);
       }
     }
-    code = new StringBuilder(code.substring(0, code.length() - 2));
+    code.setLength(code.length() - 2);
     code.append(")");
     builder.addStatement(code.toString(), args.toArray(new Object[0]));
 

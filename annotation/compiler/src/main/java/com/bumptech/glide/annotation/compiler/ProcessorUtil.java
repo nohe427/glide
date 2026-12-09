@@ -4,14 +4,8 @@ import static com.bumptech.glide.annotation.compiler.GlideAnnotationProcessor.DE
 
 import com.bumptech.glide.annotation.GlideExtension;
 import com.bumptech.glide.annotation.GlideOption;
-import com.google.common.base.Function;
-import com.google.common.base.Joiner;
-import com.google.common.base.Predicate;
-import com.google.common.collect.FluentIterable;
 import com.google.common.collect.ImmutableBiMap;
-import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Lists;
 import com.squareup.javapoet.AnnotationSpec;
 import com.squareup.javapoet.ArrayTypeName;
 import com.squareup.javapoet.ClassName;
@@ -66,6 +60,8 @@ final class ProcessorUtil {
       GLIDE_MODULE_PACKAGE_NAME + "." + APP_GLIDE_MODULE_SIMPLE_NAME;
   private static final String LIBRARY_GLIDE_MODULE_QUALIFIED_NAME =
       GLIDE_MODULE_PACKAGE_NAME + "." + LIBRARY_GLIDE_MODULE_SIMPLE_NAME;
+  private static final String DEPRECATED_GLIDE_MODULE_QUALIFIED_NAME =
+      GLIDE_MODULE_PACKAGE_NAME + ".GlideModule";
   private static final String COMPILER_PACKAGE_NAME =
       GlideAnnotationProcessor.class.getPackage().getName();
   private static final ClassName SUPPORT_NONNULL_ANNOTATION =
@@ -82,19 +78,45 @@ final class ProcessorUtil {
       ClassName.get("android.support.annotation", "VisibleForTesting");
   private static final ClassName ANDROIDX_VISIBLE_FOR_TESTING =
       ClassName.get("androidx.annotation", "VisibleForTesting");
+  private static final ImmutableSet<String> NON_NULL_QUALIFIED_NAMES =
+      ImmutableSet.of(
+          SUPPORT_NONNULL_ANNOTATION.reflectionName(),
+          JETBRAINS_NOTNULL_ANNOTATION.reflectionName(),
+          ANDROIDX_NONNULL_ANNOTATION.reflectionName());
+  private static final ImmutableBiMap<ClassName, ClassName> SUPPORT_TO_ANDROIDX_ANNOTATIONS =
+      ImmutableBiMap.of(
+          SUPPORT_NONNULL_ANNOTATION, ANDROIDX_NONNULL_ANNOTATION,
+          SUPPORT_CHECK_RESULT_ANNOTATION, ANDROIDX_CHECK_RESULT_ANNOTATION,
+          SUPPORT_VISIBLE_FOR_TESTING, ANDROIDX_VISIBLE_FOR_TESTING);
+  @Nullable private static final Modifier DEFAULT_MODIFIER = findDefaultModifier();
 
   private final ProcessingEnvironment processingEnv;
-  private final TypeElement appGlideModuleType;
-  private final TypeElement libraryGlideModuleType;
+  @Nullable private final TypeElement appGlideModuleType;
+  @Nullable private final TypeElement libraryGlideModuleType;
+  @Nullable private final TypeElement deprecatedGlideModuleType;
+  @Nullable private ClassName visibleForTestingAnnotation;
+  @Nullable private ClassName nonNullAnnotation;
+  @Nullable private ClassName checkResultAnnotation;
   private int round;
 
   ProcessorUtil(ProcessingEnvironment processingEnv) {
     this.processingEnv = processingEnv;
 
-    appGlideModuleType =
-        processingEnv.getElementUtils().getTypeElement(APP_GLIDE_MODULE_QUALIFIED_NAME);
-    libraryGlideModuleType =
-        processingEnv.getElementUtils().getTypeElement(LIBRARY_GLIDE_MODULE_QUALIFIED_NAME);
+    Elements elementUtils = processingEnv.getElementUtils();
+    appGlideModuleType = elementUtils.getTypeElement(APP_GLIDE_MODULE_QUALIFIED_NAME);
+    libraryGlideModuleType = elementUtils.getTypeElement(LIBRARY_GLIDE_MODULE_QUALIFIED_NAME);
+    deprecatedGlideModuleType =
+        elementUtils.getTypeElement(DEPRECATED_GLIDE_MODULE_QUALIFIED_NAME);
+  }
+
+  @Nullable
+  private static Modifier findDefaultModifier() {
+    // Modifier.DEFAULT doesn't exist until Java 8.
+    try {
+      return Modifier.valueOf("DEFAULT");
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
   }
 
   void process() {
@@ -102,13 +124,30 @@ final class ProcessorUtil {
   }
 
   boolean isAppGlideModule(TypeElement element) {
-    return processingEnv.getTypeUtils().isAssignable(element.asType(), appGlideModuleType.asType());
+    return isAppGlideModule(element.asType());
+  }
+
+  boolean isAppGlideModule(TypeMirror type) {
+    return appGlideModuleType != null
+        && processingEnv.getTypeUtils().isAssignable(type, appGlideModuleType.asType());
   }
 
   boolean isLibraryGlideModule(TypeElement element) {
-    return processingEnv
-        .getTypeUtils()
-        .isAssignable(element.asType(), libraryGlideModuleType.asType());
+    return libraryGlideModuleType != null
+        && processingEnv
+            .getTypeUtils()
+            .isAssignable(element.asType(), libraryGlideModuleType.asType());
+  }
+
+  boolean isValidExcludedModuleType(TypeMirror type) {
+    if (isAppGlideModule(type)) {
+      return false;
+    }
+    Types types = processingEnv.getTypeUtils();
+    return libraryGlideModuleType != null
+            && types.isAssignable(type, libraryGlideModuleType.asType())
+        || deprecatedGlideModuleType != null
+            && types.isAssignable(type, deprecatedGlideModuleType.asType());
   }
 
   boolean isExtension(TypeElement element) {
@@ -138,10 +177,13 @@ final class ProcessorUtil {
 
   List<ExecutableElement> findAnnotatedElementsInClasses(
       Set<String> classNames, Class<? extends Annotation> annotationClass) {
+    if (classNames.isEmpty()) {
+      return Collections.emptyList();
+    }
+    Elements elementUtils = processingEnv.getElementUtils();
     List<ExecutableElement> result = new ArrayList<>();
     for (String glideExtensionClassName : classNames) {
-      TypeElement glideExtension =
-          processingEnv.getElementUtils().getTypeElement(glideExtensionClassName);
+      TypeElement glideExtension = elementUtils.getTypeElement(glideExtensionClassName);
       for (Element element : glideExtension.getEnclosedElements()) {
         if (element.getAnnotation(annotationClass) != null) {
           result.add((ExecutableElement) element);
@@ -205,49 +247,31 @@ final class ProcessorUtil {
       TypeName nameOfClassContainingMethod,
       String methodSimpleName,
       List<? extends VariableElement> methodParameters) {
-    return generateSeeMethodJavadocInternal(
-        nameOfClassContainingMethod,
-        methodSimpleName,
-        Lists.transform(
-            methodParameters,
-            new Function<VariableElement, Object>() {
-              @Override
-              public Object apply(VariableElement input) {
-                return getJavadocSafeName(input);
-              }
-            }));
+    int paramCount = methodParameters.size();
+    StringBuilder javadocString = new StringBuilder("@see $T#$L(");
+    Object[] javadocArgs = new Object[2 + paramCount];
+    javadocArgs[0] = nameOfClassContainingMethod;
+    javadocArgs[1] = methodSimpleName;
+    for (int i = 0; i < paramCount; i++) {
+      javadocString.append(i == 0 ? "$T" : ", $T");
+      javadocArgs[2 + i] = getJavadocSafeName(methodParameters.get(i));
+    }
+    javadocString.append(")\n");
+    return CodeBlock.of(javadocString.toString(), javadocArgs);
   }
 
   CodeBlock generateSeeMethodJavadoc(TypeName nameOfClassContainingMethod, MethodSpec methodSpec) {
-    return generateSeeMethodJavadocInternal(
-        nameOfClassContainingMethod,
-        methodSpec.name,
-        Lists.transform(
-            methodSpec.parameters,
-            new Function<ParameterSpec, Object>() {
-              @Override
-              public Object apply(ParameterSpec input) {
-                return input.type;
-              }
-            }));
-  }
-
-  private CodeBlock generateSeeMethodJavadocInternal(
-      TypeName nameOfClassContainingMethod, String methodName, List<Object> safeParameterNames) {
+    int paramCount = methodSpec.parameters.size();
     StringBuilder javadocString = new StringBuilder("@see $T#$L(");
-    List<Object> javadocArgs = new ArrayList<>();
-    javadocArgs.add(nameOfClassContainingMethod);
-    javadocArgs.add(methodName);
-
-    for (Object param : safeParameterNames) {
-      javadocString.append("$T, ");
-      javadocArgs.add(param);
-    }
-    if (javadocArgs.size() > 2) {
-      javadocString = new StringBuilder(javadocString.substring(0, javadocString.length() - 2));
+    Object[] javadocArgs = new Object[2 + paramCount];
+    javadocArgs[0] = nameOfClassContainingMethod;
+    javadocArgs[1] = methodSpec.name;
+    for (int i = 0; i < paramCount; i++) {
+      javadocString.append(i == 0 ? "$T" : ", $T");
+      javadocArgs[2 + i] = methodSpec.parameters.get(i).type;
     }
     javadocString.append(")\n");
-    return CodeBlock.of(javadocString.toString(), javadocArgs.toArray(new Object[0]));
+    return CodeBlock.of(javadocString.toString(), javadocArgs);
   }
 
   /**
@@ -277,39 +301,42 @@ final class ProcessorUtil {
     processingEnv.getMessager().printMessage(Diagnostic.Kind.NOTE, "[" + round + "] " + toLog);
   }
 
-  static CodeBlock generateCastingSuperCall(TypeName toReturn, MethodSpec method) {
-    return CodeBlock.builder()
-        .add("return ($T) super.$N(", toReturn, method.name)
-        .add(
-            FluentIterable.from(method.parameters)
-                .transform(
-                    new Function<ParameterSpec, String>() {
-                      @Override
-                      public String apply(ParameterSpec input) {
-                        return input.name;
-                      }
-                    })
-                .join(Joiner.on(",")))
-        .add(");\n")
-        .build();
+  static CodeBlock generateCastingSuperCall(
+      TypeName toReturn, String methodName, List<ParameterSpec> parameters) {
+    return generateCastingSuperCall(toReturn, methodName, parameters, ",");
+  }
+
+  static CodeBlock generateCastingSuperCall(
+      TypeName toReturn, String methodName, List<ParameterSpec> parameters, String separator) {
+    CodeBlock.Builder builder =
+        CodeBlock.builder().add("return ($T) super.$N(", toReturn, methodName);
+    for (int i = 0; i < parameters.size(); i++) {
+      if (i > 0) {
+        builder.add(separator);
+      }
+      builder.add("$L", parameters.get(i).name);
+    }
+    return builder.add(");\n").build();
   }
 
   MethodSpec.Builder overriding(ExecutableElement method) {
+    return overriding(method, getParameters(method));
+  }
+
+  MethodSpec.Builder overriding(ExecutableElement method, List<ParameterSpec> parameters) {
     String methodName = method.getSimpleName().toString();
 
     MethodSpec.Builder builder = MethodSpec.methodBuilder(methodName).addAnnotation(Override.class);
 
     Set<Modifier> modifiers = method.getModifiers();
-    modifiers = new LinkedHashSet<>(modifiers);
-    modifiers.remove(Modifier.ABSTRACT);
-    Modifier defaultModifier = null;
-    // Modifier.DEFAULT doesn't exist until Java 8.
-    try {
-      defaultModifier = Modifier.valueOf("DEFAULT");
-    } catch (IllegalArgumentException e) {
-      // Ignored.
+    if (modifiers.contains(Modifier.ABSTRACT)
+        || DEFAULT_MODIFIER != null && modifiers.contains(DEFAULT_MODIFIER)) {
+      modifiers = new LinkedHashSet<>(modifiers);
+      modifiers.remove(Modifier.ABSTRACT);
+      if (DEFAULT_MODIFIER != null) {
+        modifiers.remove(DEFAULT_MODIFIER);
+      }
     }
-    modifiers.remove(defaultModifier);
 
     builder = builder.addModifiers(modifiers);
 
@@ -318,7 +345,7 @@ final class ProcessorUtil {
     builder =
         builder
             .returns(TypeName.get(method.getReturnType()))
-            .addParameters(getParameters(method))
+            .addParameters(parameters)
             .varargs(method.isVarArgs());
 
     for (TypeMirror thrownType : method.getThrownTypes()) {
@@ -333,7 +360,10 @@ final class ProcessorUtil {
   }
 
   List<ParameterSpec> getParameters(List<? extends VariableElement> parameters) {
-    List<ParameterSpec> result = new ArrayList<>();
+    if (parameters.isEmpty()) {
+      return Collections.emptyList();
+    }
+    List<ParameterSpec> result = new ArrayList<>(parameters.size());
     for (VariableElement parameter : parameters) {
       result.add(getParameter(parameter));
     }
@@ -341,21 +371,26 @@ final class ProcessorUtil {
   }
 
   private static List<ParameterSpec> dedupedParameters(List<ParameterSpec> parameters) {
+    int size = parameters.size();
+    if (size <= 1) {
+      return parameters;
+    }
+    if (size == 2 && !parameters.get(0).name.equals(parameters.get(1).name)) {
+      return parameters;
+    }
     boolean hasDupes = false;
-    Set<String> names = new HashSet<>();
+    Set<String> names = new HashSet<>(size * 2);
     for (ParameterSpec parameter : parameters) {
-      String name = parameter.name;
-      if (names.contains(name)) {
+      if (!names.add(parameter.name)) {
         hasDupes = true;
-      } else {
-        names.add(name);
+        break;
       }
     }
 
     if (hasDupes) {
       List<ParameterSpec> copy = parameters;
-      parameters = new ArrayList<>();
-      for (int i = 0; i < copy.size(); i++) {
+      parameters = new ArrayList<>(size);
+      for (int i = 0; i < size; i++) {
         ParameterSpec parameter = copy.get(i);
         parameters.add(
             ParameterSpec.builder(parameter.type, parameter.name + i)
@@ -384,46 +419,40 @@ final class ProcessorUtil {
     if (type.isPrimitive() || type.isBoxedPrimitive()) {
       name = getSmartPrimitiveParameterName(parameter);
     } else {
-      if (rawClassName.contains("<") && rawClassName.contains(">")) {
-        String[] preGenericSplit = rawClassName.split("<");
-        String preGeneric = preGenericSplit[0];
-        String[] postGenericSplit = rawClassName.split(">");
-        String postGeneric = postGenericSplit[postGenericSplit.length - 1];
-        if (postGenericSplit.length > 1) {
-          rawClassName = preGeneric + postGeneric;
-        } else {
-          rawClassName = preGeneric;
+      int firstGeneric = rawClassName.indexOf('<');
+      if (firstGeneric >= 0) {
+        int lastGeneric = rawClassName.lastIndexOf('>');
+        if (lastGeneric > firstGeneric) {
+          String preGeneric = rawClassName.substring(0, firstGeneric);
+          String postGeneric = rawClassName.substring(lastGeneric + 1);
+          rawClassName = postGeneric.isEmpty() ? preGeneric : preGeneric + postGeneric;
         }
       }
 
-      String[] qualifiers = rawClassName.split("\\.");
-      rawClassName = qualifiers[qualifiers.length - 1];
+      int lastDot = rawClassName.lastIndexOf('.');
+      if (lastDot >= 0 && lastDot + 1 < rawClassName.length()) {
+        rawClassName = rawClassName.substring(lastDot + 1);
+      }
 
       rawClassName = applySmartParameterNameReplacements(rawClassName);
 
       boolean allCaps = true;
-      for (char c : rawClassName.toCharArray()) {
+      int indexOfLastWordStart = 0;
+      int len = rawClassName.length();
+      for (int i = 0; i < len; i++) {
+        char c = rawClassName.charAt(i);
         if (Character.isLowerCase(c)) {
           allCaps = false;
-          break;
+        } else if (Character.isUpperCase(c)) {
+          indexOfLastWordStart = i;
         }
       }
-      if (allCaps) {
+      if (allCaps || len == 0) {
         name = rawClassName.toLowerCase(Locale.ROOT);
       } else {
-        int indexOfLastWordStart = 0;
-        char[] chars = rawClassName.toCharArray();
-        for (int i = 0, charArrayLength = chars.length; i < charArrayLength; i++) {
-          char c = chars[i];
-          if (Character.isUpperCase(c)) {
-            indexOfLastWordStart = i;
-          }
-        }
-        rawClassName = rawClassName.substring(indexOfLastWordStart, rawClassName.length());
-
         name =
-            Character.toLowerCase(rawClassName.charAt(0))
-                + rawClassName.substring(1, rawClassName.length());
+            Character.toLowerCase(rawClassName.charAt(indexOfLastWordStart))
+                + rawClassName.substring(indexOfLastWordStart + 1);
       }
     }
 
@@ -453,52 +482,64 @@ final class ProcessorUtil {
   }
 
   private List<AnnotationSpec> getAnnotations(VariableElement element) {
-    List<AnnotationSpec> result = new ArrayList<>();
-    for (AnnotationMirror mirror : element.getAnnotationMirrors()) {
+    List<? extends AnnotationMirror> mirrors = element.getAnnotationMirrors();
+    if (mirrors.isEmpty()) {
+      return Collections.emptyList();
+    }
+    List<AnnotationSpec> result = new ArrayList<>(mirrors.size());
+    for (AnnotationMirror mirror : mirrors) {
       result.add(maybeConvertSupportLibraryAnnotation(mirror));
     }
     return result;
   }
 
   private AnnotationSpec maybeConvertSupportLibraryAnnotation(AnnotationMirror mirror) {
-    String annotationName = mirror.getAnnotationType().asElement().toString();
+    Element annotationElement = mirror.getAnnotationType().asElement();
+    String annotationName = annotationElement.toString();
     boolean preferAndroidX = visibleForTesting().equals(ANDROIDX_VISIBLE_FOR_TESTING);
-    ImmutableBiMap<ClassName, ClassName> map =
-        ImmutableBiMap.<ClassName, ClassName>builder()
-            .put(SUPPORT_NONNULL_ANNOTATION, ANDROIDX_NONNULL_ANNOTATION)
-            .put(SUPPORT_CHECK_RESULT_ANNOTATION, ANDROIDX_CHECK_RESULT_ANNOTATION)
-            .put(SUPPORT_VISIBLE_FOR_TESTING, ANDROIDX_VISIBLE_FOR_TESTING)
-            .build();
 
     ClassName remapped = null;
     if (preferAndroidX && annotationName.startsWith("android.support.annotation")) {
-      remapped = ClassName.get((TypeElement) mirror.getAnnotationType().asElement());
+      remapped = ClassName.get((TypeElement) annotationElement);
     } else if (!preferAndroidX && annotationName.startsWith("androidx.annotation")) {
-      remapped = ClassName.get((TypeElement) mirror.getAnnotationType().asElement());
+      remapped = ClassName.get((TypeElement) annotationElement);
     }
-    if (remapped != null && map.containsKey(remapped)) {
-      return AnnotationSpec.builder(map.get(remapped)).build();
-    } else {
-      return AnnotationSpec.get(mirror);
+    if (remapped != null) {
+      ClassName replacement = SUPPORT_TO_ANDROIDX_ANNOTATIONS.get(remapped);
+      if (replacement != null) {
+        return AnnotationSpec.builder(replacement).build();
+      }
     }
+    return AnnotationSpec.get(mirror);
   }
 
   ClassName visibleForTesting() {
-    return findAnnotationClassName(ANDROIDX_VISIBLE_FOR_TESTING, SUPPORT_VISIBLE_FOR_TESTING);
+    if (visibleForTestingAnnotation == null) {
+      visibleForTestingAnnotation =
+          findAnnotationClassName(ANDROIDX_VISIBLE_FOR_TESTING, SUPPORT_VISIBLE_FOR_TESTING);
+    }
+    return visibleForTestingAnnotation;
   }
 
   ClassName nonNull() {
-    return findAnnotationClassName(ANDROIDX_NONNULL_ANNOTATION, SUPPORT_NONNULL_ANNOTATION);
+    if (nonNullAnnotation == null) {
+      nonNullAnnotation =
+          findAnnotationClassName(ANDROIDX_NONNULL_ANNOTATION, SUPPORT_NONNULL_ANNOTATION);
+    }
+    return nonNullAnnotation;
   }
 
   ClassName checkResult() {
-    return findAnnotationClassName(
-        ANDROIDX_CHECK_RESULT_ANNOTATION, SUPPORT_CHECK_RESULT_ANNOTATION);
+    if (checkResultAnnotation == null) {
+      checkResultAnnotation =
+          findAnnotationClassName(
+              ANDROIDX_CHECK_RESULT_ANNOTATION, SUPPORT_CHECK_RESULT_ANNOTATION);
+    }
+    return checkResultAnnotation;
   }
 
-  static List<ClassName> nonNulls() {
-    return ImmutableList.of(
-        SUPPORT_NONNULL_ANNOTATION, JETBRAINS_NOTNULL_ANNOTATION, ANDROIDX_NONNULL_ANNOTATION);
+  static boolean isNonNullAnnotation(String qualifiedName) {
+    return NON_NULL_QUALIFIED_NAMES.contains(qualifiedName);
   }
 
   private ClassName findAnnotationClassName(ClassName androidxName, ClassName supportName) {
@@ -513,66 +554,88 @@ final class ProcessorUtil {
   }
 
   List<ExecutableElement> findInstanceMethodsReturning(TypeElement clazz, TypeMirror returnType) {
-    return FluentIterable.from(clazz.getEnclosedElements())
-        .filter(new FilterPublicMethods(returnType, MethodType.INSTANCE))
-        .transform(new ToMethod())
-        .toList();
+    return findPublicMethods(clazz, returnType, MethodType.INSTANCE);
   }
 
   List<ExecutableElement> findInstanceMethodsReturning(TypeElement clazz, TypeElement returnType) {
-    return FluentIterable.from(clazz.getEnclosedElements())
-        .filter(new FilterPublicMethods(returnType, MethodType.INSTANCE))
-        .transform(new ToMethod())
-        .toList();
+    return findPublicMethods(clazz, returnType.asType(), MethodType.INSTANCE);
   }
 
   List<ExecutableElement> findStaticMethodsReturning(TypeElement clazz, TypeElement returnType) {
-    return FluentIterable.from(clazz.getEnclosedElements())
-        .filter(new FilterPublicMethods(returnType, MethodType.STATIC))
-        .transform(new ToMethod())
-        .toList();
+    return findPublicMethods(clazz, returnType.asType(), MethodType.STATIC);
   }
 
   List<ExecutableElement> findStaticMethods(TypeElement clazz) {
-    return FluentIterable.from(clazz.getEnclosedElements())
-        .filter(new FilterPublicMethods((TypeMirror) null /*returnType*/, MethodType.STATIC))
-        .transform(new ToMethod())
-        .toList();
+    return findPublicMethods(clazz, /* returnType= */ null, MethodType.STATIC);
+  }
+
+  private List<ExecutableElement> findPublicMethods(
+      TypeElement clazz, @Nullable TypeMirror returnType, MethodType methodType) {
+    List<ExecutableElement> result = new ArrayList<>();
+    for (Element element : clazz.getEnclosedElements()) {
+      if (element.getKind() != ElementKind.METHOD || !element.getModifiers().contains(Modifier.PUBLIC)) {
+        continue;
+      }
+      boolean isStatic = element.getModifiers().contains(Modifier.STATIC);
+      if ((methodType == MethodType.STATIC) != isStatic) {
+        continue;
+      }
+      ExecutableElement method = (ExecutableElement) element;
+      if (returnType == null || isReturnValueTypeMatching(method, returnType)) {
+        result.add(method);
+      }
+    }
+    return result;
+  }
+
+  @Nullable
+  AnnotationMirror findAnnotationMirror(
+      Element element, Class<? extends Annotation> annotationClass) {
+    String annotationClassName = annotationClass.getCanonicalName();
+    if (annotationClassName == null) {
+      annotationClassName = annotationClass.getName();
+    }
+    for (AnnotationMirror annotationMirror : element.getAnnotationMirrors()) {
+      Element annotationElement = annotationMirror.getAnnotationType().asElement();
+      if (annotationElement instanceof TypeElement typeElement
+          && typeElement.getQualifiedName().contentEquals(annotationClassName)) {
+        return annotationMirror;
+      }
+    }
+    return null;
   }
 
   ImmutableSet<String> findClassValuesFromAnnotationOnClassAsNames(
       Element clazz, Class<? extends Annotation> annotationClass) {
-    String annotationClassName = annotationClass.getName();
-    AnnotationValue excludedModuleAnnotationValue = null;
-    for (AnnotationMirror annotationMirror : clazz.getAnnotationMirrors()) {
-      // Two different AnnotationMirrors the same class might not be equal, so compare Strings
-      // instead. This check is necessary because a given class may have multiple Annotations.
-      if (!annotationClassName.equals(annotationMirror.getAnnotationType().toString())) {
-        continue;
-      }
-
-      var entries = annotationMirror.getElementValues().entrySet();
-      if (entries.size() != 1) {
-        throw new IllegalArgumentException("Expected single value, but found: " + entries);
-      }
-      excludedModuleAnnotationValue = entries.iterator().next().getValue();
-      if (excludedModuleAnnotationValue == null) {
-        throw new IllegalArgumentException(
-            "Failed to find value for: "
-                + annotationClass
-                + " from mirrors: "
-                + clazz.getAnnotationMirrors());
-      }
-    }
-
-    if (excludedModuleAnnotationValue == null) {
+    AnnotationMirror annotationMirror = findAnnotationMirror(clazz, annotationClass);
+    if (annotationMirror == null) {
       return ImmutableSet.of();
     }
 
+    var entries = annotationMirror.getElementValues().entrySet();
+    if (entries.size() != 1) {
+      throw new IllegalArgumentException("Expected single value, but found: " + entries);
+    }
+    AnnotationValue excludedModuleAnnotationValue = entries.iterator().next().getValue();
+    if (excludedModuleAnnotationValue == null) {
+      throw new IllegalArgumentException(
+          "Failed to find value for: "
+              + annotationClass
+              + " from mirrors: "
+              + clazz.getAnnotationMirrors());
+    }
+
     Object value = excludedModuleAnnotationValue.getValue();
-    if (value instanceof List) {
-      LinkedHashSet<String> out = new LinkedHashSet<>();
-      for (Object o : (List<?>) value) {
+    if (value instanceof List<?> list) {
+      if (list.isEmpty()) {
+        return ImmutableSet.of();
+      }
+      if (list.size() == 1) {
+        AnnotationValue av = (AnnotationValue) list.get(0);
+        return ImmutableSet.of(qualifiedNameFromTypeMirror((TypeMirror) av.getValue()));
+      }
+      LinkedHashSet<String> out = new LinkedHashSet<>(list.size() * 2);
+      for (Object o : list) {
         AnnotationValue av = (AnnotationValue) o;
         out.add(qualifiedNameFromTypeMirror((TypeMirror) av.getValue()));
       }
@@ -597,37 +660,6 @@ final class ProcessorUtil {
   private enum MethodType {
     STATIC,
     INSTANCE
-  }
-
-  private final class FilterPublicMethods implements Predicate<Element> {
-    @Nullable private final TypeMirror returnType;
-    private final MethodType methodType;
-
-    FilterPublicMethods(@Nullable TypeMirror returnType, MethodType methodType) {
-      this.returnType = returnType;
-      this.methodType = methodType;
-    }
-
-    FilterPublicMethods(@Nullable TypeElement returnType, MethodType methodType) {
-      this(returnType != null ? returnType.asType() : null, methodType);
-    }
-
-    @Override
-    public boolean apply(@Nullable Element input) {
-      if (input == null
-          || input.getKind() != ElementKind.METHOD
-          || !input.getModifiers().contains(Modifier.PUBLIC)) {
-        return false;
-      }
-      boolean isStatic = input.getModifiers().contains(Modifier.STATIC);
-      if (methodType == MethodType.STATIC && !isStatic) {
-        return false;
-      } else if (methodType == MethodType.INSTANCE && isStatic) {
-        return false;
-      }
-      ExecutableElement method = (ExecutableElement) input;
-      return returnType == null || isReturnValueTypeMatching(method, returnType);
-    }
   }
 
   boolean isReturnValueTypeMatching(ExecutableElement method, TypeElement expectedReturnType) {
@@ -732,14 +764,5 @@ final class ProcessorUtil {
           : erase(wildcard.upperBounds.get(0), visitedTypeVars);
     }
     return typeName.withoutAnnotations();
-  }
-
-  private static final class ToMethod implements Function<Element, ExecutableElement> {
-
-    @Nullable
-    @Override
-    public ExecutableElement apply(@Nullable Element input) {
-      return (ExecutableElement) input;
-    }
   }
 }

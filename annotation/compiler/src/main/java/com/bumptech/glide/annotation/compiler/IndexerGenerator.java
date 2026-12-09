@@ -85,8 +85,13 @@ final class IndexerGenerator {
   private TypeSpec generate(
       List<TypeElement> libraryModules, Class<? extends Annotation> annotation) {
     // Sort modules by qualified name to ensure deterministic ordering
-    List<TypeElement> sortedModules = new ArrayList<>(libraryModules);
-    sortedModules.sort(Comparator.comparing(a -> a.getQualifiedName().toString()));
+    List<TypeElement> sortedModules;
+    if (libraryModules.size() <= 1) {
+      sortedModules = libraryModules;
+    } else {
+      sortedModules = new ArrayList<>(libraryModules);
+      sortedModules.sort(Comparator.comparing(a -> a.getQualifiedName().toString()));
+    }
 
     AnnotationSpec.Builder annotationBuilder = AnnotationSpec.builder(Index.class);
 
@@ -101,8 +106,7 @@ final class IndexerGenerator {
       indexerNameBuilder.append(element.getQualifiedName().toString().replace(".", "_"));
       indexerNameBuilder.append("_");
     }
-    indexerNameBuilder =
-        new StringBuilder(indexerNameBuilder.substring(0, indexerNameBuilder.length() - 1));
+    indexerNameBuilder.setLength(indexerNameBuilder.length() - 1);
     String indexerName = indexerNameBuilder.toString();
     // If the indexer name has too many packages/modules, it can exceed the file name length
     // allowed by the file system, which can break compilation. To avoid that, fall back to a

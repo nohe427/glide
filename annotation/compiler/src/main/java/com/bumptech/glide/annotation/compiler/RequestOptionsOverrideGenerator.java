@@ -2,15 +2,11 @@ package com.bumptech.glide.annotation.compiler;
 
 import static com.bumptech.glide.annotation.compiler.RequestOptionsGenerator.BASE_REQUEST_OPTIONS_QUALIFIED_NAME;
 
-import com.google.common.base.Function;
-import com.google.common.base.Joiner;
-import com.google.common.base.Predicate;
-import com.google.common.collect.FluentIterable;
 import com.squareup.javapoet.AnnotationSpec;
-import com.squareup.javapoet.CodeBlock;
 import com.squareup.javapoet.MethodSpec;
 import com.squareup.javapoet.ParameterSpec;
 import com.squareup.javapoet.TypeName;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -27,7 +23,7 @@ import javax.lang.model.element.TypeElement;
 final class RequestOptionsOverrideGenerator {
 
   private final TypeElement baseRequestOptionsType;
-  private ProcessorUtil processorUtil;
+  private final ProcessorUtil processorUtil;
 
   RequestOptionsOverrideGenerator(
       ProcessingEnvironment processingEnv, ProcessorUtil processorUtil) {
@@ -44,45 +40,25 @@ final class RequestOptionsOverrideGenerator {
 
   List<MethodSpec> generateInstanceMethodOverridesForRequestOptions(
       final TypeName typeToOverrideIn, final Set<String> excludedMethods) {
-    return FluentIterable.from(
-            processorUtil.findInstanceMethodsReturning(
-                baseRequestOptionsType, baseRequestOptionsType))
-        .filter(
-            new Predicate<ExecutableElement>() {
-              @Override
-              public boolean apply(ExecutableElement input) {
-                return !excludedMethods.contains(input.getSimpleName().toString());
-              }
-            })
-        .transform(
-            new Function<ExecutableElement, MethodSpec>() {
-              @Override
-              public MethodSpec apply(ExecutableElement input) {
-                return generateRequestOptionOverride(typeToOverrideIn, input);
-              }
-            })
-        .toList();
+    List<ExecutableElement> methods =
+        processorUtil.findInstanceMethodsReturning(baseRequestOptionsType, baseRequestOptionsType);
+    List<MethodSpec> result = new ArrayList<>(methods.size());
+    for (ExecutableElement method : methods) {
+      if (!excludedMethods.contains(method.getSimpleName().toString())) {
+        result.add(generateRequestOptionOverride(typeToOverrideIn, method));
+      }
+    }
+    return result;
   }
 
   private MethodSpec generateRequestOptionOverride(
       TypeName typeToOverrideIn, ExecutableElement methodToOverride) {
+    List<ParameterSpec> parameters = processorUtil.getParameters(methodToOverride);
     MethodSpec.Builder result =
-        processorUtil.overriding(methodToOverride).returns(typeToOverrideIn);
+        processorUtil.overriding(methodToOverride, parameters).returns(typeToOverrideIn);
     result.addCode(
-        CodeBlock.builder()
-            .add("return ($T) super.$N(", typeToOverrideIn, methodToOverride.getSimpleName())
-            .add(
-                FluentIterable.from(result.build().parameters)
-                    .transform(
-                        new Function<ParameterSpec, String>() {
-                          @Override
-                          public String apply(ParameterSpec input) {
-                            return input.name;
-                          }
-                        })
-                    .join(Joiner.on(", ")))
-            .add(");\n")
-            .build());
+        ProcessorUtil.generateCastingSuperCall(
+            typeToOverrideIn, methodToOverride.getSimpleName().toString(), parameters, ", "));
 
     if (methodToOverride.getSimpleName().toString().contains("transform")
         && methodToOverride.isVarArgs()) {

@@ -1,5 +1,6 @@
 package com.bumptech.glide.annotation.compiler;
 
+import com.bumptech.glide.annotation.Excludes;
 import com.bumptech.glide.annotation.GlideModule;
 import com.squareup.javapoet.TypeSpec;
 import java.util.ArrayList;
@@ -9,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
+import javax.annotation.Nullable;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.annotation.processing.RoundEnvironment;
 import javax.lang.model.element.AnnotationMirror;
@@ -17,6 +19,9 @@ import javax.lang.model.element.Element;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.PackageElement;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.TypeKind;
+import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.Elements;
 import javax.tools.Diagnostic;
 
@@ -102,6 +107,13 @@ final class AppModuleProcessor {
       return true;
     }
 
+    SortedSet<String> excludedGlideModuleClassNames = extractAndValidateExcludedModules(appModule);
+    if (excludedGlideModuleClassNames == null) {
+      // Mark handled so GlideAnnotationProcessor does not re-run maybeWriteAppModule() and emit a
+      // duplicate error during the final processingOver() round.
+      return true;
+    }
+
     FoundIndexedClassNames indexedClassNames = getIndexedClassNames(elementUtils);
 
     TypeSpec generatedRequestOptions =
@@ -130,12 +142,135 @@ final class AppModuleProcessor {
     writeGlide(generatedCodePackageName, glide);
 
     TypeSpec generatedAppGlideModule =
-        appModuleGenerator.generate(appModule, indexedClassNames.glideModules);
+        appModuleGenerator.generate(
+            appModule, indexedClassNames.glideModules, excludedGlideModuleClassNames);
     writeAppModule(generatedAppGlideModule);
 
     processorUtil.infoLog("Wrote GeneratedAppGlideModule with: " + indexedClassNames.glideModules);
 
     return true;
+  }
+
+  @Nullable
+  private SortedSet<String> extractAndValidateExcludedModules(TypeElement appModule) {
+    AnnotationMirror excludesMirror = processorUtil.findAnnotationMirror(appModule, Excludes.class);
+    if (excludesMirror == null) {
+      return Collections.emptySortedSet();
+    }
+
+    var entries = excludesMirror.getElementValues().entrySet();
+    AnnotationValue valueAnnotation = null;
+    if (entries.size() == 1) {
+      var entry = entries.iterator().next();
+      if (entry.getKey().getSimpleName().contentEquals("value")) {
+        valueAnnotation = entry.getValue();
+      }
+    }
+    if (valueAnnotation == null) {
+      processingEnv
+          .getMessager()
+          .printMessage(
+              Diagnostic.Kind.ERROR,
+              "@Excludes on "
+                  + appModule.getQualifiedName()
+                  + " must specify at least one LibraryGlideModule or deprecated"
+                  + " com.bumptech.glide.module.GlideModule class.",
+              appModule,
+              excludesMirror);
+      return null;
+    }
+
+    Object rawValue = valueAnnotation.getValue();
+    List<?> rawList =
+        rawValue instanceof List<?> list ? list : Collections.singletonList(valueAnnotation);
+    if (rawList.isEmpty()) {
+      processingEnv
+          .getMessager()
+          .printMessage(
+              Diagnostic.Kind.ERROR,
+              "@Excludes on "
+                  + appModule.getQualifiedName()
+                  + " must not be empty; remove @Excludes or specify at least one"
+                  + " LibraryGlideModule or deprecated com.bumptech.glide.module.GlideModule"
+                  + " class.",
+              appModule,
+              excludesMirror,
+              valueAnnotation);
+      return null;
+    }
+
+    SortedSet<String> excludedClassNames = new TreeSet<>();
+    List<String> invalidTargets = null;
+    for (Object item : rawList) {
+      AnnotationValue itemAnnotation =
+          item instanceof AnnotationValue ? (AnnotationValue) item : null;
+      Object itemValue = itemAnnotation != null ? itemAnnotation.getValue() : item;
+      String validClassName = validateAndExtractExcludedTarget(itemValue);
+      if (validClassName != null) {
+        excludedClassNames.add(validClassName);
+      } else {
+        if (invalidTargets == null) {
+          invalidTargets = new ArrayList<>();
+        }
+        invalidTargets.add(describeInvalidExcludedTarget(itemValue));
+      }
+    }
+    if (invalidTargets != null) {
+      printInvalidExcludesTargetError(appModule, excludesMirror, valueAnnotation, invalidTargets);
+      return null;
+    }
+    return excludedClassNames;
+  }
+
+  @Nullable
+  private String validateAndExtractExcludedTarget(@Nullable Object itemValue) {
+    if (!(itemValue instanceof TypeMirror targetType)) {
+      throw new IllegalArgumentException("Unresolved class type in annotation: " + itemValue);
+    }
+    if (targetType.getKind() == TypeKind.ERROR) {
+      throw new IllegalArgumentException("Unresolved class type in annotation: " + targetType);
+    }
+    if (targetType.getKind() != TypeKind.DECLARED) {
+      return null;
+    }
+    if (!processorUtil.isValidExcludedModuleType(targetType)) {
+      return null;
+    }
+    Element element = ((DeclaredType) targetType).asElement();
+    if (!(element instanceof TypeElement typeElement)) {
+      return null;
+    }
+    return typeElement.getQualifiedName().toString();
+  }
+
+  private String describeInvalidExcludedTarget(@Nullable Object itemValue) {
+    if (itemValue instanceof TypeMirror targetType) {
+      if (processorUtil.isAppGlideModule(targetType)) {
+        return targetType + " (AppGlideModule cannot be excluded)";
+      }
+      return targetType.toString();
+    }
+    return String.valueOf(itemValue);
+  }
+
+  private void printInvalidExcludesTargetError(
+      TypeElement appModule,
+      AnnotationMirror excludesMirror,
+      AnnotationValue valueAnnotation,
+      List<String> invalidTargets) {
+    processingEnv
+        .getMessager()
+        .printMessage(
+            Diagnostic.Kind.ERROR,
+            "@Excludes on "
+                + appModule.getQualifiedName()
+                + " contains invalid target(s): "
+                + String.join(", ", invalidTargets)
+                + ". Excluded classes must extend LibraryGlideModule or implement deprecated"
+                + " com.bumptech.glide.module.GlideModule (and must not extend AppGlideModule).",
+            appModule,
+            excludesMirror,
+            valueAnnotation);
   }
 
   private String getGlideName(TypeElement appModule) {

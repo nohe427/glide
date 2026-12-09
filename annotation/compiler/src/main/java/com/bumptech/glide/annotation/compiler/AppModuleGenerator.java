@@ -1,6 +1,5 @@
 package com.bumptech.glide.annotation.compiler;
 
-import com.bumptech.glide.annotation.Excludes;
 import com.squareup.javapoet.AnnotationSpec;
 import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.MethodSpec;
@@ -17,7 +16,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.SortedSet;
-import java.util.TreeSet;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
@@ -100,9 +98,13 @@ final class AppModuleGenerator {
     this.processorUtil = processorUtil;
   }
 
-  TypeSpec generate(TypeElement appGlideModule, Set<String> libraryGlideModuleClassNames) {
+  TypeSpec generate(
+      TypeElement appGlideModule,
+      Set<String> libraryGlideModuleClassNames,
+      Set<String> excludedGlideModuleClassNames) {
     ClassName appGlideModuleClassName = ClassName.get(appGlideModule);
-    Set<String> excludedGlideModuleClassNames = getExcludedGlideModuleClassNames(appGlideModule);
+    Collection<String> orderedExcludedGlideModuleClassNames =
+        toSortedCollection(excludedGlideModuleClassNames);
 
     Collection<String> orderedLibraryGlideModuleClassNames =
         toSortedCollection(libraryGlideModuleClassNames);
@@ -119,7 +121,7 @@ final class AppModuleGenerator {
             orderedLibraryGlideModuleClassNames, excludedGlideModuleClassNames);
 
     MethodSpec getExcludedModuleClasses =
-        generateGetExcludedModuleClasses(excludedGlideModuleClassNames);
+        generateGetExcludedModuleClasses(orderedExcludedGlideModuleClassNames);
 
     MethodSpec applyOptions =
         MethodSpec.methodBuilder("applyOptions")
@@ -184,8 +186,6 @@ final class AppModuleGenerator {
         ParameterizedTypeName.get(ClassName.get(Class.class), wildCardOfObject);
     ParameterizedTypeName setOfClassOfWildcardOfObject =
         ParameterizedTypeName.get(ClassName.get(Set.class), classOfWildcardOfObjet);
-    ParameterizedTypeName hashSetOfClassOfWildcardOfObject =
-        ParameterizedTypeName.get(ClassName.get(HashSet.class), classOfWildcardOfObjet);
     MethodSpec.Builder builder =
         MethodSpec.methodBuilder("getExcludedModuleClasses")
             .addModifiers(Modifier.PUBLIC)
@@ -196,6 +196,8 @@ final class AppModuleGenerator {
     if (excludedClassNames.isEmpty()) {
       builder.addStatement("return $T.emptySet()", Collections.class);
     } else {
+      ParameterizedTypeName hashSetOfClassOfWildcardOfObject =
+          ParameterizedTypeName.get(ClassName.get(HashSet.class), classOfWildcardOfObjet);
       builder.addStatement(
           "$T excludedClasses = new $T()",
           setOfClassOfWildcardOfObject,
@@ -214,7 +216,7 @@ final class AppModuleGenerator {
 
   private MethodSpec generateRegisterComponents(
       Collection<String> libraryGlideModuleClassNames,
-      Collection<String> excludedGlideModuleClassNames) {
+      Set<String> excludedGlideModuleClassNames) {
     MethodSpec.Builder registerComponents =
         MethodSpec.methodBuilder("registerComponents")
             .addModifiers(Modifier.PUBLIC)
@@ -319,7 +321,7 @@ final class AppModuleGenerator {
       TypeElement appGlideModuleType,
       ClassName appGlideModule,
       Collection<String> libraryGlideModuleClassNames,
-      Collection<String> excludedGlideModuleClassNames) {
+      Set<String> excludedGlideModuleClassNames) {
     MethodSpec.Builder constructorBuilder =
         MethodSpec.constructorBuilder()
             .addModifiers(Modifier.PUBLIC)
@@ -361,16 +363,10 @@ final class AppModuleGenerator {
     return constructorBuilder.build();
   }
 
-  private Set<String> getExcludedGlideModuleClassNames(TypeElement appGlideModule) {
-    Set<String> names =
-        processorUtil.findClassValuesFromAnnotationOnClassAsNames(appGlideModule, Excludes.class);
-    if (names.isEmpty()) {
-      return Collections.emptySet();
-    }
-    return new TreeSet<>(names);
-  }
-
   private static Collection<String> toSortedCollection(Set<String> classNames) {
+    if (classNames.isEmpty()) {
+      return Collections.emptyList();
+    }
     if (classNames instanceof SortedSet<?>
         && ((SortedSet<?>) classNames).comparator() == null) {
       return classNames;

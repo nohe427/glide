@@ -2,14 +2,9 @@ package com.bumptech.glide.annotation.compiler;
 
 import com.bumptech.glide.annotation.GlideExtension;
 import com.bumptech.glide.annotation.GlideOption;
-import com.google.common.base.Function;
 import com.google.common.base.Objects;
 import com.google.common.base.Preconditions;
-import com.google.common.base.Predicate;
 import com.google.common.base.Strings;
-import com.google.common.collect.FluentIterable;
-import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Iterables;
 import com.squareup.javapoet.AnnotationSpec;
 import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.CodeBlock;
@@ -20,6 +15,8 @@ import com.squareup.javapoet.ParameterSpec;
 import com.squareup.javapoet.TypeName;
 import com.squareup.javapoet.TypeSpec;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import javax.annotation.Nullable;
@@ -101,73 +98,61 @@ final class RequestOptionsGenerator {
     RequestOptionsExtensionGenerator requestOptionsExtensionGenerator =
         new RequestOptionsExtensionGenerator(
             glideOptionsName, processorUtil, /* allowSafeVarargs= */ true);
-    List<MethodAndStaticVar> instanceMethodsForExtensions =
-        FluentIterable.from(
-                requestOptionsExtensionGenerator.generateInstanceMethodsForExtensions(
-                    glideExtensionClassNames))
-            .transform(
-                new Function<MethodSpec, MethodAndStaticVar>() {
-                  @Override
-                  public MethodAndStaticVar apply(MethodSpec input) {
-                    return new MethodAndStaticVar(input);
-                  }
-                })
-            .toList();
+    List<ExecutableElement> extensionOptionMethods =
+        requestOptionsExtensionGenerator.getRequestOptionExtensionMethods(glideExtensionClassNames);
 
-    List<MethodAndStaticVar> staticMethodsForExtensions =
-        FluentIterable.from(
-                requestOptionsExtensionGenerator.getRequestOptionExtensionMethods(
-                    glideExtensionClassNames))
-            .filter(
-                new Predicate<ExecutableElement>() {
-                  @Override
-                  public boolean apply(ExecutableElement input) {
-                    return !skipStaticMethod(input);
-                  }
-                })
-            .transform(
-                new Function<ExecutableElement, MethodAndStaticVar>() {
-                  @Override
-                  public MethodAndStaticVar apply(ExecutableElement input) {
-                    return generateStaticMethodEquivalentForExtensionMethod(input);
-                  }
-                })
-            .toList();
-
-    List<MethodAndStaticVar> methodsForExtensions = new ArrayList<>();
-    methodsForExtensions.addAll(instanceMethodsForExtensions);
-    methodsForExtensions.addAll(staticMethodsForExtensions);
-
-    Set<MethodSignature> extensionMethodSignatures =
-        ImmutableSet.copyOf(
-            Iterables.transform(
-                methodsForExtensions,
-                new Function<MethodAndStaticVar, MethodSignature>() {
-                  @Override
-                  public MethodSignature apply(MethodAndStaticVar f) {
-                    return new MethodSignature(f.method);
-                  }
-                }));
+    List<MethodAndStaticVar> methodsForExtensions;
+    Set<MethodSignature> extensionMethodSignatures;
+    if (extensionOptionMethods.isEmpty()) {
+      methodsForExtensions = Collections.emptyList();
+      extensionMethodSignatures = Collections.emptySet();
+    } else {
+      List<MethodSpec> instanceMethods =
+          requestOptionsExtensionGenerator.generateInstanceMethodsForExtensions(
+              extensionOptionMethods);
+      methodsForExtensions = new ArrayList<>(instanceMethods.size() + extensionOptionMethods.size());
+      for (MethodSpec instanceMethod : instanceMethods) {
+        methodsForExtensions.add(new MethodAndStaticVar(instanceMethod));
+      }
+      for (ExecutableElement extensionMethod : extensionOptionMethods) {
+        if (!skipStaticMethod(extensionMethod)) {
+          methodsForExtensions.add(generateStaticMethodEquivalentForExtensionMethod(extensionMethod));
+        }
+      }
+      extensionMethodSignatures = new HashSet<>(methodsForExtensions.size() * 2);
+      for (MethodAndStaticVar methodAndStaticVar : methodsForExtensions) {
+        extensionMethodSignatures.add(new MethodSignature(methodAndStaticVar.method));
+      }
+    }
 
     List<MethodAndStaticVar> staticOverrides = generateStaticMethodOverridesForRequestOptions();
     List<MethodSpec> instanceOverrides =
         requestOptionsOverrideGenerator.generateInstanceMethodOverridesForRequestOptions(
             glideOptionsName);
 
-    List<MethodAndStaticVar> allMethodsAndStaticVars = new ArrayList<>();
-    for (MethodAndStaticVar item : staticOverrides) {
-      if (extensionMethodSignatures.contains(new MethodSignature(item.method))) {
-        continue;
+    List<MethodAndStaticVar> allMethodsAndStaticVars =
+        new ArrayList<>(
+            staticOverrides.size() + instanceOverrides.size() + methodsForExtensions.size());
+    if (extensionMethodSignatures.isEmpty()) {
+      allMethodsAndStaticVars.addAll(staticOverrides);
+      for (MethodSpec methodSpec : instanceOverrides) {
+        allMethodsAndStaticVars.add(new MethodAndStaticVar(methodSpec));
       }
-      allMethodsAndStaticVars.add(item);
-    }
-    for (MethodSpec methodSpec : instanceOverrides) {
-      if (extensionMethodSignatures.contains(new MethodSignature(methodSpec))) {
-        continue;
+    } else {
+      for (MethodAndStaticVar item : staticOverrides) {
+        if (extensionMethodSignatures.contains(new MethodSignature(item.method))) {
+          continue;
+        }
+        allMethodsAndStaticVars.add(item);
       }
-      allMethodsAndStaticVars.add(new MethodAndStaticVar(methodSpec));
+      for (MethodSpec methodSpec : instanceOverrides) {
+        if (extensionMethodSignatures.contains(new MethodSignature(methodSpec))) {
+          continue;
+        }
+        allMethodsAndStaticVars.add(new MethodAndStaticVar(methodSpec));
+      }
+      allMethodsAndStaticVars.addAll(methodsForExtensions);
     }
-    allMethodsAndStaticVars.addAll(methodsForExtensions);
 
     TypeSpec.Builder classBuilder =
         TypeSpec.classBuilder(GENERATED_REQUEST_OPTIONS_SIMPLE_NAME)
@@ -338,9 +323,7 @@ final class RequestOptionsGenerator {
         }
         createNewOptionAndCall.append(", ");
       }
-      createNewOptionAndCall =
-          new StringBuilder(
-              createNewOptionAndCall.substring(0, createNewOptionAndCall.length() - 2));
+      createNewOptionAndCall.setLength(createNewOptionAndCall.length() - 2);
     }
     createNewOptionAndCall.append(")");
     return createNewOptionAndCall;

@@ -2,13 +2,8 @@ package com.bumptech.glide.annotation.compiler;
 
 import com.bumptech.glide.annotation.GlideExtension;
 import com.bumptech.glide.annotation.GlideOption;
-import com.google.common.base.Function;
-import com.google.common.base.Joiner;
-import com.google.common.base.Predicate;
-import com.google.common.collect.FluentIterable;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Lists;
 import com.squareup.javapoet.AnnotationSpec;
 import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.CodeBlock;
@@ -20,6 +15,7 @@ import com.squareup.javapoet.TypeSpec;
 import com.squareup.javapoet.TypeVariableName;
 import com.squareup.javapoet.WildcardTypeName;
 import java.io.File;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -217,22 +213,13 @@ final class RequestBuilderGenerator {
         extensionMethodSignatures.add(new ErasedMethodSignature(extensionMethod));
       }
     }
-    return FluentIterable.from(generatedOptions.methodSpecs)
-        .filter(
-            new Predicate<MethodSpec>() {
-              @Override
-              public boolean apply(MethodSpec input) {
-                return isUsefulGeneratedRequestOption(extensionMethodSignatures, input);
-              }
-            })
-        .transform(
-            new Function<MethodSpec, MethodSpec>() {
-              @Override
-              public MethodSpec apply(MethodSpec input) {
-                return generateGeneratedRequestOptionEquivalent(input);
-              }
-            })
-        .toList();
+    List<MethodSpec> result = new ArrayList<>(generatedOptions.methodSpecs.size());
+    for (MethodSpec methodSpec : generatedOptions.methodSpecs) {
+      if (isUsefulGeneratedRequestOption(extensionMethodSignatures, methodSpec)) {
+        result.add(generateGeneratedRequestOptionEquivalent(methodSpec));
+      }
+    }
+    return result;
   }
 
   /**
@@ -249,7 +236,8 @@ final class RequestBuilderGenerator {
         && requestOptionsMethod.hasModifier(Modifier.PUBLIC)
         && !requestOptionsMethod.hasModifier(Modifier.STATIC)
         && requestOptionsMethod.returnType.equals(requestOptionsClassName)
-        && !extensionMethodSignatures.contains(new ErasedMethodSignature(requestOptionsMethod));
+        && (extensionMethodSignatures.isEmpty()
+            || !extensionMethodSignatures.contains(new ErasedMethodSignature(requestOptionsMethod)));
   }
 
   /**
@@ -257,21 +245,15 @@ final class RequestBuilderGenerator {
    * the generated {@code com.bumptech.glide.request.BaseRequestBuilder} subclass.
    */
   private MethodSpec generateGeneratedRequestOptionEquivalent(MethodSpec requestOptionMethod) {
-    CodeBlock callRequestOptionsMethod =
-        CodeBlock.builder()
-            .add(".$N(", requestOptionMethod.name)
-            .add(
-                FluentIterable.from(requestOptionMethod.parameters)
-                    .transform(
-                        new Function<ParameterSpec, String>() {
-                          @Override
-                          public String apply(ParameterSpec input) {
-                            return input.name;
-                          }
-                        })
-                    .join(Joiner.on(", ")))
-            .add(");\n")
-            .build();
+    CodeBlock.Builder callBuilder =
+        CodeBlock.builder().add(".$N(", requestOptionMethod.name);
+    for (int i = 0; i < requestOptionMethod.parameters.size(); i++) {
+      if (i > 0) {
+        callBuilder.add(", ");
+      }
+      callBuilder.add("$L", requestOptionMethod.parameters.get(i).name);
+    }
+    CodeBlock callRequestOptionsMethod = callBuilder.add(");\n").build();
 
     MethodSpec.Builder result =
         MethodSpec.methodBuilder(requestOptionMethod.name)
@@ -280,26 +262,22 @@ final class RequestBuilderGenerator {
                     requestOptionsClassName, requestOptionMethod))
             .addModifiers(Modifier.PUBLIC)
             .varargs(requestOptionMethod.varargs)
-            .addAnnotations(
-                FluentIterable.from(requestOptionMethod.annotations)
-                    .filter(
-                        new Predicate<AnnotationSpec>() {
-                          @Override
-                          public boolean apply(AnnotationSpec input) {
-                            return !input.type.equals(OVERRIDE_ANNOTATION)
-                                // SafeVarargs can only be applied to final methods. GlideRequest is
-                                // non-final to allow for mocking.
-                                && !input.type.equals(SAFE_VARARGS_ANNOTATION)
-                                // We need to combine warnings below.
-                                && !input.type.equals(SUPPRESS_WARNINGS_ANNOTATION);
-                          }
-                        })
-                    .toList())
             .addTypeVariables(requestOptionMethod.typeVariables)
             .addParameters(requestOptionMethod.parameters)
             .returns(generatedRequestBuilderOfTranscodeType)
             .addCode("return ($T) super", generatedRequestBuilderOfTranscodeType)
             .addCode(callRequestOptionsMethod);
+
+    for (AnnotationSpec annotation : requestOptionMethod.annotations) {
+      if (!annotation.type.equals(OVERRIDE_ANNOTATION)
+          // SafeVarargs can only be applied to final methods. GlideRequest is
+          // non-final to allow for mocking.
+          && !annotation.type.equals(SAFE_VARARGS_ANNOTATION)
+          // We need to combine warnings below.
+          && !annotation.type.equals(SUPPRESS_WARNINGS_ANNOTATION)) {
+        result.addAnnotation(annotation);
+      }
+    }
 
     AnnotationSpec suppressWarnings = buildSuppressWarnings(requestOptionMethod);
     if (suppressWarnings != null) {
@@ -354,14 +332,13 @@ final class RequestBuilderGenerator {
   private List<MethodSpec> generateRequestBuilderOverrides() {
     TypeMirror rawRequestBuilderType =
         processingEnv.getTypeUtils().erasure(requestBuilderType.asType());
-    return Lists.transform(
-        processorUtil.findInstanceMethodsReturning(requestBuilderType, rawRequestBuilderType),
-        new Function<ExecutableElement, MethodSpec>() {
-          @Override
-          public MethodSpec apply(ExecutableElement input) {
-            return generateRequestBuilderOverride(input);
-          }
-        });
+    List<ExecutableElement> methods =
+        processorUtil.findInstanceMethodsReturning(requestBuilderType, rawRequestBuilderType);
+    List<MethodSpec> result = new ArrayList<>(methods.size());
+    for (ExecutableElement method : methods) {
+      result.add(generateRequestBuilderOverride(method));
+    }
+    return result;
   }
 
   /**
@@ -378,26 +355,17 @@ final class RequestBuilderGenerator {
     ParameterizedTypeName generatedRequestBuilderOfType =
         ParameterizedTypeName.get(generatedRequestBuilderClassName, ClassName.get(typeArgument));
 
+    List<ParameterSpec> parameters = processorUtil.getParameters(methodToOverride);
     MethodSpec.Builder builder =
-        processorUtil.overriding(methodToOverride).returns(generatedRequestBuilderOfType);
+        processorUtil
+            .overriding(methodToOverride, parameters)
+            .returns(generatedRequestBuilderOfType);
     builder.addCode(
-        CodeBlock.builder()
-            .add(
-                "return ($T) super.$N(",
-                generatedRequestBuilderOfType,
-                methodToOverride.getSimpleName())
-            .add(
-                FluentIterable.from(builder.build().parameters)
-                    .transform(
-                        new Function<ParameterSpec, String>() {
-                          @Override
-                          public String apply(ParameterSpec input) {
-                            return input.name;
-                          }
-                        })
-                    .join(Joiner.on(", ")))
-            .add(");\n")
-            .build());
+        ProcessorUtil.generateCastingSuperCall(
+            generatedRequestBuilderOfType,
+            methodToOverride.getSimpleName().toString(),
+            parameters,
+            ", "));
 
     for (AnnotationMirror mirror : methodToOverride.getAnnotationMirrors()) {
       builder = builder.addAnnotation(AnnotationSpec.get(mirror));
