@@ -11,15 +11,20 @@ import static org.junit.Assume.assumeTrue;
 import static org.mockito.Mockito.mock;
 
 import androidx.annotation.NonNull;
+import com.bumptech.glide.disklrucache.DiskLruCache;
 import com.bumptech.glide.load.Key;
 import com.bumptech.glide.signature.ObjectKey;
 import com.bumptech.glide.tests.Util;
 import java.io.File;
+import java.io.FilterWriter;
 import java.io.IOException;
+import java.io.Writer;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Before;
@@ -425,6 +430,102 @@ public class DiskLruCacheWrapperTest {
     putBytes(key, data);
     byte[] received = Util.readFile(cache.get(key), data.length);
     assertArrayEquals(data, received);
+  }
+
+  @Test
+  public void put_whenDirtyJournalFlushFailsWithIoException_recoversOnRetryWithoutIllegalState()
+      throws Exception {
+    // Warm up DiskLruCache so journalWriter is initialized before triggering DIRTY flush failure.
+    assertNull(cache.get(new ObjectKey("warmup")));
+
+    failNextJournalOp(cache, /* failOnWrite= */ false, /* failOnFlush= */ true);
+    putBytes(key, data);
+    assertNull(cache.get(key));
+
+    // Retry must succeed without IllegalStateException("Had two simultaneous puts for: ...").
+    putBytes(key, data);
+    byte[] received = Util.readFile(cache.get(key), data.length);
+    assertArrayEquals(data, received);
+  }
+
+  @Test
+  public void put_whenDirtyJournalWriteFailsWithIoException_recoversOnRetryWithoutIllegalState()
+      throws Exception {
+    assertNull(cache.get(new ObjectKey("warmup")));
+
+    failNextJournalOp(cache, /* failOnWrite= */ true, /* failOnFlush= */ false);
+    putBytes(key, data);
+    assertNull(cache.get(key));
+
+    putBytes(key, data);
+    byte[] received = Util.readFile(cache.get(key), data.length);
+    assertArrayEquals(data, received);
+  }
+
+  @Test
+  public void put_whenExistingEntryCleanFileMissingAndDirtyFlushFails_recoversOnRetry()
+      throws Exception {
+    putBytes(key, data);
+    String safeKey = new SafeKeyGenerator().getSafeKey(key);
+    assertTrue(new File(dir, safeKey + ".0").delete());
+
+    failNextJournalOp(cache, /* failOnWrite= */ false, /* failOnFlush= */ true);
+    byte[] updated = new byte[] {9, 8, 7, 6};
+    putBytes(key, updated);
+    assertNull(cache.get(key));
+
+    putBytes(key, updated);
+    byte[] received = Util.readFile(cache.get(key), updated.length);
+    assertArrayEquals(updated, received);
+  }
+
+  private static void failNextJournalOp(
+      DiskCache diskCache, boolean failOnWrite, boolean failOnFlush) throws Exception {
+    Field cacheField = DiskLruCacheWrapper.class.getDeclaredField("diskLruCache");
+    cacheField.setAccessible(true);
+    DiskLruCache lruCache = (DiskLruCache) cacheField.get(diskCache);
+    assertNotNull(lruCache);
+
+    Field writerField = DiskLruCache.class.getDeclaredField("journalWriter");
+    writerField.setAccessible(true);
+    Writer realWriter = (Writer) writerField.get(lruCache);
+    final AtomicBoolean shouldFailWrite = new AtomicBoolean(failOnWrite);
+    final AtomicBoolean shouldFailFlush = new AtomicBoolean(failOnFlush);
+    Writer failingWriter =
+        new FilterWriter(realWriter) {
+          @Override
+          public void write(int c) throws IOException {
+            if (shouldFailWrite.compareAndSet(true, false)) {
+              throw new IOException("simulated disk full on DIRTY write");
+            }
+            super.write(c);
+          }
+
+          @Override
+          public void write(char[] cbuf, int off, int len) throws IOException {
+            if (shouldFailWrite.compareAndSet(true, false)) {
+              throw new IOException("simulated disk full on DIRTY write");
+            }
+            super.write(cbuf, off, len);
+          }
+
+          @Override
+          public void write(String str, int off, int len) throws IOException {
+            if (shouldFailWrite.compareAndSet(true, false)) {
+              throw new IOException("simulated disk full on DIRTY write");
+            }
+            super.write(str, off, len);
+          }
+
+          @Override
+          public void flush() throws IOException {
+            if (shouldFailFlush.compareAndSet(true, false)) {
+              throw new IOException("simulated disk full on DIRTY flush");
+            }
+            super.flush();
+          }
+        };
+    writerField.set(lruCache, failingWriter);
   }
 
   private void putBytes(Key targetKey, final byte[] bytes) {

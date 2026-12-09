@@ -34,6 +34,7 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Objects;
@@ -146,6 +147,7 @@ public final class DiskLruCache implements Closeable {
   private long maxSize;
   private long size = 0;
   private Writer journalWriter;
+  private JournalWriter bufferedJournalWriter;
   private final LinkedHashMap<String, Entry> lruEntries =
       new LinkedHashMap<String, Entry>(0, 0.75f, true);
   private int redundantOpCount;
@@ -280,9 +282,14 @@ public final class DiskLruCache implements Closeable {
     if (hasUnterminatedLine) {
       rebuildJournal();
     } else {
-      journalWriter = new BufferedWriter(new OutputStreamWriter(
-          new FileOutputStream(journalFile, true), Util.US_ASCII));
+      openJournalWriter();
     }
+  }
+
+  private void openJournalWriter() throws IOException {
+    JournalWriter writer = new JournalWriter(new FileOutputStream(journalFile, true));
+    bufferedJournalWriter = writer;
+    journalWriter = writer;
   }
 
   private void readJournalLine(String line) throws IOException {
@@ -351,6 +358,7 @@ public final class DiskLruCache implements Closeable {
     if (journalWriter != null) {
       Writer oldWriter = journalWriter;
       journalWriter = null;
+      bufferedJournalWriter = null;
       closeWriter(oldWriter);
     }
 
@@ -394,8 +402,7 @@ public final class DiskLruCache implements Closeable {
     renameTo(journalFileTmp, journalFile, false);
     journalFileBackup.delete();
 
-    journalWriter = new BufferedWriter(
-        new OutputStreamWriter(new FileOutputStream(journalFile, true), Util.US_ASCII));
+    openJournalWriter();
   }
 
   private static void deleteIfExists(File file) throws IOException {
@@ -457,28 +464,43 @@ public final class DiskLruCache implements Closeable {
 
   private synchronized Editor edit(String key, long expectedSequenceNumber) throws IOException {
     checkNotClosed();
+    Objects.requireNonNull(key, "key");
     Entry entry = lruEntries.get(key);
     if (expectedSequenceNumber != ANY_SEQUENCE_NUMBER && (entry == null
         || entry.sequenceNumber != expectedSequenceNumber)) {
       return null; // Value is stale.
     }
-    if (entry == null) {
-      entry = new Entry(key);
-      lruEntries.put(key, entry);
-    } else if (entry.currentEditor != null) {
+    if (entry != null && entry.currentEditor != null) {
       return null; // Another edit is in progress.
     }
 
+    // Flush the journal before creating files or exposing an active edit to prevent file leaks,
+    // wedged entries, or stray DIRTY records if writing or flushing DIRTY fails.
+    writeDirtyAndFlush(key);
+
+    if (entry == null) {
+      entry = new Entry(key);
+      lruEntries.put(key, entry);
+    }
     Editor editor = new Editor(entry);
     entry.currentEditor = editor;
-
-    // Flush the journal before creating files to prevent file leaks.
-    journalWriter.append(DIRTY);
-    journalWriter.append(' ');
-    journalWriter.append(key);
-    journalWriter.append('\n');
-    flushWriter(journalWriter);
     return editor;
+  }
+
+  private void writeDirtyAndFlush(String key) throws IOException {
+    JournalWriter buffered = bufferedJournalWriter;
+    int savedCount = buffered != null ? buffered.snapshotCount() : 0;
+    long savedFlushCount = buffered != null ? buffered.snapshotFlushCount() : 0L;
+    boolean flushed = false;
+    try {
+      journalWriter.append(DIRTY + ' ' + key + '\n');
+      flushWriter(journalWriter);
+      flushed = true;
+    } finally {
+      if (!flushed && buffered != null && buffered == bufferedJournalWriter) {
+        buffered.rollbackTo(savedCount, savedFlushCount);
+      }
+    }
   }
 
   /** Returns the directory where this cache stores its data. */
@@ -677,6 +699,7 @@ public final class DiskLruCache implements Closeable {
     } finally {
       Writer writer = journalWriter;
       journalWriter = null;
+      bufferedJournalWriter = null;
       if (writer != null) {
         try {
           closeWriter(writer);
@@ -693,6 +716,7 @@ public final class DiskLruCache implements Closeable {
   private synchronized void closeCorruptCacheQuietly() {
     Writer writer = journalWriter;
     journalWriter = null;
+    bufferedJournalWriter = null;
     executorService.shutdown();
     if (writer != null) {
       try {
@@ -967,6 +991,170 @@ public final class DiskLruCache implements Closeable {
 
     public File getDirtyFile() {
       return new File(directory, key + ".0.tmp");
+    }
+  }
+
+  /**
+   * Buffered US-ASCII writer for the active journal file that supports rolling back uncommitted
+   * trailing records when a write or flush fails.
+   */
+  private static final class JournalWriter extends Writer {
+    private static final int DEFAULT_BUFFER_SIZE = 8192;
+
+    private final OutputStream out;
+    private byte[] buffer = new byte[DEFAULT_BUFFER_SIZE];
+    private int count;
+    private long flushCount;
+    private boolean closed;
+
+    JournalWriter(OutputStream out) {
+      this.out = out;
+    }
+
+    long snapshotFlushCount() {
+      synchronized (lock) {
+        return flushCount;
+      }
+    }
+
+    int snapshotCount() {
+      synchronized (lock) {
+        return count;
+      }
+    }
+
+    void rollbackTo(int savedCount, long savedFlushCount) {
+      synchronized (lock) {
+        if (closed) {
+          return;
+        }
+        if (flushCount == savedFlushCount) {
+          if (savedCount < count) {
+            count = savedCount;
+          }
+        } else {
+          count = 0;
+        }
+      }
+    }
+
+    @Override
+    public void write(int c) throws IOException {
+      synchronized (lock) {
+        ensureOpen();
+        prepareWrite(1);
+        buffer[count++] = encodeAscii((char) c);
+      }
+    }
+
+    @Override
+    public void write(char[] cbuf, int off, int len) throws IOException {
+      validateBounds(cbuf.length, off, len);
+      synchronized (lock) {
+        ensureOpen();
+        if (len == 0) {
+          return;
+        }
+        prepareWrite(len);
+        for (int i = 0; i < len; i++) {
+          buffer[count++] = encodeAscii(cbuf[off + i]);
+        }
+      }
+    }
+
+    @Override
+    public void write(String str, int off, int len) throws IOException {
+      validateBounds(str.length(), off, len);
+      synchronized (lock) {
+        ensureOpen();
+        if (len == 0) {
+          return;
+        }
+        prepareWrite(len);
+        for (int i = 0; i < len; i++) {
+          buffer[count++] = encodeAscii(str.charAt(off + i));
+        }
+      }
+    }
+
+    @Override
+    public void flush() throws IOException {
+      synchronized (lock) {
+        ensureOpen();
+        flushBuffer();
+        out.flush();
+      }
+    }
+
+    @Override
+    public void close() throws IOException {
+      synchronized (lock) {
+        if (closed) {
+          return;
+        }
+        Throwable failure = null;
+        try {
+          flushBuffer();
+        } catch (Throwable t) {
+          failure = t;
+        } finally {
+          closed = true;
+          try {
+            out.close();
+          } catch (Throwable t) {
+            if (failure == null) {
+              failure = t;
+            }
+          }
+          buffer = null;
+        }
+        rethrowIfPresent(failure);
+      }
+    }
+
+    private void ensureOpen() throws IOException {
+      if (closed) {
+        throw new IOException("Stream closed");
+      }
+    }
+
+    private void prepareWrite(int incomingChars) throws IOException {
+      if (count > 0 && incomingChars > DEFAULT_BUFFER_SIZE - count) {
+        flushBuffer();
+      }
+      ensureCapacity(count + incomingChars);
+    }
+
+    private static void validateBounds(int sourceLength, int off, int len) {
+      if (off < 0
+          || off > sourceLength
+          || len < 0
+          || off + len > sourceLength
+          || off + len < 0) {
+        throw new IndexOutOfBoundsException();
+      }
+    }
+
+    private void ensureCapacity(int minCapacity) {
+      if (minCapacity > buffer.length) {
+        int newCapacity = buffer.length << 1;
+        if (newCapacity < minCapacity) {
+          newCapacity = minCapacity;
+        }
+        buffer = Arrays.copyOf(buffer, newCapacity);
+      }
+    }
+
+    private void flushBuffer() throws IOException {
+      if (count > 0) {
+        out.write(buffer, 0, count);
+        count = 0;
+        flushCount++;
+      }
+    }
+
+    private static byte encodeAscii(char c) {
+      return c < 0x80 ? (byte) c : (byte) '?';
     }
   }
 

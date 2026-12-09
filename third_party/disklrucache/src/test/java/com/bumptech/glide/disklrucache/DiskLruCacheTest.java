@@ -1022,6 +1022,181 @@ public final class DiskLruCacheTest {
     assertThat(cache.executorService.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
   }
 
+  @Test public void editDirtyFlushFailureDoesNotWedgeNewOrExistingEntry() throws Exception {
+    // Case 1: Fresh key failing DIRTY flush must not insert a dangling entry or block retry/remove.
+    installFailingJournalWriter(/* failWrite= */ false, /* failFlush= */ true, false);
+    try {
+      cache.edit("fresh");
+      Assert.fail();
+    } catch (IOException expected) {
+    }
+    assertThat(cache.remove("fresh")).isFalse();
+    assertThat(cache.get("fresh")).isNull();
+
+    DiskLruCache.Editor freshEditor = cache.edit("fresh");
+    assertThat(freshEditor).isNotNull();
+    freshEditor.set("fresh-ok");
+    freshEditor.commit();
+    assertValue("fresh", "fresh-ok");
+
+    // Case 2: Existing committed key failing DIRTY flush stays readable and editable.
+    set("existing", "v1");
+    DiskLruCache.Value snapshot = cache.get("existing");
+    assertThat(snapshot).isNotNull();
+    installFailingJournalWriter(/* failWrite= */ false, /* failFlush= */ true, false);
+    try {
+      cache.edit("existing");
+      Assert.fail();
+    } catch (IOException expected) {
+    }
+    assertValue("existing", "v1");
+    DiskLruCache.Editor existingEditor = snapshot.edit();
+    assertThat(existingEditor).isNotNull();
+    existingEditor.set("v2");
+    existingEditor.commit();
+    assertValue("existing", "v2");
+
+    // Case 3: Existing entry remains removable after failed DIRTY flush.
+    set("removable", "bye");
+    installFailingJournalWriter(/* failWrite= */ false, /* failFlush= */ true, false);
+    try {
+      cache.edit("removable");
+      Assert.fail();
+    } catch (IOException expected) {
+    }
+    assertThat(cache.remove("removable")).isTrue();
+    assertAbsent("removable");
+  }
+
+  @Test public void editDirtyWriteFailureDoesNotWedgeNewOrExistingEntry() throws Exception {
+    installFailingJournalWriter(/* failWrite= */ true, /* failFlush= */ false, false);
+    try {
+      cache.edit("fresh");
+      Assert.fail();
+    } catch (IOException expected) {
+    }
+    assertThat(cache.remove("fresh")).isFalse();
+    DiskLruCache.Editor freshEditor = cache.edit("fresh");
+    assertThat(freshEditor).isNotNull();
+    freshEditor.set("fresh-ok");
+    freshEditor.commit();
+    assertValue("fresh", "fresh-ok");
+
+    set("existing", "v1");
+    installFailingJournalWriter(/* failWrite= */ true, /* failFlush= */ false, false);
+    try {
+      cache.edit("existing");
+      Assert.fail();
+    } catch (IOException expected) {
+    }
+    assertValue("existing", "v1");
+    DiskLruCache.Editor existingEditor = cache.edit("existing");
+    assertThat(existingEditor).isNotNull();
+    existingEditor.set("v2");
+    existingEditor.commit();
+    assertValue("existing", "v2");
+  }
+
+  @Test public void editDirtyFailureAfterBufferedReadDoesNotLeakDirtyLineOnReopen()
+      throws Exception {
+    set("preserved", "keep-me");
+    assertValue("preserved", "keep-me");
+
+    // Flush failure after a buffered READ must not flush a stray DIRTY line on later write/close.
+    installFailingJournalWriter(/* failWrite= */ false, /* failFlush= */ true, false);
+    try {
+      cache.edit("preserved");
+      Assert.fail();
+    } catch (IOException expected) {
+    }
+    set("other", "ok");
+    cache.close();
+
+    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    assertValue("preserved", "keep-me");
+    assertValue("other", "ok");
+
+    // Partial DIRTY write after a buffered READ must also roll back cleanly.
+    set("preserved2", "keep-me-2");
+    assertValue("preserved2", "keep-me-2");
+    installFailingJournalWriter(/* failWrite= */ true, /* failFlush= */ false, true);
+    try {
+      cache.edit("preserved2");
+      Assert.fail();
+    } catch (IOException expected) {
+    }
+    cache.close();
+
+    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    assertValue("preserved2", "keep-me-2");
+    assertValue("preserved", "keep-me");
+    assertValue("other", "ok");
+
+    // Buffered READs crossing the 8KB auto-flush boundary before DIRTY flush fails still recover.
+    for (int i = 0; i < 600; i++) {
+      assertValue("preserved", "keep-me");
+    }
+    installFailingJournalWriter(/* failWrite= */ false, /* failFlush= */ true, false);
+    try {
+      cache.edit("preserved");
+      Assert.fail();
+    } catch (IOException expected) {
+    }
+    cache.close();
+
+    cache = DiskLruCache.open(cacheDir, appVersion, Integer.MAX_VALUE);
+    assertValue("preserved", "keep-me");
+  }
+
+  private void installFailingJournalWriter(
+      boolean failWrite, boolean failFlush, final boolean partialWrite) throws Exception {
+    Field writerField = DiskLruCache.class.getDeclaredField("journalWriter");
+    writerField.setAccessible(true);
+    Writer realWriter = (Writer) writerField.get(cache);
+    final AtomicBoolean failNextWrite = new AtomicBoolean(failWrite);
+    final AtomicBoolean failNextFlush = new AtomicBoolean(failFlush);
+    Writer failingWriter = new FilterWriter(realWriter) {
+      @Override
+      public void write(int c) throws IOException {
+        if (failNextWrite.compareAndSet(true, false)) {
+          throw new IOException("simulated disk full on write");
+        }
+        super.write(c);
+      }
+
+      @Override
+      public void write(char[] cbuf, int off, int len) throws IOException {
+        if (failNextWrite.compareAndSet(true, false)) {
+          if (partialWrite && len > 3) {
+            super.write(cbuf, off, 3);
+          }
+          throw new IOException("simulated disk full on write");
+        }
+        super.write(cbuf, off, len);
+      }
+
+      @Override
+      public void write(String str, int off, int len) throws IOException {
+        if (failNextWrite.compareAndSet(true, false)) {
+          if (partialWrite && len > 3) {
+            super.write(str, off, 3);
+          }
+          throw new IOException("simulated disk full on write");
+        }
+        super.write(str, off, len);
+      }
+
+      @Override
+      public void flush() throws IOException {
+        if (failNextFlush.compareAndSet(true, false)) {
+          throw new IOException("simulated disk full on flush");
+        }
+        super.flush();
+      }
+    };
+    writerField.set(cache, failingWriter);
+  }
+
   private void assertJournalEquals(String... expectedBodyLines) throws Exception {
     List<String> expectedLines = new ArrayList<String>();
     expectedLines.add(MAGIC);
