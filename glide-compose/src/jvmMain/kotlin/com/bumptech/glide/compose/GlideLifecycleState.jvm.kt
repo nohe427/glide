@@ -6,6 +6,8 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.ObserverHandle
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.awt.LocalAwtWindow
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import java.awt.Frame
@@ -13,13 +15,19 @@ import java.awt.GraphicsEnvironment
 import java.awt.HeadlessException
 import java.awt.KeyboardFocusManager
 import java.awt.Window
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.ComponentListener
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 public actual fun rememberGlideLifecycleState(): GlideLifecycleState {
     val windowInfo = LocalWindowInfo.current
-    val awtWindow = remember { resolveActiveAwtWindowIfHeadlessSafe() }
+    val localAwtWindow = LocalAwtWindow.current
+    val awtWindow =
+        remember(localAwtWindow) { localAwtWindow ?: resolveActiveAwtWindowIfHeadlessSafe() }
     val observer =
         remember(windowInfo, awtWindow) {
             JvmGlideLifecycleObserver(windowInfo = windowInfo, awtWindow = awtWindow)
@@ -43,12 +51,17 @@ internal class JvmGlideLifecycleObserver(
 ) : RememberObserver {
     private var snapshotHandle: ObserverHandle? = null
     private var windowAdapter: WindowAdapter? = null
+    private var componentListener: ComponentListener? = null
     private var iconified: Boolean = isAwtWindowIconified(awtWindow)
     private var closed: Boolean = false
     private var remembered: Boolean = false
 
     override fun onRemembered() {
         remembered = true
+        iconified = isAwtWindowIconified(awtWindow)
+        if (awtWindow?.isShowing == true) {
+            closed = false
+        }
         registerSnapshotObserverIfNeeded()
         registerAwtWindowListenersIfNeeded()
         syncState()
@@ -103,46 +116,65 @@ internal class JvmGlideLifecycleObserver(
     }
 
     private fun registerAwtWindowListenersIfNeeded() {
-        val targetWindow = awtWindow
-        if (targetWindow == null || windowAdapter != null) {
-            return
+        val targetWindow = awtWindow ?: return
+        if (windowAdapter == null) {
+            val adapter = createWindowAdapter(targetWindow)
+            targetWindow.addWindowListener(adapter)
+            targetWindow.addWindowFocusListener(adapter)
+            targetWindow.addWindowStateListener(adapter)
+            windowAdapter = adapter
         }
-        val adapter =
-            object : WindowAdapter() {
-                override fun windowIconified(e: WindowEvent) {
-                    iconified = true
-                    syncState()
-                }
-
-                override fun windowDeiconified(e: WindowEvent) {
-                    iconified = false
-                    syncState()
-                }
-
-                override fun windowGainedFocus(e: WindowEvent) {
-                    syncState()
-                }
-
-                override fun windowLostFocus(e: WindowEvent) {
-                    syncState()
-                }
-
-                override fun windowOpened(e: WindowEvent) {
-                    closed = false
-                    iconified = isAwtWindowIconified(targetWindow)
-                    syncState()
-                }
-
-                override fun windowClosed(e: WindowEvent) {
-                    closed = true
-                    syncState()
-                }
-            }
-        targetWindow.addWindowListener(adapter)
-        targetWindow.addWindowFocusListener(adapter)
-        targetWindow.addWindowStateListener(adapter)
-        windowAdapter = adapter
+        if (componentListener == null) {
+            val listener = createComponentListener(targetWindow)
+            targetWindow.addComponentListener(listener)
+            componentListener = listener
+        }
     }
+
+    private fun createWindowAdapter(targetWindow: Window): WindowAdapter =
+        object : WindowAdapter() {
+            override fun windowIconified(e: WindowEvent) {
+                iconified = true
+                syncState()
+            }
+
+            override fun windowDeiconified(e: WindowEvent) {
+                iconified = false
+                syncState()
+            }
+
+            override fun windowGainedFocus(e: WindowEvent) {
+                syncState()
+            }
+
+            override fun windowLostFocus(e: WindowEvent) {
+                syncState()
+            }
+
+            override fun windowOpened(e: WindowEvent) {
+                closed = false
+                iconified = isAwtWindowIconified(targetWindow)
+                syncState()
+            }
+
+            override fun windowClosed(e: WindowEvent) {
+                closed = true
+                syncState()
+            }
+        }
+
+    private fun createComponentListener(targetWindow: Window): ComponentListener =
+        object : ComponentAdapter() {
+            override fun componentHidden(e: ComponentEvent) {
+                syncState()
+            }
+
+            override fun componentShown(e: ComponentEvent) {
+                closed = false
+                iconified = isAwtWindowIconified(targetWindow)
+                syncState()
+            }
+        }
 
     private fun cleanup() {
         remembered = false
@@ -156,6 +188,13 @@ internal class JvmGlideLifecycleObserver(
             targetWindow.removeWindowStateListener(adapter)
         }
         windowAdapter = null
+        val listener = componentListener
+        if (targetWindow != null && listener != null) {
+            targetWindow.removeComponentListener(listener)
+        }
+        componentListener = null
+        closed = false
+        iconified = isAwtWindowIconified(targetWindow)
         state.stop()
     }
 }
