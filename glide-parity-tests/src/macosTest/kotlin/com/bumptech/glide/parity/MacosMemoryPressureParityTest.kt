@@ -6,6 +6,7 @@ import com.bumptech.glide.core.AppleMemoryWarningObserver
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
+import com.bumptech.glide.core.MemoryPressure
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
 import com.bumptech.glide.core.load.engine.cache.LruCoreMemoryCache
@@ -26,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import okio.BufferedSource
+import okio.Path
 import okio.Path.Companion.toPath
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSTemporaryDirectory
@@ -59,6 +61,11 @@ internal class MacosMemoryPressureParityTest {
                     core.arrayPool.currentSize > 0,
                     "Expected arrayPool.currentSize > 0 (current=${core.arrayPool.currentSize})",
                 )
+                assertEquals(ARRAY_POOL_CAPACITY_BYTES, core.arrayPool.currentSize)
+
+                core.clearMemory()
+                assertEquals(0L, core.memoryCache.currentSize)
+                assertEquals(0, core.arrayPool.currentSize)
             } finally {
                 core.clearDiskCache()
                 core.shutdown()
@@ -76,19 +83,7 @@ internal class MacosMemoryPressureParityTest {
             val warningName = "com.bumptech.glide.parity.macos.warning.${NSUUID().UUIDString}"
             val backgroundName = "com.bumptech.glide.parity.macos.background.${NSUUID().UUIDString}"
             val notificationCenter = NSNotificationCenter.defaultCenter
-            val core =
-                GlideCore.Builder()
-                    .withAppleDefaults(cacheDirectory = cacheDir)
-                    .memoryCache(LruCoreMemoryCache(cacheCapacity))
-                    .arrayPool(CoreLruArrayPool(ARRAY_POOL_CAPACITY_BYTES))
-                    .components {
-                        append(
-                            ParityBytePayload::class,
-                            BufferedSource::class,
-                            ParityBytePayloadModelLoader.Factory(),
-                        )
-                    }
-                    .build()
+            val core = createObservedMacosCore(cacheDir, cacheCapacity)
             val observer =
                 AppleMemoryWarningObserver(
                     glideCore = core,
@@ -107,7 +102,9 @@ internal class MacosMemoryPressureParityTest {
 
                 notificationCenter.postNotificationName(aName = backgroundName, `object` = null)
                 assertTrue(core.memoryCache.currentSize <= cacheCapacity / 2L)
+                assertTrue(core.memoryCache.currentSize < cacheCapacity)
                 assertTrue(core.arrayPool.currentSize <= ARRAY_POOL_CAPACITY_BYTES / 2)
+                assertTrue(core.arrayPool.currentSize < ARRAY_POOL_CAPACITY_BYTES)
 
                 notificationCenter.postNotificationName(aName = warningName, `object` = null)
                 assertEquals(0L, core.memoryCache.currentSize)
@@ -119,7 +116,65 @@ internal class MacosMemoryPressureParityTest {
             }
 
             assertFalse(observer.isRegistered)
+            notificationCenter.postNotificationName(aName = backgroundName, `object` = null)
+            notificationCenter.postNotificationName(aName = warningName, `object` = null)
         }
+
+    @Test
+    fun macosArrayPoolReachesFull128KiBCapacityAndHalvesOnRunningCriticalAndUiHidden() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val jpegBytes = ParityFixtures.loadExifSample("Landscape_1.jpg")
+            val singleImageBytes = measureSingleImageBytes(jpegBytes)
+            val cacheCapacity = singleImageBytes * CACHE_ENTRY_COUNT
+            val cacheDir =
+                NSTemporaryDirectory().toPath() / "glide-macos-trim-parity-${NSUUID().UUIDString}"
+            val core = createObservedMacosCore(cacheDir, cacheCapacity)
+            try {
+                populateCacheAndArrayPool(core, jpegBytes, "macos-critical", CACHE_ENTRY_COUNT)
+                assertEquals(cacheCapacity, core.memoryCache.currentSize)
+                assertEquals(ARRAY_POOL_CAPACITY_BYTES, core.arrayPool.currentSize)
+
+                core.trimMemory(MemoryPressure.RUNNING_CRITICAL)
+                assertTrue(core.memoryCache.currentSize <= cacheCapacity / 2L)
+                assertTrue(core.memoryCache.currentSize < cacheCapacity)
+                assertEquals(ARRAY_POOL_CAPACITY_BYTES / 2, core.arrayPool.currentSize)
+
+                core.clearMemory()
+                populateCacheAndArrayPool(core, jpegBytes, "macos-uihidden", CACHE_ENTRY_COUNT)
+                assertEquals(cacheCapacity, core.memoryCache.currentSize)
+                assertEquals(ARRAY_POOL_CAPACITY_BYTES, core.arrayPool.currentSize)
+
+                core.trimMemory(MemoryPressure.UI_HIDDEN)
+                assertTrue(core.memoryCache.currentSize <= cacheCapacity / 2L)
+                assertTrue(core.memoryCache.currentSize < cacheCapacity)
+                assertEquals(ARRAY_POOL_CAPACITY_BYTES / 2, core.arrayPool.currentSize)
+
+                core.clearMemory()
+                populateCacheAndArrayPool(core, jpegBytes, "macos-bg", CACHE_ENTRY_COUNT)
+                assertEquals(ARRAY_POOL_CAPACITY_BYTES, core.arrayPool.currentSize)
+                core.trimMemory(MemoryPressure.BACKGROUND)
+                assertEquals(0L, core.memoryCache.currentSize)
+                assertEquals(0, core.arrayPool.currentSize)
+            } finally {
+                core.clearDiskCache()
+                core.shutdown()
+                deleteAppleCacheDirWithRetry(cacheDir)
+            }
+        }
+
+    private fun createObservedMacosCore(cacheDir: Path, memoryCacheCapacityBytes: Long): GlideCore =
+        GlideCore.Builder()
+            .withAppleDefaults(cacheDirectory = cacheDir)
+            .memoryCache(LruCoreMemoryCache(memoryCacheCapacityBytes))
+            .arrayPool(CoreLruArrayPool(ARRAY_POOL_CAPACITY_BYTES))
+            .components {
+                append(
+                    ParityBytePayload::class,
+                    BufferedSource::class,
+                    ParityBytePayloadModelLoader.Factory(),
+                )
+            }
+            .build()
 
     private suspend fun measureSingleImageBytes(jpegBytes: ByteArray): Long {
         val probe = ParityPlatformHarness.createGlideCore()
@@ -173,7 +228,10 @@ internal class MacosMemoryPressureParityTest {
             withContext(Dispatchers.Default) { delay(POLL_INTERVAL) }
         }
         core.arrayPool.clearMemory()
-        repeat(POOL_CHUNKS) { core.arrayPool.put(ByteArray(POOL_CHUNK_BYTES)) }
+        repeat(POOL_CHUNKS) {
+            core.arrayPool.put(ByteArray(POOL_CHUNK_BYTES))
+            core.arrayPool.put(IntArray(POOL_INT_ELEMENTS))
+        }
     }
 
     private companion object {
@@ -184,5 +242,6 @@ internal class MacosMemoryPressureParityTest {
         private const val ARRAY_POOL_CAPACITY_BYTES = 128 * 1024
         private const val POOL_CHUNKS = 4
         private const val POOL_CHUNK_BYTES = 16 * 1024
+        private const val POOL_INT_ELEMENTS = 4 * 1024
     }
 }

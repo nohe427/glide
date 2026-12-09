@@ -14,6 +14,7 @@ import com.bumptech.glide.core.load.model.AppleUrlSessionModelLoader
 import com.bumptech.glide.core.load.model.CoreGlideUrl
 import com.bumptech.glide.core.load.model.CoreLazyHeaders
 import com.bumptech.glide.core.load.model.HttpUrlStringModelLoader
+import com.bumptech.glide.parity.fixtures.ParityFixtures
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
@@ -28,8 +29,13 @@ import kotlinx.coroutines.withTimeout
 import okio.BufferedSource
 
 internal actual suspend fun verifyPlatformDefaultHttpFetcherParity() {
-    // Verify default withAppleDefaults() registers AppleUrlSessionModelLoader &
-    // HttpUrlStringModelLoader.
+    verifyAppleModelLoaderRegistration()
+    verifyMultiHopRedirectPolicy()
+    verifyAppleLoopbackHttp200AndRedirectsViaDefaultCore()
+    verifyMalformedUrlAndCancellationViaDefaultCore()
+}
+
+private fun verifyAppleModelLoaderRegistration() {
     val urlLoader = AppleUrlSessionModelLoader()
     val stringLoader = HttpUrlStringModelLoader(urlLoader)
     val sampleUrl = CoreGlideUrl("https://cdn.example.com/image.jpg")
@@ -40,9 +46,113 @@ internal actual suspend fun verifyPlatformDefaultHttpFetcherParity() {
     assertEquals(CoreDataSource.REMOTE, defaultFetcher.dataSource)
     assertEquals(BufferedSource::class, defaultFetcher.dataClass)
     defaultFetcher.cleanup()
+}
 
-    verifyMultiHopRedirectPolicy()
-    verifyMalformedUrlAndCancellationViaDefaultCore()
+private suspend fun verifyAppleLoopbackHttp200AndRedirectsViaDefaultCore() {
+    val jpegBytes = ParityFixtures.loadExifSample("Landscape_1.jpg")
+    val targetServer =
+        AppleLoopbackHttpServer.start { request ->
+            when (request.target) {
+                "/direct.jpg",
+                "/final.jpg" ->
+                    AppleLoopbackResponse(
+                        statusCode = HTTP_OK,
+                        headers = mapOf("Content-Type" to "image/jpeg"),
+                        body = jpegBytes,
+                    )
+                else -> AppleLoopbackResponse(statusCode = HTTP_NOT_FOUND)
+            }
+        }
+    val originServer =
+        AppleLoopbackHttpServer.start { request ->
+            buildAppleOriginResponse(request.target, targetServer.baseUrl, jpegBytes)
+        }
+
+    // No httpClient -> uses AppleUrlSessionModelLoader + AppleUrlSessionDataFetcher.
+    val glideCore = ParityPlatformHarness.createGlideCore()
+    try {
+        // 1. Direct HTTP 200 OK fetch + JPEG decode via GlideCore.execute.
+        val directUrl = CoreGlideUrl("${targetServer.baseUrl}/direct.jpg", buildAppleTraceHeaders())
+        executeAndAssertLandscapeJpeg(glideCore, directUrl, "direct HTTP 200")
+        assertRetainedAppleSensitiveHeaders(
+            targetServer.requestsForTarget("/direct.jpg").single(),
+            label = "direct HTTP 200",
+        )
+
+        // 2. Multi-hop same-origin -> cross-origin 302 redirect via GlideCore.execute.
+        val redirectUrl = CoreGlideUrl("${originServer.baseUrl}/hop-0", buildAppleTraceHeaders())
+        executeAndAssertLandscapeJpeg(glideCore, redirectUrl, "cross-origin 302")
+        assertRetainedAppleSensitiveHeaders(
+            originServer.requestsForTarget("/hop-1").single(),
+            label = "same-origin hop-1",
+        )
+        assertStrippedAppleSensitiveHeaders(
+            targetServer.requestsForTarget("/final.jpg").single(),
+            label = "cross-origin final.jpg",
+        )
+
+        // 3. Redirect cap (6th redirect aborted), loop detection, HTTP error, and #386 file:// hop.
+        verifyRedirectCapLoopAndNonHttpRedirect(originServer.baseUrl)
+    } finally {
+        ParityPlatformHarness.shutdown(glideCore)
+        originServer.close()
+        targetServer.close()
+        originServer.assertNoUnexpectedErrors()
+        targetServer.assertNoUnexpectedErrors()
+    }
+}
+
+private suspend fun verifyRedirectCapLoopAndNonHttpRedirect(baseUrl: String) {
+    val maxAllowedFetcher = AppleUrlSessionDataFetcher(CoreGlideUrl("$baseUrl/max/0"))
+    try {
+        val bytes = maxAllowedFetcher.fetchBytes(CorePriority.NORMAL)
+        assertTrue(bytes.isNotEmpty(), "Expected 5 redirects to succeed and return JPEG bytes")
+    } finally {
+        maxAllowedFetcher.cleanup()
+    }
+
+    val overflowFetcher = AppleUrlSessionDataFetcher(CoreGlideUrl("$baseUrl/overflow/0"))
+    try {
+        val ex =
+            assertFailsWith<CoreHttpException> { overflowFetcher.fetchBytes(CorePriority.NORMAL) }
+        assertTrue(
+            ex.message.orEmpty().contains("Too many"),
+            "Expected redirect limit error, got ${ex.message}",
+        )
+    } finally {
+        overflowFetcher.cleanup()
+    }
+
+    val loopFetcher = AppleUrlSessionDataFetcher(CoreGlideUrl("$baseUrl/loop-a"))
+    try {
+        val ex = assertFailsWith<CoreHttpException> { loopFetcher.fetchBytes(CorePriority.NORMAL) }
+        assertTrue(
+            ex.message.orEmpty().contains("loop", ignoreCase = true),
+            "Expected redirect loop error, got ${ex.message}",
+        )
+    } finally {
+        loopFetcher.cleanup()
+    }
+
+    val forbiddenFetcher = AppleUrlSessionDataFetcher(CoreGlideUrl("$baseUrl/forbidden"))
+    try {
+        val ex =
+            assertFailsWith<CoreHttpException> { forbiddenFetcher.fetchBytes(CorePriority.NORMAL) }
+        assertEquals(HTTP_FORBIDDEN, ex.statusCode)
+    } finally {
+        forbiddenFetcher.cleanup()
+    }
+
+    val fileRedirectFetcher = AppleUrlSessionDataFetcher(CoreGlideUrl("$baseUrl/bad-file"))
+    try {
+        assertFailsWith<CoreHttpException>(
+            "Expected #386 non-HTTP file:// redirect to fail with CoreHttpException"
+        ) {
+            fileRedirectFetcher.fetchBytes(CorePriority.NORMAL)
+        }
+    } finally {
+        fileRedirectFetcher.cleanup()
+    }
 }
 
 private fun verifyMultiHopRedirectPolicy() {
@@ -206,3 +316,6 @@ private suspend fun verifyInvalidUrlFailure(urlString: String) {
 private val INVALID_URL_CALLBACK_TIMEOUT = 10.seconds
 
 private const val PROBE_DIM = 100
+private const val HTTP_OK = 200
+private const val HTTP_FORBIDDEN = 403
+private const val HTTP_NOT_FOUND = 404
