@@ -257,14 +257,18 @@ class NeuQuant {
         int countdown = delta;
         for (int i = 0; i < samplepixels; ) {
             int pixel = pixels[pix];
-            int b = (pixel & 0xff) << netbiasshift;
-            int g = ((pixel >> 8) & 0xff) << netbiasshift;
-            int r = ((pixel >> 16) & 0xff) << netbiasshift;
-            int j = contest(b, g, r);
+            // Skip fully transparent pixels (alpha == 0) so invisible RGB values (e.g. 0x00000000)
+            // do not compete with opaque colors or bias neurons away from the visible palette.
+            if ((pixel & 0xff000000) != 0) {
+                int b = (pixel & 0xff) << netbiasshift;
+                int g = ((pixel >> 8) & 0xff) << netbiasshift;
+                int r = ((pixel >> 16) & 0xff) << netbiasshift;
+                int j = contest(b, g, r);
 
-            altersingle(alpha, j, b, g, r);
-            if (rad != 0) {
-                alterneigh(rad, j, b, g, r); /* alter neighbours */
+                altersingle(alpha, j, b, g, r);
+                if (rad != 0) {
+                    alterneigh(rad, j, b, g, r); /* alter neighbours */
+                }
             }
 
             pix += step;
@@ -322,6 +326,9 @@ class NeuQuant {
                         if (dist < bestd) {
                             bestd = dist;
                             best = nIdx[i];
+                            if (bestd == 0) {
+                                return best;
+                            }
                         }
                     }
                     i++;
@@ -341,6 +348,9 @@ class NeuQuant {
                         if (dist < bestd) {
                             bestd = dist;
                             best = nIdx[j];
+                            if (bestd == 0) {
+                                return best;
+                            }
                         }
                     }
                     j--;

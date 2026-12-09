@@ -45,6 +45,14 @@ public class AnimatedGifEncoder {
     // automatically.
     private static final double MIN_TRANSPARENT_PERCENTAGE = 4d;
 
+    private static final int MAP_CACHE_SIZE = 1024;
+    private static final int MAP_CACHE_MIN_PIXELS = 512;
+    private static final int MAP_CACHE_PROBE_PIXELS = 1024;
+    private static final int MAP_CACHE_MIN_PROBE_HITS = 32;
+    private static final int MAP_CACHE_HASH_MIX = 0x9E3779B1;
+    private static final int MAP_CACHE_SHIFT = 22; // 32 - log2(MAP_CACHE_SIZE)
+    private static final long MAP_CACHE_KEY_MASK = 0xFFFFFFFF00FFFFFFL;
+
     private static final byte[] GIF89A_HEADER = {'G', 'I', 'F', '8', '9', 'a'};
 
     private static final byte[] NETSCAPE_APP_ID = {
@@ -99,6 +107,10 @@ public class AnimatedGifEncoder {
 
     private boolean hasTransparentPixels;
 
+    private int transparentSlot = -1;
+
+    private int totalTransparentPixels;
+
     private boolean hasPendingFrame = false;
 
     private int pendingX;
@@ -108,6 +120,10 @@ public class AnimatedGifEncoder {
     private NeuQuant neuQuant;
 
     private LZWEncoder lzwEncoder;
+
+    private long[] mapCache;
+
+    private int mapCacheGen;
 
     private final byte[] scratch = new byte[19];
 
@@ -352,6 +368,8 @@ public class AnimatedGifEncoder {
         firstFrame = true;
         transIndex = 0;
         hasTransparentPixels = false;
+        transparentSlot = -1;
+        totalTransparentPixels = 0;
         image = null;
         pendingX = 0;
         pendingY = 0;
@@ -409,9 +427,16 @@ public class AnimatedGifEncoder {
     private void flushPendingFrame() throws IOException {
         hasPendingFrame = false;
         if (transparent != null) {
-            transIndex = findClosest(transparent);
+            if (transparent.intValue() == Color.TRANSPARENT && totalTransparentPixels > 0) {
+                if (transparentSlot < 0) {
+                    mergeClosestOpaqueEntriesAndAssignTransparent(width * height);
+                }
+                transIndex = transparentSlot;
+            } else {
+                transIndex = findClosest(transparent);
+            }
         } else if (hasTransparentPixels) {
-            transIndex = findClosest(Color.TRANSPARENT);
+            transIndex = transparentSlot;
         } else {
             transIndex = 0;
         }
@@ -456,11 +481,15 @@ public class AnimatedGifEncoder {
         closeStream = false;
         firstFrame = true;
         hasTransparentPixels = false;
+        transparentSlot = -1;
+        totalTransparentPixels = 0;
         hasPendingFrame = false;
         pendingX = 0;
         pendingY = 0;
         neuQuant = null;
         lzwEncoder = null;
+        mapCache = null;
+        mapCacheGen = 0;
     }
 
     private static void closeQuietly(@Nullable Closeable closeable) {
@@ -487,58 +516,318 @@ public class AnimatedGifEncoder {
         if (neuQuant == null) {
             neuQuant = new NeuQuant();
         }
-        neuQuant.processPixels(pixelsInt, nPix, sample, colorTab);
+        if (nPix > 0) {
+            neuQuant.processPixels(pixelsInt, nPix, sample, colorTab);
+        }
         Arrays.fill(usedEntry, false);
 
-        int totalTransparentPixels = 0;
-        if (nPix > 0) {
-            final int[] pix = pixelsInt;
-            final byte[] indexed = indexedPixels;
-            final boolean[] used = usedEntry;
-            final NeuQuant nq = neuQuant;
+        transparentSlot = -1;
+        int transparentCount = nPix > 0 ? mapOpaquePixels(nPix) : 0;
 
-            int firstPixel = pix[0];
-            if (firstPixel == Color.TRANSPARENT) {
-                totalTransparentPixels++;
-            }
-            int prevRgb = firstPixel & 0x00ffffff;
-            int prevIndex = nq.map(
-                    firstPixel & 0xff, (firstPixel >> 8) & 0xff, (firstPixel >> 16) & 0xff);
-            used[prevIndex] = true;
-            indexed[0] = (byte) prevIndex;
-
-            for (int i = 1; i < nPix; i++) {
-                int pixel = pix[i];
-                if (pixel == Color.TRANSPARENT) {
-                    totalTransparentPixels++;
-                }
-                int rgb = pixel & 0x00ffffff;
-                int index;
-                if (rgb == prevRgb) {
-                    index = prevIndex;
-                } else {
-                    prevRgb = rgb;
-                    index = nq.map(pixel & 0xff, (pixel >> 8) & 0xff, (pixel >> 16) & 0xff);
-                    prevIndex = index;
-                    used[index] = true;
-                }
-                indexed[i] = (byte) index;
-            }
-        }
-
+        totalTransparentPixels = transparentCount;
         colorDepth = 8;
         palSize = 7;
 
         double transparentPercentage = nPix > 0
-                ? 100 * totalTransparentPixels / (double) nPix
+                ? 100 * transparentCount / (double) nPix
                 : 0d;
         // Assume images with greater where more than n% of the pixels are transparent actually have
         // transparency. See issue #214.
         hasTransparentPixels = transparentPercentage > MIN_TRANSPARENT_PERCENTAGE;
+
+        if (transparentCount > 0) {
+            assignTransparentPixels(nPix, transparentCount);
+        }
+
         if (Log.isLoggable(TAG, Log.DEBUG)) {
             Log.d(TAG, "got pixels for frame with " + transparentPercentage
                 + "% transparent pixels");
         }
+    }
+
+    /**
+     * Maps opaque pixels to palette indices while counting alpha == 0 pixels. For images larger
+     * than {@link #MAP_CACHE_MIN_PIXELS}, probes the opening window with a direct-mapped RGB cache
+     * and keeps caching for the remainder only when repeated non-consecutive colors justify it.
+     */
+    private int mapOpaquePixels(int nPix) {
+        final int[] pix = pixelsInt;
+        final byte[] indexed = indexedPixels;
+        final boolean[] used = usedEntry;
+        final NeuQuant nq = neuQuant;
+
+        if (nPix <= MAP_CACHE_MIN_PIXELS) {
+            return mapOpaqueDirect(pix, indexed, used, nq, 0, nPix);
+        }
+
+        final long[] cache = obtainMapCache();
+        int gen = ++mapCacheGen;
+        if (gen == 0) {
+            Arrays.fill(cache, 0L);
+            gen = mapCacheGen = 1;
+        }
+        final long genBits = ((long) gen) << 32;
+
+        int probeEnd = Math.min(nPix, MAP_CACHE_PROBE_PIXELS);
+        int transparentCount = 0;
+        int cacheHits = 0;
+        // Sentinel -1 is outside 24-bit RGB range so transparent pixels never alias opaque black.
+        int prevRgb = -1;
+        int prevIndex = 0;
+
+        for (int i = 0; i < probeEnd; i++) {
+            int pixel = pix[i];
+            if ((pixel & 0xff000000) == 0) {
+                transparentCount++;
+                continue;
+            }
+            int rgb = pixel & 0x00ffffff;
+            int index;
+            if (rgb == prevRgb) {
+                index = prevIndex;
+            } else {
+                prevRgb = rgb;
+                long expectedKey = genBits | rgb;
+                int slot = (rgb * MAP_CACHE_HASH_MIX) >>> MAP_CACHE_SHIFT;
+                long entry = cache[slot];
+                if ((entry & MAP_CACHE_KEY_MASK) == expectedKey) {
+                    index = (int) (entry >>> 24) & 0xff;
+                    cacheHits++;
+                } else {
+                    index = nq.map(pixel & 0xff, (pixel >> 8) & 0xff, (pixel >> 16) & 0xff);
+                    used[index] = true;
+                    cache[slot] = expectedKey | (((long) index) << 24);
+                }
+                prevIndex = index;
+            }
+            indexed[i] = (byte) index;
+        }
+
+        if (probeEnd < nPix) {
+            if (cacheHits >= MAP_CACHE_MIN_PROBE_HITS) {
+                transparentCount += mapOpaqueCached(
+                        pix, indexed, used, nq, cache, genBits, probeEnd, nPix);
+            } else {
+                transparentCount += mapOpaqueDirect(pix, indexed, used, nq, probeEnd, nPix);
+            }
+        }
+        return transparentCount;
+    }
+
+    private static int mapOpaqueDirect(
+            int[] pix, byte[] indexed, boolean[] used, NeuQuant nq, int start, int end) {
+        int transparentCount = 0;
+        int prevRgb = -1;
+        int prevIndex = 0;
+        for (int i = start; i < end; i++) {
+            int pixel = pix[i];
+            if ((pixel & 0xff000000) == 0) {
+                transparentCount++;
+                continue;
+            }
+            int rgb = pixel & 0x00ffffff;
+            int index;
+            if (rgb == prevRgb) {
+                index = prevIndex;
+            } else {
+                prevRgb = rgb;
+                index = nq.map(pixel & 0xff, (pixel >> 8) & 0xff, (pixel >> 16) & 0xff);
+                used[index] = true;
+                prevIndex = index;
+            }
+            indexed[i] = (byte) index;
+        }
+        return transparentCount;
+    }
+
+    private static int mapOpaqueCached(
+            int[] pix,
+            byte[] indexed,
+            boolean[] used,
+            NeuQuant nq,
+            long[] cache,
+            long genBits,
+            int start,
+            int end) {
+        int transparentCount = 0;
+        int prevRgb = -1;
+        int prevIndex = 0;
+        for (int i = start; i < end; i++) {
+            int pixel = pix[i];
+            if ((pixel & 0xff000000) == 0) {
+                transparentCount++;
+                continue;
+            }
+            int rgb = pixel & 0x00ffffff;
+            int index;
+            if (rgb == prevRgb) {
+                index = prevIndex;
+            } else {
+                prevRgb = rgb;
+                long expectedKey = genBits | rgb;
+                int slot = (rgb * MAP_CACHE_HASH_MIX) >>> MAP_CACHE_SHIFT;
+                long entry = cache[slot];
+                if ((entry & MAP_CACHE_KEY_MASK) == expectedKey) {
+                    index = (int) (entry >>> 24) & 0xff;
+                } else {
+                    index = nq.map(pixel & 0xff, (pixel >> 8) & 0xff, (pixel >> 16) & 0xff);
+                    used[index] = true;
+                    cache[slot] = expectedKey | (((long) index) << 24);
+                }
+                prevIndex = index;
+            }
+            indexed[i] = (byte) index;
+        }
+        return transparentCount;
+    }
+
+    private long[] obtainMapCache() {
+        if (mapCache == null) {
+            mapCache = new long[MAP_CACHE_SIZE];
+        }
+        return mapCache;
+    }
+
+    /**
+     * Maps all alpha == 0 pixels to a dedicated palette slot isolated from opaque colors (including
+     * Color.BLACK), merging the two closest opaque entries when all 256 palette slots are in use.
+     */
+    private void assignTransparentPixels(int nPix, int transparentCount) {
+        final int[] pix = pixelsInt;
+        final byte[] indexed = indexedPixels;
+        final boolean[] used = usedEntry;
+        final byte[] tab = colorTab;
+
+        if (transparentCount == nPix) {
+            transparentSlot = 0;
+            used[0] = true;
+            tab[0] = 0;
+            tab[1] = 0;
+            tab[2] = 0;
+            Arrays.fill(indexed, 0, nPix, (byte) 0);
+            return;
+        }
+
+        int unusedSlot = -1;
+        for (int i = 0; i < 256; i++) {
+            if (!used[i]) {
+                unusedSlot = i;
+                break;
+            }
+        }
+
+        if (unusedSlot >= 0) {
+            transparentSlot = unusedSlot;
+            used[unusedSlot] = true;
+            int offset = unusedSlot * 3;
+            tab[offset] = 0;
+            tab[offset + 1] = 0;
+            tab[offset + 2] = 0;
+            final byte transByte = (byte) unusedSlot;
+            for (int i = 0; i < nPix; i++) {
+                if ((pix[i] & 0xff000000) == 0) {
+                    indexed[i] = transByte;
+                }
+            }
+            return;
+        }
+
+        if (hasTransparentPixels
+                || (transparent != null && transparent.intValue() == Color.TRANSPARENT)) {
+            mergeClosestOpaqueEntriesAndAssignTransparent(nPix);
+            return;
+        }
+
+        // <= 4% transparent pixels and transparency not enabled: map to nearest palette entry so
+        // indexedPixels holds valid indices rather than stale data from a previous frame.
+        final NeuQuant nq = neuQuant;
+        for (int i = 0; i < nPix; i++) {
+            int pixel = pix[i];
+            if ((pixel & 0xff000000) == 0) {
+                int index = nq.map(pixel & 0xff, (pixel >> 8) & 0xff, (pixel >> 16) & 0xff);
+                used[index] = true;
+                indexed[i] = (byte) index;
+            }
+        }
+    }
+
+    /**
+     * Frees one slot among 256 used opaque palette entries by merging the two closest colors,
+     * keeping the more frequent entry's RGB intact, and assigns the freed slot to all alpha == 0
+     * pixels.
+     */
+    private void mergeClosestOpaqueEntriesAndAssignTransparent(int nPix) {
+        final byte[] tab = colorTab;
+        final int[] pix = pixelsInt;
+        final byte[] indexed = indexedPixels;
+
+        int bestA = 0;
+        int bestB = 1;
+        int minDist = Integer.MAX_VALUE;
+        for (int a = 0; a < 255; a++) {
+            int ia = a * 3;
+            int rA = tab[ia] & 0xff;
+            int gA = tab[ia + 1] & 0xff;
+            int bA = tab[ia + 2] & 0xff;
+            for (int b = a + 1; b < 256; b++) {
+                int ib = b * 3;
+                int dr = rA - (tab[ib] & 0xff);
+                int dg = gA - (tab[ib + 1] & 0xff);
+                int db = bA - (tab[ib + 2] & 0xff);
+                int d = dr * dr + dg * dg + db * db;
+                if (d < minDist) {
+                    minDist = d;
+                    bestA = a;
+                    bestB = b;
+                    if (d == 0) {
+                        break;
+                    }
+                }
+            }
+            if (minDist == 0) {
+                break;
+            }
+        }
+
+        int keepIndex = bestA;
+        int evictIndex = bestB;
+        if (minDist > 0) {
+            int countA = 0;
+            int countB = 0;
+            final byte byteA = (byte) bestA;
+            final byte byteB = (byte) bestB;
+            for (int i = 0; i < nPix; i++) {
+                if ((pix[i] & 0xff000000) != 0) {
+                    byte idx = indexed[i];
+                    if (idx == byteA) {
+                        countA++;
+                    } else if (idx == byteB) {
+                        countB++;
+                    }
+                }
+            }
+            if (countB > countA) {
+                keepIndex = bestB;
+                evictIndex = bestA;
+            }
+        }
+
+        final byte keepByte = (byte) keepIndex;
+        final byte evictByte = (byte) evictIndex;
+        for (int i = 0; i < nPix; i++) {
+            if ((pix[i] & 0xff000000) == 0) {
+                indexed[i] = evictByte;
+            } else if (indexed[i] == evictByte) {
+                indexed[i] = keepByte;
+            }
+        }
+
+        transparentSlot = evictIndex;
+        usedEntry[evictIndex] = true;
+        int offset = evictIndex * 3;
+        tab[offset] = 0;
+        tab[offset + 1] = 0;
+        tab[offset + 2] = 0;
     }
 
     /**
@@ -552,13 +841,14 @@ public class AnimatedGifEncoder {
         int r = Color.red(color);
         int g = Color.green(color);
         int b = Color.blue(color);
-        int minpos = 0;
+        int minpos = -1;
         int dmin = 256 * 256 * 256;
         int len = colorTab.length;
         final byte[] tab = colorTab;
         final boolean[] used = usedEntry;
+        final int skipSlot = transparentSlot;
         for (int index = 0, i = 0; i < len; index++, i += 3) {
-            if (!used[index]) {
+            if (!used[index] || index == skipSlot) {
                 continue;
             }
             int dr = r - (tab[i] & 0xff);
@@ -569,6 +859,9 @@ public class AnimatedGifEncoder {
                 dmin = d;
                 minpos = index;
             }
+        }
+        if (minpos == -1) {
+            return skipSlot >= 0 ? skipSlot : 0;
         }
         return minpos;
     }

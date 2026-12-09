@@ -90,7 +90,7 @@ class LZWEncoder {
     // Add a character to the end of the current packet, and if it is 254
     // characters, flush the packet to disk.
     void char_out(byte c, OutputStream outs) throws IOException {
-        accum[a_count++] = c;
+        accum[++a_count] = c;
         if (a_count >= 254) {
             flush_char(outs);
         }
@@ -216,8 +216,8 @@ class LZWEncoder {
     // Flush the packet to disk, and reset the accumulator
     void flush_char(OutputStream outs) throws IOException {
         if (a_count > 0) {
-            outs.write(a_count);
-            outs.write(accum, 0, a_count);
+            accum[0] = (byte) a_count;
+            outs.write(accum, 0, a_count + 1);
             a_count = 0;
         }
     }

@@ -662,6 +662,113 @@ public class ReEncodingGifResourceEncoderTest {
     assertFalse(file.exists());
   }
 
+  @Test
+  public void encode_circleCroppedGifWithBlackContent_preservesOpaqueBlackAndTransparentCorners()
+      throws IOException {
+    int size = 24;
+    Bitmap frame0 = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+    Bitmap frame1 = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+    for (int y = 0; y < size; y++) {
+      for (int x = 0; x < size; x++) {
+        frame0.setPixel(x, y, x < size / 2 ? Color.BLACK : Color.RED);
+        frame1.setPixel(x, y, x < size / 2 ? Color.BLACK : Color.BLUE);
+      }
+    }
+
+    ByteArrayOutputStream sourceOut = new ByteArrayOutputStream();
+    AnimatedGifEncoder sourceEncoder = new AnimatedGifEncoder();
+    assertTrue(sourceEncoder.start(sourceOut));
+    sourceEncoder.addFrame(frame0);
+    sourceEncoder.setDelay(60);
+    sourceEncoder.addFrame(frame1);
+    sourceEncoder.setDelay(80);
+    assertTrue(sourceEncoder.finish());
+
+    when(gifDrawable.getBuffer()).thenReturn(ByteBuffer.wrap(sourceOut.toByteArray()));
+    when(gifDrawable.getIntrinsicWidth()).thenReturn(size);
+    when(gifDrawable.getIntrinsicHeight()).thenReturn(size);
+    // Robolectric's ShadowCanvas does not execute PorterDuff.Mode.SRC_IN BitmapShader draws for
+    // CircleCrop, so apply the equivalent inscribed-circle alpha mask directly at the pixel level.
+    Transformation<Bitmap> circleMaskTransform =
+        new Transformation<Bitmap>() {
+          @NonNull
+          @Override
+          public Resource<Bitmap> transform(
+              @NonNull Context context,
+              @NonNull Resource<Bitmap> toTransform,
+              int outWidth,
+              int outHeight) {
+            Bitmap src = toTransform.get();
+            int w = src.getWidth();
+            int h = src.getHeight();
+            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            double center = (w - 1) * 0.5;
+            double radiusSq = (w * 0.5) * (w * 0.5);
+            for (int y = 0; y < h; y++) {
+              for (int x = 0; x < w; x++) {
+                double dx = x - center;
+                double dy = y - center;
+                out.setPixel(
+                    x, y, (dx * dx + dy * dy <= radiusSq) ? src.getPixel(x, y) : Color.TRANSPARENT);
+              }
+            }
+            return BitmapResource.obtain(out, new BitmapPoolAdapter());
+          }
+
+          @Override
+          public void updateDiskCacheKey(@NonNull MessageDigest messageDigest) {
+            messageDigest.update("circle-mask-transform".getBytes());
+          }
+        };
+    when(gifDrawable.getFrameTransformation()).thenReturn(circleMaskTransform);
+
+    ReEncodingGifResourceEncoder realEncoder =
+        new ReEncodingGifResourceEncoder(
+            ApplicationProvider.getApplicationContext(), new BitmapPoolAdapter());
+    assertTrue(realEncoder.encode(resource, file, options));
+
+    byte[] encoded = ByteBufferUtil.toBytes(ByteBufferUtil.fromFile(file));
+    GifHeaderParser headerParser = new GifHeaderParser();
+    headerParser.setData(encoded);
+    GifHeader header = headerParser.parseHeader();
+    assertThat(header.getStatus()).isEqualTo(GifDecoder.STATUS_OK);
+    assertThat(header.getNumFrames()).isEqualTo(2);
+
+    StandardGifDecoder verifyDecoder =
+        new StandardGifDecoder(new GifBitmapProvider(new BitmapPoolAdapter()));
+    try {
+      verifyDecoder.setData(header, encoded);
+
+      verifyDecoder.advance();
+      Bitmap decoded0 = verifyDecoder.getNextFrame();
+      assertThat(decoded0).isNotNull();
+      // Corners outside the inscribed circle are transparent (~21.5% of pixels).
+      assertThat(Color.alpha(decoded0.getPixel(0, 0))).isEqualTo(0);
+      assertThat(Color.alpha(decoded0.getPixel(size - 1, size - 1))).isEqualTo(0);
+      // Black pixels inside the left half of the circle must remain opaque Color.BLACK.
+      assertThat(decoded0.getPixel(size / 4, size / 2)).isEqualTo(Color.BLACK);
+      int redSide0 = decoded0.getPixel(size - 4, size / 2);
+      assertThat(Color.alpha(redSide0)).isEqualTo(255);
+      assertThat(Color.red(redSide0)).isGreaterThan(200);
+      assertThat(Color.green(redSide0)).isEqualTo(0);
+      assertThat(Color.blue(redSide0)).isEqualTo(0);
+
+      verifyDecoder.advance();
+      Bitmap decoded1 = verifyDecoder.getNextFrame();
+      assertThat(decoded1).isNotNull();
+      assertThat(Color.alpha(decoded1.getPixel(0, 0))).isEqualTo(0);
+      assertThat(Color.alpha(decoded1.getPixel(size - 1, size - 1))).isEqualTo(0);
+      assertThat(decoded1.getPixel(size / 4, size / 2)).isEqualTo(Color.BLACK);
+      int blueSide1 = decoded1.getPixel(size - 4, size / 2);
+      assertThat(Color.alpha(blueSide1)).isEqualTo(255);
+      assertThat(Color.blue(blueSide1)).isGreaterThan(200);
+      assertThat(Color.red(blueSide1)).isEqualTo(0);
+      assertThat(Color.green(blueSide1)).isEqualTo(0);
+    } finally {
+      verifyDecoder.clear();
+    }
+  }
+
   private static Bitmap createSolidBitmap(int width, int height, int color) {
     Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
     bitmap.eraseColor(color);

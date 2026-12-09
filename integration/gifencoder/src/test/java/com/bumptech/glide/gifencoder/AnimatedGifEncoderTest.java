@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -417,6 +418,200 @@ public class AnimatedGifEncoderTest {
     assertThat(decoded.loopCount).isEqualTo(GifHeader.NETSCAPE_LOOP_COUNT_DOES_NOT_EXIST);
     assertThat(decoded.width).isEqualTo(6);
     assertThat(decoded.height).isEqualTo(6);
+  }
+
+  @Test
+  public void addFrame_halfTransparentAndHalfBlack_preservesOpaqueBlackAndTransparency() {
+    // Include both contiguous halves and alternating black/transparent pixels to cover the
+    // rgb == prevRgb fast path in analyzePixels().
+    Bitmap frame0 = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+    for (int y = 0; y < 16; y++) {
+      for (int x = 0; x < 16; x++) {
+        if (y < 8) {
+          frame0.setPixel(x, y, Color.TRANSPARENT);
+        } else if (y < 12) {
+          frame0.setPixel(x, y, Color.BLACK);
+        } else {
+          frame0.setPixel(x, y, (x % 2 == 0) ? Color.TRANSPARENT : Color.BLACK);
+        }
+      }
+    }
+
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    AnimatedGifEncoder encoder = new AnimatedGifEncoder();
+    assertTrue(encoder.start(out));
+    assertTrue(encoder.addFrame(frame0));
+    assertTrue(encoder.finish());
+
+    byte[] gifBytes = out.toByteArray();
+    List<GceFields> gces = parseGceBlocks(gifBytes);
+    assertThat(gces).hasSize(1);
+    assertThat(gces.get(0).transparentFlag).isTrue();
+
+    DecodedGif decoded = decodeGif(gifBytes);
+    assertThat(decoded.frames).hasSize(1);
+    Bitmap decodedFrame = decoded.frames.get(0);
+    for (int y = 0; y < 16; y++) {
+      for (int x = 0; x < 16; x++) {
+        int expected = frame0.getPixel(x, y);
+        int actual = decodedFrame.getPixel(x, y);
+        if (expected == Color.TRANSPARENT) {
+          assertThat(Color.alpha(actual)).isEqualTo(0);
+        } else {
+          assertThat(actual).isEqualTo(Color.BLACK);
+        }
+      }
+    }
+  }
+
+  @Test
+  public void addFrame_256PlusDistinctColorsWithBlackAndTransparent_preservesOpaqueBlack() {
+    // 96x96 = 9216 pixels with 256+ distinct opaque RGB colors (rows 0..71), Color.BLACK
+    // (rows 72..83), and Color.TRANSPARENT (rows 84..95, 12.5% > 4%). At quality 1, NeuQuant
+    // populates all 256 opaque palette slots, exercising the closest-pair merge path.
+    int size = 96;
+    Bitmap frame = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+    Random rng = new Random(18L);
+    for (int y = 0; y < size; y++) {
+      for (int x = 0; x < size; x++) {
+        if (y >= size * 7 / 8) {
+          frame.setPixel(x, y, Color.TRANSPARENT);
+        } else if (y >= size * 6 / 8) {
+          frame.setPixel(x, y, Color.BLACK);
+        } else {
+          frame.setPixel(x, y, Color.rgb(rng.nextInt(256), rng.nextInt(256), rng.nextInt(256)));
+        }
+      }
+    }
+
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    AnimatedGifEncoder encoder = new AnimatedGifEncoder();
+    encoder.setQuality(1);
+    assertTrue(encoder.start(out));
+    assertTrue(encoder.addFrame(frame));
+    assertTrue(encoder.finish());
+
+    DecodedGif decoded = decodeGif(out.toByteArray());
+    assertThat(decoded.frames).hasSize(1);
+    Bitmap decodedFrame = decoded.frames.get(0);
+
+    for (int y = 0; y < size * 6 / 8; y++) {
+      for (int x = 0; x < size; x++) {
+        assertThat(Color.alpha(decodedFrame.getPixel(x, y))).isEqualTo(255);
+      }
+    }
+    for (int y = size * 6 / 8; y < size * 7 / 8; y++) {
+      for (int x = 0; x < size; x++) {
+        assertThat(decodedFrame.getPixel(x, y)).isEqualTo(Color.BLACK);
+      }
+    }
+    for (int y = size * 7 / 8; y < size; y++) {
+      for (int x = 0; x < size; x++) {
+        assertThat(Color.alpha(decodedFrame.getPixel(x, y))).isEqualTo(0);
+      }
+    }
+  }
+
+  @Test
+  public void setTransparent_explicitColorPreAndPostAddFrame_preservesFindClosestBehavior() {
+    Bitmap frame = Bitmap.createBitmap(12, 12, Bitmap.Config.ARGB_8888);
+    for (int y = 0; y < 12; y++) {
+      for (int x = 0; x < 12; x++) {
+        if (y < 4) {
+          frame.setPixel(x, y, Color.TRANSPARENT);
+        } else if (y < 8) {
+          frame.setPixel(x, y, Color.BLACK);
+        } else {
+          frame.setPixel(x, y, Color.RED);
+        }
+      }
+    }
+
+    // Pre-addFrame setTransparent(Color.BLACK): Color.BLACK becomes transparent, Color.RED stays
+    // opaque.
+    ByteArrayOutputStream preBlackKeyOut = new ByteArrayOutputStream();
+    AnimatedGifEncoder encoder = new AnimatedGifEncoder();
+    encoder.setTransparent(Color.BLACK);
+    assertTrue(encoder.start(preBlackKeyOut));
+    assertTrue(encoder.addFrame(frame));
+    assertTrue(encoder.finish());
+
+    DecodedGif preBlackKeyGif = decodeGif(preBlackKeyOut.toByteArray());
+    assertThat(Color.alpha(preBlackKeyGif.frames.get(0).getPixel(0, 5))).isEqualTo(0);
+    assertThat(Color.alpha(preBlackKeyGif.frames.get(0).getPixel(0, 10))).isEqualTo(255);
+    assertThat(Color.red(preBlackKeyGif.frames.get(0).getPixel(0, 10))).isGreaterThan(180);
+
+    // Post-addFrame setTransparent(Color.BLACK): Color.BLACK becomes transparent, Color.RED stays
+    // opaque.
+    ByteArrayOutputStream blackKeyOut = new ByteArrayOutputStream();
+    assertTrue(encoder.start(blackKeyOut));
+    assertTrue(encoder.addFrame(frame));
+    encoder.setTransparent(Color.BLACK);
+    assertTrue(encoder.finish());
+
+    DecodedGif blackKeyGif = decodeGif(blackKeyOut.toByteArray());
+    assertThat(Color.alpha(blackKeyGif.frames.get(0).getPixel(0, 5))).isEqualTo(0);
+    int redPixelAfterBlackKey = blackKeyGif.frames.get(0).getPixel(0, 10);
+    assertThat(Color.alpha(redPixelAfterBlackKey)).isEqualTo(255);
+    assertThat(Color.red(redPixelAfterBlackKey)).isGreaterThan(180);
+    assertThat(Color.green(redPixelAfterBlackKey)).isEqualTo(0);
+    assertThat(Color.blue(redPixelAfterBlackKey)).isEqualTo(0);
+
+    // Post-addFrame setTransparent(Color.RED): Color.RED becomes transparent, Color.BLACK stays
+    // opaque Color.BLACK.
+    ByteArrayOutputStream redKeyOut = new ByteArrayOutputStream();
+    assertTrue(encoder.start(redKeyOut));
+    assertTrue(encoder.addFrame(frame));
+    encoder.setTransparent(Color.RED);
+    assertTrue(encoder.finish());
+
+    DecodedGif redKeyGif = decodeGif(redKeyOut.toByteArray());
+    assertThat(redKeyGif.frames.get(0).getPixel(0, 5)).isEqualTo(Color.BLACK);
+    assertThat(Color.alpha(redKeyGif.frames.get(0).getPixel(0, 10))).isEqualTo(0);
+
+    // Post-addFrame setTransparent(Color.TRANSPARENT): Color.TRANSPARENT is transparent and
+    // Color.BLACK remains opaque.
+    ByteArrayOutputStream transKeyOut = new ByteArrayOutputStream();
+    assertTrue(encoder.start(transKeyOut));
+    assertTrue(encoder.addFrame(frame));
+    encoder.setTransparent(Color.TRANSPARENT);
+    assertTrue(encoder.finish());
+
+    DecodedGif transKeyGif = decodeGif(transKeyOut.toByteArray());
+    assertThat(Color.alpha(transKeyGif.frames.get(0).getPixel(0, 1))).isEqualTo(0);
+    assertThat(transKeyGif.frames.get(0).getPixel(0, 5)).isEqualTo(Color.BLACK);
+    int redPixelAfterTransKey = transKeyGif.frames.get(0).getPixel(0, 10);
+    assertThat(Color.alpha(redPixelAfterTransKey)).isEqualTo(255);
+    assertThat(Color.red(redPixelAfterTransKey)).isGreaterThan(180);
+  }
+
+  @Test
+  public void addFrame_alphaZeroNonZeroRgb_treatedAsTransparentWithoutAliasingOpaqueColor() {
+    Bitmap frame = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
+    int transparentRed = 0x00FF0000;
+    for (int y = 0; y < 10; y++) {
+      for (int x = 0; x < 10; x++) {
+        if (y < 5) {
+          frame.setPixel(x, y, transparentRed);
+        } else {
+          frame.setPixel(x, y, Color.RED);
+        }
+      }
+    }
+
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    AnimatedGifEncoder encoder = new AnimatedGifEncoder();
+    assertTrue(encoder.start(out));
+    assertTrue(encoder.addFrame(frame));
+    assertTrue(encoder.finish());
+
+    DecodedGif decoded = decodeGif(out.toByteArray());
+    assertThat(Color.alpha(decoded.frames.get(0).getPixel(0, 0))).isEqualTo(0);
+    int opaquePixel = decoded.frames.get(0).getPixel(0, 9);
+    assertThat(Color.alpha(opaquePixel)).isEqualTo(255);
+    assertThat(Color.red(opaquePixel)).isGreaterThan(240);
+    assertThat(Color.green(opaquePixel)).isEqualTo(0);
+    assertThat(Color.blue(opaquePixel)).isEqualTo(0);
   }
 
   private static void assertNoOpenFileDescriptorsFor(File target) throws IOException {
