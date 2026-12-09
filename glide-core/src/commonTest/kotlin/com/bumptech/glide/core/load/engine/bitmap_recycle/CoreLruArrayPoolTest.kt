@@ -214,11 +214,84 @@ public class CoreLruArrayPoolTest {
         assertNotSame(validBytes2, pool.getExactByteArray(SIZE_FOUR))
     }
 
+    @Test
+    public fun zeroMaxSizePoolNeverRetainsGroupedMapEntriesOrArrays() {
+        val zeroPool = CoreLruArrayPool(0)
+        for (size in 0 until DISTINCT_MISS_ITERATIONS) {
+            assertEquals(size, zeroPool.getByteArray(size).size)
+            assertEquals(size, zeroPool.getExactByteArray(size).size)
+            assertEquals(size, zeroPool.getIntArray(size).size)
+            assertEquals(size, zeroPool.getExactIntArray(size).size)
+        }
+        zeroPool.put(ByteArray(SIZE_SIXTEEN))
+        zeroPool.put(IntArray(SIZE_EIGHT))
+        zeroPool.trimMemory(MemoryPressure.UI_HIDDEN)
+        zeroPool.clearMemory()
+
+        assertEquals(0, zeroPool.currentSize)
+        assertFalse(zeroPool.hasPooledSizes())
+        assertEquals(0, zeroPool.groupedMapEntryCount())
+    }
+
+    @Test
+    public fun oversizedAndEmptyPoolMissesNeverRetainGroupedMapEntries() {
+        val boundedPool = CoreLruArrayPool(BOUNDED_POOL_SIZE)
+
+        // Empty-pool 0-length gets and exact 0-length gets must leave groupedMap empty.
+        repeat(ZERO_PUT_REPEAT) {
+            assertEquals(0, boundedPool.getByteArray(0).size)
+            assertEquals(0, boundedPool.getExactByteArray(0).size)
+            assertEquals(0, boundedPool.getIntArray(0).size)
+            assertEquals(0, boundedPool.getExactIntArray(0).size)
+        }
+        assertEquals(0, boundedPool.groupedMapEntryCount())
+
+        // Oversized misses (> maxSize / 2) for both byte and int arrays must not enter groupedMap.
+        val minOversizedBytes = (BOUNDED_POOL_SIZE / 2) + 1
+        for (offset in 0 until OVERSIZED_MISS_ITERATIONS) {
+            val byteSize = minOversizedBytes + offset
+            assertEquals(byteSize, boundedPool.getByteArray(byteSize).size)
+            assertEquals(byteSize, boundedPool.getExactByteArray(byteSize).size)
+
+            val intSize =
+                (BOUNDED_POOL_SIZE / 2 / ArrayKind.INT_ARRAY.elementSizeInBytes) + 1 + offset
+            assertEquals(intSize, boundedPool.getIntArray(intSize).size)
+            assertEquals(intSize, boundedPool.getExactIntArray(intSize).size)
+        }
+        assertEquals(0, boundedPool.groupedMapEntryCount())
+
+        // Poolable-sized misses on an empty pool must also leave groupedMap empty.
+        for (size in 1..POOLABLE_MISS_RANGE) {
+            assertEquals(size, boundedPool.getByteArray(size).size)
+            assertEquals(size, boundedPool.getExactByteArray(size).size)
+            assertEquals(size, boundedPool.getIntArray(size).size)
+            assertEquals(size, boundedPool.getExactIntArray(size).size)
+        }
+        assertEquals(0, boundedPool.groupedMapEntryCount())
+
+        // With one pooled array, misses on other sizes do not grow groupedMap, and hitting it
+        // empties groupedMap cleanly (including getByteArray(0) reuse when <= half full).
+        val pooledBytes = ByteArray(SIZE_SIXTEEN)
+        boundedPool.put(pooledBytes)
+        assertEquals(1, boundedPool.groupedMapEntryCount())
+        assertEquals(SIZE_EIGHT, boundedPool.getExactByteArray(SIZE_EIGHT).size)
+        assertEquals(SIZE_NINE, boundedPool.getExactByteArray(SIZE_NINE).size)
+        assertEquals(1, boundedPool.groupedMapEntryCount())
+
+        assertSame(pooledBytes, boundedPool.getByteArray(0))
+        assertEquals(0, boundedPool.currentSize)
+        assertEquals(0, boundedPool.groupedMapEntryCount())
+    }
+
     private companion object {
         private const val MAX_SIZE = 10
         private const val MAX_PUT_SIZE = MAX_SIZE / 2
         private const val LARGE_POOL_SIZE = 100
         private const val INT_POOL_SIZE = 64
+        private const val BOUNDED_POOL_SIZE = 4096
+        private const val DISTINCT_MISS_ITERATIONS = 1024
+        private const val OVERSIZED_MISS_ITERATIONS = 256
+        private const val POOLABLE_MISS_RANGE = 128
         private const val THREE_DISTINCT = 3
         private const val THREE_ARRAYS = 3
         private const val ZERO_PUT_REPEAT = 32

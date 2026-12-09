@@ -34,6 +34,9 @@ internal class GroupedLinkedMap<K : Poolable, V : Any> {
     private val head = LinkedEntry<K, V>(key = null)
     private val keyToEntry = HashMap<K, LinkedEntry<K, V>>()
 
+    internal val entryCount: Int
+        get() = keyToEntry.size
+
     fun put(key: K, value: V) {
         var entry = keyToEntry[key]
         if (entry == null) {
@@ -47,15 +50,18 @@ internal class GroupedLinkedMap<K : Poolable, V : Any> {
     }
 
     fun get(key: K): V? {
-        var entry = keyToEntry[key]
+        val entry = keyToEntry[key]
+        key.offer()
         if (entry == null) {
-            entry = LinkedEntry(key)
-            keyToEntry[key] = entry
-        } else {
-            key.offer()
+            return null
         }
-        makeHead(entry)
-        return entry.removeLast()
+        val removed = entry.removeLast()
+        if (entry.isEmpty()) {
+            unlinkAndOffer(entry)
+        } else {
+            makeHead(entry)
+        }
+        return removed
     }
 
     fun removeLast(): V? {
@@ -63,17 +69,25 @@ internal class GroupedLinkedMap<K : Poolable, V : Any> {
         while (last !== head) {
             val removed = last.removeLast()
             if (removed != null) {
+                if (last.isEmpty()) {
+                    unlinkAndOffer(last)
+                }
                 return removed
             }
-            removeEntry(last)
-            val entryKey = last.key
-            if (entryKey != null) {
-                keyToEntry.remove(entryKey)
-                entryKey.offer()
-            }
-            last = last.prev
+            val prev = last.prev
+            unlinkAndOffer(last)
+            last = prev
         }
         return null
+    }
+
+    private fun unlinkAndOffer(entry: LinkedEntry<K, V>) {
+        removeEntry(entry)
+        val entryKey = entry.key
+        if (entryKey != null) {
+            keyToEntry.remove(entryKey)
+            entryKey.offer()
+        }
     }
 
     private fun makeHead(entry: LinkedEntry<K, V>) {
@@ -104,6 +118,8 @@ internal class GroupedLinkedMap<K : Poolable, V : Any> {
         private var values: MutableList<V>? = null
         var next: LinkedEntry<K, V> = this
         var prev: LinkedEntry<K, V> = this
+
+        fun isEmpty(): Boolean = values.isNullOrEmpty()
 
         fun removeLast(): V? {
             val list = values
