@@ -11,7 +11,7 @@ import kotlinx.coroutines.launch
 
 class GalleryViewModel(
   application: Application,
-  useBenchmarkFixtures: Boolean = false,
+  private val useBenchmarkFixtures: Boolean = false,
 ) : AndroidViewModel(application) {
   private val mediaStoreDataSource = MediaStoreDataSource(application)
 
@@ -27,6 +27,13 @@ class GalleryViewModel(
           mediaStoreDataSource.loadMediaStoreData()
         }
       sourceFlow.collect { _uiState.value = it }
+    }
+  }
+
+  /** Triggers a MediaStore re-query when not running in benchmark fixture mode. */
+  fun refresh() {
+    if (!useBenchmarkFixtures) {
+      mediaStoreDataSource.refresh()
     }
   }
 

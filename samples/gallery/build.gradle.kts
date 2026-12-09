@@ -20,7 +20,9 @@ android {
 
     defaultConfig {
         minSdk = 29
-        targetSdk = libs.versions.target.sdk.version.get().toInt()
+        // Override targetSdk locally to match compileSdk (>= 34) for Android 13+ granular media
+        // and Android 14+ Selected Photos Access without altering shared libs.versions.toml.
+        targetSdk = libs.versions.compile.sdk.version.get().toInt()
         versionCode = 1
         versionName = "1.0"
     }

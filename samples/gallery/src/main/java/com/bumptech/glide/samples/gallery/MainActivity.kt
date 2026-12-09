@@ -147,11 +147,13 @@ class MainActivity : FragmentActivity(), View.OnClickListener {
     super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     if (requestCode == REQUEST_READ_STORAGE) {
       if (isGrantResultAuthorized(permissions, grantResults, PERMISSIONS_REQUEST.size)) {
-        if (supportFragmentManager.findFragmentById(R.id.fragment_container) == null) {
+        val existingFragment = supportFragmentManager.findFragmentById(R.id.fragment_container)
+        if (existingFragment == null) {
           attachGalleryFragment()
         } else {
           galleryAttached = true
           permissionDeniedContainer?.visibility = View.GONE
+          (existingFragment as? HorizontalGalleryFragment)?.refreshMediaStoreData()
         }
       } else {
         showPermissionDeniedUi()

@@ -189,6 +189,119 @@ class MediaStoreDataSourceTest {
     assertThat(emptyResult).isEmpty()
   }
 
+  @Test
+  fun refresh_triggersNewQueryWithoutContentObserverChange() = runBlocking {
+    provider.rows =
+      listOf(MediaRow(id = 1L, isVideo = false, mimeType = "image/jpeg", displayName = "one.jpg"))
+    val dataSource = MediaStoreDataSource(app)
+    val emissions = mutableListOf<List<MediaStoreData>>()
+    val firstEmitted = CountDownLatch(1)
+    val secondEmitted = CountDownLatch(2)
+
+    val job =
+      launch(Dispatchers.Default) {
+        dataSource.loadMediaStoreData().collect { list ->
+          synchronized(emissions) { emissions.add(list) }
+          firstEmitted.countDown()
+          secondEmitted.countDown()
+        }
+      }
+
+    assertThat(firstEmitted.await(5, TimeUnit.SECONDS)).isTrue()
+    provider.rows =
+      listOf(
+        MediaRow(id = 1L, isVideo = false, mimeType = "image/jpeg", displayName = "one.jpg"),
+        MediaRow(id = 2L, isVideo = true, mimeType = "video/mp4", displayName = "two.mp4"),
+      )
+    dataSource.refresh()
+
+    assertThat(secondEmitted.await(5, TimeUnit.SECONDS)).isTrue()
+    job.cancelAndJoin()
+
+    assertThat(provider.queryCount.get()).isEqualTo(2)
+    assertThat(emissions[0].map { it.displayName }).containsExactly("one.jpg")
+    assertThat(emissions[1].map { it.displayName }).containsExactly("one.jpg", "two.mp4").inOrder()
+  }
+
+  @Test
+  fun refresh_conflatesRapidCallsWhileQueryInFlightAndCleansUpOnCancel() = runBlocking {
+    val firstStarted = CountDownLatch(1)
+    val allowFirstToFinish = CountDownLatch(1)
+    val secondEmitted = CountDownLatch(2)
+    provider.onQuery = { seq ->
+      if (seq == 1) {
+        firstStarted.countDown()
+        allowFirstToFinish.await(5, TimeUnit.SECONDS)
+      }
+      listOf(
+        MediaRow(
+          id = seq.toLong(),
+          isVideo = false,
+          mimeType = "image/jpeg",
+          displayName = "refresh_$seq.jpg",
+        )
+      )
+    }
+
+    val dataSource = MediaStoreDataSource(app)
+    val emissions = mutableListOf<List<MediaStoreData>>()
+    val job =
+      launch(Dispatchers.Default) {
+        dataSource.loadMediaStoreData().collect { list ->
+          synchronized(emissions) { emissions.add(list) }
+          secondEmitted.countDown()
+        }
+      }
+
+    assertThat(firstStarted.await(5, TimeUnit.SECONDS)).isTrue()
+    repeat(10) { dataSource.refresh() }
+    allowFirstToFinish.countDown()
+
+    assertThat(secondEmitted.await(5, TimeUnit.SECONDS)).isTrue()
+    Thread.sleep(50)
+    job.cancelAndJoin()
+
+    assertThat(provider.queryCount.get()).isEqualTo(2)
+    assertThat(emissions.map { it.single().displayName })
+      .containsExactly("refresh_1.jpg", "refresh_2.jpg")
+      .inOrder()
+
+    dataSource.refresh()
+    Thread.sleep(50)
+    assertThat(provider.queryCount.get()).isEqualTo(2)
+  }
+
+  @Test
+  fun refresh_whenNoActiveCollectors_isNoOpAndNextCollectionLoadsCurrentRows() {
+    runBlocking {
+      val dataSource = MediaStoreDataSource(app)
+      dataSource.refresh()
+      assertThat(provider.queryCount.get()).isEqualTo(0)
+
+      provider.rows =
+        listOf(MediaRow(id = 7L, isVideo = false, mimeType = "image/jpeg", displayName = "new.jpg"))
+      val items = withTimeout(5_000) { dataSource.loadMediaStoreData().first() }
+
+      assertThat(provider.queryCount.get()).isEqualTo(1)
+      assertThat(items.map { it.displayName }).containsExactly("new.jpg")
+    }
+  }
+
+  @Test
+  @Config(sdk = [33])
+  fun loadMediaStoreData_api33_queriesMediaStoreCleanly() {
+    runBlocking {
+      provider.rows =
+        listOf(
+          MediaRow(id = 33L, isVideo = false, mimeType = "image/jpeg", displayName = "a33.jpg")
+        )
+
+      val items = withTimeout(5_000) { MediaStoreDataSource(app).loadMediaStoreData().first() }
+
+      assertThat(items.map { it.displayName }).containsExactly("a33.jpg")
+    }
+  }
+
   private data class MediaRow(
     val id: Long,
     val isVideo: Boolean,

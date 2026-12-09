@@ -23,6 +23,7 @@ import com.bumptech.glide.util.Util
 import java.io.File
 import java.io.FileOutputStream
 import java.util.ArrayList
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
@@ -38,19 +39,30 @@ class MediaStoreDataSource
 internal constructor(
   private val context: Context,
 ) {
+  private val refreshCallbacks = CopyOnWriteArraySet<() -> Unit>()
+
+  /** Signals active [loadMediaStoreData] collectors to re-query MediaStore. */
+  fun refresh() {
+    for (callback in refreshCallbacks) {
+      callback()
+    }
+  }
 
   fun loadMediaStoreData(): Flow<List<MediaStoreData>> = flow {
     val pendingRefresh = AtomicBoolean(true)
     val waiter = AtomicReference<CancellableContinuation<Unit>?>(null)
+    val triggerRefresh: () -> Unit = {
+      pendingRefresh.set(true)
+      val cont = waiter.getAndSet(null)
+      if (cont != null && cont.isActive) {
+        cont.resume(Unit)
+      }
+    }
     val contentObserver =
       object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
           super.onChange(selfChange)
-          pendingRefresh.set(true)
-          val cont = waiter.getAndSet(null)
-          if (cont != null && cont.isActive) {
-            cont.resume(Unit)
-          }
+          triggerRefresh()
         }
       }
 
@@ -60,6 +72,7 @@ internal constructor(
       /* notifyForDescendants=*/ true,
       contentObserver,
     )
+    refreshCallbacks.add(triggerRefresh)
     try {
       while (true) {
         if (pendingRefresh.getAndSet(false)) {
@@ -69,6 +82,7 @@ internal constructor(
         }
       }
     } finally {
+      refreshCallbacks.remove(triggerRefresh)
       waiter.getAndSet(null)
       contentResolver.unregisterContentObserver(contentObserver)
     }

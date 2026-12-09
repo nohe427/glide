@@ -32,26 +32,68 @@ import com.bumptech.glide.signature.MediaStoreSignature
 @OptIn(ExperimentalGlideComposeApi::class, ExperimentalComposeUiApi::class)
 class HorizontalGalleryFragment : Fragment() {
 
+  private var galleryViewModel: GalleryViewModel? = null
+  private var refreshOnResume = false
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    refreshOnResume = savedInstanceState?.getBoolean(STATE_REFRESH_ON_RESUME, false) ?: false
+  }
+
   override fun onCreateView(
     inflater: LayoutInflater,
     container: ViewGroup?,
     savedInstanceState: Bundle?,
   ): View {
-    val useBenchmarkFixtures =
-      arguments?.getBoolean(ARG_BENCHMARK_FIXTURE_MODE, false) ?: false
-    val galleryViewModel =
+    val useBenchmarkFixtures = isBenchmarkFixtureMode()
+    val viewModel =
       ViewModelProvider(
         this,
         GalleryViewModel.Factory(requireActivity().application, useBenchmarkFixtures),
       )[GalleryViewModel::class.java]
+    galleryViewModel = viewModel
     return ComposeView(requireContext()).apply {
       setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
       setContent {
-        val mediaStoreData = galleryViewModel.mediaStoreData.collectAsState()
+        val mediaStoreData = viewModel.mediaStoreData.collectAsState()
         DeviceMedia(mediaStoreData.value)
       }
     }
   }
+
+  override fun onPause() {
+    super.onPause()
+    if (!isBenchmarkFixtureMode() && !requireActivity().isChangingConfigurations) {
+      refreshOnResume = true
+    }
+  }
+
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    outState.putBoolean(STATE_REFRESH_ON_RESUME, refreshOnResume)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    if (refreshOnResume) {
+      refreshMediaStoreData()
+    }
+  }
+
+  override fun onDestroyView() {
+    galleryViewModel = null
+    super.onDestroyView()
+  }
+
+  internal fun refreshMediaStoreData() {
+    refreshOnResume = false
+    if (!isBenchmarkFixtureMode()) {
+      galleryViewModel?.refresh()
+    }
+  }
+
+  private fun isBenchmarkFixtureMode(): Boolean =
+    arguments?.getBoolean(ARG_BENCHMARK_FIXTURE_MODE, false) ?: false
 
   @Composable
   fun DeviceMedia(mediaStoreData: List<MediaStoreData>) {
@@ -86,6 +128,7 @@ class HorizontalGalleryFragment : Fragment() {
   companion object {
     const val GALLERY_LAZY_ROW_TEST_TAG = "gallery_lazy_row"
     internal const val ARG_BENCHMARK_FIXTURE_MODE = "benchmark_fixture_mode"
+    private const val STATE_REFRESH_ON_RESUME = "refresh_on_resume"
     private const val THUMBNAIL_DIMENSION = 50
     private val THUMBNAIL_SIZE = Size(THUMBNAIL_DIMENSION.toFloat(), THUMBNAIL_DIMENSION.toFloat())
 
