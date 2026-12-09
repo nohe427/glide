@@ -1030,16 +1030,16 @@ private suspend fun GlideComposeTestScope.verifyCoreDefaultRequestConfigPropagat
             plainManager.withModelOptions(key = "extra") {
                 GlideExtraOptions.EMPTY.withOption(SECONDARY_OPT, SECONDARY_OPT_VAL)
             }
-        lateinit var directPainter: GlidePainter
+        var directPainter: GlidePainter? = null
         setContent {
-            directPainter =
-                CoreDefaultRequestConfigScene(
-                    plainManager = plainManager,
-                    scopedManager = scopedManager,
-                )
+            CoreDefaultRequestConfigScene(
+                plainManager = plainManager,
+                scopedManager = scopedManager,
+                onDirectPainter = { directPainter = it },
+            )
         }
         advanceUntilRequestIdle()
-        assertCoreDefaultsExecuted(tracker, core, directPainter)
+        assertCoreDefaultsExecuted(tracker, core, checkNotNull(directPainter))
     } finally {
         core.shutdown()
     }
@@ -1105,8 +1105,8 @@ private fun IntrinsicMeasuringParentsScene() {
 private fun CoreDefaultRequestConfigScene(
     plainManager: GlideRequestManager,
     scopedManager: GlideRequestManager,
-): GlidePainter {
-    lateinit var directPainter: GlidePainter
+    onDirectPainter: (GlidePainter) -> Unit,
+) {
     Column {
         GlideImage(
             model = "core://fit-default",
@@ -1121,10 +1121,10 @@ private fun CoreDefaultRequestConfigScene(
             requestManager = scopedManager,
             options = glideRequestOptions { override(OPT_W, OPT_H) },
         )
-        directPainter =
+        onDirectPainter(
             rememberGlidePainter(model = "core://painter-fit", requestManager = plainManager)
+        )
     }
-    return directPainter
 }
 
 private fun createCoreWithDefaultConfig(
