@@ -45,7 +45,7 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
     private val transcoderRegistry = CoreTranscoderRegistry(typeHierarchy)
     private val imageHeaderParserRegistry = CoreImageHeaderParserRegistry()
 
-    private val modelToResourceClassCache = CoreModelToResourceClassCache()
+    @Volatile private var modelToResourceClassCache = CoreModelToResourceClassCache()
     @Volatile private var loadPathCache = CoreLoadPathCache()
     private val sourceEncoderFallback = FallbackComponentList<CoreEncoder<*>>()
     private val resourceEncoderFallback = FallbackComponentList<CoreResourceEncoder<*>>()
@@ -275,7 +275,8 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
         resourceClass: KClass<TResource>,
         transcodeClass: KClass<Transcode>,
     ): List<KClass<*>> {
-        var result = modelToResourceClassCache.get(modelClass, resourceClass, transcodeClass)
+        val cache = modelToResourceClassCache
+        var result = cache.get(modelClass, resourceClass, transcodeClass)
         if (result == null) {
             val resolved = ArrayList<KClass<*>>()
             val dataClasses = modelLoaderRegistry.getDataClasses(modelClass)
@@ -297,12 +298,7 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
                 }
             }
             val immutableResult = resolved.toList()
-            modelToResourceClassCache.put(
-                modelClass,
-                resourceClass,
-                transcodeClass,
-                immutableResult,
-            )
+            cache.put(modelClass, resourceClass, transcodeClass, immutableResult)
             result = immutableResult
         }
         return result
@@ -421,7 +417,7 @@ public class CoreRegistry(public val typeHierarchy: TypeHierarchy = createDefaul
         if (canRegister) {
             mutableHierarchy.registerSubtype(subClass, superClass)
             loadPathCache = CoreLoadPathCache()
-            modelToResourceClassCache.clear()
+            modelToResourceClassCache = CoreModelToResourceClassCache()
         }
         return canRegister
     }

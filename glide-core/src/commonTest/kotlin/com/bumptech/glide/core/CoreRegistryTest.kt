@@ -19,6 +19,7 @@ import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
 import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
 import com.bumptech.glide.core.load.resource.transcode.CoreResourceTranscoder
 import com.bumptech.glide.core.registry.DagTypeHierarchy
+import com.bumptech.glide.core.registry.MutableTypeHierarchy
 import com.bumptech.glide.core.signature.CoreObjectKey
 import kotlin.reflect.KClass
 import kotlin.test.Test
@@ -29,6 +30,11 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import okio.Buffer
 import okio.BufferedSink
 import okio.BufferedSource
@@ -51,7 +57,10 @@ public class CoreRegistryTest {
 
     private interface CustomStreamPayload
 
-    private class RealCustomStreamPayload(val value: String) : CustomStreamPayload
+    private interface UnseededDecoderPayload
+
+    private class RealCustomStreamPayload(val value: String) :
+        CustomStreamPayload, UnseededDecoderPayload
 
     private interface CustomResourceContract
 
@@ -590,6 +599,259 @@ public class CoreRegistryTest {
         val resolved =
             registry.getLoadPath(RealCustomStreamPayload::class, Any::class, DisplayResult::class)
         assertNotNull(resolved)
+    }
+
+    @Test
+    @Suppress("LongMethod")
+    public fun concurrentSubtypeLearningDoesNotPoisonModelToResourceClassCache338() {
+        fun setupBaseRegistry(hierarchy: MutableTypeHierarchy): CoreRegistry =
+            CoreRegistry(hierarchy).apply {
+                append(
+                    CustomModelContract::class,
+                    RawBytes::class,
+                    object : CoreModelLoaderFactory<CustomModelContract, RawBytes> {
+                        override fun build(
+                            multiFactory: CoreMultiModelLoaderFactory
+                        ): CoreModelLoader<CustomModelContract, RawBytes> =
+                            object : CoreModelLoader<CustomModelContract, RawBytes> {
+                                override fun buildLoadData(
+                                    model: CustomModelContract,
+                                    width: Int,
+                                    height: Int,
+                                    options: CoreOptions,
+                                ): CoreModelLoader.LoadData<RawBytes>? = null
+
+                                override fun handles(model: CustomModelContract): Boolean = true
+                            }
+
+                        override fun teardown() = Unit
+                    },
+                )
+                append(RawBytes::class, DecodedImage::class, workingDecoder(ArrayList()))
+                register(DecodedImage::class, DisplayResult::class, displayTranscoder())
+            }
+
+        // Case 1: getRegisteredResourceClasses misses while getModelLoaders learns Model subtype.
+        val delegateA = DagTypeHierarchy(seedBuiltins = true)
+        var hookTriggeredA = false
+        lateinit var registryA: CoreRegistry
+        val hookedHierarchyA =
+            object : MutableTypeHierarchy by delegateA {
+                override fun isAssignableFrom(superType: KClass<*>, subType: KClass<*>): Boolean {
+                    val result = delegateA.isAssignableFrom(superType, subType)
+                    if (
+                        !hookTriggeredA &&
+                            superType == CustomModelContract::class &&
+                            subType == RealCustomModel::class
+                    ) {
+                        hookTriggeredA = true
+                        registryA.getModelLoaders(RealCustomModel("race"))
+                    }
+                    return result
+                }
+            }
+        registryA = setupBaseRegistry(hookedHierarchyA)
+        assertTrue(
+            registryA
+                .getRegisteredResourceClasses(
+                    RealCustomModel::class,
+                    Any::class,
+                    DisplayResult::class,
+                )
+                .isEmpty()
+        )
+        assertTrue(hookTriggeredA)
+        assertEquals(
+            listOf(DecodedImage::class),
+            registryA.getRegisteredResourceClasses(
+                RealCustomModel::class,
+                Any::class,
+                DisplayResult::class,
+            ),
+        )
+
+        // Case 2: getRegisteredResourceClasses misses while learnDataSubtypesIfMutable learns Data.
+        val delegateB = DagTypeHierarchy(seedBuiltins = true)
+        var hookTriggeredB = false
+        lateinit var registryB: CoreRegistry
+        val hookedHierarchyB =
+            object : MutableTypeHierarchy by delegateB {
+                override fun isAssignableFrom(superType: KClass<*>, subType: KClass<*>): Boolean {
+                    val result = delegateB.isAssignableFrom(superType, subType)
+                    if (
+                        !hookTriggeredB &&
+                            superType == CustomStreamPayload::class &&
+                            subType == RealCustomStreamPayload::class
+                    ) {
+                        hookTriggeredB = true
+                        registryB.learnDataSubtypesIfMutable(
+                            RealCustomStreamPayload("race"),
+                            CustomStreamPayload::class,
+                        )
+                    }
+                    return result
+                }
+            }
+        registryB =
+            CoreRegistry(hookedHierarchyB).apply {
+                append(
+                    RealCustomModel::class,
+                    RealCustomStreamPayload::class,
+                    object : CoreModelLoaderFactory<RealCustomModel, RealCustomStreamPayload> {
+                        override fun build(
+                            multiFactory: CoreMultiModelLoaderFactory
+                        ): CoreModelLoader<RealCustomModel, RealCustomStreamPayload> =
+                            object : CoreModelLoader<RealCustomModel, RealCustomStreamPayload> {
+                                override fun buildLoadData(
+                                    model: RealCustomModel,
+                                    width: Int,
+                                    height: Int,
+                                    options: CoreOptions,
+                                ): CoreModelLoader.LoadData<RealCustomStreamPayload>? = null
+
+                                override fun handles(model: RealCustomModel): Boolean = true
+                            }
+
+                        override fun teardown() = Unit
+                    },
+                )
+                append(
+                    CustomStreamPayload::class,
+                    DecodedImage::class,
+                    object : CoreResourceDecoder<CustomStreamPayload, DecodedImage> {
+                        override fun handles(
+                            source: CustomStreamPayload,
+                            options: CoreOptions,
+                        ): Boolean = true
+
+                        override fun decode(
+                            source: CustomStreamPayload,
+                            width: Int,
+                            height: Int,
+                            options: CoreOptions,
+                        ): CoreResource<DecodedImage> =
+                            SimpleResource(DecodedImage::class, DecodedImage("ok"))
+                    },
+                )
+                register(DecodedImage::class, DisplayResult::class, displayTranscoder())
+            }
+        assertTrue(
+            registryB
+                .getRegisteredResourceClasses(
+                    RealCustomModel::class,
+                    Any::class,
+                    DisplayResult::class,
+                )
+                .isEmpty()
+        )
+        assertTrue(hookTriggeredB)
+        assertEquals(
+            listOf(DecodedImage::class),
+            registryB.getRegisteredResourceClasses(
+                RealCustomModel::class,
+                Any::class,
+                DisplayResult::class,
+            ),
+        )
+    }
+
+    @Test
+    public fun concurrentDagTypeHierarchyLearningNeverLeavesPoisonedResourceClassCache338() =
+        runTest {
+            withContext(Dispatchers.Default) {
+                repeat(CONCURRENT_REGISTRY_ITERATIONS) { iteration ->
+                    val registry =
+                        CoreRegistry(DagTypeHierarchy(seedBuiltins = true)).apply {
+                            append(
+                                CustomModelContract::class,
+                                RealCustomStreamPayload::class,
+                                object :
+                                    CoreModelLoaderFactory<
+                                        CustomModelContract,
+                                        RealCustomStreamPayload,
+                                    > {
+                                    override fun build(
+                                        multiFactory: CoreMultiModelLoaderFactory
+                                    ): CoreModelLoader<
+                                        CustomModelContract,
+                                        RealCustomStreamPayload,
+                                    > =
+                                        object :
+                                            CoreModelLoader<
+                                                CustomModelContract,
+                                                RealCustomStreamPayload,
+                                            > {
+                                            override fun buildLoadData(
+                                                model: CustomModelContract,
+                                                width: Int,
+                                                height: Int,
+                                                options: CoreOptions,
+                                            ): CoreModelLoader.LoadData<RealCustomStreamPayload>? =
+                                                null
+
+                                            override fun handles(
+                                                model: CustomModelContract
+                                            ): Boolean = true
+                                        }
+
+                                    override fun teardown() = Unit
+                                },
+                            )
+                            append(
+                                UnseededDecoderPayload::class,
+                                DecodedImage::class,
+                                object : CoreResourceDecoder<UnseededDecoderPayload, DecodedImage> {
+                                    override fun handles(
+                                        source: UnseededDecoderPayload,
+                                        options: CoreOptions,
+                                    ): Boolean = true
+
+                                    override fun decode(
+                                        source: UnseededDecoderPayload,
+                                        width: Int,
+                                        height: Int,
+                                        options: CoreOptions,
+                                    ): CoreResource<DecodedImage> =
+                                        SimpleResource(DecodedImage::class, DecodedImage("ok"))
+                                },
+                            )
+                            register(DecodedImage::class, DisplayResult::class, displayTranscoder())
+                        }
+
+                    coroutineScope {
+                        repeat(3) {
+                            launch {
+                                repeat(16) {
+                                    registry.getRegisteredResourceClasses(
+                                        RealCustomModel::class,
+                                        Any::class,
+                                        DisplayResult::class,
+                                    )
+                                }
+                            }
+                        }
+                        launch { registry.getModelLoaders(RealCustomModel("m-$iteration")) }
+                        launch {
+                            registry.learnDataSubtypesIfMutable(
+                                RealCustomStreamPayload("d-$iteration")
+                            )
+                        }
+                    }
+
+                    assertEquals(
+                        listOf(DecodedImage::class),
+                        registry.getRegisteredResourceClasses(
+                            RealCustomModel::class,
+                            Any::class,
+                            DisplayResult::class,
+                        ),
+                    )
+                }
+            }
+        }
+
+    private companion object {
+        private const val CONCURRENT_REGISTRY_ITERATIONS = 25
     }
 
     private class SimpleResource<Z : Any>(

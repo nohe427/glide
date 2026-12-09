@@ -4,6 +4,7 @@ import com.bumptech.glide.core.concurrent.AtomicRef
 import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.util.CoreMultiClassKey
+import kotlin.concurrent.Volatile
 import kotlin.reflect.KClass
 
 /**
@@ -13,7 +14,7 @@ import kotlin.reflect.KClass
 public class CoreModelToResourceClassCache {
     private val lock = ReentrantLock()
     private val resourceClassKeyRef = AtomicRef<CoreMultiClassKey?>(null)
-    private val registeredResourceClassCache = HashMap<CoreMultiClassKey, List<KClass<*>>>()
+    @Volatile private var cache: Map<CoreMultiClassKey, List<KClass<*>>> = emptyMap()
 
     /**
      * Returns the cached list of registered resource classes for ([modelClass], [resourceClass],
@@ -24,9 +25,13 @@ public class CoreModelToResourceClassCache {
         resourceClass: KClass<*>,
         transcodeClass: KClass<*>,
     ): List<KClass<*>>? {
+        val snapshot = cache
+        if (snapshot.isEmpty()) {
+            return null
+        }
         val key = resourceClassKeyRef.getAndSet(null) ?: CoreMultiClassKey()
         key.set(modelClass, resourceClass, transcodeClass)
-        val result = lock.withLock { registeredResourceClassCache[key] }
+        val result = snapshot[key]
         resourceClassKeyRef.value = key
         return result
     }
@@ -39,13 +44,18 @@ public class CoreModelToResourceClassCache {
         resourceClasses: List<KClass<*>>,
     ) {
         lock.withLock {
-            registeredResourceClassCache[
-                CoreMultiClassKey(modelClass, resourceClass, transcodeClass)] = resourceClasses
+            val updated = HashMap(cache)
+            updated[CoreMultiClassKey(modelClass, resourceClass, transcodeClass)] = resourceClasses
+            cache = updated
         }
     }
 
     /** Clears all cached entries. */
     public fun clear() {
-        lock.withLock { registeredResourceClassCache.clear() }
+        lock.withLock {
+            if (cache.isNotEmpty()) {
+                cache = emptyMap()
+            }
+        }
     }
 }
