@@ -34,7 +34,9 @@ class GalleryStartupBenchmark {
         ) {
             pressHome()
             startActivityAndWait(createFixtureLaunchIntent())
-            device.wait(Until.hasObject(By.res(GALLERY_LAZY_ROW_RES_ID)), WAIT_TIMEOUT_MS)
+            check(device.wait(Until.hasObject(By.res(GALLERY_LAZY_ROW_RES_ID)), WAIT_TIMEOUT_MS)) {
+                "Timed out waiting for $GALLERY_LAZY_ROW_RES_ID"
+            }
         }
     }
 
