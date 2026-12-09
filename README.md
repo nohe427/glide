@@ -33,7 +33,9 @@ dependencies {
 
 ### Compose Multiplatform & Kotlin Multiplatform (KMP)
 
-For Kotlin Multiplatform and Compose Multiplatform projects (Android, Desktop JVM, iOS, macOS, and Web/WasmJs), add `:glide-compose` (which exposes `:glide-core` via `api`, or depend on `glide-core` directly for non-Compose KMP):
+For Kotlin Multiplatform and Compose Multiplatform projects (Android, Desktop JVM, iOS, macOS, and Web/WasmJs), add `:glide-compose` (which exposes `:glide-core` via `api`, or depend on `glide-core` directly for non-Compose KMP).
+
+> **Note:** First Maven Central publication of the KMP artifacts (`glide-core`, `glide-ktor`, `glide-compose`, `glide-compose-resources`) is pending release sign-off (tracked in `#91`). Until published, build and install them locally with `./gradlew publishToMavenLocal` and add `mavenLocal()` to `repositories`.
 
 ```kotlin
 dependencies {
@@ -161,7 +163,7 @@ glideCore.use("https://example.com/photo.jpg", PlatformImage::class) { image ->
 
 Status
 ------
-Version 5 (`5.0.10`) is released and stable for Android (`:library` and its active integration modules), alongside Kotlin Multiplatform (`:glide-core`, `:glide-ktor`) and Compose Multiplatform (`:glide-compose`, `:glide-compose-resources`) libraries targeting Android, Desktop JVM, iOS, macOS, and Web (`wasmJs`). Updates are released periodically with new features and bug fixes.
+Version 5 (`5.0.10`) is released and stable for Android (`:library` and its active integration modules). Kotlin Multiplatform (`:glide-core`, `:glide-ktor`) and Compose Multiplatform (`:glide-compose`, `:glide-compose-resources`) libraries targeting Android, Desktop JVM, iOS, macOS, and Web (`wasmJs`) are implemented and CI-verified on `master`, with initial Maven Central publication tracked in `#91`. Updates are released periodically with new features and bug fixes.
 
 Comments/bugs/questions/pull requests are always welcome! Please read [CONTRIBUTING.md][5] on how to report issues.
 
@@ -196,7 +198,7 @@ Samples
 -------
 Follow the steps in the [Build](#build) section to set up the project.
 
-Android samples (`:samples:flickr`, `:samples:giphy`, `:samples:svg`, `:samples:contacturi`, `:samples:gallery`):
+Android samples (`:samples:flickr`, `:samples:giphy`, `:samples:svg`, `:samples:contacturi`, `:samples:gallery`, `:samples:imgur`):
 
 ```shell
 ./gradlew :samples:flickr:installDebug
@@ -204,6 +206,7 @@ Android samples (`:samples:flickr`, `:samples:giphy`, `:samples:svg`, `:samples:
 ./gradlew :samples:svg:installDebug
 ./gradlew :samples:contacturi:installDebug
 ./gradlew :samples:gallery:installDebug
+./gradlew :samples:imgur:installDebug
 ```
 
 Compose Multiplatform samples (`:samples:kmp-gallery`, `:samples:kmp-flickr`, `:samples:kmp-giphy`, `:samples:kmp-svg`):
@@ -225,14 +228,15 @@ Compose Multiplatform samples (`:samples:kmp-gallery`, `:samples:kmp-flickr`, `:
 ./gradlew :samples:kmp-svg:shared:runDesktop
 ```
 
-To run headless Desktop JVM and Android unit tests across all four KMP samples:
+To run headless Desktop JVM, Android host, and legacy-vs-KMP equivalence unit tests across the KMP samples:
 
 ```shell
 ./gradlew \
-  :samples:kmp-gallery:shared:jvmTest :samples:kmp-gallery:shared:testAndroidHostTest \
-  :samples:kmp-flickr:shared:jvmTest :samples:kmp-flickr:shared:testAndroidHostTest \
-  :samples:kmp-giphy:shared:jvmTest :samples:kmp-giphy:shared:testAndroidHostTest \
-  :samples:kmp-svg:shared:jvmTest :samples:kmp-svg:shared:testAndroidHostTest
+  :samples:kmp-gallery:shared:desktopTest :samples:kmp-gallery:shared:testAndroidHostTest \
+  :samples:kmp-flickr:shared:desktopTest :samples:kmp-flickr:shared:testAndroidHostTest \
+  :samples:kmp-giphy:shared:desktopTest :samples:kmp-giphy:shared:testAndroidHostTest \
+  :samples:kmp-svg:shared:desktopTest :samples:kmp-svg:shared:testAndroidHostTest \
+  :samples:kmp-equivalence-tests:testDebugUnitTest
 ```
 You may also find precompiled APKs on the [releases page][1].
 
