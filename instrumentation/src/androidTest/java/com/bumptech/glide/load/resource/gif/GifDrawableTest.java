@@ -5,9 +5,6 @@ import static com.google.common.truth.Truth.assertThat;
 import android.Manifest.permission;
 import android.content.Context;
 import android.os.Build;
-import android.view.View;
-import android.view.WindowManager;
-import android.view.WindowManager.LayoutParams;
 import android.widget.ImageView;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -16,6 +13,7 @@ import com.bumptech.glide.load.resource.gif.GifDrawable.GifState;
 import com.bumptech.glide.load.resource.gif.GifFrameLoader.OnEveryFrameListener;
 import com.bumptech.glide.request.target.Target;
 import com.bumptech.glide.test.GlideApp;
+import com.bumptech.glide.test.OverlayWindowSupport;
 import com.bumptech.glide.test.ResourceIds;
 import com.bumptech.glide.testutil.ConcurrencyHelper;
 import com.bumptech.glide.testutil.TearDownGlide;
@@ -143,61 +141,58 @@ public class GifDrawableTest {
                 .load(ResourceIds.raw.dl_world_anim)
                 .submit(Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL));
 
-    final CountDownLatch waitForGifFrame = new CountDownLatch(1);
-    // Starting/Stopping loads in GIFs must happen on the main thread.
-    concurrencyHelper.runOnMainThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            // Make sure a frame is loaded while the drawable is stopped.
-            GifState gifState =
-                (GifState) Preconditions.checkNotNull(gifDrawable.getConstantState());
-            gifState.frameLoader.setOnEveryFrameReadyListener(
-                new OnEveryFrameListener() {
-                  @Override
-                  public void onFrameReady() {
-                    waitForGifFrame.countDown();
-                  }
-                });
-            gifDrawable.start();
-            gifDrawable.stop();
-          }
-        });
-    ConcurrencyHelper.waitOnLatch(waitForGifFrame);
-
-    // Load the Drawable with the pending frame into a new View and make sure it ends up in the
-    // running state.
     final ImageView imageView = new ImageView(context);
-    concurrencyHelper.runOnMainThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            addViewToWindow(imageView);
-          }
-        });
+    try {
+      final CountDownLatch waitForGifFrame = new CountDownLatch(1);
+      // Starting/Stopping loads in GIFs must happen on the main thread.
+      concurrencyHelper.runOnMainThread(
+          new Runnable() {
+            @Override
+            public void run() {
+              // Make sure a frame is loaded while the drawable is stopped.
+              GifState gifState =
+                  (GifState) Preconditions.checkNotNull(gifDrawable.getConstantState());
+              gifState.frameLoader.setOnEveryFrameReadyListener(
+                  new OnEveryFrameListener() {
+                    @Override
+                    public void onFrameReady() {
+                      waitForGifFrame.countDown();
+                    }
+                  });
+              gifDrawable.start();
+              gifDrawable.stop();
+            }
+          });
+      ConcurrencyHelper.waitOnLatch(waitForGifFrame);
 
-    concurrencyHelper.loadOnMainThread(
-        GlideApp.with(context).load(gifDrawable).override(Target.SIZE_ORIGINAL), imageView);
+      // Load the Drawable with the pending frame into a new View and make sure it ends up in the
+      // running state.
+      concurrencyHelper.runOnMainThread(
+          new Runnable() {
+            @Override
+            public void run() {
+              OverlayWindowSupport.addOverlayView(context, imageView);
+            }
+          });
 
-    GifDrawable drawableFromView = (GifDrawable) imageView.getDrawable();
-    assertThat(drawableFromView.isRunning()).isTrue();
+      concurrencyHelper.loadOnMainThread(
+          GlideApp.with(context).load(gifDrawable).override(Target.SIZE_ORIGINAL), imageView);
 
-    drawableFromView.stop();
-    gifDrawable.stop();
-  }
-
-  @SuppressWarnings("deprecation")
-  private void addViewToWindow(View view) {
-    WindowManager.LayoutParams layoutParams = new WindowManager.LayoutParams();
-    layoutParams.height = WindowManager.LayoutParams.MATCH_PARENT;
-    layoutParams.width = WindowManager.LayoutParams.MATCH_PARENT;
-    layoutParams.type =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-            ? LayoutParams.TYPE_APPLICATION_OVERLAY
-            : Build.VERSION.SDK_INT == Build.VERSION_CODES.M
-                ? LayoutParams.TYPE_TOAST
-                : LayoutParams.TYPE_SYSTEM_ALERT;
-    WindowManager windowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
-    Preconditions.checkNotNull(windowManager).addView(view, layoutParams);
+      GifDrawable drawableFromView = (GifDrawable) imageView.getDrawable();
+      assertThat(drawableFromView).isNotNull();
+      assertThat(drawableFromView.isRunning()).isTrue();
+    } finally {
+      concurrencyHelper.runOnMainThread(
+          new Runnable() {
+            @Override
+            public void run() {
+              GifState gifState = (GifState) gifDrawable.getConstantState();
+              if (gifState != null) {
+                gifState.frameLoader.setOnEveryFrameReadyListener(null);
+              }
+              OverlayWindowSupport.cleanUpOverlay(context, imageView, gifDrawable);
+            }
+          });
+    }
   }
 }
