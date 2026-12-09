@@ -121,10 +121,7 @@ public class OkioDiskLruCache(
                 moveToMru(entry)
                 redundantOpCount++
                 val writer = requireJournalWriter()
-                writer.writeUtf8(READ)
-                writer.writeByte(' '.code)
-                writer.writeUtf8(key)
-                writer.writeByte('\n'.code)
+                writer.writeJournalLine(READ, key)
                 if (journalRebuildRequired()) {
                     rebuildJournalLocked()
                     redundantOpCount = 0
@@ -157,6 +154,18 @@ public class OkioDiskLruCache(
             return null
         }
 
+        val writer = requireJournalWriter()
+        if (writer.buffer.size > 0L) {
+            writer.emit()
+        }
+        try {
+            writer.buffer.writeUtf8(DIRTY).writeByte(' '.code).writeUtf8(key).writeByte('\n'.code)
+            writer.flush()
+        } catch (e: IOException) {
+            writer.buffer.clear()
+            throw e
+        }
+
         val entry =
             if (existing == null) {
                 val created = Entry(key, valueCount)
@@ -170,13 +179,6 @@ public class OkioDiskLruCache(
 
         val editor = Editor(entry)
         entry.currentEditor = editor
-
-        val writer = requireJournalWriter()
-        writer.writeUtf8(DIRTY)
-        writer.writeByte(' '.code)
-        writer.writeUtf8(key)
-        writer.writeByte('\n'.code)
-        writer.flush()
         return editor
     }
 
@@ -207,10 +209,7 @@ public class OkioDiskLruCache(
 
         redundantOpCount++
         val writer = requireJournalWriter()
-        writer.writeUtf8(REMOVE)
-        writer.writeByte(' '.code)
-        writer.writeUtf8(key)
-        writer.writeByte('\n'.code)
+        writer.writeJournalLine(REMOVE, key)
 
         removeEntryLocked(entry)
 
@@ -580,19 +579,20 @@ public class OkioDiskLruCache(
         entry.currentEditor = null
         editor.finished = true
         val writer = requireJournalWriter()
+        val buf = writer.buffer
         if (entry.readable || success) {
             entry.readable = true
-            writer.writeUtf8(CLEAN).writeByte(' '.code).writeUtf8(entry.key)
-            entry.writeLengthsTo(writer)
-            writer.writeByte('\n'.code)
+            buf.writeUtf8(CLEAN).writeByte(' '.code).writeUtf8(entry.key)
+            entry.writeLengthsTo(buf)
+            buf.writeByte('\n'.code)
             if (success) {
                 entry.sequenceNumber = nextSequenceNumber++
                 moveToMru(entry)
             }
         } else {
             removeEntryLocked(entry)
-            writer.writeUtf8(REMOVE).writeByte(' '.code).writeUtf8(entry.key)
-            writer.writeByte('\n'.code)
+            buf.writeUtf8(REMOVE).writeByte(' '.code).writeUtf8(entry.key)
+            buf.writeByte('\n'.code)
         }
         writer.flush()
 
@@ -1027,6 +1027,11 @@ private fun deleteFileQuietly(fileSystem: FileSystem, path: Path) {
     }
 }
 
+private fun BufferedSink.writeJournalLine(verb: String, key: String) {
+    buffer.writeUtf8(verb).writeByte(' '.code).writeUtf8(key).writeByte('\n'.code)
+    emitCompleteSegments()
+}
+
 @Suppress("LongParameterList")
 private fun writeCompactedJournalFile(
     fileSystem: FileSystem,
@@ -1037,23 +1042,25 @@ private fun writeCompactedJournalFile(
     tail: OkioDiskLruCache.Entry,
 ) {
     fileSystem.sink(journalFileTmp).buffer().use { writer ->
-        writer.writeUtf8(OkioDiskLruCache.MAGIC).writeByte('\n'.code)
-        writer.writeUtf8(OkioDiskLruCache.VERSION_1).writeByte('\n'.code)
-        writer.writeDecimalLong(appVersion.toLong()).writeByte('\n'.code)
-        writer.writeDecimalLong(valueCount.toLong()).writeByte('\n'.code)
-        writer.writeByte('\n'.code)
+        val buf = writer.buffer
+        buf.writeUtf8(OkioDiskLruCache.MAGIC).writeByte('\n'.code)
+        buf.writeUtf8(OkioDiskLruCache.VERSION_1).writeByte('\n'.code)
+        buf.writeDecimalLong(appVersion.toLong()).writeByte('\n'.code)
+        buf.writeDecimalLong(valueCount.toLong()).writeByte('\n'.code)
+        buf.writeByte('\n'.code)
 
         var node = head.next
         while (node != null && node !== tail) {
             if (node.currentEditor != null) {
-                writer.writeUtf8(JOURNAL_DIRTY).writeByte(' '.code).writeUtf8(node.key)
-                writer.writeByte('\n'.code)
+                buf.writeUtf8(JOURNAL_DIRTY).writeByte(' '.code).writeUtf8(node.key)
+                buf.writeByte('\n'.code)
             } else {
-                writer.writeUtf8(JOURNAL_CLEAN).writeByte(' '.code).writeUtf8(node.key)
-                node.writeLengthsTo(writer)
-                writer.writeByte('\n'.code)
+                buf.writeUtf8(JOURNAL_CLEAN).writeByte(' '.code).writeUtf8(node.key)
+                node.writeLengthsTo(buf)
+                buf.writeByte('\n'.code)
             }
             node = node.next
+            writer.emitCompleteSegments()
         }
         writer.flush()
     }

@@ -26,8 +26,11 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import okio.FileSystem
+import okio.ForwardingFileSystem
 import okio.IOException
+import okio.Path
 import okio.Path.Companion.toPath
+import okio.Sink
 import okio.fakefilesystem.FakeFileSystem
 import okio.use
 
@@ -569,6 +572,46 @@ class CoreDiskLruCacheWrapperTest {
         fs.checkNoOpenFiles()
     }
 
+    @Test
+    fun wrapperPutRecoversCleanlyAfterJournalDirtyFlushFailure() = runTest {
+        val delegate = FakeFileSystem()
+        val journalPath = cacheDir / OkioDiskLruCache.JOURNAL_FILE
+        var failNextJournalFlush = false
+        val flakyFs =
+            object : ForwardingFileSystem(delegate) {
+                override fun appendingSink(file: Path, mustExist: Boolean): Sink {
+                    val target = super.appendingSink(file, mustExist)
+                    if (file != journalPath) {
+                        return target
+                    }
+                    return object : Sink by target {
+                        override fun flush() {
+                            if (failNextJournalFlush) {
+                                failNextJournalFlush = false
+                                throw IOException("simulated ENOSPC on journal flush for #337")
+                            }
+                            target.flush()
+                        }
+                    }
+                }
+            }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wrapper = createWrapper(flakyFs, dispatcher)
+        val key = CoreObjectKey("enospc-retry-key")
+
+        // Warm open so journalWriter is already active before triggering ENOSPC on edit().
+        assertNull(wrapper.getString(CoreObjectKey("warmup-key")))
+
+        failNextJournalFlush = true
+        wrapper.putString(key, "should-fail-on-dirty-flush")
+        assertNull(wrapper.getString(key))
+
+        // Retry must not throw IllegalStateException("Had two simultaneous puts for: ...").
+        wrapper.putString(key, "recovered-after-enospc")
+        assertEquals("recovered-after-enospc", wrapper.getString(key))
+        wrapper.close()
+        delegate.checkNoOpenFiles()
+    }
 
     private class PausedDispatcher(private val delegate: CoroutineDispatcher) :
         CoroutineDispatcher() {

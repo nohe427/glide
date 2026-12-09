@@ -13,11 +13,13 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import okio.Buffer
 import okio.FileSystem
 import okio.ForwardingFileSystem
 import okio.IOException
 import okio.Path
 import okio.Path.Companion.toPath
+import okio.Sink
 import okio.buffer
 import okio.fakefilesystem.FakeFileSystem
 import okio.use
@@ -686,5 +688,77 @@ class OkioDiskLruCacheTest {
         }
         val snap = assertNotNull(wrapper.get(key))
         snap.use { assertEquals("recovered", it.openSource().readUtf8()) }
+    }
+
+    @Test
+    fun editJournalDirtyFlushFailureDoesNotWedgeNewOrExistingEntry() = runTest {
+        val delegate = FakeFileSystem()
+        var failNextJournalFlush = false
+        var failNextJournalWrite = false
+        var skipJournalWrites = 0
+        val flakyFs =
+            object : ForwardingFileSystem(delegate) {
+                override fun appendingSink(file: Path, mustExist: Boolean): Sink {
+                    val target = super.appendingSink(file, mustExist)
+                    if (file != journalPath) {
+                        return target
+                    }
+                    return object : Sink by target {
+                        override fun write(source: Buffer, byteCount: Long) {
+                            if (skipJournalWrites > 0) {
+                                skipJournalWrites--
+                            } else if (failNextJournalWrite) {
+                                failNextJournalWrite = false
+                                throw IOException("simulated ENOSPC on journal write for #337")
+                            }
+                            target.write(source, byteCount)
+                        }
+
+                        override fun flush() {
+                            if (failNextJournalFlush) {
+                                failNextJournalFlush = false
+                                throw IOException("simulated ENOSPC on journal flush for #337")
+                            }
+                            target.flush()
+                        }
+                    }
+                }
+            }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var cache = openCache(flakyFs, dispatcher = dispatcher)
+
+        // Case 1: Fresh key failing DIRTY flush must not wedge key or block retry/remove.
+        failNextJournalFlush = true
+        assertFailsWith<IOException> { cache.edit("fresh") }
+        assertFalse(cache.remove("fresh"))
+        val freshEditor = assertNotNull(cache.edit("fresh"))
+        freshEditor.newSink(0).use { it.writeUtf8("fresh-ok") }
+        freshEditor.commit()
+        assertEquals("fresh-ok", cache.readString("fresh"))
+
+        // Case 2: Existing committed key failing DIRTY flush can still be edited and removed.
+        cache.set("existing", "v1")
+        failNextJournalFlush = true
+        assertFailsWith<IOException> { cache.edit("existing") }
+        val existingEditor = assertNotNull(cache.edit("existing"))
+        existingEditor.newSink(0).use { it.writeUtf8("v2") }
+        existingEditor.commit()
+        assertEquals("v2", cache.readString("existing"))
+
+        // Case 3: Existing committed key with a buffered READ failing DIRTY write before buffer
+        // drain must emit the prior READ and clear the failed DIRTY line so close() does not flush
+        // a stray DIRTY line that would discard the committed entry on reopen.
+        cache.set("preserved", "keep-me")
+        assertEquals("keep-me", cache.readString("preserved"))
+        skipJournalWrites = 1
+        failNextJournalWrite = true
+        assertFailsWith<IOException> { cache.edit("preserved") }
+        cache.close()
+
+        cache = openCache(flakyFs, dispatcher = dispatcher)
+        assertEquals("keep-me", cache.readString("preserved"))
+        assertEquals("v2", cache.readString("existing"))
+        cache.close()
+        delegate.checkNoOpenFiles()
     }
 }
