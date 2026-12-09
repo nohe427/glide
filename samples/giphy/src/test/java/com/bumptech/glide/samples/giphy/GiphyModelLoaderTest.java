@@ -128,6 +128,24 @@ public final class GiphyModelLoaderTest {
     Api.GifResult emptyFixedHeight = createResult(ORIGINAL_URL, FIXED_WIDTH_URL, "");
     assertEquals(FIXED_WIDTH_URL, loader.getUrl(emptyFixedHeight, 100, 240, options));
 
+    // Empty closer fixed_width URL falls back to valid fixed_height before original (including on
+    // wide targets and equal-delta ties), and returns fixed_height instead of null when original
+    // also lacks a URL.
+    Api.GifResult emptyFixedWidth = createResult(ORIGINAL_URL, "", FIXED_HEIGHT_URL);
+    assertEquals(FIXED_HEIGHT_URL, loader.getUrl(emptyFixedWidth, 240, 100, options));
+    assertEquals(FIXED_HEIGHT_URL, loader.getUrl(emptyFixedWidth, 150, 150, options));
+
+    Api.GifResult emptyFixedWidthAndOriginal = createResult("", "", FIXED_HEIGHT_URL);
+    assertEquals(
+        FIXED_HEIGHT_URL, loader.getUrl(emptyFixedWidthAndOriginal, 240, 100, options));
+
+    Api.GifResult nullFixedWidthUrl =
+        createResult(
+            image(ORIGINAL_URL, 400, 300),
+            image(null, 200, 100),
+            image(FIXED_HEIGHT_URL, 100, 200));
+    assertEquals(FIXED_HEIGHT_URL, loader.getUrl(nullFixedWidthUrl, 240, 100, options));
+
     Api.GifResult onlyOriginal = createResult(ORIGINAL_URL, "", "");
     assertEquals(ORIGINAL_URL, loader.getUrl(onlyOriginal, 240, 100, options));
 
@@ -150,6 +168,11 @@ public final class GiphyModelLoaderTest {
         ORIGINAL_URL,
         loader.getUrl(partialImages, Target.SIZE_ORIGINAL, Target.SIZE_ORIGINAL, options));
     assertEquals(ORIGINAL_URL, loader.getUrl(partialImages, 100, 200, options));
+
+    Api.GifResult nullFixedWidthWithFixedHeight =
+        createResult(
+            image(ORIGINAL_URL, 400, 300), null, image(FIXED_HEIGHT_URL, 100, 200));
+    assertEquals(FIXED_HEIGHT_URL, loader.getUrl(nullFixedWidthWithFixedHeight, 240, 100, options));
   }
 
   private static Api.GifResult createResult(

@@ -484,6 +484,12 @@ private fun ObserveFullscreenLoadEffect(
     }
 }
 
+private enum class FullscreenLoadStatus {
+    RUNNING,
+    SUCCEEDED,
+    FAILED,
+}
+
 private suspend fun executeFullscreenLoad(
     requestManager: GlideRequestManager,
     item: GiphyResult,
@@ -494,26 +500,31 @@ private suspend fun executeFullscreenLoad(
     val loadScope = CoroutineScope(loadJob + requestManager.glideCore.dispatchers.sourceDispatcher)
     val coordinator = buildFullscreenCoordinator(requestManager, item, loadScope, events)
 
-    var succeeded = false
+    var status = FullscreenLoadStatus.RUNNING
     try {
         coordinator.begin()
         for (event in events) {
             when (event) {
                 is FullscreenLoadEvent.ThumbnailReady ->
-                    if (!succeeded) {
+                    if (status == FullscreenLoadStatus.RUNNING) {
                         onLoadStateChange(FullscreenLoadState.Loading(event.image.toPainter()))
                     }
-                is FullscreenLoadEvent.PrimaryReady -> {
-                    succeeded = true
-                    onLoadStateChange(FullscreenLoadState.Success(event.image, event.dataSource))
-                }
+                is FullscreenLoadEvent.PrimaryReady ->
+                    if (status == FullscreenLoadStatus.RUNNING) {
+                        status = FullscreenLoadStatus.SUCCEEDED
+                        onLoadStateChange(
+                            FullscreenLoadState.Success(event.image, event.dataSource)
+                        )
+                    }
                 is FullscreenLoadEvent.Failed ->
-                    if (!succeeded) {
+                    if (status == FullscreenLoadStatus.RUNNING) {
+                        status = FullscreenLoadStatus.FAILED
                         onLoadStateChange(
                             FullscreenLoadState.Failure(
                                 event.exception?.message ?: "Failed to load GIF stream"
                             )
                         )
+                        coordinator.clear()
                     }
             }
         }

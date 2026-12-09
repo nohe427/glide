@@ -23,8 +23,9 @@ import okio.Path
  *
  * Mirrors `samples/giphy/GiphyModelLoader.java` dimension selection: picks `fixedHeight` when
  * `abs(width - fixedHeight.width) + abs(height - fixedHeight.height) < abs(width -
- * fixedWidth.width) + abs(height - fixedWidth.height)`, otherwise `fixedWidth`, falling back to
- * `original` when dimensions are [CoreTarget.SIZE_ORIGINAL] or non-positive.
+ * fixedWidth.width) + abs(height - fixedWidth.height)` (with non-empty URLs), otherwise falls back
+ * across `fixedWidth`, `fixedHeight`, and `original`, or picks the first non-empty URL starting
+ * with `original` when dimensions are [CoreTarget.SIZE_ORIGINAL] or non-positive.
  */
 class GiphyModelLoader(private val urlLoader: CoreModelLoader<CoreGlideUrl, BufferedSource>) :
     CoreModelLoader<GiphyResult, BufferedSource> {
@@ -56,6 +57,7 @@ class GiphyModelLoader(private val urlLoader: CoreModelLoader<CoreGlideUrl, Buff
         return when {
             fixedHeightDiff < fixedWidthDiff && fixedHeight.url.isNotEmpty() -> fixedHeight.url
             fixedWidth.url.isNotEmpty() -> fixedWidth.url
+            fixedHeight.url.isNotEmpty() -> fixedHeight.url
             model.images.original.url.isNotEmpty() -> model.images.original.url
             else -> null
         }
@@ -67,8 +69,13 @@ class GiphyModelLoader(private val urlLoader: CoreModelLoader<CoreGlideUrl, Buff
     private fun isPositiveDimension(dimension: Int): Boolean =
         dimension > 0 && dimension != CoreTarget.SIZE_ORIGINAL
 
-    private fun dimensionDifference(image: GiphyImage, width: Int, height: Int): Long =
-        abs(width.toLong() - image.width.toLong()) + abs(height.toLong() - image.height.toLong())
+    private fun dimensionDifference(image: GiphyImage, width: Int, height: Int): Long {
+        if (image.url.isEmpty()) {
+            return Long.MAX_VALUE
+        }
+        return abs(width.toLong() - image.width.toLong()) +
+            abs(height.toLong() - image.height.toLong())
+    }
 
     private fun firstNonEmptyUrl(vararg urls: String): String? =
         urls.firstOrNull { it.isNotEmpty() }

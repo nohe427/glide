@@ -189,6 +189,20 @@ class GiphyFullscreenEquivalenceTest {
         KmpFullscreenRunner.verifyFailures(this, context, catalog, broken, httpError)
     }
 
+    @Test
+    fun fullscreenPrimaryFailureBeforeThumb_staysFailedMatchingLegacy() = runComposeUiTest {
+        mainClock.autoAdvance = false
+        val fixture =
+            FullscreenTestFixtures.createFixture(
+                id = "primary-fail-thumb-gated",
+                originalSize = FULLSCREEN_PX,
+                thumbPalette = THUMB_CYAN_PALETTE,
+                originalPalette = PRIMARY_GREEN_RED_BLUE_PALETTE,
+            )
+        LegacyFullscreenRunner.verifyPrimaryFailureBeforeThumb(context, fixture)
+        KmpFullscreenRunner.verifyPrimaryFailureBeforeThumb(this, context, fixture)
+    }
+
     private companion object {
         private const val FULLSCREEN_PX = 360
         private const val LARGE_SOURCE_PX = 720
@@ -555,6 +569,56 @@ private object LegacyFullscreenRunner {
         } finally {
             activity.finish()
             server.shutdown()
+        }
+    }
+
+    fun verifyPrimaryFailureBeforeThumb(context: Context, fixture: FullscreenGifFixture) {
+        val thumbGate = CountDownLatch(1)
+        val server =
+            LegacyFullscreenServer.start(
+                fixture = fixture,
+                thumbGate = thumbGate,
+                originalStatus = HTTP_ERROR,
+            )
+        createLegacyGiphyGlide(context)
+        val (activity, imageView) = createAttachedImageView(FULLSCREEN_TARGET_SIZE_PX)
+        val hostedItem = fixture.withBaseUrl(server.baseUrl)
+        val legacyItem = toLegacyGifResult(hostedItem)
+        val failed = AtomicBoolean(false)
+        try {
+            val thumbRequest = Glide.with(activity).load(legacyItem).decode(Bitmap::class.java)
+            Glide.with(activity)
+                .load(hostedItem.images.original.url)
+                .thumbnail(thumbRequest)
+                .listener(
+                    object : RequestListener<Drawable> {
+                        override fun onLoadFailed(
+                            e: GlideException?,
+                            model: Any?,
+                            target: Target<Drawable>,
+                            isFirstResource: Boolean,
+                        ): Boolean {
+                            failed.set(true)
+                            return false
+                        }
+
+                        override fun onResourceReady(
+                            resource: Drawable,
+                            model: Any,
+                            target: Target<Drawable>,
+                            dataSource: DataSource,
+                            isFirstResource: Boolean,
+                        ): Boolean = false
+                    }
+                )
+                .into(imageView)
+            awaitWallCondition(failureMessage = "Legacy failure did not fire while thumb gated") {
+                failed.get()
+            }
+        } finally {
+            thumbGate.countDown()
+            activity.finish()
+            server.close()
         }
     }
 
@@ -1006,7 +1070,46 @@ private object KmpFullscreenRunner {
                 harness.close()
             }
         }
+
+    suspend fun verifyPrimaryFailureBeforeThumb(
+        test: ComposeUiTest,
+        context: Context,
+        fixture: FullscreenGifFixture,
+    ) =
+        with(test) {
+            val tracker = GiphyRequestTracker()
+            val controller = GatedKmpController(fixture, tracker, failOriginal = true)
+            val harness = createKmpGiphyHarness(context, controller.createHttpClient(), tracker)
+            try {
+                setFullscreenHostContent(harness = harness, initialFeed = listOf(fixture.item))
+                awaitKmpFeedLoadedAndClearCaches(harness, fixture.item.id)
+                controller.gateFullscreen = true
+
+                onNodeWithTag(KmpGiphyTestTags.feedItem(fixture.item.id)).performClick()
+                awaitComposeCondition {
+                    controller.thumbRequested.get() &&
+                        hasNode(KmpGiphyTestTags.FULLSCREEN_STATE_FAILURE)
+                }
+                onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_FAILURE).assertIsDisplayed()
+
+                controller.thumbGate.complete(Unit)
+                awaitComposeCondition { controller.thumbSettled.isCompleted }
+                repeat(POST_FAIL_SETTLE_FRAMES) {
+                    mainClock.advanceTimeByFrame()
+                    waitForIdle()
+                }
+                onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_FAILURE).assertIsDisplayed()
+                assertTrue(nodes(KmpGiphyTestTags.FULLSCREEN_STATE_LOADING).isEmpty())
+                assertTrue(nodes(KmpGiphyTestTags.FULLSCREEN_THUMBNAIL_PREVIEW).isEmpty())
+                assertTrue(nodes(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS).isEmpty())
+            } finally {
+                controller.releaseAll()
+                harness.close()
+            }
+        }
 }
+
+private const val POST_FAIL_SETTLE_FRAMES = 5
 
 private class LegacyFullscreenServer(private val server: MockWebServer) {
     val baseUrl: String = server.url("").toString().trimEnd('/')
@@ -1020,6 +1123,7 @@ private class LegacyFullscreenServer(private val server: MockWebServer) {
             fixture: FullscreenGifFixture,
             thumbGate: CountDownLatch? = null,
             originalGate: CountDownLatch? = null,
+            originalStatus: Int = HTTP_OK,
         ): LegacyFullscreenServer {
             val server = MockWebServer()
             server.setDispatcher(
@@ -1028,8 +1132,12 @@ private class LegacyFullscreenServer(private val server: MockWebServer) {
                         val path = request.path ?: ""
                         return when {
                             path.endsWith("/original.gif") -> {
-                                originalGate?.await()
-                                gifMockResponse(fixture.originalBytes)
+                                if (originalStatus != HTTP_OK) {
+                                    MockResponse().setResponseCode(originalStatus)
+                                } else {
+                                    originalGate?.await()
+                                    gifMockResponse(fixture.originalBytes)
+                                }
                             }
                             path.endsWith("/fixed_width.gif") ||
                                 path.endsWith("/fixed_height.gif") -> {
@@ -1090,10 +1198,12 @@ private object LegacyErrorServer {
 private class GatedKmpController(
     private val fixture: FullscreenGifFixture,
     private val tracker: GiphyRequestTracker,
+    private val failOriginal: Boolean = false,
 ) {
     @Volatile var gateFullscreen: Boolean = false
     val thumbGate = CompletableDeferred<Unit>()
     val originalGate = CompletableDeferred<Unit>()
+    val thumbSettled = CompletableDeferred<Unit>()
     val thumbRequested = AtomicBoolean(false)
     val originalCompleted = AtomicBoolean(false)
 
@@ -1106,18 +1216,31 @@ private class GatedKmpController(
                     fixture.item.images.fixedHeight.url -> {
                         if (gateFullscreen) {
                             thumbRequested.set(true)
-                            thumbGate.await()
+                            try {
+                                thumbGate.await()
+                            } finally {
+                                thumbSettled.complete(Unit)
+                            }
                         }
                         tracker.record(url, succeeded = true)
                         respondGif(fixture.thumbBytes)
                     }
                     fixture.item.images.original.url -> {
-                        if (gateFullscreen) {
-                            originalGate.await()
+                        if (gateFullscreen && failOriginal) {
+                            tracker.record(url, succeeded = false)
+                            respond(
+                                content = "Simulated primary failure: $url",
+                                status = HttpStatusCode.InternalServerError,
+                                headers = headersOf(HttpHeaders.ContentType, "text/plain"),
+                            )
+                        } else {
+                            if (gateFullscreen) {
+                                originalGate.await()
+                            }
+                            originalCompleted.set(true)
+                            tracker.record(url, succeeded = true)
+                            respondGif(fixture.originalBytes)
                         }
-                        originalCompleted.set(true)
-                        tracker.record(url, succeeded = true)
-                        respondGif(fixture.originalBytes)
                     }
                     else -> {
                         tracker.record(url, succeeded = false)

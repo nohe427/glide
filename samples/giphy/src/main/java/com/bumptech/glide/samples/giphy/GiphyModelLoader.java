@@ -46,6 +46,8 @@ public final class GiphyModelLoader extends BaseGlideUrlLoader<Api.GifResult> {
       return fixedHeight.url;
     } else if (Api.hasUrl(fixedWidth)) {
       return fixedWidth.url;
+    } else if (Api.hasUrl(fixedHeight)) {
+      return fixedHeight.url;
     } else if (Api.hasUrl(model.images.original)) {
       return model.images.original.url;
     } else {
@@ -62,7 +64,7 @@ public final class GiphyModelLoader extends BaseGlideUrlLoader<Api.GifResult> {
   }
 
   private static long getDifference(@Nullable Api.GifImage gifImage, int width, int height) {
-    if (gifImage == null) {
+    if (!Api.hasUrl(gifImage)) {
       return Long.MAX_VALUE;
     }
     return Math.abs((long) width - gifImage.width) + Math.abs((long) height - gifImage.height);

@@ -43,7 +43,7 @@ public class MainActivity extends Activity implements Api.Monitor {
     LinearLayoutManager layoutManager = new LinearLayoutManager(this);
     gifList.setLayoutManager(layoutManager);
 
-    RequestBuilder<Drawable> gifItemRequest = GlideApp.with(this).asDrawable();
+    RequestBuilder<Drawable> gifItemRequest = GlideApp.with(this).asDrawable().fitCenter();
 
     ViewPreloadSizeProvider<Api.GifResult> preloadSizeProvider = new ViewPreloadSizeProvider<>();
     adapter = new GifAdapter(this, gifItemRequest, preloadSizeProvider);

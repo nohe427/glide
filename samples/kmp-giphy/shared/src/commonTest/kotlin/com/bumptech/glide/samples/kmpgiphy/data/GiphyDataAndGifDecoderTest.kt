@@ -168,6 +168,7 @@ class GiphyDataAndGifDecoderTest {
 
     @Test
     fun giphyModelLoader_fallsBackWhenPreferredVariantUrlIsEmpty() {
+        val loader = createStubModelLoader()
         val onlyOriginal =
             GiphyResult(
                 id = "fallback",
@@ -179,6 +180,79 @@ class GiphyDataAndGifDecoderTest {
                         fixedHeight = GiphyImage("", FH_W, FH_H),
                     ),
             )
+        assertEquals("https://example.com/orig.gif", loader.selectUrl(onlyOriginal, FH_W, FH_H))
+
+        val emptyUrls =
+            GiphyResult(
+                id = "empty",
+                title = "Empty",
+                images =
+                    GiphyUrlSet(
+                        original = GiphyImage("", ORIG_W, ORIG_H),
+                        fixedWidth = GiphyImage("", FW_W, FW_H),
+                        fixedHeight = GiphyImage("", FH_W, FH_H),
+                    ),
+            )
+        assertNull(loader.selectUrl(emptyUrls, FW_W, FW_H))
+        assertNull(loader.buildLoadData(emptyUrls, FW_W, FW_H, CoreOptions()))
+    }
+
+    @Test
+    fun giphyModelLoader_emptyFixedWidthFallsBackToFixedHeightBeforeOriginal() {
+        val loader = createStubModelLoader()
+        val fhUrl = "https://example.com/fh.gif"
+
+        val emptyFixedWidthWithOriginal =
+            GiphyResult(
+                id = "empty-fw-with-orig",
+                title = "Empty Fixed Width",
+                images =
+                    GiphyUrlSet(
+                        original = GiphyImage("https://example.com/orig.gif", ORIG_W, ORIG_H),
+                        fixedWidth = GiphyImage("", FW_W, FW_H),
+                        fixedHeight = GiphyImage(fhUrl, FH_W, FH_H),
+                    ),
+            )
+        assertEquals(
+            fhUrl,
+            loader.selectUrl(emptyFixedWidthWithOriginal, WIDE_TARGET_W, WIDE_TARGET_H),
+        )
+        assertEquals(
+            fhUrl,
+            loader.selectUrl(emptyFixedWidthWithOriginal, TIE_TARGET_SIZE, TIE_TARGET_SIZE),
+        )
+
+        val emptyFixedWidthWithoutOriginal =
+            GiphyResult(
+                id = "empty-fw-no-orig",
+                title = "Empty Fixed Width No Original",
+                images =
+                    GiphyUrlSet(
+                        original = GiphyImage("", LARGE_ORIG_W, LARGE_ORIG_H),
+                        fixedWidth = GiphyImage("", FEED_FW_W, FEED_FW_H),
+                        fixedHeight = GiphyImage(fhUrl, FEED_FH_W, FEED_FH_H),
+                    ),
+            )
+        assertEquals(fhUrl, loader.selectUrl(emptyFixedWidthWithoutOriginal, FEED_FW_W, FEED_FW_H))
+
+        val emptyFixedHeightWithOriginal =
+            GiphyResult(
+                id = "empty-fh-with-orig",
+                title = "Empty Fixed Height",
+                images =
+                    GiphyUrlSet(
+                        original = GiphyImage("https://example.com/orig.gif", ORIG_W, ORIG_H),
+                        fixedWidth = GiphyImage("https://example.com/fw.gif", FW_W, FW_H),
+                        fixedHeight = GiphyImage("", FH_W, FH_H),
+                    ),
+            )
+        assertEquals(
+            "https://example.com/fw.gif",
+            loader.selectUrl(emptyFixedHeightWithOriginal, TALL_TARGET_W, TALL_TARGET_H),
+        )
+    }
+
+    private fun createStubModelLoader(): GiphyModelLoader {
         val multiFactory = CoreMultiModelLoaderFactory()
         multiFactory.append(
             CoreGlideUrl::class,
@@ -201,22 +275,7 @@ class GiphyDataAndGifDecoderTest {
                 override fun teardown() = Unit
             },
         )
-        val loader = GiphyModelLoader.Factory().build(multiFactory) as GiphyModelLoader
-        assertEquals("https://example.com/orig.gif", loader.selectUrl(onlyOriginal, FH_W, FH_H))
-
-        val emptyUrls =
-            GiphyResult(
-                id = "empty",
-                title = "Empty",
-                images =
-                    GiphyUrlSet(
-                        original = GiphyImage("", ORIG_W, ORIG_H),
-                        fixedWidth = GiphyImage("", FW_W, FW_H),
-                        fixedHeight = GiphyImage("", FH_W, FH_H),
-                    ),
-            )
-        assertNull(loader.selectUrl(emptyUrls, FW_W, FW_H))
-        assertNull(loader.buildLoadData(emptyUrls, FW_W, FW_H, CoreOptions()))
+        return GiphyModelLoader.Factory().build(multiFactory) as GiphyModelLoader
     }
 
     @Test
@@ -554,5 +613,11 @@ class GiphyDataAndGifDecoderTest {
         private const val FINITE_TOTAL_ITERATIONS_THREE = 3
         private const val EXPECTED_FOUR_REQUESTS = 4
         private const val EXPECTED_TWO_FAILURES = 2
+        private const val LARGE_ORIG_W = 500
+        private const val LARGE_ORIG_H = 500
+        private const val FEED_FW_W = 200
+        private const val FEED_FW_H = 140
+        private const val FEED_FH_W = 266
+        private const val FEED_FH_H = 200
     }
 }

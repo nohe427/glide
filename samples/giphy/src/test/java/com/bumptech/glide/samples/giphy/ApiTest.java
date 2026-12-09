@@ -2,15 +2,20 @@ package com.bumptech.glide.samples.giphy;
 
 import static com.google.common.truth.Truth.assertThat;
 
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import androidx.test.core.app.ApplicationProvider;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -23,6 +28,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
 
 /** Unit tests for {@link Api} networking resilience, JSON parsing, key handling, and URL helpers. */
 @RunWith(RobolectricTestRunner.class)
@@ -43,6 +49,21 @@ public final class ApiTest {
     if (server != null) {
       server.shutdown();
     }
+  }
+
+  @Test
+  @Config(sdk = {23, 34})
+  public void manifest_disallowsCleartextTrafficAcrossMinAndTargetSdks() {
+    assertThat(Build.VERSION.SDK_INT).isIn(Arrays.asList(23, 34));
+    Context context = ApplicationProvider.getApplicationContext();
+    int flags = context.getApplicationInfo().flags;
+    assertThat(flags & ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC).isEqualTo(0);
+    assertThat(
+            context
+                .getResources()
+                .getIdentifier("network_security_config", "xml", context.getPackageName()))
+        .isEqualTo(0);
+    assertThat(Api.buildTrendingUrl("https://api.giphy.com/", "key")).startsWith("https://");
   }
 
   @Test

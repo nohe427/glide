@@ -114,6 +114,59 @@ abstract class KmpGiphyFullscreenUiTest {
     }
 
     @Test
+    fun fullscreenPrimaryFailureBeforeThumbnailCompletesPreservesFailureState() = runComposeUiTest {
+        mainClock.autoAdvance = false
+        val item = firstValidGiphyItem(GiphyApi.defaultTrendingCatalog())
+        val thumbBytes = giphyPayloadBytesForUrl(item.images.fixedWidth.url)
+        val thumbStarted = CompletableDeferred<Unit>()
+        val thumbGate = CompletableDeferred<Unit>()
+        val thumbSettled = CompletableDeferred<Unit>()
+        val client = createRouteGifClient { url ->
+            when (url) {
+                item.images.original.url -> null
+                item.images.fixedWidth.url,
+                item.images.fixedHeight.url -> {
+                    thumbStarted.complete(Unit)
+                    try {
+                        thumbGate.await()
+                    } finally {
+                        thumbSettled.complete(Unit)
+                    }
+                    thumbBytes
+                }
+                else -> null
+            }
+        }
+        val harness = createHarness(httpClient = client)
+        var observedPainter: AnimatedImagePainter? = null
+        try {
+            setFullscreenContent(harness, item) { observedPainter = it }
+
+            awaitManualClockReady {
+                thumbStarted.isCompleted &&
+                    nodesWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_FAILURE).isNotEmpty()
+            }
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_FAILURE).assertIsDisplayed()
+
+            thumbGate.complete(Unit)
+            awaitManualClockReady { thumbSettled.isCompleted }
+            repeat(POST_FAILURE_SETTLE_FRAMES) {
+                mainClock.advanceTimeByFrame()
+                waitForIdle()
+            }
+
+            onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_FAILURE).assertIsDisplayed()
+            assertTrue(nodesWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_LOADING).isEmpty())
+            assertTrue(nodesWithTag(KmpGiphyTestTags.FULLSCREEN_THUMBNAIL_PREVIEW).isEmpty())
+            assertTrue(nodesWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS).isEmpty())
+            assertNull(observedPainter)
+        } finally {
+            thumbGate.complete(Unit)
+            harness.shutdown()
+        }
+    }
+
+    @Test
     fun fullscreenDownsamplesLargeGifToTargetSizeWithoutExtraByteArrayRequest() = runComposeUiTest {
         mainClock.autoAdvance = false
         val largeItem = createLargeDownsampleTestItem()
@@ -600,6 +653,7 @@ abstract class KmpGiphyFullscreenUiTest {
 
     private companion object {
         private const val SINGLE_FRAME_STEP_ADVANCE_MS = 150L
+        private const val POST_FAILURE_SETTLE_FRAMES = 5
         private const val PAUSED_IDLE_ADVANCE_MS = 500L
         private const val FINITE_LOOP_ITEM_ID = "amber-orbit"
         private const val FINITE_EXPECTED_LOOPS = 2
