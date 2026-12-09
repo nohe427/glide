@@ -14,6 +14,8 @@ import static org.mockito.Mockito.when;
 
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -129,6 +131,147 @@ public class ThumbnailRequestCoordinatorTest {
     coordinator.begin();
 
     verify(full, never()).begin();
+  }
+
+  @Test
+  public void begin_afterFullFailed_setsIsRunningBeforeThumbBegins() {
+    coordinator.begin();
+    coordinator.onRequestSuccess(thumb);
+    coordinator.onRequestFailed(full);
+    assertFalse(coordinator.isRunning());
+
+    AtomicBoolean runningBeforeThumbSuccess = new AtomicBoolean();
+    AtomicBoolean runningAfterThumbSuccess = new AtomicBoolean();
+    AtomicBoolean clearedDuringThumb = new AtomicBoolean(true);
+    AtomicBoolean completeDuringThumb = new AtomicBoolean(true);
+    doAnswer(
+            new Answer<Void>() {
+              @Override
+              public Void answer(InvocationOnMock invocation) {
+                runningBeforeThumbSuccess.set(coordinator.isRunning());
+                coordinator.onRequestSuccess(thumb);
+                runningAfterThumbSuccess.set(coordinator.isRunning());
+                clearedDuringThumb.set(coordinator.isCleared());
+                completeDuringThumb.set(coordinator.isComplete());
+                return null;
+              }
+            })
+        .when(thumb)
+        .begin();
+
+    coordinator.begin();
+
+    assertTrue(runningBeforeThumbSuccess.get());
+    assertTrue(runningAfterThumbSuccess.get());
+    assertFalse(clearedDuringThumb.get());
+    assertFalse(completeDuringThumb.get());
+    verify(full, times(2)).begin();
+  }
+
+  @Test
+  public void begin_afterPause_setsIsRunningBeforeThumbBegins() {
+    coordinator.begin();
+    coordinator.onRequestSuccess(thumb);
+    coordinator.pause();
+    assertFalse(coordinator.isRunning());
+
+    AtomicBoolean runningDuringThumb = new AtomicBoolean();
+    AtomicBoolean clearedDuringThumb = new AtomicBoolean(true);
+    AtomicBoolean completeDuringThumb = new AtomicBoolean(true);
+    AtomicBoolean canNotifyClearedDuringThumb = new AtomicBoolean();
+    doAnswer(
+            new Answer<Void>() {
+              @Override
+              public Void answer(InvocationOnMock invocation) {
+                coordinator.onRequestSuccess(thumb);
+                runningDuringThumb.set(coordinator.isRunning());
+                clearedDuringThumb.set(coordinator.isCleared());
+                completeDuringThumb.set(coordinator.isComplete());
+                canNotifyClearedDuringThumb.set(coordinator.canNotifyCleared(full));
+                return null;
+              }
+            })
+        .when(thumb)
+        .begin();
+
+    coordinator.begin();
+
+    assertTrue(runningDuringThumb.get());
+    assertFalse(clearedDuringThumb.get());
+    assertFalse(completeDuringThumb.get());
+    assertTrue(canNotifyClearedDuringThumb.get());
+    verify(full, times(2)).begin();
+  }
+
+  @Test
+  public void begin_whenPausedByThumbDuringRestart_doesNotStartFull() {
+    coordinator.begin();
+    coordinator.onRequestSuccess(thumb);
+    coordinator.onRequestFailed(full);
+
+    doAnswer(
+            new Answer<Void>() {
+              @Override
+              public Void answer(InvocationOnMock invocation) {
+                coordinator.onRequestSuccess(thumb);
+                coordinator.pause();
+                return null;
+              }
+            })
+        .when(thumb)
+        .begin();
+
+    coordinator.begin();
+
+    verify(full, times(1)).begin();
+    assertFalse(coordinator.isRunning());
+  }
+
+  @Test
+  public void begin_reentrantDuringThumbBegin_startsFullOnce() {
+    AtomicInteger thumbBegins = new AtomicInteger();
+    doAnswer(
+            new Answer<Void>() {
+              @Override
+              public Void answer(InvocationOnMock invocation) {
+                if (thumbBegins.incrementAndGet() == 1) {
+                  coordinator.begin();
+                }
+                return null;
+              }
+            })
+        .when(thumb)
+        .begin();
+
+    coordinator.begin();
+
+    verify(thumb, times(1)).begin();
+    verify(full, times(1)).begin();
+    assertTrue(coordinator.isRunning());
+  }
+
+  @Test
+  public void begin_reentrantClearThenBeginDuringThumbBegin_startsFullOnce() {
+    AtomicInteger thumbBegins = new AtomicInteger();
+    doAnswer(
+            new Answer<Void>() {
+              @Override
+              public Void answer(InvocationOnMock invocation) {
+                if (thumbBegins.incrementAndGet() == 1) {
+                  coordinator.clear();
+                  coordinator.begin();
+                }
+                return null;
+              }
+            })
+        .when(thumb)
+        .begin();
+
+    coordinator.begin();
+
+    verify(thumb, times(2)).begin();
+    verify(full, times(1)).begin();
+    assertTrue(coordinator.isRunning());
   }
 
   @Test

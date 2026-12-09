@@ -144,20 +144,29 @@ public class ThumbnailRequestCoordinator implements RequestCoordinator, Request 
   @Override
   public void begin() {
     synchronized (requestLock) {
+      boolean isOuterBegin = !isRunningDuringBegin;
       isRunningDuringBegin = true;
       try {
+        boolean isFullComplete = fullState == RequestState.SUCCESS;
+        boolean startFull = fullState != RequestState.RUNNING;
+        if (startFull) {
+          // Transition fullState to RUNNING before starting thumb so synchronous thumb
+          // completions (e.g. on restart after failure or pause) observe isRunning() == true.
+          fullState = RequestState.RUNNING;
+        }
         // If the request has completed previously, there's no need to restart both the full and the
         // thumb, we can just restart the full.
-        if (fullState != RequestState.SUCCESS && thumbState != RequestState.RUNNING) {
+        if (!isFullComplete && thumbState != RequestState.RUNNING) {
           thumbState = RequestState.RUNNING;
           thumb.begin();
         }
-        if (isRunningDuringBegin && fullState != RequestState.RUNNING) {
-          fullState = RequestState.RUNNING;
+        if (isRunningDuringBegin && startFull && fullState == RequestState.RUNNING) {
           full.begin();
         }
       } finally {
-        isRunningDuringBegin = false;
+        if (isOuterBegin) {
+          isRunningDuringBegin = false;
+        }
       }
     }
   }
@@ -183,6 +192,7 @@ public class ThumbnailRequestCoordinator implements RequestCoordinator, Request 
   @Override
   public void pause() {
     synchronized (requestLock) {
+      isRunningDuringBegin = false;
       if (clearAndPauseFullBeforeThumb) {
         // Pause order does not affect resource release or onLoadCleared(); swapped purely for
         // symmetry with clear() (and ErrorRequestCoordinator#pause()).

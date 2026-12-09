@@ -1009,6 +1009,102 @@ class FlowsTest {
         }
 
     @Test
+    fun flow_failingPrimaryWithSucceededThumb_onStartRestart_emitsRunningNotFailed() = runBlocking {
+        initMultiThreadedAttemptLoader()
+        val requestManager = Glide.with(context)
+        val attempt1Gate = CountDownLatch(1)
+        val attempt2Gate = CountDownLatch(1)
+        val primaryModel =
+            AttemptGatedModel(listOf(Attempt(attempt1Gate, null), Attempt(attempt2Gate, null)))
+        val emissions = Collections.synchronizedList(mutableListOf<GlideFlowInstant<Drawable>>())
+        val signals = List(4) { CompletableDeferred<Unit>() }
+        val job = launchAttemptFlow(requestManager, primaryModel, emissions, signals, offset = 2)
+
+        withTimeout(10_000L) { signals[0].await() }
+        attempt1Gate.countDown()
+        withTimeout(10_000L) { signals[1].await() }
+        onIdle()
+
+        requestManager.onStart()
+        withTimeout(10_000L) { signals[2].await() }
+        assertThat(emissions.toList())
+            .compareStatusAndType()
+            .containsExactly(
+                placeholder(Status.RUNNING),
+                resource(Status.RUNNING),
+                resource(Status.FAILED),
+                resource(Status.RUNNING),
+            )
+            .inOrder()
+
+        attempt2Gate.countDown()
+        withTimeout(10_000L) { signals[3].await() }
+        onIdle()
+        job.cancelAndJoin()
+        assertThat(emissions.toList())
+            .compareStatusAndType()
+            .containsExactly(
+                placeholder(Status.RUNNING),
+                resource(Status.RUNNING),
+                resource(Status.FAILED),
+                resource(Status.RUNNING),
+                resource(Status.FAILED),
+            )
+            .inOrder()
+    }
+
+    @Test
+    fun flow_pausedPrimaryWithSucceededThumb_onStartRestart_emitsRunningNotFailed() = runBlocking {
+        initMultiThreadedAttemptLoader()
+        val requestManager = Glide.with(context)
+        val attempt1Gate = CountDownLatch(1)
+        val attempt2Gate = CountDownLatch(1)
+        val attempt1Started = CompletableDeferred<Unit>()
+        val primaryModel =
+            AttemptGatedModel(
+                listOf(
+                    Attempt(attempt1Gate, null, attempt1Started),
+                    Attempt(attempt2Gate, newImageFile()),
+                )
+            )
+        val emissions = Collections.synchronizedList(mutableListOf<GlideFlowInstant<Drawable>>())
+        val signals = List(3) { CompletableDeferred<Unit>() }
+        val job = launchAttemptFlow(requestManager, primaryModel, emissions, signals, offset = 2)
+
+        withTimeout(10_000L) {
+            signals[0].await()
+            attempt1Started.await()
+        }
+        requestManager.onStop()
+        onIdle()
+
+        requestManager.onStart()
+        withTimeout(10_000L) { signals[1].await() }
+        assertThat(emissions.toList())
+            .compareStatusAndType()
+            .containsExactly(
+                placeholder(Status.RUNNING),
+                resource(Status.RUNNING),
+                resource(Status.RUNNING),
+            )
+            .inOrder()
+
+        attempt2Gate.countDown()
+        withTimeout(10_000L) { signals[2].await() }
+        onIdle()
+        job.cancelAndJoin()
+        assertThat(emissions.toList())
+            .compareStatusAndType()
+            .containsExactly(
+                placeholder(Status.RUNNING),
+                resource(Status.RUNNING),
+                resource(Status.RUNNING),
+                resource(Status.SUCCEEDED),
+            )
+            .inOrder()
+    }
+
+    @Test
     fun flowResolvable_withOnLoadClearedHook_invokesHookSynchronouslyBeforeResourceRecycle() =
         runBlocking {
             val recycled = AtomicBoolean(false)
@@ -1269,6 +1365,43 @@ class FlowsTest {
             )
     }
 
+    private fun initMultiThreadedAttemptLoader() {
+        Glide.tearDown()
+        Glide.init(
+            context,
+            GlideBuilder()
+                .setSourceExecutor(GlideExecutor.newSourceBuilder().setThreadCount(4).build()),
+        )
+        Glide.get(context)
+            .registry
+            .append(
+                AttemptGatedModel::class.java,
+                InputStream::class.java,
+                AttemptGatedModelLoader.Factory(),
+            )
+    }
+
+    private fun kotlinx.coroutines.CoroutineScope.launchAttemptFlow(
+        requestManager: RequestManager,
+        primaryModel: AttemptGatedModel,
+        emissions: MutableList<GlideFlowInstant<Drawable>>,
+        signals: List<CompletableDeferred<Unit>>,
+        offset: Int,
+    ) =
+        launch(Dispatchers.Default) {
+            requestManager
+                .load(primaryModel)
+                .thumbnail(requestManager.load(newImageFile()))
+                .flow(100)
+                .collect { instant ->
+                    emissions.add(instant)
+                    val signalIndex = emissions.size - offset
+                    if (signalIndex in signals.indices) {
+                        signals[signalIndex].complete(Unit)
+                    }
+                }
+        }
+
     private fun registerTrackingDrawableLoader(
         recycled: AtomicBoolean,
         hookCalled: AtomicBoolean,
@@ -1379,6 +1512,120 @@ class FlowsTest {
 
         override fun cancel() {
             // No-op.
+        }
+
+        override fun getDataClass(): Class<InputStream> = InputStream::class.java
+
+        override fun getDataSource(): DataSource = DataSource.LOCAL
+    }
+
+    private class Attempt(
+        val gate: CountDownLatch,
+        val file: File?,
+        val loadStarted: CompletableDeferred<Unit>? = null,
+    )
+
+    private class AttemptGatedModel(private val attempts: List<Attempt>) {
+        private val nextIndex = AtomicInteger(0)
+
+        fun nextAttempt(): Attempt {
+            val index = nextIndex.getAndIncrement().coerceAtMost(attempts.lastIndex)
+            return attempts[index]
+        }
+    }
+
+    private class AttemptGatedModelLoader(private val fileLoader: ModelLoader<File, InputStream>) :
+        ModelLoader<AttemptGatedModel, InputStream> {
+        override fun buildLoadData(
+            model: AttemptGatedModel,
+            width: Int,
+            height: Int,
+            options: Options,
+        ): ModelLoader.LoadData<InputStream> {
+            val attempt = model.nextAttempt()
+            val file = attempt.file
+            if (file != null) {
+                val delegate = checkNotNull(fileLoader.buildLoadData(file, width, height, options))
+                return ModelLoader.LoadData(
+                    ObjectKey(model),
+                    CancellableGatingFetcher(attempt.gate, delegate.fetcher, attempt.loadStarted),
+                )
+            }
+            return ModelLoader.LoadData(
+                ObjectKey(model),
+                CancellableFailingFetcher(attempt.gate, attempt.loadStarted),
+            )
+        }
+
+        override fun handles(model: AttemptGatedModel): Boolean = true
+
+        class Factory : ModelLoaderFactory<AttemptGatedModel, InputStream> {
+            override fun build(
+                multiFactory: MultiModelLoaderFactory
+            ): ModelLoader<AttemptGatedModel, InputStream> =
+                AttemptGatedModelLoader(
+                    multiFactory.build(File::class.java, InputStream::class.java)
+                )
+
+            override fun teardown() {
+                // No-op.
+            }
+        }
+    }
+
+    private class CancellableGatingFetcher<T>(
+        private val gate: CountDownLatch,
+        private val delegate: DataFetcher<T>,
+        private val loadStarted: CompletableDeferred<Unit>?,
+    ) : DataFetcher<T> {
+        private val cancelled = AtomicBoolean(false)
+
+        override fun loadData(
+            priority: com.bumptech.glide.Priority,
+            callback: DataFetcher.DataCallback<in T>,
+        ) {
+            loadStarted?.complete(Unit)
+            if (!gate.await(10, TimeUnit.SECONDS) || cancelled.get()) {
+                callback.onLoadFailed(RuntimeException("Cancelled or timed out"))
+                return
+            }
+            delegate.loadData(priority, callback)
+        }
+
+        override fun cleanup() {
+            delegate.cleanup()
+        }
+
+        override fun cancel() {
+            cancelled.set(true)
+            gate.countDown()
+            delegate.cancel()
+        }
+
+        override fun getDataClass(): Class<T> = delegate.dataClass
+
+        override fun getDataSource(): DataSource = delegate.dataSource
+    }
+
+    private class CancellableFailingFetcher(
+        private val gate: CountDownLatch,
+        private val loadStarted: CompletableDeferred<Unit>?,
+    ) : DataFetcher<InputStream> {
+        override fun loadData(
+            priority: com.bumptech.glide.Priority,
+            callback: DataFetcher.DataCallback<in InputStream>,
+        ) {
+            loadStarted?.complete(Unit)
+            gate.await(10, TimeUnit.SECONDS)
+            callback.onLoadFailed(RuntimeException("Intentional gated failure"))
+        }
+
+        override fun cleanup() {
+            // No-op.
+        }
+
+        override fun cancel() {
+            gate.countDown()
         }
 
         override fun getDataClass(): Class<InputStream> = InputStream::class.java
