@@ -3,13 +3,17 @@ package com.bumptech.glide.core.load.data
 import com.bumptech.glide.core.CorePriority
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.CoreHttpException
+import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.model.CoreGlideUrl
 import com.bumptech.glide.core.load.model.CoreLazyHeaders
+import com.bumptech.glide.core.load.model.HttpUrlConnectionModelLoader
+import com.bumptech.glide.core.load.model.HttpUrlStringModelLoader
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -21,6 +25,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okio.BufferedSource
 
+@Suppress("TooManyFunctions")
 class HttpUrlConnectionDataFetcherTest {
     @Test
     fun loadDataReturnsBodyAndForwardsHeadersOnHttp200() {
@@ -372,6 +377,143 @@ class HttpUrlConnectionDataFetcherTest {
         assertTrue(streamClosed.get())
     }
 
+    @Test
+    fun nonHttpInitialSchemesFailWithCoreHttpExceptionWithoutOpeningConnection() {
+        val rejectedUrls =
+            listOf(
+                "file:///etc/passwd",
+                "FILE:///etc/passwd",
+                "ftp://example.com/image.png",
+                "jar:file:///tmp/test.jar!/image.png",
+                "javascript:alert(1)",
+                "http:///etc/passwd",
+                "not-a-url",
+            )
+        for (rejectedUrl in rejectedUrls) {
+            val openConnectionCalls = AtomicInteger(0)
+            val fetcher =
+                HttpUrlConnectionDataFetcher(
+                    glideUrl = CoreGlideUrl(rejectedUrl),
+                    timeoutMs = HttpUrlConnectionDataFetcher.DEFAULT_TIMEOUT_MS,
+                    connectionFactory = { _ ->
+                        openConnectionCalls.incrementAndGet()
+                        error("openConnection must not be called for '$rejectedUrl'")
+                    },
+                    stripSensitiveHeadersOnCrossOriginRedirects = true,
+                )
+            val callback = RecordingCallback()
+            fetcher.loadData(CorePriority.NORMAL, callback)
+            fetcher.cleanup()
+
+            assertNull(callback.data, "Expected null data for '$rejectedUrl'")
+            val error = assertIs<CoreHttpException>(callback.error, "Url '$rejectedUrl'")
+            assertEquals(CoreHttpException.UNKNOWN, error.statusCode)
+            assertEquals(0, openConnectionCalls.get(), "Zero connections for '$rejectedUrl'")
+        }
+
+        // Verify the public default constructor also delivers CoreHttpException (never
+        // ClassCastException) for file:///etc/passwd.
+        val defaultFetcher = HttpUrlConnectionDataFetcher(CoreGlideUrl("file:///etc/passwd"))
+        val defaultCallback = RecordingCallback()
+        defaultFetcher.loadData(CorePriority.NORMAL, defaultCallback)
+        defaultFetcher.cleanup()
+        assertNull(defaultCallback.data)
+        assertEquals(
+            CoreHttpException.UNKNOWN,
+            assertIs<CoreHttpException>(defaultCallback.error).statusCode,
+        )
+
+        // Verify HttpUrlConnectionModelLoader vs HttpUrlStringModelLoader contract.
+        val urlLoader = HttpUrlConnectionModelLoader()
+        val fileGlideUrl = CoreGlideUrl("file:///etc/passwd")
+        assertTrue(urlLoader.handles(fileGlideUrl))
+        val loaderCallback = RecordingCallback()
+        val loadData = urlLoader.buildLoadData(fileGlideUrl, DIM_100, DIM_100, CoreOptions())
+        loadData.fetcher.loadData(CorePriority.NORMAL, loaderCallback)
+        loadData.fetcher.cleanup()
+        assertIs<CoreHttpException>(loaderCallback.error)
+
+        val stringLoader = HttpUrlStringModelLoader(urlLoader)
+        assertFalse(stringLoader.handles("file:///etc/passwd"))
+        assertNull(
+            stringLoader.buildLoadData("file:///etc/passwd", DIM_100, DIM_100, CoreOptions())
+        )
+        assertTrue(stringLoader.handles("HTTP://example.com/a.png"))
+    }
+
+    @Test
+    fun nonHttpRedirectTargetsFailWithCoreHttpExceptionWithoutOpeningRedirectConnection() {
+        val rejectedRedirects =
+            listOf(
+                "file:///etc/passwd",
+                "FILE:///etc/passwd",
+                "ftp://example.com/image.png",
+                "jar:file:///tmp/test.jar!/image.png",
+                "http:///etc/passwd",
+            )
+        val server = MockWebServer()
+        server.start()
+        try {
+            for (target in rejectedRedirects) {
+                assertRejectedRedirectTarget(server, target)
+            }
+
+            // Verify public constructor path against 302 Location: file:///etc/passwd.
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(HTTP_FOUND)
+                    .setHeader("Location", "file:///etc/passwd")
+            )
+            val publicFetcher =
+                HttpUrlConnectionDataFetcher(
+                    CoreGlideUrl(server.url("/public-redirect").toString())
+                )
+            val publicCallback = RecordingCallback()
+            publicFetcher.loadData(CorePriority.NORMAL, publicCallback)
+            publicFetcher.cleanup()
+            assertNull(publicCallback.data)
+            assertEquals(HTTP_FOUND, assertIs<CoreHttpException>(publicCallback.error).statusCode)
+            server.takeRequest()
+
+            // Verify uppercase HTTP scheme is accepted and succeeds.
+            server.enqueue(MockResponse().setResponseCode(HTTP_OK).setBody("upper-http-ok"))
+            val upperHttpUrl = server.url("/upper").toString().replaceFirst("http://", "HTTP://")
+            val upperFetcher = HttpUrlConnectionDataFetcher(CoreGlideUrl(upperHttpUrl))
+            val upperCallback = RecordingCallback()
+            upperFetcher.loadData(CorePriority.NORMAL, upperCallback)
+            assertNull(upperCallback.error)
+            assertEquals("upper-http-ok", assertNotNull(upperCallback.data).readUtf8())
+            upperFetcher.cleanup()
+            server.takeRequest()
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    private fun assertRejectedRedirectTarget(server: MockWebServer, target: String) {
+        server.enqueue(MockResponse().setResponseCode(HTTP_FOUND).setHeader("Location", target))
+        val openedSchemes = ArrayList<String>()
+        val fetcher =
+            HttpUrlConnectionDataFetcher(
+                glideUrl = CoreGlideUrl(server.url("/redirect-start").toString()),
+                timeoutMs = HttpUrlConnectionDataFetcher.DEFAULT_TIMEOUT_MS,
+                connectionFactory = { url ->
+                    openedSchemes.add(url.protocol)
+                    url.openConnection() as HttpURLConnection
+                },
+                stripSensitiveHeadersOnCrossOriginRedirects = true,
+            )
+        val callback = RecordingCallback()
+        fetcher.loadData(CorePriority.NORMAL, callback)
+        fetcher.cleanup()
+
+        assertNull(callback.data, "Expected null data on redirect to '$target'")
+        val error = assertIs<CoreHttpException>(callback.error, "Redirect '$target'")
+        assertEquals(HTTP_FOUND, error.statusCode)
+        assertEquals(listOf("http"), openedSchemes, "Redirect '$target'")
+        server.takeRequest()
+    }
+
     private class RecordingCallback : CoreDataFetcher.DataCallback<BufferedSource> {
         var data: BufferedSource? = null
         var error: Exception? = null
@@ -388,6 +530,7 @@ class HttpUrlConnectionDataFetcherTest {
     private companion object {
         private const val HTTP_OK = 200
         private const val HTTP_FOUND = 302
+        private const val DIM_100 = 100
         private const val EXPECTED_TWO_REQUESTS = 2
         private const val EXPECTED_THREE_REQUESTS = 3
         private const val EXPECTED_FIVE_REQUESTS = 5

@@ -321,27 +321,66 @@ internal constructor(
     }
 
     private fun parseUrl(urlString: String): URL =
-        try {
-            URI(urlString).toURL()
-        } catch (e: URISyntaxException) {
-            throw CoreHttpException("Malformed url: $urlString", INVALID_STATUS_CODE, e)
-        } catch (e: IllegalArgumentException) {
-            throw CoreHttpException("Malformed url: $urlString", INVALID_STATUS_CODE, e)
-        } catch (e: MalformedURLException) {
-            throw CoreHttpException("Malformed url: $urlString", INVALID_STATUS_CODE, e)
-        }
+        parseHttpUrl(
+            baseUrl = null,
+            rawInput = urlString,
+            errorPrefix = "Malformed url",
+            statusCode = INVALID_STATUS_CODE,
+        )
 
     private fun resolveRedirectUrl(baseUrl: URL, location: String, statusCode: Int): URL =
+        parseHttpUrl(
+            baseUrl = baseUrl,
+            rawInput = location,
+            errorPrefix = "Bad redirect url",
+            statusCode = statusCode,
+        )
+
+    private fun parseHttpUrl(
+        baseUrl: URL?,
+        rawInput: String,
+        errorPrefix: String,
+        statusCode: Int,
+    ): URL =
         try {
-            val encodedLocation = CoreUriEncoder.encode(location, CoreGlideUrl.ALLOWED_URI_CHARS)
-            baseUrl.toURI().resolve(encodedLocation).toURL()
+            val uri =
+                if (baseUrl == null) {
+                    URI(rawInput)
+                } else {
+                    val encodedLocation =
+                        CoreUriEncoder.encode(rawInput.trim(), CoreGlideUrl.ALLOWED_URI_CHARS)
+                    baseUrl.toURI().resolve(encodedLocation)
+                }
+            validateHttpUrl(
+                uri = uri,
+                rawInput = rawInput,
+                errorPrefix = errorPrefix,
+                statusCode = statusCode,
+            )
         } catch (e: URISyntaxException) {
-            throw CoreHttpException("Bad redirect url: $location", statusCode, e)
+            throw CoreHttpException("$errorPrefix: $rawInput", statusCode, e)
         } catch (e: IllegalArgumentException) {
-            throw CoreHttpException("Bad redirect url: $location", statusCode, e)
+            throw CoreHttpException("$errorPrefix: $rawInput", statusCode, e)
         } catch (e: MalformedURLException) {
-            throw CoreHttpException("Bad redirect url: $location", statusCode, e)
+            throw CoreHttpException("$errorPrefix: $rawInput", statusCode, e)
         }
+
+    private fun validateHttpUrl(
+        uri: URI,
+        rawInput: String,
+        errorPrefix: String,
+        statusCode: Int,
+    ): URL {
+        val uriScheme = uri.scheme
+        if (uriScheme != null && !isSupportedHttpScheme(uriScheme)) {
+            throw CoreHttpException("Unsupported url scheme: $uriScheme", statusCode)
+        }
+        val url = uri.toURL()
+        if (!isSupportedHttpScheme(url.protocol) || url.host.isNullOrEmpty()) {
+            throw CoreHttpException("$errorPrefix: $rawInput", statusCode)
+        }
+        return url
+    }
 
     private fun getHttpStatusCodeOrInvalid(connection: HttpURLConnection): Int =
         try {
@@ -356,6 +395,8 @@ internal constructor(
     public companion object {
         private const val TAG = "HttpUrlConnectionDataFetcher"
         private const val REDIRECT_HEADER_FIELD = "Location"
+        private const val SCHEME_HTTP = "http"
+        private const val SCHEME_HTTPS = "https"
         private const val HTTP_OK_CLASS = 2
         private const val HTTP_REDIRECT_CLASS = 3
         private const val HTTP_STATUS_CLASS_DIVISOR = 100
@@ -370,8 +411,16 @@ internal constructor(
         public const val INVALID_STATUS_CODE: Int = CoreHttpException.UNKNOWN
 
         private val DEFAULT_CONNECTION_FACTORY = ConnectionFactory { url ->
-            url.openConnection() as HttpURLConnection
+            (url.openConnection() as? HttpURLConnection)
+                ?: throw CoreHttpException(
+                    "Expected HttpURLConnection for protocol: ${url.protocol}",
+                    INVALID_STATUS_CODE,
+                )
         }
+
+        private fun isSupportedHttpScheme(scheme: String): Boolean =
+            scheme.equals(SCHEME_HTTP, ignoreCase = true) ||
+                scheme.equals(SCHEME_HTTPS, ignoreCase = true)
 
         private fun isHttpOk(statusCode: Int): Boolean =
             statusCode / HTTP_STATUS_CLASS_DIVISOR == HTTP_OK_CLASS
@@ -389,11 +438,15 @@ internal constructor(
             redirectUrl: URL,
             headers: Map<String, String>,
         ): Map<String, String> =
-            HttpRedirectPolicy.filterRedirectHeaders(
-                currentUrl = currentUrl.toExternalForm(),
-                redirectUrl = redirectUrl.toExternalForm(),
-                headers = headers,
-            )
+            if (headers.isEmpty()) {
+                headers
+            } else {
+                HttpRedirectPolicy.filterRedirectHeaders(
+                    currentUrl = currentUrl.toExternalForm(),
+                    redirectUrl = redirectUrl.toExternalForm(),
+                    headers = headers,
+                )
+            }
 
         /**
          * Returns `true` if [headerName] is a credential or cookie header stripped cross-origin.
