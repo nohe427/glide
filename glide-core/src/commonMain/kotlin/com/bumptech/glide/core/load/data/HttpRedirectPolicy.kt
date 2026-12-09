@@ -147,6 +147,47 @@ public object HttpRedirectPolicy {
         return RedirectDecision.Follow(nextHeaders)
     }
 
+    /** Returns `true` if [scheme] is `http` or `https` (case-insensitive). */
+    internal fun isSupportedHttpScheme(scheme: String): Boolean =
+        scheme.equals(SCHEME_HTTP, ignoreCase = true) ||
+            scheme.equals(SCHEME_HTTPS, ignoreCase = true)
+
+    /**
+     * Validates that [url] uses an `http` or `https` scheme (case-insensitive) with a non-empty
+     * host and no authority backslashes, whitespace, control characters, or invalid percent-encoded
+     * host/backslash characters.
+     *
+     * Returns `null` when valid, or a diagnostic error message when invalid.
+     */
+    @Suppress("ReturnCount")
+    internal fun validateHttpUrlError(url: String, errorPrefix: String): String? {
+        if (url.isBlank() || hasControlCharsOrWhitespace(url)) {
+            return "$errorPrefix: $url"
+        }
+        val schemeColonIndex = findSchemeDelimiterIndex(url)
+        if (schemeColonIndex <= 0) {
+            return "$errorPrefix: $url"
+        }
+        val scheme = url.substring(0, schemeColonIndex)
+        if (!isValidScheme(scheme.lowercase())) {
+            return "$errorPrefix: $url"
+        }
+        if (!isSupportedHttpScheme(scheme)) {
+            return "Unsupported url scheme: $scheme"
+        }
+        val origin = parseOrigin(url) ?: return "$errorPrefix: $url"
+        val authorityStart = schemeColonIndex + SCHEME_SEPARATOR_LENGTH
+        val authorityEnd = findAuthorityEnd(url, authorityStart)
+        if (
+            origin.host.isEmpty() ||
+                authorityEnd <= authorityStart ||
+                hasUnsafeAuthority(url, authorityStart, authorityEnd, origin)
+        ) {
+            return "$errorPrefix: $url"
+        }
+        return null
+    }
+
     private fun parseHostAndPort(scheme: String, hostPort: String): ParsedOrigin? =
         when {
             hostPort.any(::isInvalidAuthorityChar) -> null
@@ -155,10 +196,59 @@ public object HttpRedirectPolicy {
         }
 }
 
+private const val SCHEME_HTTP = "http"
+private const val SCHEME_HTTPS = "https"
 private const val DEFAULT_HTTP_PORT = 80
 private const val DEFAULT_HTTPS_PORT = 443
 private const val MIN_PORT = 1
 private const val MAX_PORT = 65535
+private const val PERCENT_ESCAPE_LENGTH = 3
+private const val PERCENT_ESCAPE_SUFFIX_LENGTH = 2
+private const val PERCENT_ENCODED_BACKSLASH = "%5C"
+
+private fun findSchemeDelimiterIndex(value: String): Int {
+    val firstDelimiter =
+        value.indexOfFirst { it == ':' || it == '/' || it == '?' || it == '#' || it == '\\' }
+    return if (firstDelimiter >= 0 && value[firstDelimiter] == ':') firstDelimiter else -1
+}
+
+private fun hasControlCharsOrWhitespace(value: String): Boolean {
+    for (i in 0 until value.length) {
+        val ch = value[i]
+        if (ch <= ' ' || ch in '\u007f'..'\u009f' || ch.isWhitespace()) {
+            return true
+        }
+    }
+    return false
+}
+
+private fun hasUnsafeAuthority(
+    url: String,
+    authorityStart: Int,
+    authorityEnd: Int,
+    origin: HttpRedirectPolicy.ParsedOrigin,
+): Boolean =
+    (!origin.host.startsWith('[') && origin.host.indexOf('%') >= 0) ||
+        containsPercentEncodedBackslash(url, authorityStart, authorityEnd)
+
+private fun containsPercentEncodedBackslash(url: String, start: Int, end: Int): Boolean {
+    var i = start
+    while (i + PERCENT_ESCAPE_SUFFIX_LENGTH < end) {
+        if (
+            url.regionMatches(
+                i,
+                PERCENT_ENCODED_BACKSLASH,
+                0,
+                PERCENT_ESCAPE_LENGTH,
+                ignoreCase = true,
+            )
+        ) {
+            return true
+        }
+        i++
+    }
+    return false
+}
 
 private fun isValidScheme(scheme: String): Boolean =
     scheme.isNotEmpty() &&

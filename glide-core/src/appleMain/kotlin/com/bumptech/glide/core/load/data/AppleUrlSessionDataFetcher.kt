@@ -189,12 +189,22 @@ public class AppleUrlSessionDataFetcher(
         onCancelled: () -> Unit,
     ) {
         val urlString = glideUrl.toStringUrl()
+        val initialUrlError = HttpRedirectPolicy.validateHttpUrlError(urlString, "Malformed url")
+        if (initialUrlError != null) {
+            onFailure(CoreHttpException(initialUrlError, INVALID_STATUS_CODE))
+            return
+        }
         val nsUrl =
             NSURL.URLWithString(urlString)
                 ?: run {
                     onFailure(CoreHttpException("Malformed url: $urlString", INVALID_STATUS_CODE))
                     return
                 }
+        val nsUrlError = validateAppleNsUrl(nsUrl, urlString, "Malformed url")
+        if (nsUrlError != null) {
+            onFailure(CoreHttpException(nsUrlError, INVALID_STATUS_CODE))
+            return
+        }
 
         val initialHeaders = glideUrl.getHeaders()
         val request = buildInitialRequest(nsUrl, initialHeaders, timeoutMs)
@@ -322,9 +332,15 @@ public class AppleUrlSessionDataFetcher(
         }
 
         internal fun evaluateRedirectRequest(newRequest: NSURLRequest): NSURLRequest? {
-            val redirectUrl = newRequest.URL?.absoluteString.orEmpty()
+            val nsUrl = newRequest.URL
+            val redirectUrl = nsUrl?.absoluteString.orEmpty()
             val decision =
                 lock.withLock {
+                    val targetError = validateRedirectTarget(nsUrl, redirectUrl)
+                    if (targetError != null) {
+                        redirectError = CoreHttpException(targetError, INVALID_STATUS_CODE)
+                        return@withLock null
+                    }
                     val result =
                         HttpRedirectPolicy.evaluateRedirect(
                             currentUrl = currentUrl,
@@ -359,6 +375,15 @@ public class AppleUrlSessionDataFetcher(
             )
         }
 
+        @Suppress("ReturnCount")
+        private fun validateRedirectTarget(nsUrl: NSURL?, redirectUrl: String): String? {
+            if (nsUrl == null || redirectUrl.isBlank()) {
+                return "Received empty or null redirect url"
+            }
+            return validateAppleNsUrl(nsUrl, redirectUrl, "Bad redirect url")
+                ?: HttpRedirectPolicy.validateHttpUrlError(redirectUrl, "Bad redirect url")
+        }
+
         internal fun consumeRedirectError(): CoreHttpException? =
             lock.withLock {
                 val error = redirectError
@@ -385,6 +410,22 @@ public class AppleUrlSessionDataFetcher(
 
         /** Status code used when no HTTP status code could be obtained. */
         public const val INVALID_STATUS_CODE: Int = CoreHttpException.UNKNOWN
+
+        @Suppress("ReturnCount")
+        internal fun validateAppleNsUrl(
+            nsUrl: NSURL,
+            urlString: String,
+            errorPrefix: String,
+        ): String? {
+            val scheme = nsUrl.scheme
+            if (scheme != null && !HttpRedirectPolicy.isSupportedHttpScheme(scheme)) {
+                return "Unsupported url scheme: $scheme"
+            }
+            if (scheme == null || nsUrl.host.isNullOrEmpty()) {
+                return "$errorPrefix: $urlString"
+            }
+            return null
+        }
 
         private fun isHttpOk(statusCode: Int): Boolean =
             statusCode / HTTP_STATUS_CLASS_DIVISOR == HTTP_OK_CLASS

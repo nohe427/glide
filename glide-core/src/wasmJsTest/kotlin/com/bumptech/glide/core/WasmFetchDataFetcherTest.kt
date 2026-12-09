@@ -4,10 +4,12 @@
 package com.bumptech.glide.core
 
 import com.bumptech.glide.core.load.CoreHttpException
+import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.data.CoreDataFetcher
 import com.bumptech.glide.core.load.data.WasmFetchDataFetcher
 import com.bumptech.glide.core.load.model.CoreGlideUrl
 import com.bumptech.glide.core.load.model.CoreLazyHeaders
+import com.bumptech.glide.core.load.model.WasmFetchModelLoader
 import com.bumptech.glide.core.load.model.defaultUserAgent
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
@@ -197,6 +199,47 @@ private fun mockStateHasHeader(state: JsAny, key: String): Boolean =
 private fun mockStateAbortCount(state: JsAny): Int = js("state.abortCount | 0")
 
 private fun mockStateSignalAborted(state: JsAny): Boolean = js("Boolean(state.signalAborted)")
+
+private fun installFetchAndAbortCountingMock(expectedBytes: JsAny): JsAny =
+    js(
+        """{
+            const state = { fetchCount: 0, abortCreateCount: 0, lastUrl: null };
+            globalThis.AbortController = class CountingAbortController {
+                constructor() {
+                    state.abortCreateCount += 1;
+                    this.signal = { aborted: false, listeners: [] };
+                }
+                abort() {
+                    this.signal.aborted = true;
+                }
+            };
+            globalThis.fetch = (url) => {
+                state.fetchCount += 1;
+                state.lastUrl = String(url);
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    statusText: 'OK',
+                    arrayBuffer: () => Promise.resolve(expectedBytes.buffer.slice(
+                        expectedBytes.byteOffset,
+                        expectedBytes.byteOffset + expectedBytes.byteLength
+                    )),
+                });
+            };
+            return state;
+        }"""
+    )
+
+private fun clearFetchGlobal(): Unit =
+    js(
+        """{
+            globalThis.fetch = undefined;
+        }"""
+    )
+
+private fun mockStateFetchCount(state: JsAny): Int = js("state.fetchCount | 0")
+
+private fun mockStateAbortCreateCount(state: JsAny): Int = js("state.abortCreateCount | 0")
 
 public class WasmFetchDataFetcherTest {
     @Test
@@ -388,5 +431,117 @@ public class WasmFetchDataFetcherTest {
         } finally {
             restoreFetchGlobals(saved)
         }
+    }
+
+    @Test
+    public fun nonHttpRelativeProtocolRelativeAndEmptyHostUrlsFailWithoutCallingFetch() = runTest {
+        val saved = saveFetchGlobals()
+        try {
+            val payload = byteArrayOf(10, 20, 30, 40)
+            val state = installFetchAndAbortCountingMock(payload.toJsUint8Array())
+
+            val rejectedUrls =
+                listOf(
+                    "data:image/png;base64,iVBORw0KGgo=",
+                    "blob:https://cdn.example.com/550e8400-e29b-41d4-a716-446655440000",
+                    "/relative/path.png",
+                    "relative/path.png",
+                    "//cdn.example.com/protocol-relative.png",
+                    "file:///etc/passwd",
+                    "FILE:///etc/passwd",
+                    "ftp://example.com/image.png",
+                    "javascript:alert(1)",
+                    "http:///etc/passwd",
+                    "https://",
+                    "https://:8080/a.png",
+                    "https://user@/a.png",
+                    "https://evil.com\\@trusted.com/avatar.png",
+                    "https://trusted.com\\path",
+                    "not-a-url",
+                )
+            for (rejectedUrl in rejectedUrls) {
+                assertWasmUrlRejected(rejectedUrl)
+            }
+
+            // Verify WasmFetchModelLoader path also fails upfront without invoking fetch().
+            val loader = WasmFetchModelLoader()
+            val dataGlideUrl = CoreGlideUrl("data:image/png;base64,AAAA")
+            assertTrue(loader.handles(dataGlideUrl))
+            val loadData = loader.buildLoadData(dataGlideUrl, 100, 100, CoreOptions())
+            assertIs<CoreHttpException>(awaitLoadDataFailure(loadData.fetcher, "data: URL"))
+            loadData.fetcher.cleanup()
+
+            assertEquals(0, mockStateFetchCount(state))
+            assertEquals(0, mockStateAbortCreateCount(state))
+
+            // When globalThis.fetch is unavailable, invalid URL still fails with validation error.
+            clearFetchGlobal()
+            val noFetchInvalid = WasmFetchDataFetcher(CoreGlideUrl("data:image/png;base64,AAAA"))
+            val noFetchEx = assertFailsWith<CoreHttpException> { noFetchInvalid.fetchBytes() }
+            assertTrue(noFetchEx.message.orEmpty().contains("Unsupported url scheme"))
+            noFetchInvalid.cleanup()
+        } finally {
+            restoreFetchGlobals(saved)
+        }
+    }
+
+    @Test
+    public fun validCaseInsensitiveHttpAndIpv6UrlsFetchSuccessfully() = runTest {
+        val saved = saveFetchGlobals()
+        try {
+            val payload = byteArrayOf(10, 20, 30, 40)
+            val state = installFetchAndAbortCountingMock(payload.toJsUint8Array())
+            val validUrls =
+                listOf(
+                    "http://cdn.example.com/a.png",
+                    "HTTP://CDN.EXAMPLE.COM/a.png",
+                    "HTTPS://cdn.example.com:8443/b.png?x=1#f",
+                    "http://[::1]:8080/c.png",
+                    "https://trusted.com/path\\with\\backslash",
+                )
+            for ((index, validUrl) in validUrls.withIndex()) {
+                val fetcher = WasmFetchDataFetcher(CoreGlideUrl(validUrl))
+                assertContentEquals(payload, fetcher.fetchBytes())
+                fetcher.cleanup()
+                assertEquals(index + 1, mockStateFetchCount(state))
+                assertEquals(CoreGlideUrl(validUrl).toStringUrl(), mockStateLastUrl(state))
+            }
+        } finally {
+            restoreFetchGlobals(saved)
+        }
+    }
+
+    private suspend fun assertWasmUrlRejected(rejectedUrl: String) {
+        val fetchFetcher = WasmFetchDataFetcher(CoreGlideUrl(rejectedUrl))
+        val ex = assertFailsWith<CoreHttpException> { fetchFetcher.fetchBytes() }
+        assertEquals(CoreHttpException.UNKNOWN, ex.statusCode)
+        assertTrue(ex.message.orEmpty().isNotBlank())
+        fetchFetcher.cleanup()
+
+        val cbFetcher = WasmFetchDataFetcher(CoreGlideUrl(rejectedUrl))
+        val cbError = assertIs<CoreHttpException>(awaitLoadDataFailure(cbFetcher, rejectedUrl))
+        assertEquals(CoreHttpException.UNKNOWN, cbError.statusCode)
+        assertTrue(cbError.message.orEmpty().isNotBlank())
+        cbFetcher.cleanup()
+    }
+
+    private suspend fun awaitLoadDataFailure(
+        fetcher: CoreDataFetcher<BufferedSource>,
+        label: String,
+    ): Exception {
+        val failure = CompletableDeferred<Exception>()
+        fetcher.loadData(
+            CorePriority.NORMAL,
+            object : CoreDataFetcher.DataCallback<BufferedSource> {
+                override fun onDataReady(data: BufferedSource?) {
+                    failure.completeExceptionally(AssertionError("Expected rejection for '$label'"))
+                }
+
+                override fun onLoadFailed(e: Exception) {
+                    failure.complete(e)
+                }
+            },
+        )
+        return failure.await()
     }
 }

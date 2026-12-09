@@ -195,6 +195,169 @@ class AppleUrlSessionDataFetcherTest {
         preCancelledFetcher.cleanup()
     }
 
+    @Test
+    fun nonHttpAndEmptyHostInitialUrlsFailWithCoreHttpException() = runTest {
+        val rejectedUrls =
+            listOf(
+                "file:///etc/passwd",
+                "FILE:///etc/passwd",
+                "file://localhost/etc/passwd",
+                "data:image/png;base64,iVBORw0KGgo=",
+                "blob:https://example.com/550e8400",
+                "ftp://example.com/image.png",
+                "javascript:alert(1)",
+                "jar:file:///tmp/test.jar!/image.png",
+                "/relative/path.png",
+                "relative/path.png",
+                "//cdn.example.com/image.png",
+                "http:///etc/passwd",
+                "https://",
+                "https://:8080/a.png",
+                "https://user@/a.png",
+                "https://evil.com\\@trusted.com/avatar.png",
+                "https://trusted.com\\path",
+                "not-a-url",
+            )
+        for (rejectedUrl in rejectedUrls) {
+            assertInitialUrlRejected(rejectedUrl)
+        }
+    }
+
+    @Test
+    fun validHttpUrlsAndModelLoaderPathRespectHttpValidationContract() {
+        val urlLoader = AppleUrlSessionModelLoader()
+        val fileUrl = CoreGlideUrl("file:///etc/passwd")
+        assertTrue(urlLoader.handles(fileUrl))
+        val loaderLoadData = urlLoader.buildLoadData(fileUrl, DIM_100, DIM_100, CoreOptions())
+        var loaderError: Exception? = null
+        loaderLoadData.fetcher.loadData(
+            CorePriority.NORMAL,
+            object : CoreDataFetcher.DataCallback<BufferedSource> {
+                override fun onDataReady(data: BufferedSource?) {
+                    data?.close()
+                }
+
+                override fun onLoadFailed(e: Exception) {
+                    loaderError = e
+                }
+            },
+        )
+        assertIs<CoreHttpException>(loaderError)
+        loaderLoadData.fetcher.cleanup()
+
+        val validUrls =
+            listOf(
+                "http://example.com/a.png",
+                "https://example.com/a.png",
+                "HTTP://Example.COM:8080/a.png?q=1",
+                "hTtPs://[::1]:8443/img.png",
+            )
+        for (validUrl in validUrls) {
+            val nsUrl = assertNotNull(NSURL.URLWithString(validUrl), "NSURL for '$validUrl'")
+            assertNull(HttpRedirectPolicy.validateHttpUrlError(validUrl, "Malformed url"))
+            assertNull(
+                AppleUrlSessionDataFetcher.validateAppleNsUrl(nsUrl, validUrl, "Malformed url")
+            )
+        }
+    }
+
+    private suspend fun assertInitialUrlRejected(rejectedUrl: String) {
+        val fetcher = AppleUrlSessionDataFetcher(CoreGlideUrl(rejectedUrl))
+        var readyCalled = false
+        var failedError: Exception? = null
+        fetcher.loadData(
+            CorePriority.NORMAL,
+            object : CoreDataFetcher.DataCallback<BufferedSource> {
+                override fun onDataReady(data: BufferedSource?) {
+                    readyCalled = true
+                    data?.close()
+                }
+
+                override fun onLoadFailed(e: Exception) {
+                    failedError = e
+                }
+            },
+        )
+        assertFalse(readyCalled, "Expected onDataReady not called for '$rejectedUrl'")
+        val loadError = assertIs<CoreHttpException>(failedError, "loadData '$rejectedUrl'")
+        assertEquals(CoreHttpException.UNKNOWN, loadError.statusCode)
+        assertTrue(loadError.message.orEmpty().isNotBlank())
+        fetcher.cleanup()
+
+        val suspendFetcher = AppleUrlSessionDataFetcher(CoreGlideUrl(rejectedUrl))
+        val suspendError =
+            assertFailsWith<CoreHttpException>("fetchBytes '$rejectedUrl'") {
+                suspendFetcher.fetchBytes(CorePriority.NORMAL)
+            }
+        assertEquals(CoreHttpException.UNKNOWN, suspendError.statusCode)
+        assertTrue(suspendError.message.orEmpty().isNotBlank())
+        suspendFetcher.cleanup()
+    }
+
+    @Test
+    fun redirectDelegateRejectsNonHttpEmptyHostAndMalformedRedirectTargets() {
+        val delegate =
+            AppleUrlSessionDataFetcher.RedirectSessionDelegate(
+                initialUrl = "https://origin.example.com/start",
+                initialHeaders = mapOf("Authorization" to "Bearer secret", "X-Tag" to "keep"),
+                stripSensitiveHeadersOnCrossOrigin = true,
+            )
+
+        val rejectedTargets =
+            listOf(
+                "file:///etc/passwd",
+                "FILE:///etc/passwd",
+                "file://localhost/etc/passwd",
+                "data:image/png;base64,iVBORw0KGgo=",
+                "blob:https://example.com/550e8400",
+                "ftp://example.com/image.png",
+                "javascript:alert(1)",
+                "http:///etc/passwd",
+                "/relative/path.png",
+                "//other.example.com/image.png",
+            )
+        for (target in rejectedTargets) {
+            val nsUrl = assertNotNull(NSURL.URLWithString(target), "Expected NSURL for '$target'")
+            val req = NSMutableURLRequest.requestWithURL(nsUrl)
+            assertNull(delegate.evaluateRedirectRequest(req), "Expected abort for '$target'")
+            val err = assertNotNull(delegate.consumeRedirectError(), "Expected error for '$target'")
+            assertEquals(CoreHttpException.UNKNOWN, err.statusCode)
+            assertTrue(err.message.orEmpty().isNotBlank())
+            assertNull(delegate.consumeRedirectError())
+        }
+
+        // Null-URL request must abort cleanly without throwing.
+        assertNull(delegate.evaluateRedirectRequest(NSMutableURLRequest()))
+        val nullUrlErr = assertNotNull(delegate.consumeRedirectError())
+        assertEquals(CoreHttpException.UNKNOWN, nullUrlErr.statusCode)
+
+        // Encoded backslash-authority variants must be rejected if NSURL parses them.
+        for (encodedBackslashTarget in
+            listOf("https://evil.com%5C@trusted.com/avatar.png", "https://trusted.com%5Cpath")) {
+            val nsUrl = NSURL.URLWithString(encodedBackslashTarget)
+            if (nsUrl != null) {
+                val req = NSMutableURLRequest.requestWithURL(nsUrl)
+                assertNull(
+                    delegate.evaluateRedirectRequest(req),
+                    "Expected abort for '$encodedBackslashTarget'",
+                )
+                assertNotNull(delegate.consumeRedirectError())
+            }
+        }
+
+        // Rejected redirect targets must not corrupt redirect state; valid HTTP redirect succeeds.
+        val validCrossOriginReq =
+            NSMutableURLRequest.requestWithURL(
+                checkNotNull(NSURL.URLWithString("HTTP://OTHER.EXAMPLE.NET/next.png"))
+            )
+        validCrossOriginReq.setValue("Bearer secret", forHTTPHeaderField = "Authorization")
+        val followed = assertNotNull(delegate.evaluateRedirectRequest(validCrossOriginReq))
+        assertNull(delegate.consumeRedirectError())
+        val followedHeaders = assertNotNull(followed.allHTTPHeaderFields)
+        assertNull(followedHeaders["Authorization"])
+        assertEquals("keep", followedHeaders["X-Tag"])
+    }
+
     private companion object {
         private const val CUSTOM_TIMEOUT_MS = 5000
         private const val DIM_100 = 100

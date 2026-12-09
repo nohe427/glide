@@ -305,4 +305,89 @@ public class HttpRedirectPolicyTest {
             ),
         )
     }
+
+    @Test
+    public fun validateHttpUrlErrorAcceptsValidHttpAndHttpsUrls() {
+        assertTrue(HttpRedirectPolicy.isSupportedHttpScheme("http"))
+        assertTrue(HttpRedirectPolicy.isSupportedHttpScheme("https"))
+        assertTrue(HttpRedirectPolicy.isSupportedHttpScheme("HTTP"))
+        assertTrue(HttpRedirectPolicy.isSupportedHttpScheme("HtTpS"))
+        assertFalse(HttpRedirectPolicy.isSupportedHttpScheme("file"))
+        assertFalse(HttpRedirectPolicy.isSupportedHttpScheme("data"))
+        assertFalse(HttpRedirectPolicy.isSupportedHttpScheme("blob"))
+        assertFalse(HttpRedirectPolicy.isSupportedHttpScheme("ftp"))
+        assertFalse(HttpRedirectPolicy.isSupportedHttpScheme(""))
+
+        val validUrls =
+            listOf(
+                "http://example.com/img.png",
+                "https://example.com/img.png",
+                "HTTP://Example.COM:8080/path?q=1#frag",
+                "hTtPs://user:pass@example.com:8443/a.png",
+                "http://[::1]:8080/img.png",
+                "https://[2001:DB8::1]/img.png",
+                "https://trusted.com/path\\with\\backslash",
+                "https://trusted.com/path%5Csub?q=a%5Cb",
+                "https://user%40name:pass@example.com/a.png",
+            )
+        for (url in validUrls) {
+            assertNull(
+                HttpRedirectPolicy.validateHttpUrlError(url, "Malformed url"),
+                "Expected valid HTTP URL for '$url'",
+            )
+        }
+    }
+
+    @Test
+    public fun validateHttpUrlErrorRejectsNonHttpAndMalformedUrls() {
+        val unsupportedSchemeUrls =
+            listOf(
+                "file:///etc/passwd",
+                "FILE:///etc/passwd",
+                "file://localhost/etc/passwd",
+                "data:image/png;base64,iVBORw0KGgo=",
+                "blob:https://example.com/550e8400",
+                "ftp://example.com/image.png",
+                "javascript:alert(1)",
+                "jar:file:///tmp/test.jar!/image.png",
+            )
+        for (url in unsupportedSchemeUrls) {
+            val error = HttpRedirectPolicy.validateHttpUrlError(url, "Malformed url")
+            assertTrue(
+                error != null && error.startsWith("Unsupported url scheme:"),
+                "Expected unsupported scheme error for '$url', got '$error'",
+            )
+        }
+
+        val malformedUrls =
+            listOf(
+                "",
+                "   ",
+                "/relative/path.png",
+                "relative/path.png",
+                "//cdn.example.com/path.png",
+                "://not-a-valid-url",
+                "not-a-url",
+                "http:example.com/a.png",
+                "http:///etc/passwd",
+                "https://",
+                "http://:8080/a.png",
+                "http://user@/a.png",
+                "http://[::invalid-apple",
+                "https://evil.com\\@trusted.com/avatar.png",
+                "https://evil.com%5C@trusted.com/avatar.png",
+                "https://trusted.com\\path",
+                "https://trusted.com%5Cpath",
+                "https://example%20.com/a.png",
+                "https://trusted.com/path\nnewline",
+                " https://trusted.com/a.png",
+            )
+        for (url in malformedUrls) {
+            val error = HttpRedirectPolicy.validateHttpUrlError(url, "Malformed url")
+            assertTrue(
+                error != null && error.startsWith("Malformed url:"),
+                "Expected malformed error for '$url', got '$error'",
+            )
+        }
+    }
 }

@@ -135,13 +135,7 @@ public class WasmFetchDataFetcher(private val glideUrl: CoreGlideUrl) :
         cancelled.value = true
         val controller = activeAbortController
         activeAbortController = null
-        if (controller != null) {
-            try {
-                jsAbortControllerAbort(controller)
-            } catch (_: Throwable) {
-                // Best-effort abort.
-            }
-        }
+        abortControllerQuietly(controller)
         val sourceToClose = activeSource
         activeSource = null
         try {
@@ -157,6 +151,7 @@ public class WasmFetchDataFetcher(private val glideUrl: CoreGlideUrl) :
         onFailure: (CoreHttpException) -> Unit,
         onCancelled: () -> Unit,
     ) {
+        val url = resolveValidatedUrl(glideUrl, cancelled, onFailure, onCancelled) ?: return
         if (!jsHasFetch()) {
             onFailure(
                 CoreHttpException("Global fetch API is unavailable", CoreHttpException.UNKNOWN)
@@ -164,25 +159,20 @@ public class WasmFetchDataFetcher(private val glideUrl: CoreGlideUrl) :
             return
         }
 
-        val fetchPromise: JsAny
-        val controller: JsAny?
         try {
-            val url = glideUrl.toStringUrl()
             val jsHeaders = buildFilteredJsHeaders()
-            controller = if (jsHasAbortController()) jsCreateAbortController() else null
+            val controller = if (jsHasAbortController()) jsCreateAbortController() else null
             val signal: JsAny? = controller?.let { jsAbortControllerSignal(it) }
             activeAbortController = controller
 
             if (cancelled.value) {
                 activeAbortController = null
-                if (controller != null) {
-                    runCatching { jsAbortControllerAbort(controller) }
-                }
+                abortControllerQuietly(controller)
                 onCancelled()
                 return
             }
 
-            fetchPromise = jsFetch(url, jsHeaders, signal)
+            val fetchPromise = jsFetch(url, jsHeaders, signal)
             jsPromiseThen(
                 promise = fetchPromise,
                 onFulfilled = { response ->
@@ -312,14 +302,7 @@ public class WasmFetchDataFetcher(private val glideUrl: CoreGlideUrl) :
         if (cancelled.value) {
             onCancelled()
         } else {
-            val message = throwable.message?.takeIf { it.isNotEmpty() } ?: fallbackMessage
-            onFailure(
-                CoreHttpException(
-                    message = message,
-                    statusCode = CoreHttpException.UNKNOWN,
-                    cause = throwable,
-                )
-            )
+            onFailure(toCoreHttpException(throwable, fallbackMessage))
         }
     }
 
@@ -347,6 +330,50 @@ public class WasmFetchDataFetcher(private val glideUrl: CoreGlideUrl) :
     private fun clearActiveController(controller: JsAny?) {
         if (controller != null && activeAbortController === controller) {
             activeAbortController = null
+        }
+    }
+}
+
+@Suppress("ReturnCount", "TooGenericExceptionCaught")
+private fun resolveValidatedUrl(
+    glideUrl: CoreGlideUrl,
+    cancelled: AtomicBoolean,
+    onFailure: (CoreHttpException) -> Unit,
+    onCancelled: () -> Unit,
+): String? {
+    val url =
+        try {
+            glideUrl.toStringUrl()
+        } catch (t: Throwable) {
+            if (cancelled.value) {
+                onCancelled()
+            } else {
+                onFailure(toCoreHttpException(t, "Fetch request failed"))
+            }
+            return null
+        }
+    val validationError = HttpRedirectPolicy.validateHttpUrlError(url, "Malformed url")
+    if (validationError != null) {
+        onFailure(CoreHttpException(validationError, CoreHttpException.UNKNOWN))
+        return null
+    }
+    return url
+}
+
+private fun toCoreHttpException(throwable: Throwable, fallbackMessage: String): CoreHttpException =
+    CoreHttpException(
+        message = throwable.message?.takeIf { it.isNotEmpty() } ?: fallbackMessage,
+        statusCode = CoreHttpException.UNKNOWN,
+        cause = throwable,
+    )
+
+@Suppress("TooGenericExceptionCaught")
+private fun abortControllerQuietly(controller: JsAny?) {
+    if (controller != null) {
+        try {
+            jsAbortControllerAbort(controller)
+        } catch (_: Throwable) {
+            // Best-effort abort.
         }
     }
 }
