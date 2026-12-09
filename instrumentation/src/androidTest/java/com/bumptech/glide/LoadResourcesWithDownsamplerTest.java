@@ -7,12 +7,14 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.ColorSpace;
 import android.os.Build;
+import androidx.annotation.RawRes;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.bumptech.glide.load.DecodeFormat;
 import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
 import com.bumptech.glide.load.engine.bitmap_recycle.LruBitmapPool;
 import com.bumptech.glide.load.resource.bitmap.Downsampler;
+import com.bumptech.glide.load.resource.bitmap.HardwareConfigState;
 import com.bumptech.glide.test.FakeStreamModelLoader;
 import com.bumptech.glide.test.GlideApp;
 import com.bumptech.glide.test.ResourceIds;
@@ -20,8 +22,6 @@ import com.bumptech.glide.testutil.ConcurrencyHelper;
 import com.bumptech.glide.testutil.TearDownGlide;
 import com.bumptech.glide.util.Util;
 import java.io.InputStream;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import org.jspecify.annotations.Nullable;
 import org.junit.Rule;
 import org.junit.Test;
@@ -131,38 +131,8 @@ public class LoadResourcesWithDownsamplerTest {
   }
 
   @Test
-  public void loadTransparentGifResource_asHardware_withNoOtherLoaders_decodesResource()
-      throws InterruptedException {
-    assumeTrue(
-        "Hardware Bitmaps are only supported on P+",
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P);
-    // enableHardwareBitmaps must be called on the main thread.
-    final CountDownLatch latch = new CountDownLatch(1);
-    Util.postOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            Glide.enableHardwareBitmaps();
-            latch.countDown();
-          }
-        });
-    latch.await(5, TimeUnit.SECONDS);
-
-    Glide.get(context)
-        .getRegistry()
-        .prepend(
-            Object.class,
-            InputStream.class,
-            new FakeStreamModelLoader<>(context, ResourceIds.raw.transparent_gif));
-
-    Bitmap bitmap =
-        concurrency.get(
-            GlideApp.with(context)
-                .asBitmap()
-                .set(Downsampler.ALLOW_HARDWARE_CONFIG, true)
-                .format(DecodeFormat.PREFER_ARGB_8888)
-                .load(new Object())
-                .submit());
+  public void loadTransparentGifResource_asHardware_withNoOtherLoaders_decodesResource() {
+    Bitmap bitmap = loadGifAsHardware(ResourceIds.raw.transparent_gif);
     assertThat(bitmap).isNotNull();
     assertThat(bitmap.getConfig()).isEqualTo(Bitmap.Config.HARDWARE);
   }
@@ -196,26 +166,33 @@ public class LoadResourcesWithDownsamplerTest {
 
   @Test
   public void loadOpaqueGifResource_asHardware_withNoOtherLoaders_decodesResource() {
+    Bitmap bitmap = loadGifAsHardware(ResourceIds.raw.opaque_gif);
+    assertThat(bitmap).isNotNull();
+    assertThat(bitmap.getConfig()).isEqualTo(Bitmap.Config.HARDWARE);
+  }
+
+  private Bitmap loadGifAsHardware(@RawRes int resourceId) {
     assumeTrue(
         "Hardware Bitmaps are only supported on P+",
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.P);
+    // enableHardwareBitmaps must be called on the main thread.
+    concurrency.runOnMainThread(Glide::enableHardwareBitmaps);
+    try {
+      Glide.get(context)
+          .getRegistry()
+          .prepend(
+              Object.class, InputStream.class, new FakeStreamModelLoader<>(context, resourceId));
 
-    Glide.get(context)
-        .getRegistry()
-        .prepend(
-            Object.class,
-            InputStream.class,
-            new FakeStreamModelLoader<>(context, ResourceIds.raw.opaque_gif));
-
-    Bitmap bitmap =
-        concurrency.get(
-            GlideApp.with(context)
-                .asBitmap()
-                // Allow HARDWARE Bitmaps.
-                .format(DecodeFormat.PREFER_ARGB_8888)
-                .load(new Object())
-                .submit());
-    assertThat(bitmap).isNotNull();
+      return concurrency.get(
+          GlideApp.with(context)
+              .asBitmap()
+              .set(Downsampler.ALLOW_HARDWARE_CONFIG, true)
+              .format(DecodeFormat.PREFER_ARGB_8888)
+              .load(new Object())
+              .submit());
+    } finally {
+      concurrency.runOnMainThread(() -> HardwareConfigState.getInstance().blockHardwareBitmaps());
+    }
   }
 
   @Test
