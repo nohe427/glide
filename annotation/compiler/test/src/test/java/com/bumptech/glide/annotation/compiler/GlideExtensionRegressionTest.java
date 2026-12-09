@@ -10,18 +10,26 @@ import static org.junit.Assert.assertThrows;
 import com.google.common.truth.Truth;
 import com.google.testing.compile.Compilation;
 import com.google.testing.compile.JavaFileObjects;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import javax.tools.JavaFileObject;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.function.ThrowingRunnable;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
 /**
  * Regression tests for generic/varargs {@link com.bumptech.glide.annotation.GlideOption} extensions,
- * override validation, and {@code @SuppressWarnings} merging (#177, #202).
+ * override validation, {@code @SuppressWarnings} merging, and parameter naming (#177, #202, #399).
  */
 @RunWith(JUnit4.class)
 public final class GlideExtensionRegressionTest {
+  @Rule public final TemporaryFolder temporaryFolder = new TemporaryFolder();
   @Test
   public void compilation_withBoundedGenericGlideOption_preservesBoundsAndAddsNonNull()
       throws IOException {
@@ -338,5 +346,452 @@ public final class GlideExtensionRegressionTest {
                     "  }",
                     "}"));
     assertThat(distinctOverload).succeededWithoutWarnings();
+  }
+
+  @Test
+  public void compilation_withKeywordAndLiteralParameterTypes_generatesCompilableOptionsAndRequest()
+      throws IOException {
+    Compilation compilation =
+        javac()
+            .withProcessors(new GlideAnnotationProcessor())
+            .compile(
+                emptyAppModule(),
+                JavaFileObjects.forSourceLines(
+                    "com.bumptech.glide.test.ScaleEnum",
+                    "package com.bumptech.glide.test;",
+                    "public enum ScaleEnum {",
+                    "  FIT,",
+                    "  FILL",
+                    "}"),
+                JavaFileObjects.forSourceLines(
+                    "com.bumptech.glide.test.CallbackInterface",
+                    "package com.bumptech.glide.test;",
+                    "public interface CallbackInterface {",
+                    "  void onDone();",
+                    "}"),
+                JavaFileObjects.forSourceLines(
+                    "com.bumptech.glide.test.Config",
+                    "package com.bumptech.glide.test;",
+                    "public final class Config {",
+                    "  public static final class Default {}",
+                    "}"),
+                JavaFileObjects.forSourceLines(
+                    "com.bumptech.glide.test.GenericConfig",
+                    "package com.bumptech.glide.test;",
+                    "public final class GenericConfig<T> {",
+                    "  public final class Default {}",
+                    "}"),
+                JavaFileObjects.forSourceLines(
+                    "com.bumptech.glide.test.IsTrue",
+                    "package com.bumptech.glide.test;",
+                    "public final class IsTrue {}"),
+                JavaFileObjects.forSourceLines(
+                    "com.bumptech.glide.test.IsFalse",
+                    "package com.bumptech.glide.test;",
+                    "public final class IsFalse {}"),
+                JavaFileObjects.forSourceLines(
+                    "com.bumptech.glide.test.NonNull",
+                    "package com.bumptech.glide.test;",
+                    "public final class NonNull {}"),
+                JavaFileObjects.forSourceLines(
+                    "com.bumptech.glide.test.Dollar$",
+                    "package com.bumptech.glide.test;",
+                    "public final class Dollar$ {}"),
+                JavaFileObjects.forSourceLines(
+                    "com.bumptech.glide.test.KeywordParamExtension",
+                    "package com.bumptech.glide.test;",
+                    "import androidx.annotation.NonNull;",
+                    "import com.bumptech.glide.annotation.GlideExtension;",
+                    "import com.bumptech.glide.annotation.GlideOption;",
+                    "import com.bumptech.glide.request.BaseRequestOptions;",
+                    "import java.util.OptionalDouble;",
+                    "import java.util.OptionalInt;",
+                    "import java.util.OptionalLong;",
+                    "import java.util.concurrent.atomic.AtomicBoolean;",
+                    "import java.util.concurrent.atomic.AtomicLong;",
+                    "@GlideExtension",
+                    "public final class KeywordParamExtension {",
+                    "  private KeywordParamExtension() {}",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static BaseRequestOptions<?> optionalIntOpt(",
+                    "      BaseRequestOptions<?> options, OptionalInt optInt) {",
+                    "    return options;",
+                    "  }",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static BaseRequestOptions<?> optionalLongOpt(",
+                    "      BaseRequestOptions<?> options, OptionalLong optLong) {",
+                    "    return options;",
+                    "  }",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static BaseRequestOptions<?> atomicLongOpt(",
+                    "      BaseRequestOptions<?> options, AtomicLong atomicLong) {",
+                    "    return options;",
+                    "  }",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static BaseRequestOptions<?> optionalDoubleOpt(",
+                    "      BaseRequestOptions<?> options, OptionalDouble optDouble) {",
+                    "    return options;",
+                    "  }",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static BaseRequestOptions<?> atomicBooleanOpt(",
+                    "      BaseRequestOptions<?> options, AtomicBoolean atomicBoolean) {",
+                    "    return options;",
+                    "  }",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static BaseRequestOptions<?> enumOpt(",
+                    "      BaseRequestOptions<?> options, ScaleEnum scale) {",
+                    "    return options;",
+                    "  }",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static BaseRequestOptions<?> interfaceOpt(",
+                    "      BaseRequestOptions<?> options, CallbackInterface callback) {",
+                    "    return options;",
+                    "  }",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static BaseRequestOptions<?> defaultOpt(",
+                    "      BaseRequestOptions<?> options, Config.Default fallback) {",
+                    "    return options;",
+                    "  }",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static BaseRequestOptions<?> nestedGenericDefaultOpt(",
+                    "      BaseRequestOptions<?> options, GenericConfig<String>.Default nested) {",
+                    "    return options;",
+                    "  }",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static BaseRequestOptions<?> voidOpt(",
+                    "      BaseRequestOptions<?> options, Void unused) {",
+                    "    return options;",
+                    "  }",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static BaseRequestOptions<?> literalNamedTypesOpt(",
+                    "      BaseRequestOptions<?> options,",
+                    "      IsTrue flagTrue,",
+                    "      IsFalse flagFalse,",
+                    "      com.bumptech.glide.test.NonNull marker) {",
+                    "    return options;",
+                    "  }",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static <DO> BaseRequestOptions<?> keywordTypeVarOpt(",
+                    "      BaseRequestOptions<?> options, DO action) {",
+                    "    return options;",
+                    "  }",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static BaseRequestOptions<?> optionalIntVarargsOpt(",
+                    "      BaseRequestOptions<?> options, OptionalInt... values) {",
+                    "    return options;",
+                    "  }",
+                    "  @NonNull",
+                    "  @GlideOption(memoizeStaticMethod = true)",
+                    "  public static BaseRequestOptions<?> memoizedKeywordAndDollarOpt(",
+                    "      BaseRequestOptions<?> options, OptionalInt opt, Dollar$ dollar) {",
+                    "    return options;",
+                    "  }",
+                    "}"),
+                JavaFileObjects.forSourceLines(
+                    "com.bumptech.glide.test.KeywordParamConsumer",
+                    "package com.bumptech.glide.test;",
+                    "import java.util.OptionalDouble;",
+                    "import java.util.OptionalInt;",
+                    "import java.util.OptionalLong;",
+                    "import java.util.concurrent.atomic.AtomicBoolean;",
+                    "import java.util.concurrent.atomic.AtomicLong;",
+                    "public final class KeywordParamConsumer {",
+                    "  public GlideOptions useAll(",
+                    "      GlideRequest<Object> request,",
+                    "      GenericConfig<String>.Default nested) {",
+                    "    request",
+                    "        .optionalIntOpt(OptionalInt.of(1))",
+                    "        .optionalLongOpt(OptionalLong.of(2L))",
+                    "        .atomicLongOpt(new AtomicLong(3L))",
+                    "        .optionalDoubleOpt(OptionalDouble.of(4.0))",
+                    "        .atomicBooleanOpt(new AtomicBoolean(true))",
+                    "        .enumOpt(ScaleEnum.FIT)",
+                    "        .interfaceOpt(() -> {})",
+                    "        .defaultOpt(new Config.Default())",
+                    "        .nestedGenericDefaultOpt(nested)",
+                    "        .voidOpt(null)",
+                    "        .literalNamedTypesOpt(new IsTrue(), new IsFalse(), new NonNull())",
+                    "        .keywordTypeVarOpt(\"go\")",
+                    "        .optionalIntVarargsOpt(OptionalInt.of(5), OptionalInt.of(6))",
+                    "        .memoizedKeywordAndDollarOpt(OptionalInt.of(7), new Dollar$());",
+                    "    return GlideOptions.optionalIntOptOf(OptionalInt.of(1))",
+                    "        .optionalLongOpt(OptionalLong.of(2L))",
+                    "        .atomicLongOpt(new AtomicLong(3L))",
+                    "        .optionalDoubleOpt(OptionalDouble.of(4.0))",
+                    "        .atomicBooleanOpt(new AtomicBoolean(true))",
+                    "        .enumOpt(ScaleEnum.FILL)",
+                    "        .interfaceOpt(() -> {})",
+                    "        .defaultOpt(new Config.Default())",
+                    "        .nestedGenericDefaultOpt(nested)",
+                    "        .voidOpt(null)",
+                    "        .literalNamedTypesOpt(new IsTrue(), new IsFalse(), new NonNull())",
+                    "        .keywordTypeVarOpt(\"done\")",
+                    "        .optionalIntVarargsOpt(OptionalInt.empty())",
+                    "        .memoizedKeywordAndDollarOpt(OptionalInt.empty(), new Dollar$());",
+                    "  }",
+                    "}"));
+
+    assertThat(compilation).succeededWithoutWarnings();
+    String glideOptions = readGeneratedSource(compilation, subpackage("GlideOptions"));
+    String glideRequest = readGeneratedSource(compilation, subpackage("GlideRequest"));
+
+    Truth.assertThat(glideOptions).contains("public GlideOptions optionalIntOpt(OptionalInt optInt)");
+    Truth.assertThat(glideOptions)
+        .contains("public static GlideOptions optionalIntOptOf(OptionalInt optInt)");
+    Truth.assertThat(glideOptions)
+        .contains("public GlideOptions optionalLongOpt(OptionalLong optLong)");
+    Truth.assertThat(glideOptions)
+        .contains("public GlideOptions atomicLongOpt(AtomicLong atomicLong)");
+    Truth.assertThat(glideOptions)
+        .contains("public GlideOptions optionalDoubleOpt(OptionalDouble optDouble)");
+    Truth.assertThat(glideOptions)
+        .contains("public GlideOptions atomicBooleanOpt(AtomicBoolean atomicBoolean)");
+    Truth.assertThat(glideOptions).contains("public GlideOptions enumOpt(ScaleEnum scale)");
+    Truth.assertThat(glideOptions)
+        .contains("public GlideOptions interfaceOpt(CallbackInterface callback)");
+    Truth.assertThat(glideOptions)
+        .contains("public GlideOptions defaultOpt(Config.Default fallback)");
+    Truth.assertThat(glideOptions)
+        .contains("public GlideOptions nestedGenericDefaultOpt(GenericConfig<String>.Default nested)");
+    Truth.assertThat(glideOptions).contains("public GlideOptions voidOpt(Void unused)");
+    Truth.assertThat(glideOptions)
+        .contains(
+            "public GlideOptions literalNamedTypesOpt(IsTrue flagTrue, IsFalse flagFalse,"
+                + " NonNull marker)");
+    Truth.assertThat(glideOptions)
+        .contains("public <DO> GlideOptions keywordTypeVarOpt(DO action)");
+    Truth.assertThat(glideOptions)
+        .contains("public GlideOptions optionalIntVarargsOpt(OptionalInt... ints)");
+    Truth.assertThat(glideOptions)
+        .contains(
+            "public static GlideOptions memoizedKeywordAndDollarOptOf(OptionalInt opt,"
+                + " Dollar$ dollar$)");
+
+    Truth.assertThat(glideRequest)
+        .contains("public GlideRequest<TranscodeType> optionalIntOpt(OptionalInt optInt)");
+    Truth.assertThat(glideRequest)
+        .contains("public GlideRequest<TranscodeType> defaultOpt(Config.Default fallback)");
+    Truth.assertThat(glideRequest)
+        .contains("public <DO> GlideRequest<TranscodeType> keywordTypeVarOpt(DO action)");
+  }
+
+  @Test
+  public void compilation_withDuplicateFallbackParameterNames_deduplicatesCleanly()
+      throws IOException {
+    Compilation compilation =
+        javac()
+            .withProcessors(new GlideAnnotationProcessor())
+            .compile(
+                emptyAppModule(),
+                JavaFileObjects.forSourceLines(
+                    "com.bumptech.glide.test.MyFoo",
+                    "package com.bumptech.glide.test;",
+                    "public final class MyFoo {}"),
+                JavaFileObjects.forSourceLines(
+                    "com.bumptech.glide.test.DuplicateFallbackExtension",
+                    "package com.bumptech.glide.test;",
+                    "import androidx.annotation.IntRange;",
+                    "import androidx.annotation.NonNull;",
+                    "import com.bumptech.glide.annotation.GlideExtension;",
+                    "import com.bumptech.glide.annotation.GlideOption;",
+                    "import com.bumptech.glide.request.BaseRequestOptions;",
+                    "import java.util.OptionalInt;",
+                    "@GlideExtension",
+                    "public final class DuplicateFallbackExtension {",
+                    "  private DuplicateFallbackExtension() {}",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static BaseRequestOptions<?> multiOptionalInt(",
+                    "      BaseRequestOptions<?> options, OptionalInt min, OptionalInt max) {",
+                    "    return options;",
+                    "  }",
+                    "  @NonNull",
+                    "  @GlideOption",
+                    "  public static BaseRequestOptions<?> collidingFallback(",
+                    "      BaseRequestOptions<?> options,",
+                    "      OptionalInt foo,",
+                    "      MyFoo bar,",
+                    "      OptionalInt value,",
+                    "      @IntRange(from = 0) int count) {",
+                    "    return options;",
+                    "  }",
+                    "}"));
+
+    assertThat(compilation).succeededWithoutWarnings();
+    String glideOptions = readGeneratedSource(compilation, subpackage("GlideOptions"));
+    String glideRequest = readGeneratedSource(compilation, subpackage("GlideRequest"));
+
+    Truth.assertThat(glideOptions)
+        .contains("public GlideOptions multiOptionalInt(OptionalInt min, OptionalInt max)");
+    Truth.assertThat(glideOptions)
+        .contains(
+            "public GlideOptions collidingFallback(OptionalInt foo0, MyFoo foo1,"
+                + " OptionalInt value2,\n      @IntRange(from = 0) int value3)");
+    Truth.assertThat(glideOptions)
+        .contains(
+            "DuplicateFallbackExtension.collidingFallback(this, foo0, foo1, value2, value3);");
+    Truth.assertThat(glideRequest)
+        .contains(
+            "public GlideRequest<TranscodeType> collidingFallback(OptionalInt foo0, MyFoo foo1,\n"
+                + "      OptionalInt value2, @IntRange(from = 0) int value3)");
+  }
+
+  @Test
+  public void compilation_withCompiledExtensionWithoutParameterNames_generatesValidParameters()
+      throws IOException {
+    File classesDir =
+        compileDependencyClasses(
+            "keyword-ext-deps",
+            JavaFileObjects.forSourceLines(
+                "com.example.ext.ScaleEnum",
+                "package com.example.ext;",
+                "public enum ScaleEnum {",
+                "  FIT",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "com.example.ext.CallbackInterface",
+                "package com.example.ext;",
+                "public interface CallbackInterface {}"),
+            JavaFileObjects.forSourceLines(
+                "com.example.ext.Config",
+                "package com.example.ext;",
+                "public final class Config {",
+                "  public static final class Default {}",
+                "}"),
+            JavaFileObjects.forSourceLines(
+                "com.example.ext.MyArg1",
+                "package com.example.ext;",
+                "public final class MyArg1 {}"),
+            JavaFileObjects.forSourceLines(
+                "com.example.ext.LibKeywordExtension",
+                "package com.example.ext;",
+                "import androidx.annotation.NonNull;",
+                "import com.bumptech.glide.annotation.GlideExtension;",
+                "import com.bumptech.glide.annotation.GlideOption;",
+                "import com.bumptech.glide.request.BaseRequestOptions;",
+                "import java.util.OptionalDouble;",
+                "import java.util.OptionalInt;",
+                "import java.util.OptionalLong;",
+                "import java.util.concurrent.atomic.AtomicBoolean;",
+                "import java.util.concurrent.atomic.AtomicLong;",
+                "@GlideExtension",
+                "public final class LibKeywordExtension {",
+                "  private LibKeywordExtension() {}",
+                "  @NonNull",
+                "  @GlideOption",
+                "  public static BaseRequestOptions<?> libKeywordOpt(",
+                "      BaseRequestOptions<?> options,",
+                "      OptionalInt first,",
+                "      OptionalLong second,",
+                "      AtomicLong third,",
+                "      OptionalDouble fourth,",
+                "      AtomicBoolean fifth,",
+                "      ScaleEnum sixth,",
+                "      CallbackInterface seventh,",
+                "      Config.Default eighth) {",
+                "    return options;",
+                "  }",
+                "  @NonNull",
+                "  @GlideOption",
+                "  public static BaseRequestOptions<?> libCollidingArg(",
+                "      BaseRequestOptions<?> options, OptionalInt first, MyArg1 second) {",
+                "    return options;",
+                "  }",
+                "}"));
+
+    Compilation compilation =
+        javac()
+            .withOptions("-classpath", buildClasspathWith(classesDir))
+            .withProcessors(new GlideAnnotationProcessor())
+            .compile(
+                emptyAppModule(),
+                JavaFileObjects.forSourceLines(
+                    "com.bumptech.glide.test.LibKeywordConsumer",
+                    "package com.bumptech.glide.test;",
+                    "import com.example.ext.Config;",
+                    "import com.example.ext.MyArg1;",
+                    "import com.example.ext.ScaleEnum;",
+                    "import java.util.OptionalDouble;",
+                    "import java.util.OptionalInt;",
+                    "import java.util.OptionalLong;",
+                    "import java.util.concurrent.atomic.AtomicBoolean;",
+                    "import java.util.concurrent.atomic.AtomicLong;",
+                    "public final class LibKeywordConsumer {",
+                    "  public GlideOptions use() {",
+                    "    return GlideOptions.libKeywordOptOf(",
+                    "            OptionalInt.empty(),",
+                    "            OptionalLong.empty(),",
+                    "            new AtomicLong(),",
+                    "            OptionalDouble.empty(),",
+                    "            new AtomicBoolean(),",
+                    "            ScaleEnum.FIT,",
+                    "            null,",
+                    "            new Config.Default())",
+                    "        .libCollidingArg(OptionalInt.empty(), new MyArg1());",
+                    "  }",
+                    "}"));
+
+    assertThat(compilation).succeededWithoutWarnings();
+    String glideOptions = readGeneratedSource(compilation, subpackage("GlideOptions"));
+    Truth.assertThat(glideOptions)
+        .contains(
+            "public GlideOptions libKeywordOpt(OptionalInt arg1, OptionalLong arg2,"
+                + " AtomicLong arg3,\n"
+                + "      OptionalDouble arg4, AtomicBoolean arg5, ScaleEnum arg6,"
+                + " CallbackInterface arg7,\n"
+                + "      Config.Default arg8)");
+    Truth.assertThat(glideOptions)
+        .contains(
+            "LibKeywordExtension.libKeywordOpt(this, arg1, arg2, arg3, arg4, arg5, arg6, arg7,"
+                + " arg8);");
+    Truth.assertThat(glideOptions)
+        .contains("public GlideOptions libCollidingArg(OptionalInt arg10, MyArg1 arg11)");
+  }
+
+  private File compileDependencyClasses(String folderName, JavaFileObject... sources)
+      throws IOException {
+    Compilation depCompilation =
+        javac().withProcessors(new GlideAnnotationProcessor()).compile(sources);
+    assertThat(depCompilation).succeededWithoutWarnings();
+    File classesDir = temporaryFolder.newFolder(folderName);
+    for (JavaFileObject file : depCompilation.generatedFiles()) {
+      if (file.getKind() != JavaFileObject.Kind.CLASS) {
+        continue;
+      }
+      String name = file.getName();
+      String prefix = "/CLASS_OUTPUT/";
+      String relativePath = name.startsWith(prefix) ? name.substring(prefix.length()) : name;
+      File outFile = new File(classesDir, relativePath);
+      File parentDir = outFile.getParentFile();
+      if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs()) {
+        throw new IOException("Failed to create directory: " + parentDir);
+      }
+      try (InputStream in = file.openInputStream();
+          OutputStream out = new FileOutputStream(outFile)) {
+        byte[] buffer = new byte[4096];
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+          out.write(buffer, 0, read);
+        }
+      }
+    }
+    return classesDir;
+  }
+
+  private static String buildClasspathWith(File classesDir) {
+    return classesDir.getAbsolutePath() + File.pathSeparator + System.getProperty("java.class.path");
   }
 }

@@ -316,7 +316,7 @@ final class RequestOptionsGenerator {
     if (!specs.isEmpty()) {
       methodSpecBuilder.addParameters(specs);
       for (ParameterSpec parameter : specs) {
-        createNewOptionAndCall.append(parameter.name);
+        createNewOptionAndCall.append(parameter.name.replace("$", "$$"));
         // use the Application Context to avoid memory leaks.
         if (memoize && isAndroidContext(parameter)) {
           createNewOptionAndCall.append(".getApplicationContext()");

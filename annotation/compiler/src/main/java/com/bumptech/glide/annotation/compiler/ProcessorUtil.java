@@ -30,6 +30,7 @@ import java.util.Set;
 import javax.annotation.Nullable;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.annotation.processing.RoundEnvironment;
+import javax.lang.model.SourceVersion;
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.AnnotationValue;
 import javax.lang.model.element.Element;
@@ -411,7 +412,7 @@ final class ProcessorUtil {
         .build();
   }
 
-  private static String computeParameterName(VariableElement parameter, TypeName type) {
+  static String computeParameterName(VariableElement parameter, TypeName type) {
     String rawClassName = type.withoutAnnotations().toString();
 
     String name;
@@ -456,7 +457,26 @@ final class ProcessorUtil {
       }
     }
 
-    return name;
+    return ensureValidParameterName(name, parameter);
+  }
+
+  private static String ensureValidParameterName(String name, VariableElement parameter) {
+    if (isValidParameterName(name)) {
+      return name;
+    }
+    String parameterName = parameter.getSimpleName().toString();
+    if (isValidParameterName(parameterName)) {
+      return parameterName;
+    }
+    String suffixedName = name + "Param";
+    if (isValidParameterName(suffixedName)) {
+      return suffixedName;
+    }
+    return "param";
+  }
+
+  private static boolean isValidParameterName(String name) {
+    return SourceVersion.isIdentifier(name) && SourceVersion.isName(name);
   }
 
   private static String getSmartPrimitiveParameterName(VariableElement parameter) {
