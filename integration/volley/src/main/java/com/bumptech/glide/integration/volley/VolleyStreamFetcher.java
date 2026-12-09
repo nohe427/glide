@@ -51,11 +51,28 @@ public class VolleyStreamFetcher implements DataFetcher<InputStream> {
   private volatile Request<byte[]> request;
   private volatile boolean isCancelled;
 
+  /**
+   * Creates a {@link VolleyStreamFetcher} using the given {@link RequestQueue} and {@link GlideUrl}.
+   *
+   * <p>Caller-supplied queues must use a redirect-safe HTTP stack such as {@link
+   * RedirectSafeHurlStack} so sensitive request headers ({@code Authorization}, {@code
+   * Proxy-Authorization}, {@code Cookie}, {@code Cookie2}) are stripped across cross-origin
+   * redirects.
+   */
   @SuppressWarnings("unused")
   public VolleyStreamFetcher(RequestQueue requestQueue, GlideUrl url) {
     this(requestQueue, url, DEFAULT_REQUEST_FACTORY);
   }
 
+  /**
+   * Creates a {@link VolleyStreamFetcher} using the given {@link RequestQueue}, {@link GlideUrl},
+   * and {@link VolleyRequestFactory}.
+   *
+   * <p>Caller-supplied queues must use a redirect-safe HTTP stack such as {@link
+   * RedirectSafeHurlStack} so sensitive request headers ({@code Authorization}, {@code
+   * Proxy-Authorization}, {@code Cookie}, {@code Cookie2}) are stripped across cross-origin
+   * redirects.
+   */
   public VolleyStreamFetcher(
       RequestQueue requestQueue, GlideUrl url, VolleyRequestFactory requestFactory) {
     this.requestQueue = requestQueue;

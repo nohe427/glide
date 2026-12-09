@@ -3,6 +3,7 @@ package com.bumptech.glide.integration.volley;
 import static com.bumptech.glide.testutil.TestUtil.assertStreamOf;
 import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -12,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import android.content.Context;
 import android.os.Looper;
 import android.os.SystemClock;
 import androidx.test.core.app.ApplicationProvider;
@@ -27,12 +29,18 @@ import com.android.volley.toolbox.DiskBasedCache;
 import com.android.volley.toolbox.HurlStack;
 import com.android.volley.toolbox.NoCache;
 import com.android.volley.toolbox.Volley;
+import com.bumptech.glide.Glide;
 import com.bumptech.glide.Priority;
+import com.bumptech.glide.Registry;
+import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.data.DataFetcher;
 import com.bumptech.glide.load.model.GlideUrl;
 import com.bumptech.glide.load.model.Headers;
 import com.bumptech.glide.load.model.LazyHeaderFactory;
 import com.bumptech.glide.load.model.LazyHeaders;
+import com.bumptech.glide.load.model.ModelLoader;
+import com.bumptech.glide.load.model.ModelLoaderFactory;
+import com.bumptech.glide.load.model.MultiModelLoaderFactory;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
@@ -862,6 +870,235 @@ public class VolleyStreamFetcherServerTest {
     verify(mockQueue, never()).add(any());
     verifyNoMoreInteractions(callback);
     assertThat(mockWebServer.getRequestCount()).isEqualTo(0);
+  }
+
+  @Test
+  @SuppressWarnings("deprecation")
+  public void volleyUrlLoaderContextFactory_crossOriginRedirect_stripsAllSensitiveHeaders()
+      throws Exception {
+    MockWebServer targetServer = new MockWebServer();
+    targetServer.start();
+    try {
+      mockWebServer.enqueue(
+          new MockResponse()
+              .setResponseCode(302)
+              .setHeader("Location", targetServer.url("/asset.png").toString()));
+      targetServer.enqueue(new MockResponse().setResponseCode(200).setBody("target-ok"));
+
+      LazyHeaders headers =
+          new LazyHeaders.Builder()
+              .setHeader("User-Agent", "GlideVolleyLoaderAgent")
+              .addHeader("Authorization", "Bearer secret-auth")
+              .addHeader("Proxy-Authorization", "Basic secret-proxy")
+              .addHeader("Cookie", "session=secret-cookie")
+              .addHeader("Cookie2", "old=secret-cookie2")
+              .addHeader("X-Public", "keep-me")
+              .build();
+      GlideUrl glideUrl = new GlideUrl(mockWebServer.url("/origin.png").toString(), headers);
+
+      Context context = ApplicationProvider.getApplicationContext();
+      ModelLoader<GlideUrl, InputStream> loader =
+          new VolleyUrlLoader.Factory(context).build(mock(MultiModelLoaderFactory.class));
+      ModelLoader.LoadData<InputStream> loadData =
+          loader.buildLoadData(glideUrl, 100, 100, new Options());
+      assertThat(loadData).isNotNull();
+
+      loadData.fetcher.loadData(Priority.HIGH, callback);
+      awaitDelivery(waitForResponseLatch);
+
+      verify(callback, times(1)).onDataReady(streamCaptor.capture());
+      verify(callback, never()).onLoadFailed(any(Exception.class));
+      assertStreamOf("target-ok", streamCaptor.getValue());
+
+      RecordedRequest originReq = mockWebServer.takeRequest();
+      assertThat(originReq.getHeader("Authorization")).isEqualTo("Bearer secret-auth");
+      assertThat(originReq.getHeader("Cookie")).isEqualTo("session=secret-cookie");
+      assertThat(originReq.getHeader("Cookie2")).isEqualTo("old=secret-cookie2");
+      assertThat(originReq.getHeader("User-Agent")).isEqualTo("GlideVolleyLoaderAgent");
+      assertThat(originReq.getHeader("X-Public")).isEqualTo("keep-me");
+
+      RecordedRequest targetReq = targetServer.takeRequest();
+      assertThat(targetReq.getHeader("Authorization")).isNull();
+      assertThat(targetReq.getHeader("Proxy-Authorization")).isNull();
+      assertThat(targetReq.getHeader("Cookie")).isNull();
+      assertThat(targetReq.getHeader("Cookie2")).isNull();
+      assertThat(targetReq.getHeader("User-Agent")).isEqualTo("GlideVolleyLoaderAgent");
+      assertThat(targetReq.getHeader("X-Public")).isEqualTo("keep-me");
+    } finally {
+      targetServer.shutdown();
+    }
+  }
+
+  @Test
+  @SuppressWarnings("deprecation")
+  public void volleyUrlLoaderContextFactory_sameOriginRedirect_retainsSensitiveHeaders()
+      throws Exception {
+    mockWebServer.enqueue(
+        new MockResponse()
+            .setResponseCode(302)
+            .setHeader("Location", mockWebServer.url("/same-origin-final").toString()));
+    mockWebServer.enqueue(new MockResponse().setResponseCode(200).setBody("same-ok"));
+
+    LazyHeaders headers =
+        new LazyHeaders.Builder()
+            .setHeader("User-Agent", "GlideSameOriginAgent")
+            .addHeader("Authorization", "Bearer same-auth")
+            .addHeader("Proxy-Authorization", "Basic same-proxy")
+            .addHeader("Cookie", "sid=same-1")
+            .addHeader("Cookie2", "sid2=same-2")
+            .build();
+    GlideUrl glideUrl = new GlideUrl(mockWebServer.url("/same-origin-start").toString(), headers);
+
+    Context context = ApplicationProvider.getApplicationContext();
+    ModelLoader<GlideUrl, InputStream> loader =
+        new VolleyUrlLoader.Factory(context).build(mock(MultiModelLoaderFactory.class));
+    ModelLoader.LoadData<InputStream> loadData =
+        loader.buildLoadData(glideUrl, 100, 100, new Options());
+    assertThat(loadData).isNotNull();
+
+    loadData.fetcher.loadData(Priority.NORMAL, callback);
+    awaitDelivery(waitForResponseLatch);
+
+    verify(callback, times(1)).onDataReady(streamCaptor.capture());
+    verify(callback, never()).onLoadFailed(any(Exception.class));
+    assertStreamOf("same-ok", streamCaptor.getValue());
+
+    for (int i = 0; i < 2; i++) {
+      RecordedRequest req = mockWebServer.takeRequest();
+      assertThat(req.getHeader("Authorization")).isEqualTo("Bearer same-auth");
+      assertThat(req.getHeader("Cookie")).isEqualTo("sid=same-1");
+      assertThat(req.getHeader("Cookie2")).isEqualTo("sid2=same-2");
+      assertThat(req.getHeader("User-Agent")).isEqualTo("GlideSameOriginAgent");
+    }
+  }
+
+  @Test
+  @SuppressWarnings({"deprecation", "unchecked"})
+  public void volleyGlideModules_registerRedirectSafeFactoryThatStripsCrossOriginHeaders()
+      throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    Glide glide = mock(Glide.class);
+    Registry libraryRegistry = mock(Registry.class);
+    Registry legacyRegistry = mock(Registry.class);
+
+    new VolleyLibraryGlideModule().registerComponents(context, glide, libraryRegistry);
+    new VolleyGlideModule().registerComponents(context, glide, legacyRegistry);
+
+    ArgumentCaptor<ModelLoaderFactory<GlideUrl, InputStream>> libFactoryCaptor =
+        ArgumentCaptor.forClass(ModelLoaderFactory.class);
+    verify(libraryRegistry)
+        .replace(eq(GlideUrl.class), eq(InputStream.class), libFactoryCaptor.capture());
+
+    ArgumentCaptor<ModelLoaderFactory<GlideUrl, InputStream>> legacyFactoryCaptor =
+        ArgumentCaptor.forClass(ModelLoaderFactory.class);
+    verify(legacyRegistry)
+        .replace(eq(GlideUrl.class), eq(InputStream.class), legacyFactoryCaptor.capture());
+
+    assertThat(libFactoryCaptor.getValue()).isInstanceOf(VolleyUrlLoader.Factory.class);
+    assertThat(legacyFactoryCaptor.getValue()).isInstanceOf(VolleyUrlLoader.Factory.class);
+
+    MockWebServer targetServer = new MockWebServer();
+    targetServer.start();
+    try {
+      mockWebServer.enqueue(
+          new MockResponse()
+              .setResponseCode(307)
+              .setHeader("Location", targetServer.url("/from-module").toString()));
+      targetServer.enqueue(new MockResponse().setResponseCode(200).setBody("module-ok"));
+
+      LazyHeaders headers =
+          new LazyHeaders.Builder()
+              .addHeader("Cookie", "sid=module-secret")
+              .addHeader("Cookie2", "sid2=module-secret2")
+              .addHeader("Proxy-Authorization", "Basic module-proxy")
+              .addHeader("Authorization", "Bearer module-auth")
+              .addHeader("X-Keep", "kept")
+              .build();
+      GlideUrl glideUrl = new GlideUrl(mockWebServer.url("/module-start").toString(), headers);
+
+      ModelLoader.LoadData<InputStream> loadData =
+          libFactoryCaptor
+              .getValue()
+              .build(mock(MultiModelLoaderFactory.class))
+              .buildLoadData(glideUrl, 100, 100, new Options());
+      assertThat(loadData).isNotNull();
+
+      loadData.fetcher.loadData(Priority.HIGH, callback);
+      awaitDelivery(waitForResponseLatch);
+
+      verify(callback).onDataReady(streamCaptor.capture());
+      assertStreamOf("module-ok", streamCaptor.getValue());
+
+      RecordedRequest targetReq = targetServer.takeRequest();
+      assertThat(targetReq.getHeader("Cookie")).isNull();
+      assertThat(targetReq.getHeader("Cookie2")).isNull();
+      assertThat(targetReq.getHeader("Proxy-Authorization")).isNull();
+      assertThat(targetReq.getHeader("Authorization")).isNull();
+      assertThat(targetReq.getHeader("X-Keep")).isEqualTo("kept");
+    } finally {
+      targetServer.shutdown();
+    }
+  }
+
+  @Test
+  @SuppressWarnings("deprecation")
+  public void volleyDefaultRequestQueue_crossOriginBounceBack_doesNotRestoreStrippedHeaders()
+      throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    RequestQueue defaultQueue = VolleyUrlLoader.Factory.newDefaultRequestQueue(context);
+    MockWebServer thirdParty = new MockWebServer();
+    thirdParty.start();
+    try {
+      mockWebServer.enqueue(
+          new MockResponse()
+              .setResponseCode(302)
+              .setHeader("Location", thirdParty.url("/bounce").toString()));
+      thirdParty.enqueue(
+          new MockResponse()
+              .setResponseCode(302)
+              .setHeader("Location", mockWebServer.url("/final").toString()));
+      mockWebServer.enqueue(new MockResponse().setResponseCode(200).setBody("bounce-ok"));
+
+      LazyHeaders headers =
+          new LazyHeaders.Builder()
+              .setHeader("User-Agent", "GlideBounceAgent")
+              .addHeader("Authorization", "Bearer bounce-auth")
+              .addHeader("Proxy-Authorization", "Basic bounce-proxy")
+              .addHeader("Cookie", "sid=bounce-cookie")
+              .addHeader("Cookie2", "sid2=bounce-cookie2")
+              .build();
+      GlideUrl glideUrl = new GlideUrl(mockWebServer.url("/bounce-start").toString(), headers);
+
+      ModelLoader<GlideUrl, InputStream> loader =
+          new VolleyUrlLoader.Factory(defaultQueue).build(mock(MultiModelLoaderFactory.class));
+      ModelLoader.LoadData<InputStream> loadData =
+          loader.buildLoadData(glideUrl, 100, 100, new Options());
+      assertThat(loadData).isNotNull();
+
+      loadData.fetcher.loadData(Priority.HIGH, callback);
+      awaitDelivery(waitForResponseLatch);
+
+      verify(callback).onDataReady(streamCaptor.capture());
+      assertStreamOf("bounce-ok", streamCaptor.getValue());
+
+      assertThat(mockWebServer.takeRequest().getHeader("Cookie")).isEqualTo("sid=bounce-cookie");
+
+      RecordedRequest thirdPartyReq = thirdParty.takeRequest();
+      assertThat(thirdPartyReq.getHeader("Authorization")).isNull();
+      assertThat(thirdPartyReq.getHeader("Proxy-Authorization")).isNull();
+      assertThat(thirdPartyReq.getHeader("Cookie")).isNull();
+      assertThat(thirdPartyReq.getHeader("Cookie2")).isNull();
+
+      RecordedRequest originSecondReq = mockWebServer.takeRequest();
+      assertThat(originSecondReq.getHeader("Authorization")).isNull();
+      assertThat(originSecondReq.getHeader("Proxy-Authorization")).isNull();
+      assertThat(originSecondReq.getHeader("Cookie")).isNull();
+      assertThat(originSecondReq.getHeader("Cookie2")).isNull();
+      assertThat(originSecondReq.getHeader("User-Agent")).isEqualTo("GlideBounceAgent");
+    } finally {
+      thirdParty.shutdown();
+      defaultQueue.stop();
+    }
   }
 
   private void verifySoftTtlSingleCallback(MockResponse refreshResponse, String staleBody)
