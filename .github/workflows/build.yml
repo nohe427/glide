@@ -310,6 +310,7 @@ jobs:
             :samples:kmp-giphy:shared:testAndroidHostTest \
             :samples:kmp-giphy:shared:verifyKmpClasspath \
             :samples:kmp-giphy:androidApp:verifyKmpClasspath \
+            :samples:kmp-giphy:androidApp:testDebugUnitTest \
             :samples:kmp-svg:shared:jvmTest \
             :samples:kmp-svg:shared:testAndroidHostTest \
             :samples:kmp-svg:shared:verifyKmpClasspath \
