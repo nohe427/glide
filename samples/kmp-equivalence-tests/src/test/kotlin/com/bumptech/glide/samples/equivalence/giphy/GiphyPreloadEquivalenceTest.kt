@@ -25,6 +25,9 @@ import com.bumptech.glide.compose.PreloadWindowTracker
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
+import com.bumptech.glide.core.load.engine.CoreGlideException
+import com.bumptech.glide.core.request.CoreRequestListener
+import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.integration.recyclerview.RecyclerViewPreloader
 import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.engine.GlideException
@@ -261,6 +264,8 @@ class GiphyPreloadEquivalenceTest {
         val harness: KmpGiphyTestHarness,
         val items: List<GiphyResult>,
         val tracker: PreloadWindowTracker<GiphyResult>,
+        val preloadErrors: MutableList<String>,
+        val readyIds: MutableSet<String>,
     )
 
     private class PreloadParityHarness(
@@ -275,43 +280,56 @@ class GiphyPreloadEquivalenceTest {
             get() = kmp.tracker
 
         suspend fun triggerForwardWindowAndVerifyCacheWarm() {
+            val expectedForwardIndices = VISIBLE_COUNT until VISIBLE_COUNT + MAX_PRELOAD
             legacy.preloader.onScroll(null, 0, VISIBLE_COUNT, PRELOAD_ITEM_COUNT)
             kmp.tracker.onVisibleDataRangeChanged(0, VISIBLE_COUNT - 1)
-            assertEquals(listOf(3, 4, 5, 6), legacy.preloadedIndices)
+            assertEquals(expectedForwardIndices.toList(), legacy.preloadedIndices)
             assertEquals(
-                setOf(
-                    PreloadKey("preload-3", PRELOAD_W, PRELOAD_H),
-                    PreloadKey("preload-4", PRELOAD_W, PRELOAD_H),
-                    PreloadKey("preload-5", PRELOAD_W, PRELOAD_H),
-                    PreloadKey("preload-6", PRELOAD_W, PRELOAD_H),
-                ),
+                expectedForwardIndices.mapTo(linkedSetOf()) { idx ->
+                    PreloadKey("preload-$idx", PRELOAD_W, PRELOAD_H)
+                },
                 kmp.tracker.activePreloadKeys,
             )
             assertEquals(PreloadScrollDirection.FORWARD, kmp.tracker.currentDirection)
 
+            val expectedPreloadIds = expectedForwardIndices.map { idx -> "preload-$idx" }
+            val expectedLegacyPaths =
+                expectedForwardIndices.map { idx -> "/gifs/preload-$idx/fixed_width.gif" }
+            val expectedKmpUrls =
+                expectedForwardIndices.map { idx -> kmp.items[idx].images.fixedWidth.url }
+
             awaitWallCondition(
                 failureMessage =
-                    "Legacy preload timeout: paths=${legacy.fetchedPaths}, " +
-                        "ready=${legacy.readyIds}, err=${legacy.preloadErrors}"
+                    "Timed out waiting for legacy forward preload window $expectedPreloadIds"
             ) {
-                legacy.fetchedPaths.contains("/gifs/preload-4/fixed_width.gif") &&
-                    legacy.readyIds.contains("preload-4")
+                legacy.fetchedPaths.containsAll(expectedLegacyPaths) &&
+                    legacy.readyIds.containsAll(expectedPreloadIds)
             }
+            assertTrue(
+                legacy.preloadErrors.isEmpty(),
+                "Unexpected legacy preload errors: ${legacy.preloadErrors}",
+            )
+
             awaitWallCondition(
                 failureMessage =
-                    "KMP preload timeout: req=${kmp.harness.tracker.requestedUrls}, " +
-                        "mem=${kmp.harness.kmpCore.memoryCache.currentSize}"
+                    "Timed out waiting for KMP forward preload window $expectedPreloadIds"
             ) {
-                kmp.harness.tracker.requestedUrls.contains(
-                    kmp.items[PRELOAD_VERIFY_IDX].images.fixedWidth.url
-                ) && kmp.harness.kmpCore.memoryCache.currentSize > 0L
+                kmp.harness.tracker.requestedUrls.containsAll(expectedKmpUrls) &&
+                    kmp.readyIds.containsAll(expectedPreloadIds) &&
+                    kmp.harness.kmpCore.memoryCache.currentSize > 0L
             }
+            assertTrue(
+                kmp.preloadErrors.isEmpty(),
+                "Unexpected KMP preload errors: ${kmp.preloadErrors}",
+            )
             verifyCacheHitForItemFour()
         }
 
         private suspend fun verifyCacheHitForItemFour() {
             val legacyRequestsBeforeHit = legacy.fetchedPaths.size
             val kmpRequestsBeforeHit = kmp.harness.tracker.totalRequests
+            assertEquals(MAX_PRELOAD, legacyRequestsBeforeHit)
+            assertEquals(MAX_PRELOAD, kmpRequestsBeforeHit)
             val legacyHitOutcome =
                 EquivalenceGlide.awaitLegacyLoad(
                     legacy.requestManager
@@ -415,6 +433,9 @@ class GiphyPreloadEquivalenceTest {
                         it.images.fixedWidth.url to HttpFixtureResponse(fwBytes, "image/gif")
                     }
                 val kmpHarness = createKmpGiphyHarness(context, kmpRoutes)
+                val preloadErrors = Collections.synchronizedList(mutableListOf<String>())
+                val readyIds = Collections.synchronizedSet(mutableSetOf<String>())
+                val requestListener = createKmpPreloadListener(readyIds, preloadErrors)
                 val tracker =
                     PreloadWindowTracker(
                         requestManager = kmpHarness.requestManager,
@@ -424,10 +445,47 @@ class GiphyPreloadEquivalenceTest {
                         preloadSizeProvider = { _, _ -> GlideSize(PRELOAD_W, PRELOAD_H) },
                         keyProvider = { item, _ -> item.id },
                     ) { item, builder ->
-                        builder.load(item).centerCrop()
+                        builder.load(item).centerCrop().requestConfig {
+                            addListener(requestListener)
+                        }
                     }
-                return KmpPreloadSide(harness = kmpHarness, items = kmpItems, tracker = tracker)
+                return KmpPreloadSide(
+                    harness = kmpHarness,
+                    items = kmpItems,
+                    tracker = tracker,
+                    preloadErrors = preloadErrors,
+                    readyIds = readyIds,
+                )
             }
+
+            private fun createKmpPreloadListener(
+                readyIds: MutableSet<String>,
+                preloadErrors: MutableList<String>,
+            ): CoreRequestListener<PlatformImage> =
+                object : CoreRequestListener<PlatformImage> {
+                    override fun onLoadFailed(
+                        e: CoreGlideException?,
+                        model: Any?,
+                        target: CoreTarget<PlatformImage, *>,
+                        isFirstResource: Boolean,
+                    ): Boolean {
+                        preloadErrors.add(e?.message ?: "unknown")
+                        return false
+                    }
+
+                    override fun onResourceReady(
+                        resource: PlatformImage,
+                        model: Any,
+                        target: CoreTarget<PlatformImage, *>,
+                        dataSource: CoreDataSource,
+                        isFirstResource: Boolean,
+                    ): Boolean {
+                        if (model is GiphyResult) {
+                            readyIds.add(model.id)
+                        }
+                        return false
+                    }
+                }
 
             private fun createLegacyListPreloader(
                 side: LegacyPreloadSide
