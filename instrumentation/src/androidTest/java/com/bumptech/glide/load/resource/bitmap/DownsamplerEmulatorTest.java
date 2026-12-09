@@ -13,33 +13,21 @@ import static org.junit.Assert.fail;
 
 import android.graphics.Bitmap;
 import android.graphics.Bitmap.CompressFormat;
-import android.graphics.Bitmap.Config;
 import android.os.Build;
 import android.os.Build.VERSION;
 import android.os.Build.VERSION_CODES;
-import android.util.DisplayMetrics;
 import androidx.annotation.Nullable;
 import androidx.exifinterface.media.ExifInterface;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
-import com.bumptech.glide.load.ImageHeaderParser;
 import com.bumptech.glide.load.Options;
-import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
-import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
-import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPoolAdapter;
-import com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool;
 import com.bumptech.glide.request.target.Target;
+import com.bumptech.glide.test.DownsamplerEmulatorSupport;
 import com.bumptech.glide.util.Preconditions;
-import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -318,36 +306,37 @@ public class DownsamplerEmulatorTest {
       int expectedWidth,
       int expectedHeight)
       throws IOException {
-    Downsampler downsampler = buildDownsampler();
+    Downsampler downsampler = DownsamplerEmulatorSupport.buildDownsampler();
 
-    InputStream is =
-        openBitmapStream(format, initialWidth, initialHeight, exifOrientation, hasGainmap);
     Options options = new Options().set(DownsampleStrategy.OPTION, strategy);
     options.set(Downsampler.ALLOW_HARDWARE_CONFIG, allowHardwareConfig);
     Bitmap bitmap;
-    try {
-      bitmap = downsampler.decode(is, targetWidth, targetHeight, options).get();
-    } catch (OutOfMemoryError e) {
-      return "API: "
-          + Build.VERSION.SDK_INT
-          + ", os: "
-          + Build.VERSION.RELEASE
-          + ", format: "
-          + format
-          + ", strategy: "
-          + strategy
-          + ", orientation: "
-          + exifOrientation
-          + ", allowHardwareConfig: "
-          + allowHardwareConfig
-          + " -"
-          + " Initial "
-          + readableDimens(initialWidth, initialHeight)
-          + " Target "
-          + readableDimens(targetWidth, targetHeight)
-          + " Expected "
-          + readableDimens(expectedWidth, expectedHeight)
-          + " but threw OutOfMemoryError";
+    try (InputStream is =
+        openBitmapStream(format, initialWidth, initialHeight, exifOrientation, hasGainmap)) {
+      try {
+        bitmap = downsampler.decode(is, targetWidth, targetHeight, options).get();
+      } catch (OutOfMemoryError e) {
+        return "API: "
+            + Build.VERSION.SDK_INT
+            + ", os: "
+            + Build.VERSION.RELEASE
+            + ", format: "
+            + format
+            + ", strategy: "
+            + strategy
+            + ", orientation: "
+            + exifOrientation
+            + ", allowHardwareConfig: "
+            + allowHardwareConfig
+            + " -"
+            + " Initial "
+            + readableDimens(initialWidth, initialHeight)
+            + " Target "
+            + readableDimens(targetWidth, targetHeight)
+            + " Expected "
+            + readableDimens(expectedWidth, expectedHeight)
+            + " but threw OutOfMemoryError";
+      }
     }
     try {
       if (VERSION.SDK_INT >= VERSION_CODES.UPSIDE_DOWN_CAKE
@@ -415,17 +404,6 @@ public class DownsamplerEmulatorTest {
     return "[" + width + "x" + height + "], hasGainmap=" + hasGainmap;
   }
 
-  private static Downsampler buildDownsampler() {
-    List<ImageHeaderParser> parsers =
-        Collections.<ImageHeaderParser>singletonList(new DefaultImageHeaderParser());
-    DisplayMetrics displayMetrics = new DisplayMetrics();
-    // XHDPI.
-    displayMetrics.densityDpi = 320;
-    BitmapPool bitmapPool = new BitmapPoolAdapter();
-    ArrayPool arrayPool = new LruArrayPool();
-    return new Downsampler(parsers, displayMetrics, bitmapPool, arrayPool);
-  }
-
   private static InputStream openBitmapStream(
       CompressFormat format, int width, int height, int exifOrientation, boolean hasGainmap) {
     Preconditions.checkArgument(
@@ -445,65 +423,17 @@ public class DownsamplerEmulatorTest {
 
   private static InputStream openFileStream(
       int width, int height, int exifOrientation, boolean hasGainmap) {
-    int rotationDegrees = TransformationUtils.getExifOrientationDegrees(exifOrientation);
-    if (rotationDegrees == 270 || rotationDegrees == 90) {
-      int temp = width;
-      width = height;
-      height = temp;
-    }
-
-    Bitmap bitmap = Bitmap.createBitmap(width, height, Config.ARGB_8888);
-    if (hasGainmap && VERSION.SDK_INT >= VERSION_CODES.UPSIDE_DOWN_CAKE) {
-      bitmap.setGainmap(
-          // Intentionally not directly imported due to test failures with class resolution when
-          // running on SDK levels < 34. Also, do not extract methods with Gainmap in the method
-          // signature for the same reason.
-          new android.graphics.Gainmap(Bitmap.createBitmap(width / 2, height / 2, Config.ALPHA_8)));
-    }
-
-    OutputStream os = null;
-    try {
-      File tempFile =
-          File.createTempFile(
-              "ds-" + width + "-" + height + "-" + exifOrientation + "-" + hasGainmap,
-              ".jpeg",
-              ApplicationProvider.getApplicationContext().getCacheDir());
-      os = new BufferedOutputStream(new FileOutputStream(tempFile));
-      bitmap.compress(CompressFormat.JPEG, /* quality= */ 100, os);
-      bitmap.recycle();
-      os.close();
-
-      ExifInterface exifInterface = new ExifInterface(tempFile.getAbsolutePath());
-      exifInterface.setAttribute(ExifInterface.TAG_ORIENTATION, String.valueOf(exifOrientation));
-      exifInterface.saveAttributes();
-
-      InputStream result = new BufferedInputStream(new FileInputStream(tempFile));
-      if (!tempFile.delete()) {
-        throw new IllegalStateException("Failed to delete: " + tempFile);
-      }
-      return result;
-    } catch (IOException e) {
-      throw new IllegalStateException(e);
-    } finally {
-      if (os != null) {
-        try {
-          os.close();
-        } catch (IOException e) {
-        }
-      }
-    }
+    return DownsamplerEmulatorSupport.openTempJpegFileStream(
+        ApplicationProvider.getApplicationContext().getCacheDir(),
+        width,
+        height,
+        exifOrientation,
+        hasGainmap);
   }
 
   private static InputStream openInMemoryStream(
       CompressFormat format, int width, int height, boolean hasGainmap) {
-    Bitmap bitmap = Bitmap.createBitmap(width, height, Config.ARGB_8888);
-    if (hasGainmap && VERSION.SDK_INT >= VERSION_CODES.UPSIDE_DOWN_CAKE) {
-      // Intentionally not directly imported due to test failures with class resolution when
-      // running on SDK levels < 34. Also, do not extract methods with Gainmap in the method
-      // signature for the same reason.
-      bitmap.setGainmap(
-          new android.graphics.Gainmap(Bitmap.createBitmap(width / 2, height / 2, Config.ALPHA_8)));
-    }
+    Bitmap bitmap = DownsamplerEmulatorSupport.createTestBitmap(width, height, hasGainmap);
     ByteArrayOutputStream os = new ByteArrayOutputStream();
     bitmap.compress(format, 100 /*quality*/, os);
     bitmap.recycle();
