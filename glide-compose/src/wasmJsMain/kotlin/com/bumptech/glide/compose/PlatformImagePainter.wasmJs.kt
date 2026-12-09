@@ -72,8 +72,12 @@ internal actual fun PlatformImage.platformToPainter(
 ): Painter =
     when (this) {
         is WasmPlatformImage ->
-            toAnimatedGifPainterOrNull(filterQuality, scope, lifecycleState)
-                ?: wasmImageToPainter(this, filterQuality)
+            if (isRecycled) {
+                EmptyPlatformImagePainter(width, height)
+            } else {
+                toAnimatedGifPainterOrNull(filterQuality, scope, lifecycleState)
+                    ?: wasmImageToPainter(this, filterQuality)
+            }
         else -> EmptyPlatformImagePainter(width, height)
     }
 
@@ -153,8 +157,13 @@ internal fun SkiaImage.toWasmPainter(
     ownsSkiaImage: Boolean = true,
     onDispose: (() -> Unit)? = null,
 ): Painter {
+    if (isClosed) {
+        return EmptyPlatformImagePainter(0, 0)
+    }
+    val imageWidth = width.coerceAtLeast(0)
+    val imageHeight = height.coerceAtLeast(0)
     val composeBitmap =
-        if (isClosed || width <= 0 || height <= 0) {
+        if (imageWidth <= 0 || imageHeight <= 0) {
             null
         } else {
             skiaImageToComposeImageBitmap(this, closeSourceImage = false)
@@ -163,7 +172,7 @@ internal fun SkiaImage.toWasmPainter(
         if (ownsSkiaImage) {
             closeSkiaImageSafely(this)
         }
-        EmptyPlatformImagePainter(width.coerceAtLeast(0), height.coerceAtLeast(0))
+        EmptyPlatformImagePainter(imageWidth, imageHeight)
     } else {
         WasmSkiaBitmapPainter(
             imageBitmap = composeBitmap,
@@ -187,7 +196,11 @@ internal class WasmSkiaBitmapPainter(
     private val onDispose: (() -> Unit)? = null,
 ) : Painter(), RememberObserver {
     private val cachedIntrinsicSize: Size =
-        if (imageBitmap.width > 0 && imageBitmap.height > 0) {
+        if (
+            !isComposeImageBitmapClosed(imageBitmap) &&
+                imageBitmap.width > 0 &&
+                imageBitmap.height > 0
+        ) {
             Size(imageBitmap.width.toFloat(), imageBitmap.height.toFloat())
         } else {
             Size.Unspecified
@@ -213,7 +226,7 @@ internal class WasmSkiaBitmapPainter(
     }
 
     override fun DrawScope.onDraw() {
-        if (disposed) {
+        if (disposed || isComposeImageBitmapClosed(imageBitmap)) {
             return
         }
         val dstWidth = if (size.width.isFinite()) size.width.roundToInt().coerceAtLeast(0) else 0
@@ -414,7 +427,7 @@ private constructor(
 
     override fun decodeCurrentFrameBitmap(): ImageBitmap? {
         val snapshot =
-            if (disposed || frameIndex !in frameInfos.indices) {
+            if (disposed || codec.isClosed || frameIndex !in frameInfos.indices) {
                 null
             } else {
                 decodeFrameToSnapshot(frameIndex)

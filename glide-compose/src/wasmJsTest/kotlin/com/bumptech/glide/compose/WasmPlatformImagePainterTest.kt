@@ -49,6 +49,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import okio.Buffer
 import okio.ByteString.Companion.decodeBase64
+import org.jetbrains.skia.Codec
+import org.jetbrains.skia.Data
 import org.jetbrains.skia.Image as SkiaImage
 import org.jetbrains.skia.Surface
 
@@ -290,6 +292,105 @@ class WasmPlatformImagePainterTest {
         } finally {
             closeSkiaImageSafely(borrowedSkiaImage)
         }
+    }
+
+    @Test
+    fun skiaImageToWasmPainterHandlesAlreadyClosedImageWithoutReadingDimensions() {
+        val pngBytes = STATIC_PNG_2X2_BASE64.decodeBase64()!!.toByteArray()
+        val defaultClosedPainter =
+            SkiaImage.makeFromEncoded(pngBytes).run {
+                close()
+                assertTrue(isClosed)
+                toWasmPainter()
+            }
+        assertEquals(
+            Size.Unspecified,
+            assertIs<EmptyPlatformImagePainter>(defaultClosedPainter).intrinsicSize,
+        )
+
+        var ownedDisposeCount = 0
+        val closedOwnedPainter =
+            SkiaImage.makeFromEncoded(pngBytes).run {
+                close()
+                assertTrue(isClosed)
+                toWasmPainter(
+                    filterQuality = FilterQuality.High,
+                    ownsSkiaImage = true,
+                    onDispose = { ownedDisposeCount++ },
+                )
+            }
+        val ownedEmpty = assertIs<EmptyPlatformImagePainter>(closedOwnedPainter)
+        assertEquals(Size.Unspecified, ownedEmpty.intrinsicSize)
+        assertEquals(0, ownedDisposeCount)
+
+        val webpBytes = STATIC_WEBP_2X2_BASE64.decodeBase64()!!.toByteArray()
+        var borrowedDisposeCount = 0
+        val closedBorrowedPainter =
+            SkiaImage.makeFromEncoded(webpBytes).run {
+                close()
+                assertTrue(isClosed)
+                toWasmPainter(
+                    filterQuality = FilterQuality.Medium,
+                    ownsSkiaImage = false,
+                    onDispose = { borrowedDisposeCount++ },
+                )
+            }
+        val borrowedEmpty = assertIs<EmptyPlatformImagePainter>(closedBorrowedPainter)
+        assertEquals(Size.Unspecified, borrowedEmpty.intrinsicSize)
+        assertEquals(0, borrowedDisposeCount)
+
+        val closedAfterReadPainter =
+            SkiaImage.makeFromEncoded(pngBytes).run {
+                assertEquals(2, width)
+                assertEquals(2, height)
+                close()
+                toWasmPainter(ownsSkiaImage = false)
+            }
+        assertEquals(
+            Size.Unspecified,
+            assertIs<EmptyPlatformImagePainter>(closedAfterReadPainter).intrinsicSize,
+        )
+
+        val recordingCanvas = WasmRecordingCanvas()
+        drawWithCanvas(ownedEmpty, recordingCanvas, Size(4f, 4f))
+        drawWithCanvas(borrowedEmpty, recordingCanvas, Size(4f, 4f))
+        assertEquals(0, recordingCanvas.drawImageRectCount)
+    }
+
+    @Test
+    fun wasmSkiaBitmapPainterHandlesExternallyClosedImageBitmapSafely() {
+        val pixels = IntArray(4) { 0xFF336699.toInt() }
+        val closedAtCreation =
+            assertNotNull(
+                gifFrameBufferToImageBitmap(
+                    GifFrameBuffer(width = 2, height = 2, pixels = pixels, hasAlpha = false)
+                )
+            )
+        closeComposeImageBitmapSafely(closedAtCreation)
+        assertTrue(isComposeImageBitmapClosed(closedAtCreation))
+
+        val preClosedPainter = WasmSkiaBitmapPainter(closedAtCreation)
+        assertEquals(Size.Unspecified, preClosedPainter.intrinsicSize)
+        val recordingCanvas = WasmRecordingCanvas()
+        drawWithCanvas(preClosedPainter, recordingCanvas, Size(2f, 2f))
+        assertEquals(0, recordingCanvas.drawImageRectCount)
+        preClosedPainter.onForgotten()
+        assertTrue(preClosedPainter.isDisposed)
+
+        val openBitmap =
+            assertNotNull(
+                gifFrameBufferToImageBitmap(
+                    GifFrameBuffer(width = 2, height = 2, pixels = pixels, hasAlpha = false)
+                )
+            )
+        val painter = WasmSkiaBitmapPainter(openBitmap)
+        assertEquals(Size(2f, 2f), painter.intrinsicSize)
+        closeComposeImageBitmapSafely(openBitmap)
+        assertTrue(isComposeImageBitmapClosed(openBitmap))
+        drawWithCanvas(painter, recordingCanvas, Size(2f, 2f))
+        assertEquals(0, recordingCanvas.drawImageRectCount)
+        painter.onForgotten()
+        assertTrue(painter.isDisposed)
     }
 
     @Test
@@ -768,6 +869,40 @@ class WasmAnimatedImagePainterTest {
             assertTrue(disposed.all(::isComposeImageBitmapClosed))
         } finally {
             scope.coroutineContext[Job]?.cancel()
+        }
+    }
+
+    @Test
+    fun animatedCodecFrameSourceHandlesClosedCodecSafely() {
+        val webpBytes = ANIMATED_WEBP_INF_BASE64.decodeBase64()!!.toByteArray()
+        val dataOwned = Data.makeFromBytes(webpBytes)
+        val closedOwnedCodec =
+            try {
+                Codec.makeFromData(dataOwned)
+            } finally {
+                closeSkiaDataSafely(dataOwned)
+            }
+        closedOwnedCodec.close()
+        assertNull(WasmAnimatedCodecFrameSource.fromCodec(closedOwnedCodec, ownsCodec = true))
+        assertNull(WasmAnimatedCodecFrameSource.fromCodec(closedOwnedCodec, ownsCodec = false))
+
+        val dataBorrowed = Data.makeFromBytes(webpBytes)
+        val borrowedCodec =
+            try {
+                Codec.makeFromData(dataBorrowed)
+            } finally {
+                closeSkiaDataSafely(dataBorrowed)
+            }
+        val source =
+            assertNotNull(WasmAnimatedCodecFrameSource.fromCodec(borrowedCodec, ownsCodec = false))
+        try {
+            source.advance()
+            borrowedCodec.close()
+            assertTrue(source.isCodecClosed)
+            assertNull(source.decodeCurrentFrameBitmap())
+        } finally {
+            source.dispose()
+            closeSkiaCodecSafely(borrowedCodec)
         }
     }
 
