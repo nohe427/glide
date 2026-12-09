@@ -98,28 +98,21 @@ public class MultiModelLoaderFactory {
 
   @NonNull
   synchronized <Model> List<ModelLoader<Model, ?>> build(@NonNull Class<Model> modelClass) {
-    try {
-      List<ModelLoader<Model, ?>> loaders = new ArrayList<>();
-      for (Entry<?, ?> entry : entries) {
-        // Avoid stack overflow recursively creating model loaders by only creating loaders in
-        // recursive requests if they haven't been created earlier in the chain. For example:
-        // A Uri loader may translate to another model, which in turn may translate back to a Uri.
-        // The original Uri loader won't be provided to the intermediate model loader, although
-        // other Uri loaders will be.
-        if (alreadyUsedEntries.contains(entry)) {
-          continue;
-        }
-        if (entry.handles(modelClass)) {
-          alreadyUsedEntries.add(entry);
-          loaders.add(this.<Model, Object>build(entry));
-          alreadyUsedEntries.remove(entry);
-        }
+    List<ModelLoader<Model, ?>> loaders = new ArrayList<>();
+    for (Entry<?, ?> entry : entries) {
+      // Avoid stack overflow recursively creating model loaders by only creating loaders in
+      // recursive requests if they haven't been created earlier in the chain. For example:
+      // A Uri loader may translate to another model, which in turn may translate back to a Uri.
+      // The original Uri loader won't be provided to the intermediate model loader, although
+      // other Uri loaders will be.
+      if (alreadyUsedEntries.contains(entry)) {
+        continue;
       }
-      return loaders;
-    } catch (Throwable t) {
-      alreadyUsedEntries.clear();
-      throw t;
+      if (entry.handles(modelClass)) {
+        loaders.add(this.<Model, Object>build(entry));
+      }
     }
+    return loaders;
   }
 
   @NonNull
@@ -136,42 +129,35 @@ public class MultiModelLoaderFactory {
   @NonNull
   public synchronized <Model, Data> ModelLoader<Model, Data> build(
       @NonNull Class<Model> modelClass, @NonNull Class<Data> dataClass) {
-    try {
-      List<ModelLoader<Model, Data>> loaders = new ArrayList<>();
-      boolean ignoredAnyEntries = false;
-      for (Entry<?, ?> entry : entries) {
-        // Avoid stack overflow recursively creating model loaders by only creating loaders in
-        // recursive requests if they haven't been created earlier in the chain. For example:
-        // A Uri loader may translate to another model, which in turn may translate back to a Uri.
-        // The original Uri loader won't be provided to the intermediate model loader, although
-        // other Uri loaders will be.
+    List<ModelLoader<Model, Data>> loaders = new ArrayList<>();
+    boolean ignoredAnyEntries = false;
+    for (Entry<?, ?> entry : entries) {
+      // Avoid stack overflow recursively creating model loaders by only creating loaders in
+      // recursive requests if they haven't been created earlier in the chain. For example:
+      // A Uri loader may translate to another model, which in turn may translate back to a Uri.
+      // The original Uri loader won't be provided to the intermediate model loader, although
+      // other Uri loaders will be.
+      if (entry.handles(modelClass, dataClass)) {
         if (alreadyUsedEntries.contains(entry)) {
           ignoredAnyEntries = true;
           continue;
         }
-        if (entry.handles(modelClass, dataClass)) {
-          alreadyUsedEntries.add(entry);
-          loaders.add(this.<Model, Data>build(entry));
-          alreadyUsedEntries.remove(entry);
-        }
+        loaders.add(this.<Model, Data>build(entry));
       }
-      if (loaders.size() > 1) {
-        return factory.build(loaders, throwableListPool);
-      } else if (loaders.size() == 1) {
-        return loaders.get(0);
+    }
+    if (loaders.size() > 1) {
+      return factory.build(loaders, throwableListPool);
+    } else if (loaders.size() == 1) {
+      return loaders.get(0);
+    } else {
+      // Avoid crashing if recursion results in no loaders available. The assertion is supposed to
+      // catch completely unhandled types, recursion may mean a subtype isn't handled somewhere
+      // down the stack, which is often ok.
+      if (ignoredAnyEntries) {
+        return emptyModelLoader();
       } else {
-        // Avoid crashing if recursion results in no loaders available. The assertion is supposed to
-        // catch completely unhandled types, recursion may mean a subtype isn't handled somewhere
-        // down the stack, which is often ok.
-        if (ignoredAnyEntries) {
-          return emptyModelLoader();
-        } else {
-          throw new NoModelLoaderAvailableException(modelClass, dataClass);
-        }
+        throw new NoModelLoaderAvailableException(modelClass, dataClass);
       }
-    } catch (Throwable t) {
-      alreadyUsedEntries.clear();
-      throw t;
     }
   }
 
@@ -184,7 +170,12 @@ public class MultiModelLoaderFactory {
   @NonNull
   @SuppressWarnings("unchecked")
   private <Model, Data> ModelLoader<Model, Data> build(@NonNull Entry<?, ?> entry) {
-    return (ModelLoader<Model, Data>) Preconditions.checkNotNull(entry.factory.build(this));
+    alreadyUsedEntries.add(entry);
+    try {
+      return (ModelLoader<Model, Data>) Preconditions.checkNotNull(entry.factory.build(this));
+    } finally {
+      alreadyUsedEntries.remove(entry);
+    }
   }
 
   @NonNull

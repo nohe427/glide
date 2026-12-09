@@ -27,6 +27,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Before;
@@ -302,6 +303,324 @@ public class MultiModelLoaderFactoryTest {
     ModelLoader<String, String> third = prependFactoryFor(String.class, String.class);
     List<ModelLoader<String, String>> modelLoaders = buildModelLoaders(String.class, String.class);
     assertThat(modelLoaders).containsExactly(third, second, first).inOrder();
+  }
+
+  @Test
+  public void
+      build_withModelAndDataClasses_whenInnerNoModelLoaderExceptionCaught_preservesOuterGuard() {
+    final AtomicInteger outerBuildCount = new AtomicInteger();
+    final AtomicBoolean sawInnerMissingLoader = new AtomicBoolean();
+    final AtomicBoolean sawEmptyRecursiveLoader = new AtomicBoolean();
+    multiFactory.append(
+        String.class,
+        String.class,
+        new ModelLoaderFactory<String, String>() {
+          @NonNull
+          @Override
+          public ModelLoader<String, String> build(
+              @NonNull MultiModelLoaderFactory multiFactory) {
+            outerBuildCount.incrementAndGet();
+            try {
+              multiFactory.build(Integer.class, Integer.class);
+            } catch (NoModelLoaderAvailableException expected) {
+              sawInnerMissingLoader.set(true);
+            }
+            ModelLoader<String, String> recursive =
+                multiFactory.build(String.class, String.class);
+            sawEmptyRecursiveLoader.set(!recursive.handles("model"));
+            return firstModelLoader;
+          }
+
+          @Override
+          public void teardown() {}
+        });
+
+    ModelLoader<String, String> result = multiFactory.build(String.class, String.class);
+
+    assertThat(result).isSameInstanceAs(firstModelLoader);
+    assertThat(outerBuildCount.get()).isEqualTo(1);
+    assertThat(sawInnerMissingLoader.get()).isTrue();
+    assertThat(sawEmptyRecursiveLoader.get()).isTrue();
+    assertThat(multiFactory.build(String.class, String.class)).isSameInstanceAs(firstModelLoader);
+    assertThat(outerBuildCount.get()).isEqualTo(2);
+  }
+
+  @Test
+  public void
+      build_withModelAndDataClasses_whenInnerExceptionCaughtAndDelegateRecurses_avoidsOverflow() {
+    final AtomicInteger outerBuildCount = new AtomicInteger();
+    final AtomicInteger delegateBuildCount = new AtomicInteger();
+    final AtomicBoolean sawInnerMissingLoader = new AtomicBoolean();
+    final AtomicBoolean delegateSawEmptyOuter = new AtomicBoolean();
+
+    multiFactory.append(
+        String.class,
+        String.class,
+        new ModelLoaderFactory<String, String>() {
+          @NonNull
+          @Override
+          public ModelLoader<String, String> build(
+              @NonNull MultiModelLoaderFactory multiFactory) {
+            outerBuildCount.incrementAndGet();
+            try {
+              multiFactory.build(Long.class, Long.class);
+            } catch (NoModelLoaderAvailableException expected) {
+              sawInnerMissingLoader.set(true);
+            }
+            multiFactory.build(Integer.class, String.class);
+            return firstModelLoader;
+          }
+
+          @Override
+          public void teardown() {}
+        });
+    multiFactory.append(
+        Integer.class,
+        String.class,
+        new ModelLoaderFactory<Integer, String>() {
+          @NonNull
+          @Override
+          public ModelLoader<Integer, String> build(
+              @NonNull MultiModelLoaderFactory multiFactory) {
+            delegateBuildCount.incrementAndGet();
+            ModelLoader<String, String> cyclic = multiFactory.build(String.class, String.class);
+            delegateSawEmptyOuter.set(!cyclic.handles("model"));
+            @SuppressWarnings("unchecked")
+            ModelLoader<Integer, String> loader = mock(ModelLoader.class);
+            return loader;
+          }
+
+          @Override
+          public void teardown() {}
+        });
+
+    ModelLoader<String, String> result = multiFactory.build(String.class, String.class);
+
+    assertThat(result).isSameInstanceAs(firstModelLoader);
+    assertThat(sawInnerMissingLoader.get()).isTrue();
+    assertThat(outerBuildCount.get()).isEqualTo(1);
+    assertThat(delegateBuildCount.get()).isEqualTo(1);
+    assertThat(delegateSawEmptyOuter.get()).isTrue();
+  }
+
+  @Test
+  public void build_withModelClass_whenInnerNoModelLoaderExceptionCaught_preservesOuterGuard() {
+    final AtomicInteger outerBuildCount = new AtomicInteger();
+    final AtomicBoolean sawInnerMissingLoader = new AtomicBoolean();
+    final AtomicBoolean sawEmptyRecursiveList = new AtomicBoolean();
+
+    multiFactory.append(
+        String.class,
+        String.class,
+        new ModelLoaderFactory<String, String>() {
+          @NonNull
+          @Override
+          public ModelLoader<String, String> build(
+              @NonNull MultiModelLoaderFactory multiFactory) {
+            outerBuildCount.incrementAndGet();
+            try {
+              multiFactory.build(Integer.class, Integer.class);
+            } catch (NoModelLoaderAvailableException expected) {
+              sawInnerMissingLoader.set(true);
+            }
+            sawEmptyRecursiveList.set(multiFactory.build(String.class).isEmpty());
+            return firstModelLoader;
+          }
+
+          @Override
+          public void teardown() {}
+        });
+
+    List<ModelLoader<String, ?>> result = multiFactory.build(String.class);
+
+    assertThat(result).containsExactly(firstModelLoader);
+    assertThat(outerBuildCount.get()).isEqualTo(1);
+    assertThat(sawInnerMissingLoader.get()).isTrue();
+    assertThat(sawEmptyRecursiveList.get()).isTrue();
+  }
+
+  @Test
+  public void
+      build_whenInnerFactoryThrowsRuntimeException_cleansUpOnlyInnerEntryAndPreservesOuterGuard() {
+    final AtomicInteger outerBuildCount = new AtomicInteger();
+    final AtomicInteger innerThrowCount = new AtomicInteger();
+    final AtomicBoolean sawInnerFailure = new AtomicBoolean();
+    final AtomicBoolean sawEmptyRecursiveLoader = new AtomicBoolean();
+
+    multiFactory.append(
+        String.class,
+        String.class,
+        new ModelLoaderFactory<String, String>() {
+          @NonNull
+          @Override
+          public ModelLoader<String, String> build(
+              @NonNull MultiModelLoaderFactory multiFactory) {
+            outerBuildCount.incrementAndGet();
+            try {
+              multiFactory.build(Integer.class, Integer.class);
+            } catch (IllegalStateException expected) {
+              sawInnerFailure.set(true);
+            }
+            ModelLoader<String, String> recursive =
+                multiFactory.build(String.class, String.class);
+            sawEmptyRecursiveLoader.set(!recursive.handles("model"));
+            return firstModelLoader;
+          }
+
+          @Override
+          public void teardown() {}
+        });
+    multiFactory.append(
+        Integer.class,
+        Integer.class,
+        new ModelLoaderFactory<Integer, Integer>() {
+          @NonNull
+          @Override
+          public ModelLoader<Integer, Integer> build(
+              @NonNull MultiModelLoaderFactory multiFactory) {
+            innerThrowCount.incrementAndGet();
+            throw new IllegalStateException("inner failure");
+          }
+
+          @Override
+          public void teardown() {}
+        });
+
+    ModelLoader<String, String> result = multiFactory.build(String.class, String.class);
+
+    assertThat(result).isSameInstanceAs(firstModelLoader);
+    assertThat(outerBuildCount.get()).isEqualTo(1);
+    assertThat(innerThrowCount.get()).isEqualTo(1);
+    assertThat(sawInnerFailure.get()).isTrue();
+    assertThat(sawEmptyRecursiveLoader.get()).isTrue();
+
+    assertThrows(
+        IllegalStateException.class,
+        new ThrowingRunnable() {
+          @Override
+          public void run() {
+            multiFactory.build(Integer.class, Integer.class);
+          }
+        });
+    assertThat(innerThrowCount.get()).isEqualTo(2);
+  }
+
+  @Test
+  public void
+      build_withModelClass_whenInnerFactoryThrowsRuntimeException_cleansUpOnlyInnerEntry() {
+    final AtomicInteger outerBuildCount = new AtomicInteger();
+    final AtomicInteger innerThrowCount = new AtomicInteger();
+    final AtomicBoolean sawInnerFailure = new AtomicBoolean();
+    final AtomicBoolean sawEmptyRecursiveList = new AtomicBoolean();
+
+    multiFactory.append(
+        String.class,
+        String.class,
+        new ModelLoaderFactory<String, String>() {
+          @NonNull
+          @Override
+          public ModelLoader<String, String> build(
+              @NonNull MultiModelLoaderFactory multiFactory) {
+            outerBuildCount.incrementAndGet();
+            try {
+              multiFactory.build(Integer.class);
+            } catch (IllegalStateException expected) {
+              sawInnerFailure.set(true);
+            }
+            sawEmptyRecursiveList.set(multiFactory.build(String.class).isEmpty());
+            return firstModelLoader;
+          }
+
+          @Override
+          public void teardown() {}
+        });
+    multiFactory.append(
+        Integer.class,
+        Integer.class,
+        new ModelLoaderFactory<Integer, Integer>() {
+          @NonNull
+          @Override
+          public ModelLoader<Integer, Integer> build(
+              @NonNull MultiModelLoaderFactory multiFactory) {
+            innerThrowCount.incrementAndGet();
+            throw new IllegalStateException("inner failure");
+          }
+
+          @Override
+          public void teardown() {}
+        });
+
+    List<ModelLoader<String, ?>> result = multiFactory.build(String.class);
+
+    assertThat(result).containsExactly(firstModelLoader);
+    assertThat(outerBuildCount.get()).isEqualTo(1);
+    assertThat(innerThrowCount.get()).isEqualTo(1);
+    assertThat(sawInnerFailure.get()).isTrue();
+    assertThat(sawEmptyRecursiveList.get()).isTrue();
+
+    assertThrows(
+        IllegalStateException.class,
+        new ThrowingRunnable() {
+          @Override
+          public void run() {
+            multiFactory.build(Integer.class);
+          }
+        });
+    assertThat(innerThrowCount.get()).isEqualTo(2);
+  }
+
+  @Test
+  public void
+      build_withSecondMatchingFactory_whenInnerThrows_skipsOuterButBuildsNonCyclicSibling() {
+    final AtomicInteger outerBuildCount = new AtomicInteger();
+    final AtomicInteger siblingBuildCount = new AtomicInteger();
+    final AtomicBoolean sawInnerMissingLoader = new AtomicBoolean();
+    final AtomicReference<ModelLoader<String, String>> recursiveResult = new AtomicReference<>();
+
+    multiFactory.append(
+        String.class,
+        String.class,
+        new ModelLoaderFactory<String, String>() {
+          @NonNull
+          @Override
+          public ModelLoader<String, String> build(
+              @NonNull MultiModelLoaderFactory multiFactory) {
+            outerBuildCount.incrementAndGet();
+            try {
+              multiFactory.build(Long.class, Long.class);
+            } catch (NoModelLoaderAvailableException expected) {
+              sawInnerMissingLoader.set(true);
+            }
+            recursiveResult.set(multiFactory.build(String.class, String.class));
+            return firstModelLoader;
+          }
+
+          @Override
+          public void teardown() {}
+        });
+    multiFactory.append(
+        String.class,
+        String.class,
+        new ModelLoaderFactory<String, String>() {
+          @NonNull
+          @Override
+          public ModelLoader<String, String> build(
+              @NonNull MultiModelLoaderFactory multiFactory) {
+            siblingBuildCount.incrementAndGet();
+            return secondModelLoader;
+          }
+
+          @Override
+          public void teardown() {}
+        });
+
+    multiFactory.build(String.class, String.class);
+
+    assertThat(sawInnerMissingLoader.get()).isTrue();
+    assertThat(outerBuildCount.get()).isEqualTo(1);
+    // Built once from outer's recursive build(String, String) and once from top-level loop.
+    assertThat(siblingBuildCount.get()).isEqualTo(2);
+    assertThat(recursiveResult.get()).isSameInstanceAs(secondModelLoader);
   }
 
   @Test
