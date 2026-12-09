@@ -264,7 +264,25 @@ internal constructor(
     private val filterQuality: FilterQuality,
     private val onAnimationEnd: (() -> Unit)?,
     private val frameDrawer: AnimatedFrameDrawer,
+    private val snapshotCommitRunner: (() -> Unit) -> Unit,
 ) : Painter(), RememberObserver, GlideAnimatablePainter {
+    internal constructor(
+        frameSource: AnimatedImageFrameSource,
+        scope: CoroutineScope,
+        lifecycleState: GlideLifecycleState?,
+        filterQuality: FilterQuality,
+        onAnimationEnd: (() -> Unit)?,
+        frameDrawer: AnimatedFrameDrawer,
+    ) : this(
+        frameSource = frameSource,
+        scope = scope,
+        lifecycleState = lifecycleState,
+        filterQuality = filterQuality,
+        onAnimationEnd = onAnimationEnd,
+        frameDrawer = frameDrawer,
+        snapshotCommitRunner = DEFAULT_SNAPSHOT_COMMIT_RUNNER,
+    )
+
     /** Creates an [AnimatedImagePainter] driven by [frameSource] and [scope]. */
     public constructor(
         frameSource: AnimatedImageFrameSource,
@@ -279,6 +297,7 @@ internal constructor(
         filterQuality = filterQuality,
         onAnimationEnd = onAnimationEnd,
         frameDrawer = DefaultAnimatedFrameDrawer,
+        snapshotCommitRunner = DEFAULT_SNAPSHOT_COMMIT_RUNNER,
     )
 
     private val stateLock = ReentrantLock()
@@ -611,7 +630,7 @@ internal constructor(
 
     private fun commitAnimationFrameLocked(nextBitmap: ImageBitmap?) {
         if (commitWithMutableSnapshot && Snapshot.current is MutableSnapshot) {
-            Snapshot.withMutableSnapshot { applyFrameStateLocked(nextBitmap) }
+            snapshotCommitRunner { applyFrameStateLocked(nextBitmap) }
         } else {
             applyFrameStateLocked(nextBitmap)
         }
@@ -661,5 +680,8 @@ internal constructor(
 
         private const val NANOS_PER_MILLI = 1_000_000L
         private const val UNSET_TIME_NANOS = Long.MIN_VALUE
+        private val DEFAULT_SNAPSHOT_COMMIT_RUNNER: (() -> Unit) -> Unit = { block ->
+            Snapshot.withMutableSnapshot(block)
+        }
     }
 }

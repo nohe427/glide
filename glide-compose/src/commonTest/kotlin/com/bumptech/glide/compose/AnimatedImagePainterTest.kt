@@ -1,6 +1,8 @@
 package com.bumptech.glide.compose
 
 import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshots.ObserverHandle
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -39,11 +41,16 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -411,73 +418,8 @@ class AnimatedImagePainterTest {
 
     @Test
     fun drawPhaseOnlyInvalidation_triggersZeroCompositionInvalidationsAcrossFrames() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val frameClock = ManualMonotonicFrameClock()
-        val scope = CoroutineScope(dispatcher + SupervisorJob() + frameClock)
-        val compositionReads = mutableSetOf<Any>()
-        val drawReads = mutableSetOf<Any>()
-        var compositionInvalidations = 0
-        var drawInvalidations = 0
-        val applyHandle =
-            Snapshot.registerApplyObserver { changed, _ ->
-                if (changed.any { it in compositionReads }) compositionInvalidations++
-                if (changed.any { it in drawReads }) drawInvalidations++
-            }
-        try {
-            val drawer = RecordingFrameDrawer()
-            val painter = createObservedLoopPainter(scope, drawer)
-            Snapshot.observe(readObserver = { compositionReads.add(it) }) {
-                painter.onRemembered()
-                assertEquals(Size(12f, 10f), painter.intrinsicSize)
-                assertTrue(painter.isAnimationRunning)
-                assertEquals(0, painter.currentFrameIndex)
-            }
-            testScheduler.runCurrent()
-
-            Snapshot.observe(readObserver = { drawReads.add(it) }) {
-                drawPainter(painter, Size(12f, 10f))
-            }
-            Snapshot.sendApplyNotifications()
-            compositionInvalidations = 0
-            drawInvalidations = 0
-            assertTrue(compositionReads.isEmpty())
-            assertTrue(drawReads.isNotEmpty())
-
-            Snapshot.withMutableSnapshot {
-                frameClock.sendFrame()
-                testScheduler.runCurrent()
-            }
-            repeat(5) {
-                Snapshot.withMutableSnapshot { advanceAndRun(frameClock, 50L) }
-                drawPainter(painter, Size(12f, 10f))
-            }
-
-            assertEquals(0, compositionInvalidations)
-            assertEquals(5, drawInvalidations)
-            assertEquals(6, drawer.drawCount)
-            painter.onForgotten()
-        } finally {
-            applyHandle.dispose()
-            scope.coroutineContext[Job]?.cancel()
-        }
+        verifyDrawPhaseOnlyInvalidation()
     }
-
-    private fun createObservedLoopPainter(
-        scope: CoroutineScope,
-        drawer: RecordingFrameDrawer,
-    ): AnimatedImagePainter =
-        AnimatedImagePainter(
-            frameSource =
-                FakeAnimatedImageFrameSource(
-                    frames = createThreeUniformFrames(delayMillis = 50L, width = 12, height = 10),
-                    totalIterationCount = 0,
-                ),
-            scope = scope,
-            lifecycleState = null,
-            filterQuality = FilterQuality.Low,
-            onAnimationEnd = null,
-            frameDrawer = drawer,
-        )
 
     @Test
     fun renderingPropertiesAndZeroBounds_forwardsFilterAlphaColorFilterAndGuardsZeroSize() =
@@ -769,71 +711,43 @@ class AnimatedImagePainterLifecycleTest {
 
     @Test
     fun frameAdvanceCommitsSnapshotAtomicallyOnPacingClockAndSkipsOnExternalClock() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val pacingDelegate = ManualMonotonicFrameClock()
-        val pacingClock =
-            object : PacingMonotonicFrameClock(tickDelayMillis = 0L) {
-                override suspend fun <R> withFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R =
-                    pacingDelegate.withFrameNanos(onFrame)
-            }
-        val pacingScope = CoroutineScope(dispatcher + SupervisorJob() + pacingClock)
-        val externalClock = ManualMonotonicFrameClock()
-        val externalScope = CoroutineScope(dispatcher + SupervisorJob() + externalClock)
-        var applyNotifications = 0
-        val handle = Snapshot.registerApplyObserver { _, _ -> applyNotifications++ }
-        try {
-            val frames = createThreeUniformFrames(delayMillis = 100L)
-            val pacingPainter =
-                AnimatedImagePainter(
-                    frameSource = FakeAnimatedImageFrameSource(frames, totalIterationCount = 0),
-                    scope = pacingScope,
-                )
-            pacingPainter.onRemembered()
-            testScheduler.runCurrent()
-            applyNotifications = 0
-
-            // Baseline and non-advancing ticks must not trigger Snapshot apply notifications.
-            pacingDelegate.sendFrame()
-            testScheduler.runCurrent()
-            advanceAndRun(pacingDelegate, 30L)
-            advanceAndRun(pacingDelegate, 30L)
-            assertEquals(0, pacingPainter.currentFrameIndex)
-            assertEquals(0, applyNotifications)
-
-            // Advancing across 100ms on PacingMonotonicFrameClock commits in one snapshot apply.
-            advanceAndRun(pacingDelegate, 40L)
-            assertEquals(1, pacingPainter.currentFrameIndex)
-            assertEquals(1, applyNotifications)
-            pacingPainter.onForgotten()
-
-            // External Compose MonotonicFrameClock avoids per-frame MutableSnapshot allocation.
-            applyNotifications = 0
-            val drawer = RecordingFrameDrawer()
-            val externalPainter =
-                AnimatedImagePainter(
-                    frameSource = FakeAnimatedImageFrameSource(frames, totalIterationCount = 0),
-                    scope = externalScope,
-                    lifecycleState = null,
-                    filterQuality = FilterQuality.Low,
-                    onAnimationEnd = null,
-                    frameDrawer = drawer,
-                )
-            externalPainter.onRemembered()
-            testScheduler.runCurrent()
-            externalClock.sendFrame()
-            testScheduler.runCurrent()
-            advanceAndRun(externalClock, 100L)
-            assertEquals(1, externalPainter.currentFrameIndex)
-            assertEquals(0, applyNotifications)
-            drawPainter(externalPainter, Size(16f, 16f))
-            assertSame(frames[1].bitmap, drawer.lastImage)
-            externalPainter.onForgotten()
-        } finally {
-            handle.dispose()
-            pacingScope.coroutineContext[Job]?.cancel()
-            externalScope.coroutineContext[Job]?.cancel()
-        }
+        verifyFrameAdvanceSnapshotSemantics()
     }
+
+    @Test
+    fun snapshotCommitObservers_remainDeterministicUnderConcurrentSendApplyNotifications() =
+        runTest {
+            val drainSignals = Channel<Unit>(Channel.CONFLATED)
+            val drainScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+            val unrelatedState = mutableIntStateOf(0)
+            val drainJob =
+                drainScope.launch {
+                    for (ignored in drainSignals) {
+                        Snapshot.sendApplyNotifications()
+                    }
+                }
+            val globalWriteHandle =
+                Snapshot.registerGlobalWriteObserver { drainSignals.trySend(Unit) }
+            try {
+                // Verify snapshotCommitRunner hook directly for both clock types inside an active
+                // MutableSnapshot before running repeated concurrent GlobalSnapshot drain
+                // iterations.
+                verifySnapshotCommitRunnerHookBehavior()
+                repeat(25) { iteration ->
+                    unrelatedState.intValue = iteration + 1
+                    Snapshot.sendApplyNotifications()
+                    verifyFrameAdvanceSnapshotSemantics()
+                    verifyDrawPhaseOnlyInvalidation()
+                    unrelatedState.intValue = -(iteration + 1)
+                    Snapshot.sendApplyNotifications()
+                }
+            } finally {
+                globalWriteHandle.dispose()
+                drainSignals.close()
+                drainJob.cancelAndJoin()
+                drainScope.cancel()
+            }
+        }
 
     @Test
     fun infiniteLoopObeysInfiniteAnimationPolicyWithoutBlockingTestIdle() = runTest {
@@ -905,6 +819,225 @@ class AnimatedImagePainterLifecycleTest {
 private fun TestScope.advanceAndRun(clock: ManualMonotonicFrameClock, millis: Long) {
     clock.advanceByMillis(millis)
     testScheduler.runCurrent()
+}
+
+private fun observeSnapshotReads(block: () -> Unit): Set<Any> {
+    val reads = mutableSetOf<Any>()
+    Snapshot.observe(readObserver = { reads.add(it) }, block = block)
+    return reads.toSet()
+}
+
+private fun createObservedLoopPainter(
+    scope: CoroutineScope,
+    drawer: RecordingFrameDrawer,
+): AnimatedImagePainter =
+    AnimatedImagePainter(
+        frameSource =
+            FakeAnimatedImageFrameSource(
+                frames = createThreeUniformFrames(delayMillis = 50L, width = 12, height = 10),
+                totalIterationCount = 0,
+            ),
+        scope = scope,
+        lifecycleState = null,
+        filterQuality = FilterQuality.Low,
+        onAnimationEnd = null,
+        frameDrawer = drawer,
+    )
+
+private fun TestScope.verifyDrawPhaseOnlyInvalidation() {
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val frameClock = ManualMonotonicFrameClock()
+    val scope = CoroutineScope(dispatcher + SupervisorJob() + frameClock)
+    var applyHandle: ObserverHandle? = null
+    try {
+        val drawer = RecordingFrameDrawer()
+        val painter = createObservedLoopPainter(scope, drawer)
+        val observedCompositionReads = observeSnapshotReads {
+            painter.onRemembered()
+            assertEquals(Size(12f, 10f), painter.intrinsicSize)
+            assertTrue(painter.isAnimationRunning)
+            assertEquals(0, painter.currentFrameIndex)
+        }
+        testScheduler.runCurrent()
+
+        val observedDrawReads = observeSnapshotReads { drawPainter(painter, Size(12f, 10f)) }
+        assertTrue(observedCompositionReads.isEmpty())
+        assertTrue(observedDrawReads.isNotEmpty())
+        // Flush painter's initial GlobalSnapshot write and freeze read sets before observing.
+        Snapshot.sendApplyNotifications()
+
+        var compositionInvalidations = 0
+        var drawInvalidations = 0
+        applyHandle =
+            Snapshot.registerApplyObserver { changed, _ ->
+                if (changed.any { it in observedCompositionReads }) compositionInvalidations++
+                if (changed.any { it in observedDrawReads }) drawInvalidations++
+            }
+
+        Snapshot.withMutableSnapshot {
+            frameClock.sendFrame()
+            testScheduler.runCurrent()
+        }
+        repeat(5) {
+            Snapshot.withMutableSnapshot { advanceAndRun(frameClock, 50L) }
+            drawPainter(painter, Size(12f, 10f))
+        }
+
+        assertEquals(0, compositionInvalidations)
+        assertEquals(5, drawInvalidations)
+        assertEquals(6, drawer.drawCount)
+        applyHandle.dispose()
+        applyHandle = null
+        painter.onForgotten()
+    } finally {
+        applyHandle?.dispose()
+        scope.coroutineContext[Job]?.cancel()
+    }
+}
+
+private fun TestScope.verifyFrameAdvanceSnapshotSemantics() {
+    val frames = createThreeUniformFrames(delayMillis = 100L)
+    verifyPacingClockAtomicSnapshotCommit(frames)
+    verifyExternalClockSkipsMutableSnapshot(frames)
+}
+
+private fun createTestPacingClock(delegate: ManualMonotonicFrameClock): PacingMonotonicFrameClock =
+    object : PacingMonotonicFrameClock(tickDelayMillis = 0L) {
+        override suspend fun <R> withFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R =
+            delegate.withFrameNanos(onFrame)
+    }
+
+private fun TestScope.verifyPacingClockAtomicSnapshotCommit(frames: List<FakeFrame>) {
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val pacingDelegate = ManualMonotonicFrameClock()
+    val pacingClock = createTestPacingClock(pacingDelegate)
+    val pacingScope = CoroutineScope(dispatcher + SupervisorJob() + pacingClock)
+    var handle: ObserverHandle? = null
+    try {
+        val drawer = RecordingFrameDrawer()
+        val pacingPainter =
+            AnimatedImagePainter(
+                frameSource = FakeAnimatedImageFrameSource(frames, totalIterationCount = 0),
+                scope = pacingScope,
+                lifecycleState = null,
+                filterQuality = FilterQuality.Low,
+                onAnimationEnd = null,
+                frameDrawer = drawer,
+            )
+        pacingPainter.onRemembered()
+        testScheduler.runCurrent()
+        val pacingFrameState =
+            observeSnapshotReads { drawPainter(pacingPainter, Size(16f, 16f)) }.single()
+        // Flush pacingPainter's initial GlobalSnapshot write before registering an apply observer.
+        Snapshot.sendApplyNotifications()
+
+        var applyNotifications = 0
+        handle =
+            Snapshot.registerApplyObserver { changed, _ ->
+                if (pacingFrameState in changed) {
+                    applyNotifications++
+                }
+            }
+
+        // Baseline and non-advancing ticks must not trigger Snapshot apply notifications.
+        pacingDelegate.sendFrame()
+        testScheduler.runCurrent()
+        advanceAndRun(pacingDelegate, 30L)
+        advanceAndRun(pacingDelegate, 30L)
+        assertEquals(0, pacingPainter.currentFrameIndex)
+        assertEquals(0, applyNotifications)
+
+        // Advancing across 100ms on PacingMonotonicFrameClock commits in one snapshot apply.
+        advanceAndRun(pacingDelegate, 40L)
+        assertEquals(1, pacingPainter.currentFrameIndex)
+        assertEquals(1, applyNotifications)
+        handle.dispose()
+        handle = null
+        pacingPainter.onForgotten()
+    } finally {
+        handle?.dispose()
+        pacingScope.coroutineContext[Job]?.cancel()
+    }
+}
+
+private fun TestScope.verifyExternalClockSkipsMutableSnapshot(frames: List<FakeFrame>) {
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val externalClock = ManualMonotonicFrameClock()
+    val externalScope = CoroutineScope(dispatcher + SupervisorJob() + externalClock)
+    val externalSnapshot = Snapshot.takeMutableSnapshot()
+    try {
+        externalSnapshot.enter {
+            var externalSnapshotCommits = 0
+            val drawer = RecordingFrameDrawer()
+            val externalPainter =
+                AnimatedImagePainter(
+                    frameSource = FakeAnimatedImageFrameSource(frames, totalIterationCount = 0),
+                    scope = externalScope,
+                    lifecycleState = null,
+                    filterQuality = FilterQuality.Low,
+                    onAnimationEnd = null,
+                    frameDrawer = drawer,
+                    snapshotCommitRunner = { block ->
+                        externalSnapshotCommits++
+                        Snapshot.withMutableSnapshot(block)
+                    },
+                )
+            externalPainter.onRemembered()
+            testScheduler.runCurrent()
+            externalClock.sendFrame()
+            testScheduler.runCurrent()
+            advanceAndRun(externalClock, 100L)
+            assertEquals(1, externalPainter.currentFrameIndex)
+            assertEquals(0, externalSnapshotCommits)
+            drawPainter(externalPainter, Size(16f, 16f))
+            assertSame(frames[1].bitmap, drawer.lastImage)
+            externalPainter.onForgotten()
+        }
+    } finally {
+        externalSnapshot.dispose()
+        externalScope.coroutineContext[Job]?.cancel()
+    }
+}
+
+private fun TestScope.verifySnapshotCommitRunnerHookBehavior() {
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val pacingDelegate = ManualMonotonicFrameClock()
+    val pacingClock = createTestPacingClock(pacingDelegate)
+    val pacingScope = CoroutineScope(dispatcher + SupervisorJob() + pacingClock)
+    val activeSnapshot = Snapshot.takeMutableSnapshot()
+    try {
+        activeSnapshot.enter {
+            var commitCalls = 0
+            val frames = createThreeUniformFrames(delayMillis = 100L)
+            val painter =
+                AnimatedImagePainter(
+                    frameSource = FakeAnimatedImageFrameSource(frames, totalIterationCount = 0),
+                    scope = pacingScope,
+                    lifecycleState = null,
+                    filterQuality = FilterQuality.Low,
+                    onAnimationEnd = null,
+                    frameDrawer = RecordingFrameDrawer(),
+                    snapshotCommitRunner = { block ->
+                        commitCalls++
+                        Snapshot.withMutableSnapshot(block)
+                    },
+                )
+            painter.onRemembered()
+            testScheduler.runCurrent()
+            pacingDelegate.sendFrame()
+            testScheduler.runCurrent()
+            advanceAndRun(pacingDelegate, 50L)
+            assertEquals(0, commitCalls)
+
+            advanceAndRun(pacingDelegate, 50L)
+            assertEquals(1, painter.currentFrameIndex)
+            assertEquals(1, commitCalls)
+            painter.onForgotten()
+        }
+    } finally {
+        activeSnapshot.dispose()
+        pacingScope.coroutineContext[Job]?.cancel()
+    }
 }
 
 private fun createThreeUniformFrames(
