@@ -884,6 +884,70 @@ tasks.register("verifyBuildHygiene") {
     fun extractTokens(jobBody: String): List<String> =
       extractGradlewInvocations(jobBody).flatten()
 
+    fun parseWorkflowJobs(wfCode: String): Map<String, List<String>>? {
+      val lines = wfCode.lines()
+      val jobsLineIdx =
+        lines.indexOfFirst { Pattern.compile("^\\s*jobs\\s*:\\s*$").matcher(it).matches() }
+      if (jobsLineIdx < 0) {
+        return null
+      }
+      val jobBlocks = linkedMapOf<String, MutableList<String>>()
+      var currentJob: String? = null
+      var jobIndentLen: Int? = null
+      val indentRegex = Pattern.compile("^(\\s*)")
+      val firstJobRegex = Pattern.compile("^(\\s+)([A-Za-z0-9_-]+)\\s*:\\s*$")
+      val jobHeaderRegex = Pattern.compile("^\\s+([A-Za-z0-9_-]+)\\s*:\\s*$")
+      for (i in (jobsLineIdx + 1) until lines.size) {
+        val line = lines[i]
+        if (line.trim().isEmpty()) {
+          currentJob?.let { jobBlocks.getOrPut(it) { mutableListOf() }.add(line) }
+          continue
+        }
+        val indentMatcher = indentRegex.matcher(line)
+        val indentLen = if (indentMatcher.find()) indentMatcher.group(1).length else 0
+        if (indentLen == 0) {
+          break
+        }
+        if (jobIndentLen == null) {
+          val firstJobMatcher = firstJobRegex.matcher(line)
+          if (firstJobMatcher.matches()) {
+            jobIndentLen = firstJobMatcher.group(1).length
+            currentJob = firstJobMatcher.group(2)
+            jobBlocks.getOrPut(currentJob) { mutableListOf() }
+            continue
+          }
+        } else if (indentLen == jobIndentLen) {
+          val jobHeaderMatcher = jobHeaderRegex.matcher(line)
+          if (jobHeaderMatcher.matches()) {
+            currentJob = jobHeaderMatcher.group(1)
+            jobBlocks.getOrPut(currentJob) { mutableListOf() }
+            continue
+          }
+        }
+        currentJob?.let { jobBlocks.getOrPut(it) { mutableListOf() }.add(line) }
+      }
+      return jobBlocks
+    }
+
+    fun runsUnittestDiscoverOnScripts(body: String): Boolean {
+      val normalized = body.replace(Regex("\\\\\\r?\\n"), " ")
+      return normalized.lines().any { line ->
+        val trimmed = line.trim()
+        trimmed.contains("unittest discover") &&
+          Pattern.compile("(?:^|\\s)-s\\s+[\"']?scripts[\"']?(?:\\s|$)").matcher(trimmed).find() &&
+          Pattern.compile("(?:^|\\s)-p\\s+[\"']?test_\\*\\.py[\"']?(?:\\s|$)")
+            .matcher(trimmed)
+            .find()
+      }
+    }
+
+    fun verifyDokkaRunsScriptTest(body: String, scriptRel: String) {
+      failIf(
+        !runsUnittestDiscoverOnScripts(body) && !body.contains(scriptRel),
+        ".github/workflows/build.yml job dokka-and-gates must invoke '$scriptRel' or python3 -m unittest discover -s scripts -p 'test_*.py'",
+      )
+    }
+
     fun verifyLeastPrivilegePermissions(wfName: String, wfCode: String) {
       val lines = wfCode.lines()
       val jobsIdx =
@@ -1026,42 +1090,7 @@ tasks.register("verifyBuildHygiene") {
         val topLevelSlice = buildLines.subList(0, jobsLineIdx).joinToString("\n")
         val topLevelJvmArgs = hasBoundedGradleJvmArgs(topLevelSlice)
 
-        val jobBlocks = linkedMapOf<String, MutableList<String>>()
-        var currentJob: String? = null
-        var jobIndentLen: Int? = null
-        val indentRegex = Pattern.compile("^(\\s*)")
-        val firstJobRegex = Pattern.compile("^(\\s+)([A-Za-z0-9_-]+)\\s*:\\s*$")
-        val jobHeaderRegex = Pattern.compile("^\\s+([A-Za-z0-9_-]+)\\s*:\\s*$")
-
-        for (i in (jobsLineIdx + 1) until buildLines.size) {
-          val line = buildLines[i]
-          if (line.trim().isEmpty()) {
-            currentJob?.let { jobBlocks.getOrPut(it) { mutableListOf() }.add(line) }
-            continue
-          }
-          val indentMatcher = indentRegex.matcher(line)
-          val indentLen = if (indentMatcher.find()) indentMatcher.group(1).length else 0
-          if (indentLen == 0) {
-            break
-          }
-          if (jobIndentLen == null) {
-            val firstJobMatcher = firstJobRegex.matcher(line)
-            if (firstJobMatcher.matches()) {
-              jobIndentLen = firstJobMatcher.group(1).length
-              currentJob = firstJobMatcher.group(2)
-              jobBlocks.getOrPut(currentJob) { mutableListOf() }
-              continue
-            }
-          } else if (indentLen == jobIndentLen) {
-            val jobHeaderMatcher = jobHeaderRegex.matcher(line)
-            if (jobHeaderMatcher.matches()) {
-              currentJob = jobHeaderMatcher.group(1)
-              jobBlocks.getOrPut(currentJob) { mutableListOf() }
-              continue
-            }
-          }
-          currentJob?.let { jobBlocks.getOrPut(it) { mutableListOf() }.add(line) }
-        }
+        val jobBlocks = parseWorkflowJobs(buildCode).orEmpty()
 
         val requiredJobs =
           listOf(
@@ -1119,12 +1148,15 @@ tasks.register("verifyBuildHygiene") {
           )
         val integrationSuites =
           listOf(
+            ":integration:avif:testDebugUnitTest",
             ":integration:compose:testDebugUnitTest",
             ":integration:ktx:testDebugUnitTest",
             ":integration:cronet:testDebugUnitTest",
             ":integration:gifencoder:testDebugUnitTest",
             ":integration:concurrent:testDebugUnitTest",
+            ":integration:okhttp:testDebugUnitTest",
             ":integration:okhttp3:testDebugUnitTest",
+            ":integration:recyclerview:testDebugUnitTest",
             ":integration:volley:testDebugUnitTest",
             ":integration:sqljournaldiskcache:testDebugUnitTest",
           )
@@ -1329,6 +1361,12 @@ tasks.register("verifyBuildHygiene") {
               ":samples:kmp-gallery:wasmJsApp:verifyKmpClasspath",
               ":samples:kmp-gallery:wasmJsApp:wasmJsBrowserTest",
               ":samples:kmp-gallery:wasmJsApp:wasmJsBrowserDistribution",
+              ":samples:kmp-flickr:androidApp:testDebugUnitTest",
+              ":samples:kmp-svg:shared:jvmTest",
+              ":samples:kmp-svg:shared:testAndroidHostTest",
+              ":samples:kmp-svg:shared:verifyKmpClasspath",
+              ":samples:kmp-svg:androidApp:verifyKmpClasspath",
+              ":samples:kmp-svg:androidApp:testDebugUnitTest",
               "--configuration-cache",
             )
             .forEach { reqTask ->
@@ -1377,6 +1415,9 @@ tasks.register("verifyBuildHygiene") {
               ":samples:kmp-gallery:shared:compileKotlinIosArm64",
               ":samples:kmp-gallery:shared:linkDebugFrameworkIosSimulatorArm64",
               ":samples:kmp-gallery:shared:linkReleaseFrameworkIosArm64",
+              ":glide-parity-tests:macosArm64Test",
+              ":glide-parity-tests:compileKotlinIosArm64",
+              ":glide-parity-tests:compileTestKotlinIosArm64",
               "--configuration-cache",
             )
             .forEach { reqTask ->
@@ -2477,9 +2518,33 @@ tasks.register("verifyBuildHygiene") {
       }
     }
 
+    val scriptsDir = File(hygieneRootDir, "scripts")
+    val discoveredScriptTests =
+      scriptsDir
+        .listFiles { file ->
+          file.isFile && file.name.startsWith("test_") && file.name.endsWith(".py")
+        }
+        ?.map { "scripts/${it.name}" }
+        ?.sorted()
+        .orEmpty()
+    failIf(
+      !discoveredScriptTests.contains("scripts/test_shell_scripts.py"),
+      "Missing scripts/test_shell_scripts.py",
+    )
+    discoveredScriptTests.forEach { scriptTestRel ->
+      val sf = File(hygieneRootDir, scriptTestRel)
+      failIf(!sf.isFile || sf.length() == 0L, "Missing or empty $scriptTestRel")
+      if (sf.isFile) {
+        failIf(!Files.isExecutable(sf.toPath()), "$scriptTestRel must be executable")
+      }
+    }
+
     dokkaAndGatesBody?.let { body ->
+      verifyDokkaRunsScriptTest(body, "scripts/test_measure_footprint.py")
+      discoveredScriptTests.forEach { scriptTestRel ->
+        verifyDokkaRunsScriptTest(body, scriptTestRel)
+      }
       listOf(
-          "scripts/test_measure_footprint.py",
           "scripts/measure_footprint.sh --baseline footprint-baseline.json --check",
           "scripts/verify_config_cache.sh --baseline footprint-baseline.json",
         )
@@ -2804,10 +2869,7 @@ tasks.register("verifyBuildHygiene") {
     }
 
     dokkaAndGatesBody?.let { body ->
-      failIf(
-        !body.contains("scripts/test_verify_android_benchmarks.py"),
-        ".github/workflows/build.yml job dokka-and-gates must invoke 'scripts/test_verify_android_benchmarks.py'",
-      )
+      verifyDokkaRunsScriptTest(body, "scripts/test_verify_android_benchmarks.py")
     }
 
     // 21. :glide-core Kotlin Multiplatform module scaffold (P2-1)
@@ -3466,6 +3528,70 @@ tasks.register("verifyBuildHygiene") {
           "build-logic/**",
         ),
       )
+      val parityJobs = parseWorkflowJobs(parityCode)
+      failIf(parityJobs == null, ".github/workflows/kmp-parity.yml must define jobs:")
+      parityJobs?.let { pJobs ->
+        val linuxParityLines = pJobs["parity-linux"]
+        failIf(
+          linuxParityLines == null,
+          ".github/workflows/kmp-parity.yml missing required job: parity-linux",
+        )
+        linuxParityLines?.let { linesList ->
+          val body = linesList.joinToString("\n")
+          val tokens = extractTokens(body)
+          failIf(
+            !Pattern.compile("(?m)\\bruns-on\\s*:\\s*[\"']?ubuntu-latest[\"']?\\s*$")
+              .matcher(body)
+              .find(),
+            "kmp-parity.yml job parity-linux must run on ubuntu-latest",
+          )
+          listOf(
+              ":glide-parity-tests:jvmTest",
+              ":glide-parity-tests:testAndroidHostTest",
+              ":glide-parity-tests:wasmJsBrowserTest",
+              "--configuration-cache",
+            )
+            .forEach { reqTask ->
+              failIf(
+                !tokens.contains(reqTask),
+                "kmp-parity.yml job parity-linux must invoke $reqTask",
+              )
+            }
+        }
+
+        val appleParityLines = pJobs["parity-apple"]
+        failIf(
+          appleParityLines == null,
+          ".github/workflows/kmp-parity.yml missing required job: parity-apple",
+        )
+        appleParityLines?.let { linesList ->
+          val body = linesList.joinToString("\n")
+          val tokens = extractTokens(body)
+          failIf(
+            !Pattern.compile("(?m)\\bruns-on\\s*:\\s*[\"']?macos-15[\"']?\\s*$")
+              .matcher(body)
+              .find(),
+            "kmp-parity.yml job parity-apple must run on macos-15",
+          )
+          failIf(
+            !body.contains("actions/cache@v6") || !body.contains("~/.konan"),
+            "kmp-parity.yml job parity-apple must cache ~/.konan with actions/cache@v6",
+          )
+          listOf(
+              ":glide-parity-tests:iosSimulatorArm64Test",
+              ":glide-parity-tests:macosArm64Test",
+              ":glide-parity-tests:compileKotlinIosArm64",
+              ":glide-parity-tests:compileTestKotlinIosArm64",
+              "--configuration-cache",
+            )
+            .forEach { reqTask ->
+              failIf(
+                !tokens.contains(reqTask),
+                "kmp-parity.yml job parity-apple must invoke $reqTask",
+              )
+            }
+        }
+      }
     }
 
     // 25. Declarative Maven release publishing, atomic macOS workflow & artifact audit (P3-9)
@@ -3579,10 +3705,7 @@ tasks.register("verifyBuildHygiene") {
       }
 
     dokkaAndGatesBody?.let { body ->
-      failIf(
-        !body.contains("scripts/test_audit_maven_publication.py"),
-        ".github/workflows/build.yml job dokka-and-gates must invoke 'scripts/test_audit_maven_publication.py'",
-      )
+      verifyDokkaRunsScriptTest(body, "scripts/test_audit_maven_publication.py")
     }
 
     if (publishWorkflowFile.isFile) {
@@ -3665,33 +3788,8 @@ tasks.register("verifyBuildHygiene") {
         Pattern.compile(":[a-zA-Z0-9_:-]+:publishToMavenLocal\\b").matcher(publishCode).find(),
         ".github/workflows/publish-manual.yml must not hardcode per-module :publishToMavenLocal task lists",
       )
-      val pubLines = publishCode.lines()
-      val pubJobsIdx =
-        pubLines.indexOfFirst { Pattern.compile("^\\s*jobs\\s*:\\s*$").matcher(it).matches() }
-      if (pubJobsIdx >= 0) {
-        val pubJobNames = mutableListOf<String>()
-        var pubJobIndent: Int? = null
-        val indRe = Pattern.compile("^(\\s*)")
-        val jHeaderRe = Pattern.compile("^(\\s+)([A-Za-z0-9_-]+)\\s*:\\s*$")
-        for (i in (pubJobsIdx + 1) until pubLines.size) {
-          val l = pubLines[i]
-          if (l.trim().isEmpty()) continue
-          val im = indRe.matcher(l)
-          val indLen = if (im.find()) im.group(1).length else 0
-          if (indLen == 0) break
-          if (pubJobIndent == null) {
-            val hm = jHeaderRe.matcher(l)
-            if (hm.matches()) {
-              pubJobIndent = hm.group(1).length
-              pubJobNames.add(hm.group(2))
-            }
-          } else if (indLen == pubJobIndent) {
-            val hm = jHeaderRe.matcher(l)
-            if (hm.matches()) {
-              pubJobNames.add(hm.group(2))
-            }
-          }
-        }
+      parseWorkflowJobs(publishCode)?.let { pubJobs ->
+        val pubJobNames = pubJobs.keys.toList()
         failIf(
           pubJobNames.size != 1,
           ".github/workflows/publish-manual.yml must define exactly 1 atomic job, found: $pubJobNames",

@@ -97,11 +97,9 @@ jobs:
           ./scripts/measure_footprint.sh --baseline footprint-baseline.json --check
           ./gradlew --stop
 
-      - name: Run Footprint, Configuration Cache, Benchmark KPI & Publication Audit Script Tests
+      - name: Run Script Unit, Shell & CI Workflow Regression Tests
         run: |
-          python3 scripts/test_measure_footprint.py
-          python3 scripts/test_verify_android_benchmarks.py
-          python3 scripts/test_audit_maven_publication.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py' -v
 
       - name: Verify Gradle Configuration Cache & Build Velocity Gate
         run: |
@@ -187,6 +185,7 @@ jobs:
             :integration:cronet:testDebugUnitTest \
             :integration:gifencoder:testDebugUnitTest \
             :integration:concurrent:testDebugUnitTest \
+            :integration:okhttp:testDebugUnitTest \
             :integration:okhttp3:testDebugUnitTest \
             :integration:recyclerview:testDebugUnitTest \
             :integration:volley:testDebugUnitTest \
@@ -315,6 +314,7 @@ jobs:
             :samples:kmp-svg:shared:testAndroidHostTest \
             :samples:kmp-svg:shared:verifyKmpClasspath \
             :samples:kmp-svg:androidApp:verifyKmpClasspath \
+            :samples:kmp-svg:androidApp:testDebugUnitTest \
             :benchmark-kmp:jvmTest \
             --configuration-cache
 
@@ -366,6 +366,9 @@ jobs:
             :glide-compose-resources:compileKotlinIosArm64 \
             :glide-compose-resources:checkAbi \
             :samples:kmp-gallery:shared:iosSimulatorArm64Test \
+            :glide-parity-tests:macosArm64Test \
+            :glide-parity-tests:compileKotlinIosArm64 \
+            :glide-parity-tests:compileTestKotlinIosArm64 \
             --configuration-cache
           ./gradlew --stop
 

@@ -8,10 +8,14 @@ import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
 import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
@@ -19,6 +23,7 @@ import org.gradle.api.tasks.testing.Test
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.plugin.mpp.TestExecutable
 import org.jetbrains.kotlin.gradle.targets.js.ir.DefaultIncrementalSyncTask
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 import org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile
@@ -209,6 +214,84 @@ val generateParityFixtures =
         outputDir.set(layout.buildDirectory.dir("generated/parityFixtures/commonTest/kotlin"))
     }
 
+/**
+ * Generates a test-only Info.plist embedded via `-sectcreate __TEXT __info_plist` into Apple native
+ * test executables so `NSURLSession` loopback HTTP parity tests can reach `127.0.0.1` / `localhost`
+ * under macOS and iOS Simulator App Transport Security without relaxing public HTTPS enforcement.
+ */
+@CacheableTask
+abstract class GenerateAppleTestInfoPlistTask : DefaultTask() {
+    @get:Input abstract val bundleIdentifier: Property<String>
+
+    @get:Input abstract val bundleName: Property<String>
+
+    @get:OutputFile abstract val outputFile: RegularFileProperty
+
+    @TaskAction
+    fun generate() {
+        val outFile = outputFile.get().asFile
+        outFile.parentFile?.mkdirs()
+        val id = escapeXml(bundleIdentifier.get())
+        val name = escapeXml(bundleName.get())
+        val plist =
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+                <key>CFBundleIdentifier</key>
+                <string>$id</string>
+                <key>CFBundleInfoDictionaryVersion</key>
+                <string>6.0</string>
+                <key>CFBundleName</key>
+                <string>$name</string>
+                <key>NSAppTransportSecurity</key>
+                <dict>
+                    <key>NSAllowsLocalNetworking</key>
+                    <true/>
+                    <key>NSExceptionDomains</key>
+                    <dict>
+                        <key>127.0.0.1</key>
+                        <dict>
+                            <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                            <true/>
+                        </dict>
+                        <key>localhost</key>
+                        <dict>
+                            <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                            <true/>
+                        </dict>
+                    </dict>
+                </dict>
+            </dict>
+            </plist>
+            """
+                .trimIndent() + "\n"
+        outFile.writeText(plist, StandardCharsets.UTF_8)
+    }
+
+    private fun escapeXml(value: String): String =
+        value
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+}
+
+val appleTestInfoPlistFile = layout.buildDirectory.file("generated/appleTestInfo/TestInfo.plist")
+
+val generateAppleTestInfoPlist =
+    tasks.register<GenerateAppleTestInfoPlistTask>("generateAppleTestInfoPlist") {
+        group = "build"
+        description =
+            "Generates a test-only Info.plist with ATS local-networking exceptions for Apple " +
+                "parity test executables."
+        bundleIdentifier.set("com.bumptech.glide.parity.tests")
+        bundleName.set("GlideParityTests")
+        outputFile.set(appleTestInfoPlistFile)
+    }
+
 kotlin {
     compilerOptions { freeCompilerArgs.add("-Xexpect-actual-classes") }
 
@@ -220,9 +303,26 @@ kotlin {
     }
 
     jvm()
-    iosArm64()
-    iosSimulatorArm64()
-    macosArm64()
+    val iosArm64Target = iosArm64()
+    val iosSimulatorArm64Target = iosSimulatorArm64()
+    val macosArm64Target = macosArm64()
+
+    listOf(iosArm64Target, iosSimulatorArm64Target, macosArm64Target).forEach { target ->
+        target.binaries.withType(TestExecutable::class.java).configureEach {
+            linkerOpts(
+                "-sectcreate",
+                "__TEXT",
+                "__info_plist",
+                appleTestInfoPlistFile.get().asFile.absolutePath,
+            )
+            linkTaskProvider.configure {
+                dependsOn(generateAppleTestInfoPlist)
+                inputs
+                    .file(generateAppleTestInfoPlist.flatMap { it.outputFile })
+                    .withPathSensitivity(PathSensitivity.RELATIVE)
+            }
+        }
+    }
 
     @OptIn(ExperimentalWasmDsl::class)
     wasmJs { browser { testTask { useKarma { useChromeHeadlessNoSandbox() } } } }
