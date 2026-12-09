@@ -13,6 +13,7 @@ import com.bumptech.glide.Priority;
 import com.bumptech.glide.Registry;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.EncodeStrategy;
+import com.bumptech.glide.load.Encoder;
 import com.bumptech.glide.load.Key;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.ResourceDecoder;
@@ -290,8 +291,378 @@ public final class DecodeJobPureJvmTest {
     assertThat(harness.createdJobsCount.get()).isEqualTo(1);
   }
 
+  @Test
+  public void
+      transcodeReturnsNull_withoutResourceCaching_recyclesDecodedAndTransformedOnceAndFails() {
+    for (DiskCacheStrategy strategy :
+        new DiskCacheStrategy[] {DiskCacheStrategy.NONE, DiskCacheStrategy.DATA}) {
+      TestHarness harness = new TestHarness(/* isCacheable= */ false, /* throwOnEncode= */ false);
+      harness.decodeJobPool.release(harness.decodeJob);
+      harness.registry.register(
+          String.class,
+          byte[].class,
+          new ResourceTranscoder<String, byte[]>() {
+            @Nullable
+            @Override
+            public Resource<byte[]> transcode(
+                @NonNull Resource<String> toTranscode, @NonNull Options options) {
+              return null;
+            }
+          });
+
+      AtomicReference<TrackingResource> transformedRef = new AtomicReference<>();
+      Transformation<String> replacingTransformation =
+          new Transformation<String>() {
+            @NonNull
+            @Override
+            public Resource<String> transform(
+                @NonNull android.content.Context context,
+                @NonNull Resource<String> resource,
+                int outWidth,
+                int outHeight) {
+              TrackingResource transformed =
+                  new TrackingResource("transformed:" + resource.get(), /* strictSingle= */ true);
+              transformedRef.set(transformed);
+              return transformed;
+            }
+
+            @Override
+            public void updateDiskCacheKey(@NonNull java.security.MessageDigest messageDigest) {}
+          };
+
+      EngineJob<byte[]> byteEngineJob = harness.newEngineJob(/* isCacheable= */ false);
+      DecodeJob<byte[]> byteDecodeJob =
+          harness.initNewJob(
+              "null-transcode",
+              byte[].class,
+              strategy,
+              byteEngineJob,
+              replacingTransformation);
+      RecordingResourceCallback callback = new RecordingResourceCallback();
+      byteEngineJob.addCallback(callback, Executors.directExecutor());
+
+      byteEngineJob.start(byteDecodeJob);
+
+      assertThat(callback.readyResource).isNull();
+      assertThat(callback.failedException).isNotNull();
+      assertThat(harness.lastDecodedResource.get().recycleCount.get()).isEqualTo(1);
+      assertThat(transformedRef.get().recycleCount.get()).isEqualTo(1);
+      assertThat(harness.encodeCalls.get()).isEqualTo(0);
+      assertThat(harness.decodeJobPool.acquire()).isSameInstanceAs(byteDecodeJob);
+      assertThat(harness.createdJobsCount.get()).isEqualTo(1);
+    }
+  }
+
+  @Test
+  public void
+      transcodeReturnsNull_withEncodeStrategyNone_recyclesTransformedOnceAndFailsCleanly() {
+    TestHarness harness = new TestHarness(/* isCacheable= */ false, /* throwOnEncode= */ false);
+    harness.decodeJobPool.release(harness.decodeJob);
+    harness.encodeStrategy.set(EncodeStrategy.NONE);
+    harness.registry.register(
+        String.class,
+        byte[].class,
+        new ResourceTranscoder<String, byte[]>() {
+          @Nullable
+          @Override
+          public Resource<byte[]> transcode(
+              @NonNull Resource<String> toTranscode, @NonNull Options options) {
+            return null;
+          }
+        });
+
+    EngineJob<byte[]> byteEngineJob = harness.newEngineJob(/* isCacheable= */ false);
+    DecodeJob<byte[]> byteDecodeJob =
+        harness.initNewJob(
+            "encode-none", byte[].class, DiskCacheStrategy.AUTOMATIC, byteEngineJob);
+    RecordingResourceCallback callback = new RecordingResourceCallback();
+    byteEngineJob.addCallback(callback, Executors.directExecutor());
+
+    byteEngineJob.start(byteDecodeJob);
+
+    assertThat(callback.failedException).isNotNull();
+    assertThat(harness.lastDecodedResource.get().recycleCount.get()).isEqualTo(1);
+    assertThat(harness.encodeCalls.get()).isEqualTo(0);
+    assertThat(harness.decodeJobPool.acquire()).isSameInstanceAs(byteDecodeJob);
+  }
+
+  @Test
+  public void
+      transcodeThrowsRuntimeException_withoutResourceCaching_recyclesOnceAndReleasesJob() {
+    for (DiskCacheStrategy strategy :
+        new DiskCacheStrategy[] {DiskCacheStrategy.NONE, DiskCacheStrategy.DATA}) {
+      TestHarness harness = new TestHarness(/* isCacheable= */ false, /* throwOnEncode= */ false);
+      harness.decodeJobPool.release(harness.decodeJob);
+      harness.strictSingleRecycle.set(true);
+      harness.registry.register(
+          String.class,
+          byte[].class,
+          new ResourceTranscoder<String, byte[]>() {
+            @Nullable
+            @Override
+            public Resource<byte[]> transcode(
+                @NonNull Resource<String> toTranscode, @NonNull Options options) {
+              throw new IllegalStateException("transcode runtime boom");
+            }
+          });
+
+      EngineJob<byte[]> byteEngineJob = harness.newEngineJob(/* isCacheable= */ false);
+      DecodeJob<byte[]> byteDecodeJob =
+          harness.initNewJob(
+              "throw-transcode", byte[].class, strategy, byteEngineJob);
+      RecordingResourceCallback callback = new RecordingResourceCallback();
+      byteEngineJob.addCallback(callback, Executors.directExecutor());
+
+      IllegalStateException thrown =
+          assertThrows(
+              IllegalStateException.class, () -> byteEngineJob.start(byteDecodeJob));
+      assertThat(thrown).hasMessageThat().isEqualTo("transcode runtime boom");
+
+      assertThat(callback.failedException).isNotNull();
+      assertThat(callback.failedException.getRootCauses()).contains(thrown);
+      assertThat(harness.lastDecodedResource.get().recycleCount.get()).isEqualTo(1);
+      assertThat(harness.encodeCalls.get()).isEqualTo(0);
+      assertThat(harness.decodeJobPool.acquire()).isSameInstanceAs(byteDecodeJob);
+      assertThat(harness.createdJobsCount.get()).isEqualTo(1);
+    }
+  }
+
+  @Test
+  public void
+      transcodeReturnsNull_withResourceCaching_recyclesAndUnlocksLockedResourceOnce() {
+    TestHarness harness = new TestHarness(/* isCacheable= */ false, /* throwOnEncode= */ false);
+    harness.decodeJobPool.release(harness.decodeJob);
+    harness.strictSingleRecycle.set(true);
+    AtomicReference<Resource<String>> passedToTranscoder = new AtomicReference<>();
+    harness.registry.register(
+        String.class,
+        byte[].class,
+        new ResourceTranscoder<String, byte[]>() {
+          @Nullable
+          @Override
+          public Resource<byte[]> transcode(
+              @NonNull Resource<String> toTranscode, @NonNull Options options) {
+            passedToTranscoder.set(toTranscode);
+            return null;
+          }
+        });
+
+    EngineJob<byte[]> byteEngineJob = harness.newEngineJob(/* isCacheable= */ false);
+    DecodeJob<byte[]> byteDecodeJob =
+        harness.initNewJob(
+            "cacheable-null-transcode", byte[].class, DiskCacheStrategy.RESOURCE, byteEngineJob);
+    RecordingResourceCallback callback = new RecordingResourceCallback();
+    byteEngineJob.addCallback(callback, Executors.directExecutor());
+
+    byteEngineJob.start(byteDecodeJob);
+
+    assertThat(passedToTranscoder.get()).isInstanceOf(LockedResource.class);
+    assertThat(callback.failedException).isNotNull();
+    assertThat(harness.lastDecodedResource.get().recycleCount.get()).isEqualTo(1);
+    assertThat(harness.encodeCalls.get()).isEqualTo(0);
+    assertThat(harness.decodeJobPool.acquire()).isSameInstanceAs(byteDecodeJob);
+    assertThat(harness.createdJobsCount.get()).isEqualTo(1);
+
+    // Subsequent cacheable load reuses LockedResource and DecodeJob cleanly.
+    harness.decodeJobPool.release(byteDecodeJob);
+    EngineJob<String> okJob = harness.newEngineJob(/* isCacheable= */ false);
+    DecodeJob<String> reused =
+        harness.initNewJob("ok-after-null", String.class, DiskCacheStrategy.RESOURCE, okJob);
+    RecordingResourceCallback okCallback = new RecordingResourceCallback();
+    okJob.addCallback(okCallback, Executors.directExecutor());
+    okJob.start(reused);
+    assertThat(okCallback.readyResource).isNotNull();
+    assertThat(harness.encodeCalls.get()).isEqualTo(1);
+    ((EngineResource<?>) okCallback.readyResource).release();
+    assertThat(harness.lastDecodedResource.get().recycleCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void
+      transcodeThrowsRuntimeException_withResourceCaching_recyclesAndUnlocksWithoutDoubleRecycle() {
+    TestHarness harness = new TestHarness(/* isCacheable= */ false, /* throwOnEncode= */ false);
+    harness.decodeJobPool.release(harness.decodeJob);
+    harness.strictSingleRecycle.set(true);
+    AtomicReference<Resource<String>> passedToTranscoder = new AtomicReference<>();
+    harness.registry.register(
+        String.class,
+        byte[].class,
+        new ResourceTranscoder<String, byte[]>() {
+          @Nullable
+          @Override
+          public Resource<byte[]> transcode(
+              @NonNull Resource<String> toTranscode, @NonNull Options options) {
+            passedToTranscoder.set(toTranscode);
+            throw new IllegalStateException("cacheable transcode boom");
+          }
+        });
+
+    EngineJob<byte[]> byteEngineJob = harness.newEngineJob(/* isCacheable= */ false);
+    DecodeJob<byte[]> byteDecodeJob =
+        harness.initNewJob(
+            "cacheable-throw-transcode", byte[].class, DiskCacheStrategy.RESOURCE, byteEngineJob);
+    RecordingResourceCallback callback = new RecordingResourceCallback();
+    byteEngineJob.addCallback(callback, Executors.directExecutor());
+
+    IllegalStateException thrown =
+        assertThrows(IllegalStateException.class, () -> byteEngineJob.start(byteDecodeJob));
+    assertThat(thrown).hasMessageThat().isEqualTo("cacheable transcode boom");
+
+    assertThat(passedToTranscoder.get()).isInstanceOf(LockedResource.class);
+    assertThat(callback.failedException).isNotNull();
+    assertThat(callback.failedException.getRootCauses()).contains(thrown);
+    assertThat(harness.lastDecodedResource.get().recycleCount.get()).isEqualTo(1);
+    assertThat(harness.encodeCalls.get()).isEqualTo(0);
+    assertThat(harness.decodeJobPool.acquire()).isSameInstanceAs(byteDecodeJob);
+    assertThat(harness.createdJobsCount.get()).isEqualTo(1);
+
+    // Subsequent cacheable load reuses LockedResource and DecodeJob without LockedResource errors.
+    harness.decodeJobPool.release(byteDecodeJob);
+    EngineJob<String> okJob = harness.newEngineJob(/* isCacheable= */ false);
+    DecodeJob<String> reused =
+        harness.initNewJob("ok-after-throw", String.class, DiskCacheStrategy.RESOURCE, okJob);
+    RecordingResourceCallback okCallback = new RecordingResourceCallback();
+    okJob.addCallback(okCallback, Executors.directExecutor());
+    okJob.start(reused);
+    assertThat(okCallback.readyResource).isNotNull();
+    assertThat(harness.encodeCalls.get()).isEqualTo(1);
+    ((EngineResource<?>) okCallback.readyResource).release();
+    assertThat(harness.lastDecodedResource.get().recycleCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void
+      transcodeReturnsNull_onFirstCacheableDecodePath_clearsDeferredEncodeBeforeFallbackPath() {
+    TestHarness harness = new TestHarness(/* isCacheable= */ false, /* throwOnEncode= */ false);
+    harness.decodeJobPool.release(harness.decodeJob);
+    harness.strictSingleRecycle.set(true);
+
+    AtomicReference<TrackingResource> cacheableRes = new AtomicReference<>();
+    AtomicReference<TrackingResource> fallbackRes = new AtomicReference<>();
+    // Register two DecodePaths from String -> CharSequence -> Double:
+    // Path 1 decodes String (cacheable via String ResourceEncoder) and transcodes to Double -> null.
+    // Path 2 decodes StringBuilder (no encoder -> EncodeStrategy.NONE) and transcodes to Double -> ok.
+    harness.registry.append(
+        String.class,
+        StringBuilder.class,
+        new ResourceDecoder<String, StringBuilder>() {
+          @Override
+          public boolean handles(@NonNull String source, @NonNull Options options) {
+            return true;
+          }
+
+          @Override
+          public Resource<StringBuilder> decode(
+              @NonNull String source, int width, int height, @NonNull Options options) {
+            TrackingResource res = new TrackingResource("fallback:" + source, true);
+            fallbackRes.set(res);
+            return new Resource<StringBuilder>() {
+              @NonNull
+              @Override
+              public Class<StringBuilder> getResourceClass() {
+                return StringBuilder.class;
+              }
+
+              @NonNull
+              @Override
+              public StringBuilder get() {
+                return new StringBuilder(res.get());
+              }
+
+              @Override
+              public int getSize() {
+                return res.getSize();
+              }
+
+              @Override
+              public void recycle() {
+                res.recycle();
+              }
+            };
+          }
+        });
+    harness.registry.append(
+        StringBuilder.class,
+        new ResourceEncoder<StringBuilder>() {
+          @NonNull
+          @Override
+          public EncodeStrategy getEncodeStrategy(@NonNull Options options) {
+            return EncodeStrategy.NONE;
+          }
+
+          @Override
+          public boolean encode(
+              @NonNull Resource<StringBuilder> data,
+              @NonNull File file,
+              @NonNull Options options) {
+            return false;
+          }
+        });
+    harness.registry.register(
+        String.class,
+        Double.class,
+        (toTranscode, options) -> {
+          cacheableRes.set(harness.lastDecodedResource.get());
+          return null;
+        });
+    harness.registry.register(
+        StringBuilder.class,
+        Double.class,
+        (toTranscode, options) ->
+            new Resource<Double>() {
+              @NonNull
+              @Override
+              public Class<Double> getResourceClass() {
+                return Double.class;
+              }
+
+              @NonNull
+              @Override
+              public Double get() {
+                return 42.0;
+              }
+
+              @Override
+              public int getSize() {
+                return 8;
+              }
+
+              @Override
+              public void recycle() {
+                toTranscode.recycle();
+              }
+            });
+
+    EngineJob<Double> doubleEngineJob = harness.newEngineJob(/* isCacheable= */ false);
+    DecodeJob<Double> doubleDecodeJob =
+        harness.initNewJob(
+            "two-path",
+            CharSequence.class,
+            Double.class,
+            DiskCacheStrategy.AUTOMATIC,
+            doubleEngineJob,
+            UnitTransformation.<String>get());
+    RecordingResourceCallback callback = new RecordingResourceCallback();
+    doubleEngineJob.addCallback(callback, Executors.directExecutor());
+
+    doubleEngineJob.start(doubleDecodeJob);
+
+    assertThat(callback.readyResource).isNotNull();
+    assertThat(callback.readyResource.get()).isEqualTo(42.0);
+    assertThat(cacheableRes.get().recycleCount.get()).isEqualTo(1);
+    assertThat(harness.encodeCalls.get()).isEqualTo(0);
+    assertThat(fallbackRes.get().recycleCount.get()).isEqualTo(0);
+
+    ((EngineResource<?>) callback.readyResource).release();
+    assertThat(fallbackRes.get().recycleCount.get()).isEqualTo(1);
+    assertThat(harness.decodeJobPool.acquire()).isSameInstanceAs(doubleDecodeJob);
+  }
+
   private static final class TestHarness {
     final AtomicReference<TrackingResource> lastDecodedResource = new AtomicReference<>();
+    final AtomicBoolean strictSingleRecycle = new AtomicBoolean(false);
+    final AtomicReference<EncodeStrategy> encodeStrategy =
+        new AtomicReference<>(EncodeStrategy.TRANSFORMED);
     final AtomicInteger encodeCalls = new AtomicInteger();
     final AtomicInteger createdJobsCount = new AtomicInteger();
     final List<EngineResource<?>> evictedCacheableResources = new ArrayList<>();
@@ -331,13 +702,22 @@ public final class DecodeJobPureJvmTest {
         boolean failDecode,
         boolean throwInInitialize) {
       AtomicBoolean encodeError = new AtomicBoolean(throwOnEncode);
+      registry.prepend(
+          String.class,
+          new Encoder<String>() {
+            @Override
+            public boolean encode(
+                @NonNull String data, @NonNull File file, @NonNull Options options) {
+              return false;
+            }
+          });
       registry.append(
           String.class,
           new ResourceEncoder<String>() {
             @NonNull
             @Override
             public EncodeStrategy getEncodeStrategy(@NonNull Options options) {
-              return EncodeStrategy.TRANSFORMED;
+              return encodeStrategy.get();
             }
 
             @Override
@@ -441,7 +821,8 @@ public final class DecodeJobPureJvmTest {
               if (failDecode) {
                 return null;
               }
-              TrackingResource res = new TrackingResource("decoded:" + source);
+              TrackingResource res =
+                  new TrackingResource("decoded:" + source, strictSingleRecycle.get());
               lastDecodedResource.set(res);
               return res;
             }
@@ -523,6 +904,34 @@ public final class DecodeJobPureJvmTest {
         Class<R> transcodeClass,
         DiskCacheStrategy strategy,
         EngineJob<R> targetEngineJob) {
+      return initNewJob(
+          model, transcodeClass, strategy, targetEngineJob, UnitTransformation.<String>get());
+    }
+
+    @SuppressWarnings("unchecked")
+    <R> DecodeJob<R> initNewJob(
+        String model,
+        Class<R> transcodeClass,
+        DiskCacheStrategy strategy,
+        EngineJob<R> targetEngineJob,
+        Transformation<String> stringTransformation) {
+      return initNewJob(
+          model,
+          String.class,
+          transcodeClass,
+          strategy,
+          targetEngineJob,
+          stringTransformation);
+    }
+
+    @SuppressWarnings("unchecked")
+    <R> DecodeJob<R> initNewJob(
+        String model,
+        Class<?> resourceClass,
+        Class<R> transcodeClass,
+        DiskCacheStrategy strategy,
+        EngineJob<R> targetEngineJob,
+        Transformation<String> stringTransformation) {
       DecodeJob<R> job = (DecodeJob<R>) decodeJobPool.acquire();
       assertThat(job).isNotNull();
       job.init(
@@ -532,10 +941,10 @@ public final class DecodeJobPureJvmTest {
           new ObjectKey("sig"),
           10,
           10,
-          String.class,
+          resourceClass,
           transcodeClass,
           Collections.<Class<?>, Transformation<?>>singletonMap(
-              String.class, UnitTransformation.<String>get()),
+              String.class, stringTransformation),
           new Options(),
           strategy,
           /* isTransformationRequired= */ false,
@@ -604,9 +1013,15 @@ public final class DecodeJobPureJvmTest {
   private static final class TrackingResource implements Resource<String> {
     final AtomicInteger recycleCount = new AtomicInteger();
     private final String value;
+    private final boolean strictSingle;
 
     TrackingResource(String value) {
+      this(value, /* strictSingle= */ false);
+    }
+
+    TrackingResource(String value, boolean strictSingle) {
       this.value = value;
+      this.strictSingle = strictSingle;
     }
 
     @NonNull
@@ -628,7 +1043,10 @@ public final class DecodeJobPureJvmTest {
 
     @Override
     public void recycle() {
-      recycleCount.incrementAndGet();
+      int count = recycleCount.incrementAndGet();
+      if (strictSingle && count > 1) {
+        throw new IllegalStateException("Double recycle detected");
+      }
     }
   }
 

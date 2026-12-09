@@ -79,7 +79,15 @@ public class DecodePath<DataType, ResourceType, Transcode> {
       throws GlideException {
     Resource<ResourceType> decoded = decodeResource(rewinder, width, height, options);
     Resource<ResourceType> transformed = callback.onResourceDecoded(decoded);
-    return transcoder.transcode(transformed, options);
+    Resource<Transcode> result = null;
+    try {
+      result = transcoder.transcode(transformed, options);
+      return result;
+    } finally {
+      if (result == null && transformed != null && !(transformed instanceof LockedResource)) {
+        transformed.recycle();
+      }
+    }
   }
 
   @NonNull
