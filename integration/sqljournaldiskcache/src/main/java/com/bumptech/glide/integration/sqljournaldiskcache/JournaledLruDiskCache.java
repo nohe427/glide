@@ -12,7 +12,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.TreeSet;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
@@ -232,13 +231,35 @@ final class JournaledLruDiskCache {
     if (keys.size() == 1) {
       return deleteSortedBatch(keys);
     }
-    List<String> sortedUniqueKeys = new ArrayList<>(new TreeSet<>(keys));
+    List<String> sortedUniqueKeys = sortAndDeduplicateKeys(keys);
     List<String> successfullyDeleted = new ArrayList<>(sortedUniqueKeys.size());
     for (int start = 0; start < sortedUniqueKeys.size(); start += Journal.DELETE_BATCH_SIZE) {
       int end = Math.min(sortedUniqueKeys.size(), start + Journal.DELETE_BATCH_SIZE);
-      successfullyDeleted.addAll(deleteSortedBatch(sortedUniqueKeys.subList(start, end)));
+      List<String> batch =
+          start == 0 && end == sortedUniqueKeys.size()
+              ? sortedUniqueKeys
+              : sortedUniqueKeys.subList(start, end);
+      successfullyDeleted.addAll(deleteSortedBatch(batch));
     }
     return successfullyDeleted;
+  }
+
+  private static List<String> sortAndDeduplicateKeys(List<String> keys) {
+    List<String> sorted = new ArrayList<>(keys);
+    Collections.sort(sorted);
+    int writeIdx = 0;
+    String prev = null;
+    for (int i = 0; i < sorted.size(); i++) {
+      String key = sorted.get(i);
+      if (prev == null || !prev.equals(key)) {
+        if (writeIdx != i) {
+          sorted.set(writeIdx, key);
+        }
+        writeIdx++;
+        prev = key;
+      }
+    }
+    return writeIdx == sorted.size() ? sorted : sorted.subList(0, writeIdx);
   }
 
   private List<String> deleteSortedBatch(List<String> batch) {
@@ -280,7 +301,7 @@ final class JournaledLruDiskCache {
    * {@code null} immediately, just as if the key were simply not present.
    */
   public File get(String key) {
-    long startTime = getLogTime();
+    long startTime = LOG_VERBOSE ? getLogTime() : 0L;
     openIfNotOpen();
     final File result;
     boolean canaryMissing = false;
@@ -367,7 +388,7 @@ final class JournaledLruDiskCache {
    */
   @Nullable
   public File beginPut(String key) {
-    long startTime = getLogTime();
+    long startTime = LOG_VERBOSE ? getLogTime() : 0L;
     openIfNotOpen();
     verifyCanaryOrClear();
     EntryCache.Entry entry = entries.acquireWriteLock(key);
@@ -418,7 +439,7 @@ final class JournaledLruDiskCache {
    *     #beginPut(String)} for the given key.
    */
   public void commitPut(String key, File temp) {
-    long startTime = getLogTime();
+    long startTime = LOG_VERBOSE ? getLogTime() : 0L;
     EntryCache.Entry entry = entries.get(key);
     lifecycleLock.readLock().lock();
     try {
@@ -436,7 +457,7 @@ final class JournaledLruDiskCache {
         Log.v(TAG, "Completed insertIntoDb in: " + getElapsedTime(startTime));
       }
 
-      long startRenameTime = getLogTime();
+      long startRenameTime = LOG_VERBOSE ? getLogTime() : 0L;
       File permanentFile = getCacheFile(key);
 
       boolean isRenameSuccessful = fileSystem.rename(temp, permanentFile);
@@ -474,18 +495,25 @@ final class JournaledLruDiskCache {
    * <p>A write is assumed to have not been committed if the given temporary File still exists.
    */
   public void abortPutIfNotCommitted(String key, File temp) {
+    abortPutIfNotCommitted(key, temp, /* staleTempDeleted= */ false);
+  }
+
+  void abortPutIfNotCommitted(String key, File temp, boolean staleTempDeleted) {
     EntryCache.Entry entry = entries.get(key);
     try {
-      lifecycleLock.readLock().lock();
-      try {
-        // If the temporary File still exists, or we inserted a journal entry whose rename did not
-        // succeed, roll back the journal entry and clear any stale Entry state.
-        if (temp != null && (fileSystem.delete(temp) || entry.hasUncommittedJournalPut())) {
-          journal.abortPut(key);
-          entry.setUnknown();
+      if (temp != null && !entry.isPresent()) {
+        lifecycleLock.readLock().lock();
+        try {
+          // If the temporary File still exists, or we inserted a journal entry whose rename did
+          // not succeed, or a stale temporary File was deleted before a failed write, roll back
+          // the journal entry and clear any stale Entry state.
+          if (fileSystem.delete(temp) || entry.hasUncommittedJournalPut() || staleTempDeleted) {
+            journal.abortPut(key);
+            entry.setUnknown();
+          }
+        } finally {
+          lifecycleLock.readLock().unlock();
         }
-      } finally {
-        lifecycleLock.readLock().unlock();
       }
     } finally {
       entry.releaseWriteLock();

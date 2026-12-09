@@ -9,6 +9,13 @@ import java.util.List;
 
 /** Finds and cleans up failed writes and deletes on the work thread. */
 final class RecoveryManager {
+  private static final FilenameFilter TEMP_FILE_FILTER =
+      new FilenameFilter() {
+        @Override
+        public boolean accept(File dir, String filename) {
+          return filename.endsWith(JournaledLruDiskCache.TEMP_FILE_INDICATOR);
+        }
+      };
 
   private final JournaledLruDiskCache diskCache;
   private final Journal journal;
@@ -45,14 +52,7 @@ final class RecoveryManager {
   }
 
   private void recoverPartialWrites() {
-    File[] partialWrites =
-        diskCacheDir.listFiles(
-            new FilenameFilter() {
-              @Override
-              public boolean accept(File dir, String filename) {
-                return filename.endsWith(JournaledLruDiskCache.TEMP_FILE_INDICATOR);
-              }
-            });
+    File[] partialWrites = diskCacheDir.listFiles(TEMP_FILE_FILTER);
     if (partialWrites != null) {
       for (File file : partialWrites) {
         diskCache.recoverPartialWrite(file);

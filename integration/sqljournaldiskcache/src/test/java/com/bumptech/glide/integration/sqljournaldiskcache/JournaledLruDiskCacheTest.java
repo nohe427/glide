@@ -20,9 +20,12 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.bumptech.glide.integration.sqljournaldiskcache.DiskCacheUtils.DiskCacheDirRule;
 import com.bumptech.glide.load.Key;
+import com.bumptech.glide.load.engine.cache.SafeKeyGenerator;
+import com.bumptech.glide.util.ByteBufferUtil;
 import com.bumptech.glide.util.Preconditions;
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -1537,6 +1540,194 @@ public class JournaledLruDiskCacheTest {
       bg.shutdownNow();
     }
     assertThat(reopenedForSetMax.getCurrentSizeBytes()).isEqualTo(7L);
+  }
+
+  @Test
+  public void wrapperPut_withStaleTempFileAndByteBufferToFile_overwritesCleanlyAndTracksSize() {
+    Key key = new TestKey("staleTempKey");
+    String safeKey = new SafeKeyGenerator().getSafeKey(key);
+
+    // Initialize cache_canary so reopening does not wipe cacheDir before recovery runs.
+    File seedTemp = cache.beginPut("seedKey");
+    cache.abortPutIfNotCommitted("seedKey", seedTemp);
+    assertThat(new File(cacheDir, "cache_canary").exists()).isTrue();
+
+    // Write a 5000-byte leftover .tmp file simulating a prior crashed write.
+    File staleTempFile = new File(cacheDir, safeKey + JournaledLruDiskCache.TEMP_FILE_INDICATOR);
+    byte[] staleBytes = new byte[5000];
+    Arrays.fill(staleBytes, (byte) 0x5A);
+    DiskCacheUtils.writeToFile(staleTempFile, staleBytes);
+    assertThat(staleTempFile.length()).isEqualTo(5000L);
+
+    // Reopen wrapper; do NOT idle workLooper so RecoveryManager has not cleaned up stale .tmp yet.
+    GlideJournaledLruDiskCacheWrapper wrapper =
+        new GlideJournaledLruDiskCacheWrapper(
+            cacheDir,
+            dbHelper,
+            Looper.getMainLooper(),
+            /* staleEvictionThresholdMs= */ Long.MAX_VALUE,
+            testClock);
+
+    byte[] expectedBytes = new byte[100];
+    for (int i = 0; i < expectedBytes.length; i++) {
+      expectedBytes[i] = (byte) (i + 1);
+    }
+    ByteBuffer payload = ByteBuffer.wrap(expectedBytes);
+    AtomicBoolean fileClearedBeforeWrite = new AtomicBoolean(false);
+    wrapper.put(
+        key,
+        file -> {
+          fileClearedBeforeWrite.set(!file.exists());
+          try {
+            ByteBufferUtil.toFile(payload, file);
+            return true;
+          } catch (IOException e) {
+            throw new RuntimeException(e);
+          }
+        });
+
+    assertThat(fileClearedBeforeWrite.get()).isTrue();
+    File cached = wrapper.get(key);
+    assertThat(cached).isNotNull();
+    assertThat(cached.length()).isEqualTo(100L);
+    assertThat(DiskCacheUtils.readFromFile(cached)).isEqualTo(expectedBytes);
+    assertThat(staleTempFile.exists()).isFalse();
+    assertThat(wrapper.getCurrentSizeBytes()).isEqualTo(100L);
+    assertThat(querySizeTableBytes()).isEqualTo(100L);
+    assertThat(queryNonPendingJournalSum()).isEqualTo(100L);
+
+    onIdleWorkerThread();
+    assertThat(wrapper.get(key)).isNotNull();
+    assertThat(wrapper.getCurrentSizeBytes()).isEqualTo(100L);
+    assertThat(querySizeTableBytes()).isEqualTo(100L);
+  }
+
+  @Test
+  public void wrapperPut_whenStaleTempFileHasPriorJournalRow_updatesSizeToNewByteBufferLength() {
+    Key key = new TestKey("staleTempWithJournalKey");
+    String safeKey = new SafeKeyGenerator().getSafeKey(key);
+
+    // Simulate a crashed commitPut that recorded 5000 bytes in the journal before rename failed.
+    File temp = cache.beginPut(safeKey);
+    assertThat(temp).isNotNull();
+    when(fileSystem.rename(temp, new File(cacheDir, safeKey)))
+        .thenReturn(false)
+        .thenCallRealMethod();
+    byte[] staleBytes = new byte[5000];
+    Arrays.fill(staleBytes, (byte) 0x7E);
+    DiskCacheUtils.writeToFile(temp, staleBytes);
+    cache.commitPut(safeKey, temp);
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo(5000L);
+    assertThat(temp.exists()).isTrue();
+
+    // Reopen wrapper before RecoveryManager runs on workLooper, then write 100 bytes via
+    // ByteBufferUtil.toFile().
+    GlideJournaledLruDiskCacheWrapper wrapper =
+        new GlideJournaledLruDiskCacheWrapper(
+            cacheDir,
+            dbHelper,
+            Looper.getMainLooper(),
+            /* staleEvictionThresholdMs= */ Long.MAX_VALUE,
+            testClock);
+
+    byte[] expectedBytes = new byte[100];
+    for (int i = 0; i < expectedBytes.length; i++) {
+      expectedBytes[i] = (byte) (100 - i);
+    }
+    ByteBuffer payload = ByteBuffer.wrap(expectedBytes);
+    wrapper.put(
+        key,
+        file -> {
+          try {
+            ByteBufferUtil.toFile(payload, file);
+            return true;
+          } catch (IOException e) {
+            throw new RuntimeException(e);
+          }
+        });
+
+    File cached = wrapper.get(key);
+    assertThat(cached).isNotNull();
+    assertThat(cached.length()).isEqualTo(100L);
+    assertThat(DiskCacheUtils.readFromFile(cached)).isEqualTo(expectedBytes);
+    assertThat(wrapper.getCurrentSizeBytes()).isEqualTo(100L);
+    assertThat(querySizeTableBytes()).isEqualTo(100L);
+    assertThat(queryNonPendingJournalSum()).isEqualTo(100L);
+  }
+
+  @Test
+  public void wrapperPut_whenStaleTempFileDeletionFails_skipsWriteAndCommitPut()
+      throws IOException {
+    Key key = new TestKey("undeletableTempKey");
+    String safeKey = new SafeKeyGenerator().getSafeKey(key);
+
+    // Initialize cache_canary so verifyCanaryOrClear() does not wipe cacheDir before delete().
+    File seedTemp = cache.beginPut("seedKey");
+    cache.abortPutIfNotCommitted("seedKey", seedTemp);
+    assertThat(new File(cacheDir, "cache_canary").exists()).isTrue();
+
+    // Non-empty directory at <safeKey>.tmp makes exists() == true and delete() == false.
+    File staleTempDir = new File(cacheDir, safeKey + JournaledLruDiskCache.TEMP_FILE_INDICATOR);
+    assertThat(staleTempDir.mkdirs()).isTrue();
+    File child = new File(staleTempDir, "pinned");
+    assertThat(child.createNewFile()).isTrue();
+
+    GlideJournaledLruDiskCacheWrapper wrapper =
+        new GlideJournaledLruDiskCacheWrapper(
+            cacheDir,
+            dbHelper,
+            Looper.getMainLooper(),
+            /* staleEvictionThresholdMs= */ Long.MAX_VALUE,
+            testClock);
+
+    AtomicBoolean writerInvoked = new AtomicBoolean(false);
+    wrapper.put(
+        key,
+        file -> {
+          writerInvoked.set(true);
+          return true;
+        });
+
+    assertThat(writerInvoked.get()).isFalse();
+    assertThat(wrapper.get(key)).isNull();
+    assertThat(wrapper.getCurrentSizeBytes()).isEqualTo(0L);
+    assertThat(querySizeTableBytes()).isEqualTo(0L);
+    assertThat(countJournalRows(safeKey)).isEqualTo(0);
+
+    // Clean up directory so cache teardown succeeds cleanly.
+    assertThat(child.delete()).isTrue();
+    assertThat(staleTempDir.delete()).isTrue();
+  }
+
+  @Test
+  public void wrapperPut_whenStaleTempDeletedAndWriterReturnsFalse_rollsBackPriorJournalEntry() {
+    Key key = new TestKey("staleTempWriterFailKey");
+    String safeKey = new SafeKeyGenerator().getSafeKey(key);
+
+    File temp = cache.beginPut(safeKey);
+    assertThat(temp).isNotNull();
+    when(fileSystem.rename(temp, new File(cacheDir, safeKey)))
+        .thenReturn(false)
+        .thenCallRealMethod();
+    DiskCacheUtils.writeToFile(temp, new byte[5000]);
+    cache.commitPut(safeKey, temp);
+    assertThat(cache.getCurrentSizeBytes()).isEqualTo(5000L);
+
+    GlideJournaledLruDiskCacheWrapper wrapper =
+        new GlideJournaledLruDiskCacheWrapper(
+            cacheDir,
+            dbHelper,
+            Looper.getMainLooper(),
+            /* staleEvictionThresholdMs= */ Long.MAX_VALUE,
+            testClock);
+
+    wrapper.put(key, file -> false);
+
+    assertThat(temp.exists()).isFalse();
+    assertThat(wrapper.get(key)).isNull();
+    assertThat(wrapper.getCurrentSizeBytes()).isEqualTo(0L);
+    assertThat(querySizeTableBytes()).isEqualTo(0L);
+    assertThat(countJournalRows(safeKey)).isEqualTo(0);
   }
 
   private static final class TestKey implements Key {

@@ -107,12 +107,20 @@ public final class GlideJournaledLruDiskCacheWrapper implements DiskCache {
     String safeKey = safeKeyGenerator.getSafeKey(key);
     File tempFile = diskCache.beginPut(safeKey);
     // Edit already in progress, or file is already written.
+    boolean staleTempDeleted = false;
     try {
-      if (tempFile != null && writer.write(tempFile)) {
-        diskCache.commitPut(safeKey, tempFile);
+      if (tempFile != null) {
+        boolean canWrite = true;
+        if (tempFile.exists()) {
+          staleTempDeleted = tempFile.delete();
+          canWrite = staleTempDeleted;
+        }
+        if (canWrite && writer.write(tempFile)) {
+          diskCache.commitPut(safeKey, tempFile);
+        }
       }
     } finally {
-      diskCache.abortPutIfNotCommitted(safeKey, tempFile);
+      diskCache.abortPutIfNotCommitted(safeKey, tempFile, staleTempDeleted);
     }
   }
 

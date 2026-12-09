@@ -33,6 +33,7 @@ final class SqliteStatementPool {
 
   void offer(String sql, SQLiteStatement statement) {
     statement.clearBindings();
+    boolean pooled = false;
     synchronized (pool) {
       Queue<SQLiteStatement> queueForSql = pool.get(sql);
       if (queueForSql == null) {
@@ -41,7 +42,11 @@ final class SqliteStatementPool {
       }
       if (queueForSql.size() < MAX_SIZE) {
         queueForSql.offer(statement);
+        pooled = true;
       }
+    }
+    if (!pooled) {
+      statement.close();
     }
   }
 }

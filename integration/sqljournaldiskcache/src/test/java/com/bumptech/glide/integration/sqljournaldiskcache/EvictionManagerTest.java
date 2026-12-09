@@ -388,4 +388,34 @@ public class EvictionManagerTest {
       assertThat(realCache.get("k" + i)).isNull();
     }
   }
+
+  @Test
+  public void evictOnWorkThread_withFiniteStaleThreshold_evictsOnlyStaleEntries() {
+    EvictionManager manager =
+        new EvictionManager(
+            diskCache,
+            cacheDir,
+            fileSystem,
+            journal,
+            Looper.getMainLooper(),
+            DEFAULT_INITIAL_SIZE,
+            DEFAULT_SLOP_MULTIPLIER,
+            /* staleEvictionThresholdMs= */ 1000L,
+            testClock);
+
+    testClock.set(100L);
+    journal.put("stale1", 10L * MB);
+    testClock.set(200L);
+    journal.put("stale2", 10L * MB);
+    testClock.set(1500L);
+    journal.put("fresh", 10L * MB);
+
+    // Advance past 1200ms so stale1 (100) and stale2 (200) are < (1500 - 1000 = 500),
+    // while fresh (1500) is not stale. Also make size exceed max briefly to trigger EVICT.
+    manager.setMaximumSizeBytes(25L * MB);
+    shadowOf(Looper.getMainLooper()).idle();
+
+    verify(diskCache).delete(Arrays.asList("stale1", "stale2"));
+    assertThat(journal.getCurrentSizeBytes()).isEqualTo(10L * MB);
+  }
 }
