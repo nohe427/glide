@@ -90,7 +90,7 @@ constructor(
     }
 
     override fun onForgotten() {
-        cancelAndClear()
+        cancelAndClear(notifyAbandoned = false)
     }
 
     override fun onRemembered() {
@@ -110,7 +110,7 @@ constructor(
             if (
                 !clearOnStopLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             ) {
-                clearDrawableAndDelegate()
+                clearDrawableAndDelegate(notifyAbandoned = false)
             } else if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 setAnimatableRunning(false)
             }
@@ -149,7 +149,7 @@ constructor(
         }
     }
 
-    private fun cancelAndClear(notifyAbandoned: Boolean = false) {
+    private fun cancelAndClear(notifyAbandoned: Boolean) {
         // Clear Compose state and stop/forget delegates before cancelling jobs so awaitClose clears
         // and releases Glide resources only after Compose has detached them.
         clearDrawableAndDelegate(notifyAbandoned = notifyAbandoned)
@@ -161,7 +161,7 @@ constructor(
     }
 
     @OptIn(ExperimentGlideFlows::class)
-    private fun clearDrawableAndDelegate(notifyAbandoned: Boolean = false) {
+    private fun clearDrawableAndDelegate(notifyAbandoned: Boolean) {
         synchronized(this) {
             val oldDelegate = delegate
             val oldDrawable = currentDrawable.value
@@ -177,24 +177,19 @@ constructor(
             if (status != Status.CLEARED) {
                 status = Status.CLEARED
             }
-            if (oldDelegate is RememberObserver) {
-                if (notifyAbandoned) {
-                    oldDelegate.onAbandoned()
-                } else {
-                    oldDelegate.onForgotten()
-                }
-            }
-            val delegateDrawable = (oldDelegate as? GlideDrawablePainter)?.drawable
-            if (oldDrawable is Animatable && oldDrawable !== delegateDrawable) {
-                oldDrawable.stop()
-            }
+            releaseOldDelegateLocked(
+                oldDelegate = oldDelegate,
+                oldDrawable = oldDrawable,
+                replacementDrawable = null,
+                notifyAbandoned = notifyAbandoned,
+            )
         }
     }
 
     private suspend fun collectWhileStarted() {
         val lifecycle = clearOnStopLifecycleOwner.lifecycle
         if (lifecycle.currentState == Lifecycle.State.DESTROYED) {
-            clearDrawableAndDelegate()
+            clearDrawableAndDelegate(notifyAbandoned = false)
             return
         }
         coroutineScope {
@@ -209,12 +204,12 @@ constructor(
                         }
                     }
                     Lifecycle.Event.ON_STOP -> {
-                        clearDrawableAndDelegate()
+                        clearDrawableAndDelegate(notifyAbandoned = false)
                         collectJob?.cancel()
                         collectJob = null
                     }
                     Lifecycle.Event.ON_DESTROY -> {
-                        clearDrawableAndDelegate()
+                        clearDrawableAndDelegate(notifyAbandoned = false)
                         collectJob?.cancel()
                         collectJob = null
                         destroyed = true
@@ -239,7 +234,7 @@ constructor(
             } finally {
                 continuation = null
                 lifecycle.removeObserver(observer)
-                clearDrawableAndDelegate()
+                clearDrawableAndDelegate(notifyAbandoned = false)
                 collectJob?.cancel()
                 collectJob = null
             }
@@ -248,7 +243,9 @@ constructor(
 
     @OptIn(ExperimentGlideFlows::class, InternalGlideApi::class)
     private suspend fun collectRequest() {
-        val onCleared = clearHook ?: { clearDrawableAndDelegate() }.also { clearHook = it }
+        val onCleared =
+            clearHook
+                ?: { clearDrawableAndDelegate(notifyAbandoned = false) }.also { clearHook = it }
         requestBuilder.flowResolvable(size, onCleared).collect {
             updateDelegate(
                 when (it) {
@@ -276,18 +273,47 @@ constructor(
         val newDelegate = drawable?.toPainter()
         synchronized(this) {
             val oldDelegate = delegate
-            if (newDelegate !== oldDelegate || currentDrawable.value !== drawable) {
+            val oldDrawable = currentDrawable.value
+            if (newDelegate !== oldDelegate || oldDrawable !== drawable) {
                 delegate = newDelegate
                 currentDrawable.value = drawable
-                (oldDelegate as? RememberObserver)?.onForgotten()
+                releaseOldDelegateLocked(
+                    oldDelegate = oldDelegate,
+                    oldDrawable = oldDrawable,
+                    replacementDrawable = drawable,
+                    notifyAbandoned = false,
+                )
                 (newDelegate as? RememberObserver)?.onRemembered()
                 if (
-                    newDelegate !== null &&
+                    drawable !== null &&
                         !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
                 ) {
                     setAnimatableRunningLocked(false)
                 }
             }
+        }
+    }
+
+    private fun releaseOldDelegateLocked(
+        oldDelegate: Painter?,
+        oldDrawable: Drawable?,
+        replacementDrawable: Drawable?,
+        notifyAbandoned: Boolean,
+    ) {
+        if (oldDelegate is RememberObserver) {
+            if (notifyAbandoned) {
+                oldDelegate.onAbandoned()
+            } else {
+                oldDelegate.onForgotten()
+            }
+        }
+        val delegateDrawable = (oldDelegate as? GlideDrawablePainter)?.drawable
+        if (
+            oldDrawable is Animatable &&
+                oldDrawable !== replacementDrawable &&
+                oldDrawable !== delegateDrawable
+        ) {
+            oldDrawable.stop()
         }
     }
 

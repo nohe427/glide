@@ -53,6 +53,8 @@ import com.bumptech.glide.load.model.MultiModelLoaderFactory
 import com.bumptech.glide.load.resource.drawable.DrawableResource
 import com.bumptech.glide.signature.ObjectKey
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -526,6 +528,83 @@ class GlideDrawablePainterTest {
     }
 
     @Test
+    fun glidePainter_mutatingAnimatable_stopsOriginalOnTransitionAfterRestart() {
+        val replacementDrawable = TestAnimatableDrawable()
+        assertMutatingAnimatableStopsOnTransitionAfterRestart(
+            clearOnStop = true,
+            replacementDrawable = replacementDrawable,
+        )
+        assertFalse(replacementDrawable.isRunning)
+    }
+
+    @Test
+    fun glidePainter_mutatingAnimatable_clearOnStopOff_stopsOriginalOnTransition() {
+        assertMutatingAnimatableStopsOnTransitionAfterRestart(
+            clearOnStop = false,
+            replacementDrawable = RecordingDrawable(width = 20, height = 20),
+        )
+    }
+
+    private fun assertMutatingAnimatableStopsOnTransitionAfterRestart(
+        clearOnStop: Boolean,
+        replacementDrawable: Drawable,
+    ) {
+        initGlide(clearOnStop = clearOnStop)
+        registerDeferredDrawableLoader()
+        val mutatedCopy = TestAnimatableDrawable()
+        val originalDrawable = TestAnimatableDrawable(mutatedInstance = mutatedCopy)
+        val model = DeferredDrawableModel(replacementDrawable)
+        val childLifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
+        val hostLifecycleOwner = TestLifecycleOwner(Lifecycle.State.RESUMED)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+        val clearOnStopLifecycleOwner = if (clearOnStop) hostLifecycleOwner else childLifecycleOwner
+        val painter =
+            GlidePainter(
+                requestBuilder =
+                    Glide.with(context)
+                        .load(model)
+                        .placeholder(originalDrawable)
+                        .skipMemoryCache(true)
+                        .diskCacheStrategy(DiskCacheStrategy.NONE),
+                size = ImmediateGlideSize(GlideSize(20, 20)),
+                scope = scope,
+                lifecycleOwner = childLifecycleOwner,
+                clearOnStopLifecycleOwner = clearOnStopLifecycleOwner,
+            )
+
+        try {
+            painter.onRemembered()
+            waitForDrawable(painter, originalDrawable)
+
+            childLifecycleOwner.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(originalDrawable.isRunning)
+            assertFalse(mutatedCopy.isRunning)
+
+            childLifecycleOwner.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(originalDrawable.isRunning)
+            assertTrue(mutatedCopy.isRunning)
+
+            model.gate.countDown()
+            waitForDrawable(painter, replacementDrawable)
+
+            assertSame(replacementDrawable, painter.currentDrawable.value)
+            assertFalse(originalDrawable.isRunning)
+            assertFalse(mutatedCopy.isRunning)
+            if (replacementDrawable is Animatable) {
+                assertTrue(replacementDrawable.isRunning)
+            }
+        } finally {
+            model.gate.countDown()
+            painter.onForgotten()
+            shadowOf(Looper.getMainLooper()).idle()
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun glidePainter_repeatedAbandonmentAndReplacement_doesNotLeakSupervisorJobs() {
         initGlide(clearOnStop = false)
         val parentJob = Job()
@@ -768,6 +847,16 @@ class GlideDrawablePainterTest {
         )
     }
 
+    private fun registerDeferredDrawableLoader() {
+        Glide.get(context)
+            .registry
+            .prepend(
+                DeferredDrawableModel::class.java,
+                Drawable::class.java,
+                DeferredDrawableModelLoaderFactory(),
+            )
+    }
+
     private fun initGlide(clearOnStop: Boolean) {
         Glide.tearDown()
         Glide.init(context, GlideBuilder().experimentalSetClearGlidePainterOnStop(clearOnStop))
@@ -884,6 +973,52 @@ class GlideDrawablePainterTest {
             return mutatedInstance ?: this
         }
     }
+}
+
+private class DeferredDrawableModel(val drawable: Drawable) {
+    val gate = CountDownLatch(1)
+}
+
+private class DeferredDrawableModelLoaderFactory :
+    ModelLoaderFactory<DeferredDrawableModel, Drawable> {
+    override fun build(
+        multiFactory: MultiModelLoaderFactory
+    ): ModelLoader<DeferredDrawableModel, Drawable> = DeferredDrawableModelLoader()
+
+    override fun teardown() = Unit
+}
+
+private class DeferredDrawableModelLoader : ModelLoader<DeferredDrawableModel, Drawable> {
+    override fun buildLoadData(
+        model: DeferredDrawableModel,
+        width: Int,
+        height: Int,
+        options: Options,
+    ): ModelLoader.LoadData<Drawable> =
+        ModelLoader.LoadData(ObjectKey(model), DeferredDrawableDataFetcher(model))
+
+    override fun handles(model: DeferredDrawableModel): Boolean = true
+}
+
+private class DeferredDrawableDataFetcher(private val model: DeferredDrawableModel) :
+    DataFetcher<Drawable> {
+    override fun loadData(priority: Priority, callback: DataFetcher.DataCallback<in Drawable>) {
+        if (!model.gate.await(5, TimeUnit.SECONDS)) {
+            callback.onLoadFailed(IllegalStateException("Timed out waiting for test gate"))
+            return
+        }
+        callback.onDataReady(model.drawable)
+    }
+
+    override fun cleanup() = Unit
+
+    override fun cancel() {
+        model.gate.countDown()
+    }
+
+    override fun getDataClass(): Class<Drawable> = Drawable::class.java
+
+    override fun getDataSource(): DataSource = DataSource.LOCAL
 }
 
 private class FakeRecyclableModelLoaderFactory :
