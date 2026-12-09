@@ -267,7 +267,10 @@ public class KtorUrlUtilsTest {
             "https://example.com/a#b c",
             KtorUrlUtils.normalizeUrl("https://example.com/a#b%20c"),
         )
-        assertEquals("https://example.com", KtorUrlUtils.normalizeUrl("https://example.com?a=1"))
+        assertEquals(
+            "https://example.com?a=1",
+            KtorUrlUtils.normalizeUrl("https://example.com?a=1"),
+        )
         assertEquals(
             "https://example.com/a%20b",
             KtorUrlUtils.normalizeUrl("https://example.com/a b"),
@@ -294,6 +297,141 @@ public class KtorUrlUtilsTest {
         assertTrue(KtorUrlUtils.isSameOrigin("https://Example.COM:443/a", "https://example.com/b"))
         assertFalse(
             KtorUrlUtils.isSameOrigin("https://example.com:8443/a", "https://example.com/b")
+        )
+    }
+
+    @Test
+    public fun normalizeUrl_fastPathPreservesEmptyPathQueryAndFragment() {
+        val emptyPathQuery = "https://example.com?a=1"
+        assertSame(emptyPathQuery, KtorUrlUtils.normalizeUrl(emptyPathQuery))
+        assertEquals(
+            "https://example.com?a=1",
+            KtorUrlUtils.normalizeUrl("HTTPS://Example.COM:443?a=1"),
+        )
+        assertEquals(
+            "https://example.com:8443?a=1",
+            KtorUrlUtils.normalizeUrl("HTTPS://Example.COM:8443?a=1"),
+        )
+        assertEquals(
+            "https://example.com?next=/img.png",
+            KtorUrlUtils.normalizeUrl("https://example.com?next=/img.png"),
+        )
+        assertEquals("https://example.com?", KtorUrlUtils.normalizeUrl("https://example.com?"))
+        assertEquals(
+            "https://example.com#a/b",
+            KtorUrlUtils.normalizeUrl("https://example.com#a/b"),
+        )
+        assertEquals(
+            "https://example.com#frag?x",
+            KtorUrlUtils.normalizeUrl("https://example.com#frag?x"),
+        )
+        assertEquals("https://example.com", KtorUrlUtils.normalizeUrl("https://example.com#"))
+        assertEquals(
+            "https://example.com#frag",
+            KtorUrlUtils.normalizeUrl("https://example.com?#frag"),
+        )
+    }
+
+    @Test
+    public fun normalizeUrl_slowPathPreservesEmptyPathQueryAndFragment() {
+        assertEquals(
+            "https://user:pass@example.com?a=1",
+            KtorUrlUtils.normalizeUrl("https://user:pass@Example.COM:443?a=1"),
+        )
+        assertEquals(
+            "https://user@example.com?next=/img.png",
+            KtorUrlUtils.normalizeUrl("https://user@example.com?next=/img.png"),
+        )
+        assertEquals(
+            "https://user@example.com?",
+            KtorUrlUtils.normalizeUrl("https://user@example.com?"),
+        )
+        assertEquals(
+            "https://user@example.com#a/b",
+            KtorUrlUtils.normalizeUrl("https://user@example.com#a/b"),
+        )
+        assertEquals(
+            "https://user@example.com#frag?x",
+            KtorUrlUtils.normalizeUrl("https://user@example.com#frag?x"),
+        )
+        assertEquals(
+            "https://user@example.com/path#frag?x",
+            KtorUrlUtils.normalizeUrl("https://user@example.com/path#frag?x"),
+        )
+        assertEquals(
+            "https://example.com?next=/a b#f g",
+            KtorUrlUtils.normalizeUrl("https://example.com?next=/a b#f%20g"),
+        )
+        assertEquals(
+            "https://[2001:db8::1]?a=1",
+            KtorUrlUtils.normalizeUrl("https://[2001:DB8::1]:443?a=1"),
+        )
+    }
+
+    @Test
+    public fun removeDotSegments_preservesInteriorDoubleSlashesAndRfc3986Cases() {
+        assertEquals(
+            "/cdn-cgi/image/w=400/https://origin.example/pic.jpg",
+            KtorUrlUtils.removeDotSegments("/cdn-cgi/image/w=400/https://origin.example/pic.jpg"),
+        )
+        assertEquals("/assets//photo.png", KtorUrlUtils.removeDotSegments("/assets//photo.png"))
+        assertEquals("//a", KtorUrlUtils.removeDotSegments("/.//a"))
+        assertEquals("/a/b", KtorUrlUtils.removeDotSegments("/a//../b"))
+        assertEquals("/a/", KtorUrlUtils.removeDotSegments("/a//.."))
+        assertEquals("//a", KtorUrlUtils.removeDotSegments("/..//a"))
+        assertEquals("/", KtorUrlUtils.removeDotSegments("/./."))
+        assertEquals("/", KtorUrlUtils.removeDotSegments("/.."))
+        assertEquals("", KtorUrlUtils.removeDotSegments("."))
+        assertEquals("", KtorUrlUtils.removeDotSegments(".."))
+        assertEquals("a", KtorUrlUtils.removeDotSegments("./a"))
+        assertEquals("a", KtorUrlUtils.removeDotSegments("../a"))
+        assertEquals("/a/g", KtorUrlUtils.removeDotSegments("/a/b/c/./../../g"))
+        assertEquals("mid/6", KtorUrlUtils.removeDotSegments("mid/content=5/../6"))
+        assertEquals("/a/b/", KtorUrlUtils.removeDotSegments("/a/b/."))
+        assertEquals("/a/", KtorUrlUtils.removeDotSegments("/a/b/.."))
+        assertEquals("/.hidden", KtorUrlUtils.removeDotSegments("/.hidden"))
+        assertEquals("/..hidden", KtorUrlUtils.removeDotSegments("/..hidden"))
+        assertEquals("/...", KtorUrlUtils.removeDotSegments("/..."))
+    }
+
+    @Test
+    public fun resolveRedirectUrl_preservesInteriorDoubleSlashesInRelativeRedirects() {
+        val base = "https://cdn.example.com/start"
+        assertEquals(
+            "https://cdn.example.com/cdn-cgi/image/w=400/https://origin.example/pic.jpg",
+            KtorUrlUtils.resolveRedirectUrl(
+                base,
+                "/cdn-cgi/image/w=400/https://origin.example/pic.jpg",
+                STATUS_FOUND,
+            ),
+        )
+        assertEquals(
+            "https://cdn.example.com/assets//photo.png",
+            KtorUrlUtils.resolveRedirectUrl(base, "/assets//photo.png", STATUS_FOUND),
+        )
+        assertEquals(
+            "https://cdn.example.com//a",
+            KtorUrlUtils.resolveRedirectUrl(base, "/.//a", STATUS_FOUND),
+        )
+        assertEquals(
+            "https://cdn.example.com/a/b",
+            KtorUrlUtils.resolveRedirectUrl(base, "/a//../b", STATUS_FOUND),
+        )
+        assertEquals(
+            "https://cdn.example.com//c.png",
+            KtorUrlUtils.resolveRedirectUrl(
+                "https://cdn.example.com/a/b/start",
+                "../..//c.png",
+                STATUS_FOUND,
+            ),
+        )
+        assertEquals(
+            "https://cdn.example.com/a//b/c.png",
+            KtorUrlUtils.resolveRedirectUrl(
+                "https://cdn.example.com/a//b/start",
+                "c.png",
+                STATUS_FOUND,
+            ),
         )
     }
 

@@ -199,19 +199,6 @@ public class RequestCoalescerTest {
         }
     }
 
-    private suspend fun fetchCoalescedBytes(
-        client: HttpClient,
-        url: CoreGlideUrl,
-        coalescer: RequestCoalescer,
-    ): ByteArray {
-        val fetcher = KtorFetcher(client, url, coalescer = coalescer)
-        return try {
-            fetcher.fetchBytes()
-        } finally {
-            fetcher.cleanup()
-        }
-    }
-
     @Test
     public fun headersCanonicalization_sameHeadersInDifferentOrderCoalesce_distinctHeadersDoNot() =
         runTest {
@@ -654,5 +641,78 @@ public class RequestCoalescerTest {
                 ),
             )
         assertEquals(manyKeyA, manyKeyB)
+    }
+}
+
+public class RequestCoalescerEmptyPathQueryTest {
+    @Test
+    public fun emptyPathDistinctQueryUrls_doNotCoalesceAndMatchingCanonicalQueryUrlsCoalesce() =
+        runTest {
+            val requestCount = AtomicInt(0)
+            val gates = List(4) { CompletableDeferred<Unit>() }
+            val release = CompletableDeferred<Unit>()
+
+            val client =
+                HttpClient(
+                    MockEngine { request ->
+                        val n = requestCount.incrementAndGet()
+                        if (n <= gates.size) {
+                            gates[n - 1].complete(Unit)
+                        }
+                        release.await()
+                        respond(
+                            content = request.url.toString().encodeToByteArray(),
+                            status = HttpStatusCode.OK,
+                        )
+                    }
+                )
+            val coalescer = RequestCoalescer(coroutineContext)
+            try {
+                val url1 = CoreGlideUrl("https://example.com?id=1")
+                val url1Canonical = CoreGlideUrl("HTTPS://Example.COM:443?id=1")
+                val url2 = CoreGlideUrl("https://example.com?id=2")
+                val user1 = CoreGlideUrl("https://user:pass@example.com?id=1")
+                val user2 = CoreGlideUrl("https://user:pass@example.com?id=2")
+
+                val job1 = async { fetchCoalescedBytes(client, url1, coalescer).decodeToString() }
+                val job1b = async {
+                    fetchCoalescedBytes(client, url1Canonical, coalescer).decodeToString()
+                }
+                val job2 = async { fetchCoalescedBytes(client, url2, coalescer).decodeToString() }
+                val jobUser1 = async {
+                    fetchCoalescedBytes(client, user1, coalescer).decodeToString()
+                }
+                val jobUser2 = async {
+                    fetchCoalescedBytes(client, user2, coalescer).decodeToString()
+                }
+
+                gates.forEach { it.await() }
+                assertEquals(4, coalescer.inFlightCount)
+                release.complete(Unit)
+
+                assertEquals("https://example.com?id=1", job1.await())
+                assertEquals("https://example.com?id=1", job1b.await())
+                assertEquals("https://example.com?id=2", job2.await())
+                assertEquals("https://user:pass@example.com?id=1", jobUser1.await())
+                assertEquals("https://user:pass@example.com?id=2", jobUser2.await())
+                assertEquals(4, requestCount.value)
+                assertEquals(0, coalescer.inFlightCount)
+            } finally {
+                coalescer.close()
+                client.close()
+            }
+        }
+}
+
+private suspend fun fetchCoalescedBytes(
+    client: HttpClient,
+    url: CoreGlideUrl,
+    coalescer: RequestCoalescer,
+): ByteArray {
+    val fetcher = KtorFetcher(client, url, coalescer = coalescer)
+    return try {
+        fetcher.fetchBytes()
+    } finally {
+        fetcher.cleanup()
     }
 }

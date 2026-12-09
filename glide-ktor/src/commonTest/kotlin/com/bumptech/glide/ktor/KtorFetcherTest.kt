@@ -607,6 +607,124 @@ public class KtorFetcherTest {
     }
 }
 
+public class KtorFetcherUrlRedirectRegressionTest {
+    @Test
+    public fun emptyPathQueryRedirects_followAcrossDistinctQueries() = runTest {
+        val capturedUrls = ArrayList<String>()
+        val nextUrl =
+            mapOf(
+                "https://example.com?step=1" to "https://example.com?step=2",
+                "https://example.com?step=2" to "https://example.com?next=/final.png",
+            )
+        val client =
+            HttpClient(
+                MockEngine { request ->
+                    val urlString = request.url.toString()
+                    capturedUrls.add(urlString)
+                    val target = nextUrl[urlString]
+                    when {
+                        target != null ->
+                            respond(
+                                content = ByteArray(0),
+                                status = HttpStatusCode.Found,
+                                headers = headersOf(HttpHeaders.Location, target),
+                            )
+                        urlString == "https://example.com?next=/final.png" ->
+                            respond("query-redirect-ok".encodeToByteArray(), HttpStatusCode.OK)
+                        else -> respond("unexpected", HttpStatusCode.NotFound)
+                    }
+                }
+            )
+        val fetcher = KtorFetcher(client, CoreGlideUrl("https://example.com?step=1"))
+        try {
+            assertEquals("query-redirect-ok", fetcher.fetchBytes().decodeToString())
+            assertEquals(
+                listOf(
+                    "https://example.com?step=1",
+                    "https://example.com?step=2",
+                    "https://example.com?next=/final.png",
+                ),
+                capturedUrls,
+            )
+        } finally {
+            fetcher.cleanup()
+            client.close()
+        }
+    }
+
+    @Test
+    public fun emptyPathQueryRedirects_differingOnlyInCaseOrDefaultPortTriggerLoopGuard() =
+        runTest {
+            val client =
+                HttpClient(
+                    MockEngine {
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.Found,
+                            headers =
+                                headersOf(HttpHeaders.Location, "HTTPS://Example.COM:443?step=1"),
+                        )
+                    }
+                )
+            val fetcher = KtorFetcher(client, CoreGlideUrl("https://example.com?step=1"))
+            try {
+                val error = assertFailsWith<CoreHttpException> { fetcher.fetchBytes() }
+                assertTrue(error.message?.contains("loop", ignoreCase = true) == true)
+            } finally {
+                fetcher.cleanup()
+                client.close()
+            }
+        }
+
+    @Test
+    public fun relativeRedirectsWithDoubleSlashesAndDotSegments_preserveDoubleSlashes() = runTest {
+        val capturedPaths = ArrayList<String>()
+        val hops =
+            mapOf(
+                "/start" to "/cdn-cgi/image/w=400/https://origin.example/pic.jpg",
+                "/cdn-cgi/image/w=400/https://origin.example/pic.jpg" to "/assets//photo.png",
+                "/assets//photo.png" to "/.//a",
+                "//a" to "/a//../b",
+            )
+        val client =
+            HttpClient(
+                MockEngine { request ->
+                    val path = request.url.encodedPath
+                    capturedPaths.add(path)
+                    val next = hops[path]
+                    when {
+                        next != null ->
+                            respond(
+                                content = ByteArray(0),
+                                status = HttpStatusCode.Found,
+                                headers = headersOf(HttpHeaders.Location, next),
+                            )
+                        path == "/a/b" ->
+                            respond("double-slash-ok".encodeToByteArray(), HttpStatusCode.OK)
+                        else -> respond("unexpected: ${request.url}", HttpStatusCode.NotFound)
+                    }
+                }
+            )
+        val fetcher = KtorFetcher(client, CoreGlideUrl("https://cdn.example.com/start"))
+        try {
+            assertEquals("double-slash-ok", fetcher.fetchBytes().decodeToString())
+            assertEquals(
+                listOf(
+                    "/start",
+                    "/cdn-cgi/image/w=400/https://origin.example/pic.jpg",
+                    "/assets//photo.png",
+                    "//a",
+                    "/a/b",
+                ),
+                capturedPaths,
+            )
+        } finally {
+            fetcher.cleanup()
+            client.close()
+        }
+    }
+}
+
 private const val REGRESSION_STATUS_NOT_FOUND = 404
 private const val REGRESSION_STATUS_SERVER_ERROR = 500
 private const val REGRESSION_STATUS_UNAVAILABLE = 503

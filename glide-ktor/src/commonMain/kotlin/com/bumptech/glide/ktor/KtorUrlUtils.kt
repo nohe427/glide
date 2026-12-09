@@ -180,7 +180,13 @@ internal object KtorUrlUtils {
             val candidate = "${baseOrigin.scheme}:$trimmed"
             return validateHttpUrl(candidate, location, statusCode)
         }
-        val resolved = resolveRelativeReference(currentUrl, trimmed, location, statusCode)
+        val resolved =
+            RelativeRedirectSupport.resolveRelativeReference(
+                currentUrl,
+                trimmed,
+                location,
+                statusCode,
+            )
         return validateHttpUrl(resolved, location, statusCode)
     }
 
@@ -208,71 +214,16 @@ internal object KtorUrlUtils {
         return validateHttpUrl(trimmed, rawLocation, statusCode)
     }
 
-    private fun resolveBaseAuthorityEnd(
-        currentUrl: String,
-        rawLocation: String,
-        statusCode: Int,
-    ): Int {
-        val baseOrigin = parseValidatedHttpPolicyOrigin(currentUrl)
-        val schemeEnd = currentUrl.indexOf(SCHEME_SEPARATOR)
-        val authorityStart = schemeEnd + SCHEME_SEPARATOR_LENGTH
-        val authorityEnd = if (schemeEnd > 0) findAuthorityEnd(currentUrl, authorityStart) else -1
-        if (baseOrigin == null || authorityEnd <= authorityStart) {
-            throw CoreHttpException("Bad redirect url: $rawLocation", statusCode)
+    /**
+     * Normalizes dot segments in [path] according to RFC 3986 Section 5.2.4 while preserving
+     * interior empty segments (`//`).
+     */
+    internal fun removeDotSegments(path: String): String {
+        if (!Rfc3986DotSegments.hasDotSegment(path, 0, path.length)) {
+            return path
         }
-        return authorityEnd
-    }
-
-    private fun resolveRelativeReference(
-        currentUrl: String,
-        reference: String,
-        rawLocation: String,
-        statusCode: Int,
-    ): String {
-        val authorityEnd = resolveBaseAuthorityEnd(currentUrl, rawLocation, statusCode)
-        val authorityPrefix = currentUrl.substring(0, authorityEnd)
-        val baseRest = currentUrl.substring(authorityEnd)
-        val baseNoFragment = baseRest.substringBefore('#')
-        val baseQueryIndex = baseNoFragment.indexOf('?')
-        val basePath =
-            if (baseQueryIndex >= 0) baseNoFragment.substring(0, baseQueryIndex) else baseNoFragment
-        val baseQuery = if (baseQueryIndex >= 0) baseNoFragment.substring(baseQueryIndex) else null
-
-        val refFragmentIndex = reference.indexOf('#')
-        val refNoFragment =
-            if (refFragmentIndex >= 0) reference.substring(0, refFragmentIndex) else reference
-        val refFragment = if (refFragmentIndex >= 0) reference.substring(refFragmentIndex) else null
-
-        val refQueryIndex = refNoFragment.indexOf('?')
-        val refPath =
-            if (refQueryIndex >= 0) refNoFragment.substring(0, refQueryIndex) else refNoFragment
-        val refQuery = if (refQueryIndex >= 0) refNoFragment.substring(refQueryIndex) else null
-
-        val resolvedPath: String
-        val resolvedQuery: String?
-        if (refPath.isEmpty()) {
-            resolvedPath = basePath.ifEmpty { "/" }
-            resolvedQuery = refQuery ?: baseQuery
-        } else {
-            val mergedPath =
-                if (refPath.startsWith("/")) {
-                    refPath
-                } else {
-                    mergeRelativePath(basePath, refPath)
-                }
-            resolvedPath = removeDotSegments(mergedPath)
-            resolvedQuery = refQuery
-        }
-
-        return buildString {
-            append(authorityPrefix)
-            append(resolvedPath)
-            if (resolvedQuery != null) {
-                append(resolvedQuery)
-            }
-            if (refFragment != null) {
-                append(refFragment)
-            }
+        return buildString(path.length) {
+            Rfc3986DotSegments.appendRemoveDotSegments(this, path, 0, path.length)
         }
     }
 }
@@ -291,6 +242,8 @@ private const val MAX_PORT = 65535
 private const val DECIMAL_BASE = 10
 private const val MAX_FAST_URL_LENGTH = 0xFFFFF
 private const val SMALL_HEADER_MAP_THRESHOLD = 4
+private const val SLASH_DOUBLE_DOT_LEN = 3
+private const val DOUBLE_DOT_PREFIX_LEN = 3
 private const val ASCII_CASE_OFFSET = 32
 private const val ASCII_BOUND = '\u007f'
 private const val PORT_MASK = 0xFFFFL
@@ -377,15 +330,15 @@ private object FastHttpUrlSupport {
         if (authorityEnd == len) {
             return true
         }
-        if (url[authorityEnd] != '/') {
-            return false
-        }
         for (i in authorityEnd until len) {
             val ch = url[i]
             if (ch !in '!'..'~' || FastUrlCharSupport.isKtorRewrittenUrlChar(ch)) {
                 return false
             }
             if (ch == '#' && i == len - 1) {
+                return false
+            }
+            if (ch == '?' && i + 1 < len && url[i + 1] == '#') {
                 return false
             }
         }
@@ -424,13 +377,33 @@ private object FastHttpUrlSupport {
             } catch (_: Exception) {
                 return rawUrl
             }
-        val scheme = parsed.protocol.name.lowercase()
+        val scheme = normalizeAsciiLower(parsed.protocol.name)
         val host = normalizeHost(parsed.host)
-        val portSuffix = if (parsed.port != parsed.protocol.defaultPort) ":${parsed.port}" else ""
-        val userInfo = buildUserInfo(parsed)
-        val pathAndQuery = parsed.encodedPathAndQuery
-        val fragment = if (parsed.fragment.isNotEmpty()) "#${parsed.fragment}" else ""
-        return "$scheme://$userInfo$host$portSuffix$pathAndQuery$fragment"
+        val urlString = parsed.toString()
+        val hashIndex = urlString.indexOf('#')
+        val queryBound = if (hashIndex >= 0) hashIndex else urlString.length
+        val questionIndex = urlString.indexOf('?')
+        val hasQuery = questionIndex in 0 until queryBound
+        return buildString(rawUrl.length) {
+            append(scheme)
+            append(SCHEME_SEPARATOR)
+            appendUserInfo(this, parsed)
+            append(host)
+            if (parsed.port != parsed.protocol.defaultPort) {
+                append(':')
+                append(parsed.port)
+            }
+            append(parsed.encodedPath)
+            if (hasQuery) {
+                append(urlString, questionIndex, queryBound)
+            } else if (parsed.trailingQuery) {
+                append('?')
+            }
+            if (parsed.fragment.isNotEmpty()) {
+                append('#')
+                append(parsed.fragment)
+            }
+        }
     }
 
     @Suppress("ReturnCount", "TooGenericExceptionCaught")
@@ -667,54 +640,310 @@ private object FastHeaderMergeSupport {
     }
 }
 
-private fun mergeRelativePath(basePath: String, relativePath: String): String {
-    if (basePath.isEmpty()) {
-        return "/$relativePath"
+private object RelativeRedirectSupport {
+    fun resolveRelativeReference(
+        currentUrl: String,
+        reference: String,
+        rawLocation: String,
+        statusCode: Int,
+    ): String {
+        val authorityEnd = resolveBaseAuthorityEnd(currentUrl, rawLocation, statusCode)
+        val baseHashIndex = currentUrl.indexOf('#', authorityEnd)
+        val baseNoFragEnd = if (baseHashIndex >= 0) baseHashIndex else currentUrl.length
+        val baseQueryIndex = indexOfCharInRange(currentUrl, '?', authorityEnd, baseNoFragEnd)
+        val basePathEnd = if (baseQueryIndex >= 0) baseQueryIndex else baseNoFragEnd
+
+        val refHashIndex = reference.indexOf('#')
+        val refNoFragEnd = if (refHashIndex >= 0) refHashIndex else reference.length
+        val refQueryIndex = indexOfCharInRange(reference, '?', 0, refNoFragEnd)
+        val refPathEnd = if (refQueryIndex >= 0) refQueryIndex else refNoFragEnd
+
+        if (refPathEnd == 0) {
+            return buildString(authorityEnd + (basePathEnd - authorityEnd) + reference.length + 1) {
+                append(currentUrl, 0, authorityEnd)
+                if (basePathEnd > authorityEnd) {
+                    append(currentUrl, authorityEnd, basePathEnd)
+                } else {
+                    append('/')
+                }
+                if (refQueryIndex >= 0) {
+                    append(reference, refQueryIndex, refNoFragEnd)
+                } else if (baseQueryIndex >= 0) {
+                    append(currentUrl, baseQueryIndex, baseNoFragEnd)
+                }
+                if (refHashIndex >= 0) {
+                    append(reference, refHashIndex, reference.length)
+                }
+            }
+        }
+
+        return buildResolvedRelativePathUrl(
+            currentUrl = currentUrl,
+            authorityEnd = authorityEnd,
+            basePathEnd = basePathEnd,
+            reference = reference,
+            refPathEnd = refPathEnd,
+            refQueryIndex = refQueryIndex,
+            refNoFragEnd = refNoFragEnd,
+            refHashIndex = refHashIndex,
+        )
     }
-    val lastSlash = basePath.lastIndexOf('/')
-    return if (lastSlash >= 0) {
-        basePath.substring(0, lastSlash + 1) + relativePath
-    } else {
-        "/$relativePath"
+
+    private fun resolveBaseAuthorityEnd(
+        currentUrl: String,
+        rawLocation: String,
+        statusCode: Int,
+    ): Int {
+        val fastInfo = FastHttpUrlSupport.packFastHttpAuthority(currentUrl)
+        if (fastInfo >= 0L) {
+            val authorityEnd = FastHttpUrlSupport.unpackAuthorityEnd(fastInfo)
+            if (!hasControlChars(currentUrl, authorityEnd)) {
+                return authorityEnd
+            }
+            throw CoreHttpException("Bad redirect url: $rawLocation", statusCode)
+        }
+        val baseOrigin = parseValidatedHttpPolicyOrigin(currentUrl)
+        val schemeEnd = currentUrl.indexOf(SCHEME_SEPARATOR)
+        val authorityStart = schemeEnd + SCHEME_SEPARATOR_LENGTH
+        val authorityEnd = if (schemeEnd > 0) findAuthorityEnd(currentUrl, authorityStart) else -1
+        if (baseOrigin == null || authorityEnd <= authorityStart) {
+            throw CoreHttpException("Bad redirect url: $rawLocation", statusCode)
+        }
+        return authorityEnd
+    }
+
+    @Suppress("LongParameterList")
+    private fun buildResolvedRelativePathUrl(
+        currentUrl: String,
+        authorityEnd: Int,
+        basePathEnd: Int,
+        reference: String,
+        refPathEnd: Int,
+        refQueryIndex: Int,
+        refNoFragEnd: Int,
+        refHashIndex: Int,
+    ): String {
+        val estimatedLength = authorityEnd + (basePathEnd - authorityEnd) + reference.length + 1
+        return buildString(estimatedLength) {
+            append(currentUrl, 0, authorityEnd)
+            if (reference[0] == '/') {
+                if (Rfc3986DotSegments.hasDotSegment(reference, 0, refPathEnd)) {
+                    Rfc3986DotSegments.appendRemoveDotSegments(this, reference, 0, refPathEnd)
+                } else {
+                    append(reference, 0, refPathEnd)
+                }
+            } else {
+                appendMergedRelativePath(
+                    output = this,
+                    currentUrl = currentUrl,
+                    authorityEnd = authorityEnd,
+                    basePathEnd = basePathEnd,
+                    reference = reference,
+                    refPathEnd = refPathEnd,
+                )
+            }
+            if (refQueryIndex >= 0) {
+                append(reference, refQueryIndex, refNoFragEnd)
+            }
+            if (refHashIndex >= 0) {
+                append(reference, refHashIndex, reference.length)
+            }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun appendMergedRelativePath(
+        output: StringBuilder,
+        currentUrl: String,
+        authorityEnd: Int,
+        basePathEnd: Int,
+        reference: String,
+        refPathEnd: Int,
+    ) {
+        val basePrefixEnd = findRelativeBasePrefixEnd(currentUrl, authorityEnd, basePathEnd)
+        val baseHasDots =
+            basePrefixEnd > authorityEnd &&
+                Rfc3986DotSegments.hasDotSegment(currentUrl, authorityEnd, basePrefixEnd)
+        if (!baseHasDots && !Rfc3986DotSegments.hasDotSegment(reference, 0, refPathEnd)) {
+            if (basePrefixEnd > authorityEnd) {
+                output.append(currentUrl, authorityEnd, basePrefixEnd)
+            } else {
+                output.append('/')
+            }
+            output.append(reference, 0, refPathEnd)
+            return
+        }
+        val merged =
+            buildMergedRelativePath(
+                currentUrl = currentUrl,
+                authorityEnd = authorityEnd,
+                basePrefixEnd = basePrefixEnd,
+                reference = reference,
+                refPathEnd = refPathEnd,
+            )
+        Rfc3986DotSegments.appendRemoveDotSegments(output, merged, 0, merged.length)
+    }
+
+    private fun indexOfCharInRange(value: String, target: Char, start: Int, end: Int): Int {
+        val index = value.indexOf(target, start)
+        return if (index in start until end) index else -1
+    }
+
+    private fun findRelativeBasePrefixEnd(
+        currentUrl: String,
+        authorityEnd: Int,
+        basePathEnd: Int,
+    ): Int {
+        for (i in basePathEnd - 1 downTo authorityEnd) {
+            if (currentUrl[i] == '/') {
+                return i + 1
+            }
+        }
+        return authorityEnd
+    }
+
+    private fun buildMergedRelativePath(
+        currentUrl: String,
+        authorityEnd: Int,
+        basePrefixEnd: Int,
+        reference: String,
+        refPathEnd: Int,
+    ): String =
+        buildString((basePrefixEnd - authorityEnd).coerceAtLeast(1) + refPathEnd) {
+            if (basePrefixEnd > authorityEnd) {
+                append(currentUrl, authorityEnd, basePrefixEnd)
+            } else {
+                append('/')
+            }
+            append(reference, 0, refPathEnd)
+        }
+}
+
+/** RFC 3986 Section 5.2.4 dot-segment normalization preserving interior empty segments. */
+private object Rfc3986DotSegments {
+    fun hasDotSegment(path: String, start: Int, end: Int): Boolean {
+        var dotIndex = path.indexOf('.', start)
+        while (dotIndex in 0 until end) {
+            if (isDotSegmentAt(path, dotIndex, start, end)) {
+                return true
+            }
+            dotIndex = path.indexOf('.', dotIndex + 1)
+        }
+        return false
+    }
+
+    fun appendRemoveDotSegments(output: StringBuilder, path: String, start: Int, end: Int) {
+        val pathStart = output.length
+        var pos = start
+        while (pos < end) {
+            val nextPos = tryConsumeDotSegment(output, pathStart, path, pos, end)
+            if (nextPos >= 0) {
+                pos = nextPos
+            } else {
+                val scanStart = if (path[pos] == '/') pos + 1 else pos
+                val segEnd = findNextSlash(path, scanStart, end)
+                output.append(path, pos, segEnd)
+                pos = segEnd
+            }
+        }
+    }
+
+    private fun isDotSegmentAt(path: String, dotIndex: Int, start: Int, end: Int): Boolean {
+        if (dotIndex > start && path[dotIndex - 1] != '/') {
+            return false
+        }
+        val next = dotIndex + 1
+        return when {
+            next == end || path[next] == '/' -> true
+            path[next] == '.' -> dotIndex + 2 == end || path[dotIndex + 2] == '/'
+            else -> false
+        }
+    }
+
+    @Suppress("ReturnCount")
+    private fun tryConsumeDotSegment(
+        output: StringBuilder,
+        pathStart: Int,
+        path: String,
+        pos: Int,
+        end: Int,
+    ): Int {
+        val ch = path[pos]
+        if (ch == '.') {
+            return tryConsumeLeadingDotSegment(path, pos, end)
+        }
+        if (ch != '/' || pos + 1 >= end || path[pos + 1] != '.') {
+            return -1
+        }
+        val afterDot = pos + 2
+        if (afterDot == end) {
+            output.append('/')
+            return end
+        }
+        if (path[afterDot] == '/') {
+            return afterDot
+        }
+        if (path[afterDot] == '.') {
+            val afterDoubleDot = pos + SLASH_DOUBLE_DOT_LEN
+            if (afterDoubleDot == end) {
+                popLastOutputSegment(output, pathStart)
+                output.append('/')
+                return end
+            }
+            if (path[afterDoubleDot] == '/') {
+                popLastOutputSegment(output, pathStart)
+                return afterDoubleDot
+            }
+        }
+        return -1
+    }
+
+    @Suppress("ReturnCount")
+    private fun tryConsumeLeadingDotSegment(path: String, pos: Int, end: Int): Int {
+        if (pos + 1 == end) {
+            return end
+        }
+        if (path[pos + 1] == '/') {
+            return pos + 2
+        }
+        if (path[pos + 1] == '.') {
+            if (pos + 2 == end) {
+                return end
+            }
+            if (path[pos + 2] == '/') {
+                return pos + DOUBLE_DOT_PREFIX_LEN
+            }
+        }
+        return -1
+    }
+
+    private fun popLastOutputSegment(output: StringBuilder, pathStart: Int) {
+        var cut = output.length - 1
+        while (cut >= pathStart && output[cut] != '/') {
+            cut--
+        }
+        val newLen = if (cut >= pathStart) cut else pathStart
+        output.deleteRange(newLen, output.length)
+    }
+
+    private fun findNextSlash(s: String, start: Int, end: Int): Int {
+        val slash = s.indexOf('/', start)
+        return if (slash in start until end) slash else end
     }
 }
 
-/** RFC 3986 Section 5.2.4 dot-segment normalization for absolute paths. */
-private fun removeDotSegments(path: String): String {
-    val segments = ArrayDeque<String>()
-    val rawSegments = path.split('/')
-    val trailingSlash =
-        path.endsWith("/") ||
-            path.endsWith("/.") ||
-            path.endsWith("/..") ||
-            path == "." ||
-            path == ".."
-    for (segment in rawSegments) {
-        when (segment) {
-            "",
-            "." -> Unit
-            ".." -> if (segments.isNotEmpty()) segments.removeLast()
-            else -> segments.addLast(segment)
+private fun hasControlChars(value: String, startIndex: Int = 0): Boolean {
+    for (i in startIndex until value.length) {
+        val ch = value[i]
+        if (ch < ' ' || ch in '\u007f'..'\u009f') {
+            return true
         }
     }
-    return buildString {
-        append('/')
-        val iterator = segments.iterator()
-        while (iterator.hasNext()) {
-            append(iterator.next())
-            if (iterator.hasNext()) {
-                append('/')
-            }
-        }
-        if (trailingSlash && length > 1) {
-            append('/')
-        }
-    }
+    return false
 }
 
 private fun parseValidatedHttpPolicyOrigin(rawUrl: String): HttpRedirectPolicy.ParsedOrigin? {
-    val hasControlChars = rawUrl.any { ch -> ch < ' ' || ch in '\u007f'..'\u009f' }
-    if (hasControlChars || hasBackslashInAuthority(rawUrl)) {
+    if (hasControlChars(rawUrl) || hasBackslashInAuthority(rawUrl)) {
         return null
     }
     return HttpRedirectPolicy.parseOrigin(rawUrl)?.takeIf {
@@ -722,8 +951,11 @@ private fun parseValidatedHttpPolicyOrigin(rawUrl: String): HttpRedirectPolicy.P
     }
 }
 
+private fun normalizeAsciiLower(value: String): String =
+    if (FastUrlCharSupport.hasUppercase(value, 0, value.length)) value.lowercase() else value
+
 private fun normalizeHost(rawHost: String): String {
-    val lowered = rawHost.lowercase()
+    val lowered = normalizeAsciiLower(rawHost)
     return if (lowered.contains(':') && !lowered.startsWith('[')) {
         "[$lowered]"
     } else {
@@ -740,10 +972,15 @@ private fun hasBackslashInAuthority(url: String): Boolean {
     return findAuthorityEnd(url, authorityStart) < 0
 }
 
-private fun buildUserInfo(parsed: Url): String {
-    val user = parsed.encodedUser ?: return ""
+private fun appendUserInfo(out: StringBuilder, parsed: Url) {
+    val user = parsed.encodedUser ?: return
+    out.append(user)
     val pass = parsed.encodedPassword
-    return if (pass != null) "$user:$pass@" else "$user@"
+    if (pass != null) {
+        out.append(':')
+        out.append(pass)
+    }
+    out.append('@')
 }
 
 private fun findSchemeDelimiterIndex(value: String): Int {
