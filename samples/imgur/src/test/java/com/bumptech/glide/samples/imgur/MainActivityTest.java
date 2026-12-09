@@ -3,6 +3,7 @@ package com.bumptech.glide.samples.imgur;
 import static com.google.common.truth.Truth.assertThat;
 
 import android.app.Application;
+import android.content.pm.ApplicationInfo;
 import android.content.res.XmlResourceParser;
 import android.view.View;
 import androidx.recyclerview.widget.RecyclerView;
@@ -264,6 +265,14 @@ public final class MainActivityTest {
       }
       assertThat(sawBaseConfig).isTrue();
     }
+  }
+
+  @Test
+  @Config(sdk = {23, 34})
+  public void applicationInfo_disallowsCleartextTrafficOnMinAndTargetSdk() {
+    Application app = ApplicationProvider.getApplicationContext();
+    assertThat(app.getApplicationInfo().flags & ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC)
+        .isEqualTo(0);
   }
 
   @Test

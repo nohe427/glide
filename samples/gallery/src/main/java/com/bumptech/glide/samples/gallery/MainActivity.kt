@@ -17,6 +17,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import com.bumptech.glide.Glide
 import com.bumptech.glide.MemoryCategory
@@ -33,7 +34,10 @@ class MainActivity : FragmentActivity(), View.OnClickListener {
     setContentView(R.layout.main_activity)
     Glide.get(this).setMemoryCategory(MemoryCategory.HIGH)
 
-    val existingFragment = supportFragmentManager.findFragmentById(R.id.fragment_container)
+    var existingFragment = supportFragmentManager.findFragmentById(R.id.fragment_container)
+    if (removeUnauthorizedGalleryFragmentIfNeeded(existingFragment)) {
+      existingFragment = null
+    }
     when {
       existingFragment != null -> {
         galleryAttached = true
@@ -56,9 +60,12 @@ class MainActivity : FragmentActivity(), View.OnClickListener {
 
   override fun onResume() {
     super.onResume()
-    if (
+    val currentFragment = supportFragmentManager.findFragmentById(R.id.fragment_container)
+    if (removeUnauthorizedGalleryFragmentIfNeeded(currentFragment)) {
+      showPermissionDeniedUi()
+    } else if (
       !galleryAttached &&
-        supportFragmentManager.findFragmentById(R.id.fragment_container) == null &&
+        currentFragment == null &&
         hasMediaAccess(PERMISSIONS_REQUEST)
     ) {
       attachGalleryFragment(useBenchmarkFixtures = false)
@@ -81,6 +88,23 @@ class MainActivity : FragmentActivity(), View.OnClickListener {
     permissionDeniedContainer?.visibility = View.GONE
     val fragment = HorizontalGalleryFragment.newInstance(useBenchmarkFixtures)
     supportFragmentManager.beginTransaction().replace(R.id.fragment_container, fragment).commit()
+  }
+
+  private fun isBenchmarkFixtureFragment(fragment: Fragment): Boolean =
+    fragment.arguments?.getBoolean(HorizontalGalleryFragment.ARG_BENCHMARK_FIXTURE_MODE, false) ==
+      true
+
+  private fun removeUnauthorizedGalleryFragmentIfNeeded(fragment: Fragment?): Boolean {
+    if (
+      fragment == null ||
+        isBenchmarkFixtureFragment(fragment) ||
+        hasMediaAccess(PERMISSIONS_REQUEST)
+    ) {
+      return false
+    }
+    supportFragmentManager.beginTransaction().remove(fragment).commitNow()
+    galleryAttached = false
+    return true
   }
 
   private fun showPermissionDeniedUi() {

@@ -452,6 +452,195 @@ class MainActivityPermissionsTest {
       .isEqualTo(View.GONE)
   }
 
+  @Test
+  fun onRecreate_whenPermissionRevokedAfterGrant_removesFragmentAndShowsDeniedUi() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    shadowOf(app).grantPermissions(
+      Manifest.permission.READ_MEDIA_IMAGES,
+      Manifest.permission.READ_MEDIA_VIDEO,
+    )
+
+    val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+    ShadowLooper.idleMainLooper()
+    val initialActivity = controller.get()
+    assertThat(initialActivity.supportFragmentManager.findFragmentById(R.id.fragment_container))
+      .isInstanceOf(HorizontalGalleryFragment::class.java)
+
+    shadowOf(app).denyPermissions(
+      Manifest.permission.READ_MEDIA_IMAGES,
+      Manifest.permission.READ_MEDIA_VIDEO,
+      Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+    )
+
+    controller.recreate()
+    ShadowLooper.idleMainLooper()
+    val recreated = controller.get()
+    assertThat(recreated.supportFragmentManager.findFragmentById(R.id.fragment_container))
+      .isNull()
+    assertThat(shadowOf(recreated).lastRequestedPermission).isNull()
+
+    val deniedContainer = recreated.findViewById<View>(R.id.permission_denied_container)
+    assertThat(deniedContainer).isNotNull()
+    assertThat(deniedContainer.visibility).isEqualTo(View.VISIBLE)
+    assertThat(recreated.findViewById<TextView>(R.id.permission_denied_message).text.toString())
+      .isEqualTo(recreated.getString(R.string.media_permission_denied_settings))
+    assertThat(recreated.findViewById<Button>(R.id.permission_retry_button).visibility)
+      .isEqualTo(View.VISIBLE)
+    assertThat(recreated.findViewById<Button>(R.id.permission_settings_button).visibility)
+      .isEqualTo(View.VISIBLE)
+
+    shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+    controller.pause().resume()
+    recreated.supportFragmentManager.executePendingTransactions()
+    assertThat(recreated.supportFragmentManager.findFragmentById(R.id.fragment_container))
+      .isInstanceOf(HorizontalGalleryFragment::class.java)
+    assertThat(recreated.findViewById<View>(R.id.permission_denied_container).visibility)
+      .isEqualTo(View.GONE)
+  }
+
+  @Test
+  fun onRecreate_whenPartialMediaPermissionRevokedAfterGrant_removesFragmentAndShowsDeniedUi() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    shadowOf(app).grantPermissions(
+      Manifest.permission.READ_MEDIA_IMAGES,
+      Manifest.permission.READ_MEDIA_VIDEO,
+    )
+
+    val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+    ShadowLooper.idleMainLooper()
+    assertThat(controller.get().supportFragmentManager.findFragmentById(R.id.fragment_container))
+      .isInstanceOf(HorizontalGalleryFragment::class.java)
+
+    shadowOf(app).denyPermissions(Manifest.permission.READ_MEDIA_VIDEO)
+
+    controller.recreate()
+    ShadowLooper.idleMainLooper()
+    val recreated = controller.get()
+    assertThat(recreated.supportFragmentManager.findFragmentById(R.id.fragment_container))
+      .isNull()
+    assertThat(shadowOf(recreated).lastRequestedPermission).isNull()
+    assertThat(recreated.findViewById<View>(R.id.permission_denied_container).visibility)
+      .isEqualTo(View.VISIBLE)
+  }
+
+  @Test
+  fun onResume_whenPermissionRevokedWhilePaused_removesFragmentSynchronouslyAndShowsDeniedUi() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    shadowOf(app).grantPermissions(
+      Manifest.permission.READ_MEDIA_IMAGES,
+      Manifest.permission.READ_MEDIA_VIDEO,
+    )
+
+    val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+    ShadowLooper.idleMainLooper()
+    val activity = controller.get()
+    assertThat(activity.supportFragmentManager.findFragmentById(R.id.fragment_container))
+      .isInstanceOf(HorizontalGalleryFragment::class.java)
+
+    shadowOf(app).denyPermissions(
+      Manifest.permission.READ_MEDIA_IMAGES,
+      Manifest.permission.READ_MEDIA_VIDEO,
+      Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+    )
+
+    controller.pause().resume()
+
+    assertThat(activity.supportFragmentManager.findFragmentById(R.id.fragment_container)).isNull()
+    assertThat(shadowOf(activity).lastRequestedPermission).isNull()
+    val deniedContainer = activity.findViewById<View>(R.id.permission_denied_container)
+    assertThat(deniedContainer).isNotNull()
+    assertThat(deniedContainer.visibility).isEqualTo(View.VISIBLE)
+    assertThat(activity.findViewById<TextView>(R.id.permission_denied_message).text.toString())
+      .isEqualTo(activity.getString(R.string.media_permission_denied_settings))
+
+    controller.pause().resume()
+    assertThat(activity.supportFragmentManager.findFragmentById(R.id.fragment_container)).isNull()
+    assertThat(shadowOf(activity).lastRequestedPermission).isNull()
+    assertThat(deniedContainer.visibility).isEqualTo(View.VISIBLE)
+
+    shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+    controller.pause().resume()
+    activity.supportFragmentManager.executePendingTransactions()
+    assertThat(activity.supportFragmentManager.findFragmentById(R.id.fragment_container))
+      .isInstanceOf(HorizontalGalleryFragment::class.java)
+    assertThat(deniedContainer.visibility).isEqualTo(View.GONE)
+  }
+
+  @Test
+  fun onResume_whenPermissionRevokedWithRationale_showsRationaleWithoutPromptLoop() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+
+    val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+    ShadowLooper.idleMainLooper()
+    val activity = controller.get()
+    assertThat(activity.supportFragmentManager.findFragmentById(R.id.fragment_container))
+      .isInstanceOf(HorizontalGalleryFragment::class.java)
+
+    shadowOf(app).denyPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+    shadowOf(app.packageManager)
+      .setShouldShowRequestPermissionRationale(Manifest.permission.READ_MEDIA_IMAGES, true)
+
+    controller.pause().resume()
+
+    assertThat(activity.supportFragmentManager.findFragmentById(R.id.fragment_container)).isNull()
+    assertThat(shadowOf(activity).lastRequestedPermission).isNull()
+    assertThat(activity.findViewById<View>(R.id.permission_denied_container).visibility)
+      .isEqualTo(View.VISIBLE)
+    assertThat(activity.findViewById<TextView>(R.id.permission_denied_message).text.toString())
+      .isEqualTo(activity.getString(R.string.media_permission_rationale))
+  }
+
+  @Test
+  fun onRecreate_inBenchmarkFixtureModeWithoutPermissions_preservesFragmentAndViewModel() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val intent =
+      Intent(app, MainActivity::class.java)
+        .putExtra(MainActivity.EXTRA_BENCHMARK_FIXTURE_MODE, true)
+
+    val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+    ShadowLooper.idleMainLooper()
+    val initialActivity = controller.get()
+    val initialFragment =
+      initialActivity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+    assertThat(initialFragment).isInstanceOf(HorizontalGalleryFragment::class.java)
+    assertThat(
+        initialFragment?.arguments?.getBoolean(
+          HorizontalGalleryFragment.ARG_BENCHMARK_FIXTURE_MODE,
+          false,
+        )
+      )
+      .isTrue()
+    assertThat(shadowOf(initialActivity).lastRequestedPermission).isNull()
+    val initialViewModel = ViewModelProvider(initialFragment!!)[GalleryViewModel::class.java]
+    val initialFragmentId = extractFragmentWho(initialFragment.toString())
+
+    controller.recreate()
+    ShadowLooper.idleMainLooper()
+    val recreated = controller.get()
+    val recreatedFragment =
+      recreated.supportFragmentManager.findFragmentById(R.id.fragment_container)
+    assertThat(recreatedFragment).isInstanceOf(HorizontalGalleryFragment::class.java)
+    assertThat(
+        recreatedFragment?.arguments?.getBoolean(
+          HorizontalGalleryFragment.ARG_BENCHMARK_FIXTURE_MODE,
+          false,
+        )
+      )
+      .isTrue()
+    assertThat(extractFragmentWho(recreatedFragment.toString())).isEqualTo(initialFragmentId)
+    val recreatedViewModel = ViewModelProvider(recreatedFragment!!)[GalleryViewModel::class.java]
+    assertThat(recreatedViewModel).isSameInstanceAs(initialViewModel)
+    assertThat(shadowOf(recreated).lastRequestedPermission).isNull()
+    assertThat(recreated.findViewById<View>(R.id.permission_denied_container)).isNull()
+
+    controller.pause().resume()
+    val resumedFragment =
+      recreated.supportFragmentManager.findFragmentById(R.id.fragment_container)
+    assertThat(resumedFragment).isSameInstanceAs(recreatedFragment)
+    assertThat(shadowOf(recreated).lastRequestedPermission).isNull()
+  }
+
   private fun assertAuthorizedAndAttached(
     activity: MainActivity,
     initialRequest: ShadowActivity.PermissionsRequest,

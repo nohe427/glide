@@ -43,7 +43,7 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 
-/** Unit tests for {@link MainActivity} network SVG loading and API 28+ HTTPS compliance. */
+/** Unit tests for {@link MainActivity} network SVG loading and HTTPS/cleartext compliance. */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34)
 public final class MainActivityTest {
@@ -68,6 +68,7 @@ public final class MainActivityTest {
   }
 
   @Test
+  @Config(sdk = {23, 27, 34})
   public void netSvgUrl_usesHttpsInsteadOfCleartextHttp() {
     Uri netUri = Uri.parse(MainActivity.NET_SVG_URL);
     assertThat(netUri.getScheme()).isEqualTo("https");
