@@ -315,6 +315,9 @@ class DecodeJob<R>
       // When we're encoding or have already notified our callback, it isn't safe to notify again.
       if (stage != Stage.ENCODE && !isCallbackNotified) {
         cleanupPendingGeneratorData(localGenerator);
+        if (currentGenerator != localGenerator) {
+          cleanupPendingGeneratorData(currentGenerator);
+        }
         deferredEncodeManager.recycleAndUnlockIfPending();
         throwables.add(t);
         boolean failedCallbackCompleted = false;
@@ -531,6 +534,32 @@ class DecodeJob<R>
     }
   }
 
+  @SuppressWarnings("PMD.CompareObjectsWithEquals")
+  boolean isReschedulingOnCurrentThread() {
+    return RUN_STATE.get() == RESCHEDULING_MARKER;
+  }
+
+  @Nullable
+  GlideException prepareRescheduleFailure(Throwable t) {
+    cleanupPendingGeneratorData(currentGenerator);
+    if (currentFetcher != null) {
+      currentFetcher.cleanup();
+      currentFetcher = null;
+    }
+    deferredEncodeManager.recycleAndUnlockIfPending();
+    restoreThreadPriority();
+    if (isCallbackNotified) {
+      return null;
+    }
+    setNotifiedOrThrow();
+    throwables.add(t);
+    return new GlideException("Failed to load resource", new ArrayList<>(throwables));
+  }
+
+  void completeRescheduleFailure() {
+    onLoadFailed();
+  }
+
   // This is used by SourceGenerator to ask us to switch back to our thread. Internal methods in
   // this class should call reschedule with a specific RunReason.
   @Override
@@ -665,6 +694,7 @@ class DecodeJob<R>
       return result;
     } finally {
       fetcher.cleanup();
+      currentFetcher = null;
     }
   }
 

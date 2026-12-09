@@ -69,6 +69,7 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
   // Checked primarily on the main thread, but also on other threads in reschedule.
   private volatile boolean isCancelled;
   private boolean isLoadedFromAlternateCacheKey;
+  private boolean isDecodeJobRemovedFromQueue;
 
   EngineJob(
       GlideExecutor diskCacheExecutor,
@@ -124,11 +125,21 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
     return this;
   }
 
-  public synchronized void start(DecodeJob<R> decodeJob) {
-    this.decodeJob = decodeJob;
-    GlideExecutor executor =
-        decodeJob.willDecodeFromCache() ? diskCacheExecutor : getActiveSourceExecutor();
-    executor.execute(decodeJob);
+  public void start(DecodeJob<R> decodeJob) {
+    GlideExecutor executor;
+    synchronized (this) {
+      stateVerifier.throwIfRecycled();
+      this.decodeJob = decodeJob;
+      if (isCancelled) {
+        decodeJob.cancel();
+      }
+      executor = decodeJob.willDecodeFromCache() ? diskCacheExecutor : getActiveSourceExecutor();
+    }
+    try {
+      executor.execute(decodeJob);
+    } catch (Throwable t) {
+      handleExecutionFailure(/* rescheduleJob= */ null, t, /* wasAlreadyTerminal= */ false);
+    }
   }
 
   void addCallback(final ResourceCallback cb, Executor callbackExecutor) {
@@ -220,7 +231,9 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
     }
 
     isCancelled = true;
-    decodeJob.cancel();
+    if (decodeJob != null) {
+      decodeJob.cancel();
+    }
     engineJobListener.onEngineJobCancelled(this, key);
   }
 
@@ -354,7 +367,11 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
     isCancelled = false;
     hasResource = false;
     isLoadedFromAlternateCacheKey = false;
-    decodeJob.release(/* isRemovedFromQueue= */ false);
+    boolean removedFromQueue = isDecodeJobRemovedFromQueue;
+    isDecodeJobRemovedFromQueue = false;
+    if (decodeJob != null) {
+      decodeJob.release(removedFromQueue);
+    }
     decodeJob = null;
     exception = null;
     dataSource = null;
@@ -384,7 +401,86 @@ class EngineJob<R> implements DecodeJob.Callback<R>, Poolable {
   public void reschedule(DecodeJob<?> job) {
     // Even if the job is cancelled here, it still needs to be scheduled so that it can clean itself
     // up.
-    getActiveSourceExecutor().execute(job);
+    boolean wasAlreadyTerminal;
+    synchronized (this) {
+      wasAlreadyTerminal = key == null || hasResource || hasLoadFailed;
+    }
+    try {
+      getActiveSourceExecutor().execute(job);
+    } catch (Throwable t) {
+      handleExecutionFailure(job, t, wasAlreadyTerminal);
+    }
+  }
+
+  private void handleExecutionFailure(
+      DecodeJob<?> rescheduleJob, Throwable t, boolean wasAlreadyTerminal) {
+    if (wasAlreadyTerminal) {
+      if (t instanceof CallbackException) {
+        throw (CallbackException) t;
+      }
+      return;
+    }
+    EngineKey localKey;
+    boolean notifyCancelled = false;
+    boolean shouldRelease = false;
+    boolean shouldReleaseJobDirectly;
+    synchronized (this) {
+      if (key == null || hasResource || hasLoadFailed) {
+        // DecodeJob.run() executed synchronously inside executor.execute() and already
+        // transitioned this EngineJob; propagate the thrown Throwable.
+        throwIfUnchecked(t);
+        return;
+      }
+      localKey = key;
+      if (rescheduleJob == null) {
+        isDecodeJobRemovedFromQueue = true;
+      }
+      shouldReleaseJobDirectly = rescheduleJob != null && decodeJob == null;
+      if (isCancelled || cbs.isEmpty()) {
+        notifyCancelled = !isCancelled;
+        isCancelled = true;
+        shouldRelease = true;
+      }
+    }
+
+    boolean isReschedulingOnCurrentThread =
+        rescheduleJob != null && rescheduleJob.isReschedulingOnCurrentThread();
+    GlideException failureException =
+        rescheduleJob != null ? rescheduleJob.prepareRescheduleFailure(t) : null;
+    boolean completed = false;
+    try {
+      if (notifyCancelled) {
+        engineJobListener.onEngineJobCancelled(this, localKey);
+      }
+      if (shouldRelease) {
+        release();
+      } else {
+        if (failureException == null) {
+          failureException = new GlideException("Failed to execute decode job", t);
+        }
+        onLoadFailed(failureException);
+      }
+      completed = true;
+    } finally {
+      if (rescheduleJob != null) {
+        if (shouldReleaseJobDirectly) {
+          rescheduleJob.release(/* isRemovedFromQueue= */ false);
+        }
+        if (!isReschedulingOnCurrentThread || completed) {
+          rescheduleJob.completeRescheduleFailure();
+        }
+      }
+    }
+  }
+
+  private static void throwIfUnchecked(Throwable t) {
+    if (t instanceof RuntimeException) {
+      throw (RuntimeException) t;
+    }
+    if (t instanceof Error) {
+      throw (Error) t;
+    }
+    throw new RuntimeException(t);
   }
 
   // Acessor method warning seems to be false positive.

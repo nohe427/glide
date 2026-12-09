@@ -311,9 +311,16 @@ public class Engine
             priority);
 
     jobs.put(engineKey, engineJob);
-
-    engineJob.addCallback(cb, callbackExecutor);
-    engineJob.start(decodeJob);
+    boolean started = false;
+    try {
+      engineJob.addCallback(cb, callbackExecutor);
+      engineJob.start(decodeJob);
+      started = true;
+    } finally {
+      if (!started) {
+        jobs.removeIfCurrent(engineKey, engineJob);
+      }
+    }
 
     if (isVerboseLoggable) {
       logWithTimeAndKey("Started new load", startTime, engineKey);

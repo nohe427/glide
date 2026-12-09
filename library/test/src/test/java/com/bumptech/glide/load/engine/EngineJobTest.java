@@ -33,9 +33,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -635,6 +637,152 @@ public class EngineJobTest {
 
     assertThat(heldJobLockOnRelease.get()).isFalse();
     assertThat(heldRequestLockOnRelease.get()).isFalse();
+  }
+
+  @Test
+  public void start_whenDiskCacheExecutorRejects_notifiesCompleteFailsCallbackAndReleasesPools() {
+    harness.diskCacheService.shutdownNow();
+    when(harness.decodeJob.willDecodeFromCache()).thenReturn(true);
+    EngineJob<Object> job = harness.getJob();
+
+    job.start(harness.decodeJob);
+
+    verify(harness.engineJobListener)
+        .onEngineJobComplete(
+            eq(job), eq(harness.key), ArgumentMatchers.<EngineResource<?>>isNull());
+    verify(harness.cb).onLoadFailed(any(GlideException.class));
+    verify(harness.decodeJob).release(true);
+    assertThat(harness.pool.acquire()).isSameInstanceAs(job);
+  }
+
+  @Test
+  public void start_whenSourceExecutorThrowsOutOfMemoryError_failsCallbackAndReleasesPools() {
+    ExecutorService oomExecutor = mock(ExecutorService.class);
+    doThrow(new OutOfMemoryError("pthread_create failed"))
+        .when(oomExecutor)
+        .execute(any(Runnable.class));
+    EngineJob<Object> job =
+        new EngineJob<>(
+            harness.diskCacheService,
+            MockGlideExecutor.newTestExecutor(oomExecutor),
+            harness.sourceUnlimitedService,
+            harness.animationService,
+            harness.engineJobListener,
+            harness.resourceListener,
+            harness.pool,
+            harness.factory);
+    job.init(
+        harness.key,
+        harness.isCacheable,
+        /* useUnlimitedSourceGeneratorPool= */ false,
+        /* useAnimationPool= */ false,
+        /* onlyRetrieveFromCache= */ false);
+    job.addCallback(harness.cb, Executors.directExecutor());
+    when(harness.decodeJob.willDecodeFromCache()).thenReturn(false);
+
+    job.start(harness.decodeJob);
+
+    verify(harness.engineJobListener)
+        .onEngineJobComplete(
+            eq(job), eq(harness.key), ArgumentMatchers.<EngineResource<?>>isNull());
+    verify(harness.cb).onLoadFailed(any(GlideException.class));
+    verify(harness.decodeJob).release(true);
+    assertThat(harness.pool.acquire()).isSameInstanceAs(job);
+  }
+
+  @Test
+  public void start_whenCancelledAndExecutorRejects_releasesPoolsWithoutNotifyingCallback() {
+    harness.sourceService.shutdownNow();
+    when(harness.decodeJob.willDecodeFromCache()).thenReturn(false);
+    EngineJob<Object> job = harness.getJob();
+    job.removeCallback(harness.cb);
+
+    job.start(harness.decodeJob);
+
+    verify(harness.engineJobListener, times(1)).onEngineJobCancelled(eq(job), eq(harness.key));
+    verify(harness.cb, never()).onLoadFailed(any(GlideException.class));
+    verify(harness.decodeJob).release(true);
+    assertThat(harness.pool.acquire()).isSameInstanceAs(job);
+  }
+
+  @Test
+  public void start_whenDecodeAndCallbackExecutorsReject_releasesPoolsAndPropagatesCallbackError() {
+    harness.sourceService.shutdownNow();
+    when(harness.decodeJob.willDecodeFromCache()).thenReturn(false);
+    ResourceCallback asyncCb = mockResourceCallback();
+    Executor rejectingCallbackExecutor =
+        command -> {
+          throw new RejectedExecutionException("callback executor shutdown");
+        };
+    EngineJob<Object> job =
+        new EngineJob<>(
+            harness.diskCacheService,
+            harness.sourceService,
+            harness.sourceUnlimitedService,
+            harness.animationService,
+            harness.engineJobListener,
+            harness.resourceListener,
+            harness.pool,
+            harness.factory);
+    job.init(
+        harness.key,
+        harness.isCacheable,
+        /* useUnlimitedSourceGeneratorPool= */ false,
+        /* useAnimationPool= */ false,
+        /* onlyRetrieveFromCache= */ false);
+    job.addCallback(asyncCb, rejectingCallbackExecutor);
+
+    assertThrows(RejectedExecutionException.class, () -> job.start(harness.decodeJob));
+
+    verify(harness.engineJobListener)
+        .onEngineJobComplete(
+            eq(job), eq(harness.key), ArgumentMatchers.<EngineResource<?>>isNull());
+    verify(harness.decodeJob).release(true);
+    assertThat(harness.pool.acquire()).isSameInstanceAs(job);
+  }
+
+  @Test
+  public void reschedule_whenSourceExecutorRejects_notifiesCompleteFailsCallbackAndReleasesJob() {
+    EngineJob<Object> job = harness.getJob();
+    job.start(harness.decodeJob);
+    harness.sourceService.shutdownNow();
+
+    AtomicReference<GlideException> received = new AtomicReference<>();
+    doAnswer(
+            invocation -> {
+              received.set(invocation.getArgument(0));
+              return null;
+            })
+        .when(harness.cb)
+        .onLoadFailed(any(GlideException.class));
+
+    job.reschedule(harness.decodeJob);
+
+    verify(harness.engineJobListener)
+        .onEngineJobComplete(
+            eq(job), eq(harness.key), ArgumentMatchers.<EngineResource<?>>isNull());
+    assertThat(received.get()).isNotNull();
+    verify(harness.decodeJob).prepareRescheduleFailure(any(RejectedExecutionException.class));
+    verify(harness.decodeJob).completeRescheduleFailure();
+    verify(harness.decodeJob).release(false);
+    assertThat(harness.pool.acquire()).isSameInstanceAs(job);
+  }
+
+  @Test
+  public void reschedule_whenCancelledAndSourceExecutorRejects_cleansUpAndReleasesJob() {
+    EngineJob<Object> job = harness.getJob();
+    job.start(harness.decodeJob);
+    job.removeCallback(harness.cb);
+    harness.sourceService.shutdownNow();
+
+    job.reschedule(harness.decodeJob);
+
+    verify(harness.engineJobListener, times(1)).onEngineJobCancelled(eq(job), eq(harness.key));
+    verify(harness.cb, never()).onLoadFailed(any(GlideException.class));
+    verify(harness.decodeJob).prepareRescheduleFailure(any(RejectedExecutionException.class));
+    verify(harness.decodeJob).completeRescheduleFailure();
+    verify(harness.decodeJob).release(false);
+    assertThat(harness.pool.acquire()).isSameInstanceAs(job);
   }
 
   private static ResourceCallback mockResourceCallback() {
