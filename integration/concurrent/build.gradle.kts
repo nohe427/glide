@@ -11,7 +11,7 @@ android {
 
 dependencies {
   implementation(project(":library"))
-  implementation(libs.guava)
+  api(libs.guava)
 
   testImplementation(project(":mocks"))
   testImplementation(project(":testutil"))
