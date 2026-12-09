@@ -1848,11 +1848,6 @@ class RememberGlidePreloadingDataUnitTest {
         }
     }
 
-    private fun scrollTo(listState: LazyListState, index: Int) {
-        composeRule.runOnIdle { runBlocking { listState.scrollToItem(index) } }
-        drainCompose()
-    }
-
     private fun drainCompose() {
         composeRule.waitForIdle()
         shadowOf(Looper.getMainLooper()).idle()
@@ -1983,6 +1978,7 @@ class RememberGlidePreloadingDataUnitTest {
         }
     }
 }
+
 // endregion
 
 // region #403, #405, #406 rememberGlidePreloadingData regression tests
@@ -2227,6 +2223,87 @@ class RememberGlidePreloadingDataRegressionTest {
         harness.clearCounts()
         composeRule.runOnIdle {
             data.addAll(listOf(TestModel(5, 0), TestModel(6, 0)))
+            preloadCount = 3
+        }
+        drainCompose()
+        harness.awaitStarted(1, 0)
+        harness.awaitStarted(2, 0)
+        harness.awaitStarted(3, 0)
+        assertEquals(1, harness.loadCount(1, 0))
+        assertEquals(1, harness.loadCount(2, 0))
+        assertEquals(1, harness.loadCount(3, 0))
+    }
+
+    @Test
+    fun rememberGlidePreloadingData_forwardClearAndRepopulateWithCountChange_preloadsForward() {
+        val harness = PreloadHarness(context)
+        val data = mutableStateListOf<TestModel>().apply { repeat(5) { add(TestModel(it, 0)) } }
+        var preloadCount by mutableStateOf(1)
+        composeRule.setContent {
+            val preloading =
+                rememberGlidePreloadingData(
+                    data = data,
+                    preloadImageSize = Size(32f, 32f),
+                    numberOfItemsToPreload = preloadCount,
+                    fixedVisibleItemCount = 1,
+                ) { item, rb ->
+                    rb.load(item)
+                }
+            TestLazyRow(preloading = preloading)
+        }
+        drainCompose()
+        harness.awaitStarted(1, 0)
+
+        composeRule.runOnIdle { data.clear() }
+        drainCompose()
+
+        composeRule.runOnIdle { Glide.get(context).clearMemory() }
+        harness.clearCounts()
+        composeRule.runOnIdle {
+            data.addAll(
+                listOf(TestModel(10, 0), TestModel(11, 0), TestModel(12, 0), TestModel(13, 0))
+            )
+            preloadCount = 2
+        }
+        drainCompose()
+        harness.awaitStarted(11, 0)
+        harness.awaitStarted(12, 0)
+        assertEquals(1, harness.loadCount(11, 0))
+        assertEquals(1, harness.loadCount(12, 0))
+    }
+
+    @Test
+    fun rememberGlidePreloadingData_forwardScrollClearThenRepopulate_preloadsForward() {
+        val harness = PreloadHarness(context)
+        val backing = List(6) { TestModel(it, 0) }
+        val listState = LazyListState()
+        var currentSize by mutableStateOf(backing.size)
+        var preloadCount by mutableStateOf(1)
+        composeRule.setContent {
+            val preloading =
+                rememberGlidePreloadingData(
+                    dataSize = currentSize,
+                    dataGetter = backing::get,
+                    preloadImageSize = Size(32f, 32f),
+                    numberOfItemsToPreload = preloadCount,
+                    fixedVisibleItemCount = 1,
+                ) { item, rb ->
+                    rb.load(item)
+                }
+            TestLazyRow(preloading = preloading, listState = listState)
+        }
+        drainCompose()
+        harness.awaitStarted(1, 0)
+        scrollTo(listState, 2)
+        harness.awaitStarted(3, 0)
+
+        composeRule.runOnIdle { currentSize = 0 }
+        drainCompose()
+
+        composeRule.runOnIdle { Glide.get(context).clearMemory() }
+        harness.clearCounts()
+        composeRule.runOnIdle {
+            currentSize = backing.size
             preloadCount = 3
         }
         drainCompose()

@@ -522,7 +522,7 @@ private class PreloadController<DataT : Any>(
         if (wasIncreasing && preloaderLastFirstVisible >= 0) {
             preloader.onScroll(/* absListView= */ null, -1, 0, 0)
             preloaderLastFirstVisible = -1
-            preloaderIsIncreasing = false
+            preloaderIsIncreasing = true
             preloaderTotalCount = 0
         } else if (preloaderLastFirstVisible >= 0) {
             preloader.onScroll(/* absListView= */ null, preloaderLastFirstVisible + 1, 0, 0)
