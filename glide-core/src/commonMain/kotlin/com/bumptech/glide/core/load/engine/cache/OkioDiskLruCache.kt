@@ -947,6 +947,7 @@ public class OkioDiskLruCache(
         /**
          * Opens (and initializes or recovers) an [OkioDiskLruCache] in [directory] on [fileSystem].
          */
+        @Suppress("TooGenericExceptionCaught")
         public suspend fun open(
             fileSystem: FileSystem,
             directory: Path,
@@ -954,8 +955,9 @@ public class OkioDiskLruCache(
             dispatcher: CoroutineDispatcher,
             appVersion: Int = DEFAULT_APP_VERSION,
             valueCount: Int = DEFAULT_VALUE_COUNT,
-        ): OkioDiskLruCache =
-            OkioDiskLruCache(
+        ): OkioDiskLruCache {
+            val cache =
+                OkioDiskLruCache(
                     fileSystem = fileSystem,
                     directory = directory,
                     maxSize = maxSize,
@@ -963,7 +965,14 @@ public class OkioDiskLruCache(
                     appVersion = appVersion,
                     valueCount = valueCount,
                 )
-                .apply { initialize() }
+            try {
+                cache.initialize()
+            } catch (t: Throwable) {
+                cache.closeNowOrSchedule()
+                throw t
+            }
+            return cache
+        }
 
         private fun validateKey(key: String) {
             require(LEGAL_KEY_PATTERN.matches(key)) {

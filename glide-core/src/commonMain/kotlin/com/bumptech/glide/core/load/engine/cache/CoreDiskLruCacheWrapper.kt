@@ -6,6 +6,7 @@ import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.load.CoreKey
 import com.bumptech.glide.core.util.CoreLogger
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
@@ -49,17 +50,20 @@ public class CoreDiskLruCacheWrapper(
     private val writeLocker = CoreDiskCacheWriteLocker()
     private val cacheMutex = Mutex()
     private val clearGate = ClearGate()
-    private var diskLruCache: OkioDiskLruCache? = null
+    @Volatile private var diskLruCache: OkioDiskLruCache? = null
     private val cacheEpoch = AtomicLong(0L)
     private val closedFlag = AtomicBoolean(false)
 
     private suspend fun getDiskCacheLocked(): OkioDiskLruCache? {
-        val cache =
-            if (closedFlag.value) {
-                null
-            } else {
+        if (closedFlag.value) {
+            return null
+        }
+        var cache: OkioDiskLruCache? = null
+        try {
+            cache =
                 cacheMutex.withLock {
                     if (closedFlag.value) {
+                        closeCurrentCacheLocked()
                         null
                     } else {
                         val existing = diskLruCache
@@ -70,13 +74,13 @@ public class CoreDiskLruCacheWrapper(
                         }
                     }
                 }
+        } finally {
+            if (closedFlag.value && (cache != null || diskLruCache != null)) {
+                cache = null
+                withContext(NonCancellable) { cacheMutex.withLock { closeCurrentCacheLocked() } }
             }
-        return if (cache != null && closedFlag.value) {
-            closeCurrentCacheForShutdown()
-            null
-        } else {
-            cache
         }
+        return if (closedFlag.value) null else cache
     }
 
     private suspend fun openFreshCacheLocked(): OkioDiskLruCache? {
@@ -89,6 +93,7 @@ public class CoreDiskLruCacheWrapper(
                 appVersion = appVersion,
             )
         return if (closedFlag.value) {
+            diskLruCache = null
             closeQuietlyOnTeardown(created, "Unable to close disk cache on shutdown")
             null
         } else {
@@ -319,10 +324,6 @@ public class CoreDiskLruCacheWrapper(
             return
         }
         cacheEpoch.incrementAndGet()
-        closeCurrentCacheForShutdown()
-    }
-
-    private fun closeCurrentCacheForShutdown() {
         if (cacheMutex.tryLock()) {
             val cache =
                 try {
@@ -331,6 +332,13 @@ public class CoreDiskLruCacheWrapper(
                     cacheMutex.unlock()
                 }
             cache?.closeNowOrSchedule()
+        }
+    }
+
+    private suspend fun closeCurrentCacheLocked() {
+        val stale = diskLruCache.also { diskLruCache = null }
+        if (stale != null && !stale.isClosed) {
+            closeQuietlyOnTeardown(stale, "Unable to close disk cache on shutdown")
         }
     }
 

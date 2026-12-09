@@ -467,6 +467,109 @@ class CoreDiskLruCacheWrapperTest {
         NoOpDiskCache().closeIfCloseable()
     }
 
+    @Test
+    fun closeRacingWithMutexHandoffOnColdStartReleasesJournalHandle() = runTest {
+        val fs = FakeFileSystem()
+        val baseDispatcher = StandardTestDispatcher(testScheduler)
+        val ioPausedDispatcher = PausedDispatcher(baseDispatcher)
+        val waiterPausedDispatcher = PausedDispatcher(baseDispatcher)
+        val wrapper = createWrapper(fs, ioPausedDispatcher)
+        val key1 = CoreObjectKey("handoff-race-1")
+        val key2 = CoreObjectKey("handoff-race-2")
+
+        // Coroutine A acquires cacheMutex on cold start and suspends in OkioDiskLruCache.open().
+        ioPausedDispatcher.paused = true
+        val getA = async { wrapper.getString(key1) }
+        runCurrent()
+
+        // Coroutine B enters cacheMutex.withLock and queues behind A on cacheMutex.
+        val getB = async(waiterPausedDispatcher) { wrapper.getString(key2) }
+        runCurrent()
+
+        // Pause B's dispatcher so once A unlocks cacheMutex (handing ownership directly to B),
+        // B stays suspended with the handoff lock token while close() runs.
+        waiterPausedDispatcher.paused = true
+        ioPausedDispatcher.resumeAll()
+        runCurrent()
+
+        // Close runs while B owns cacheMutex via handoff (tryLock() returns false).
+        wrapper.close()
+
+        waiterPausedDispatcher.resumeAll()
+        advanceUntilIdle()
+
+        assertNull(getA.await())
+        assertNull(getB.await())
+        fs.checkNoOpenFiles()
+    }
+
+    @Test
+    fun closeRacingWithCancelledMutexHandoffWaiterReleasesJournalHandle() = runTest {
+        val fs = FakeFileSystem()
+        val baseDispatcher = StandardTestDispatcher(testScheduler)
+        val ioPausedDispatcher = PausedDispatcher(baseDispatcher)
+        val waiterPausedDispatcher = PausedDispatcher(baseDispatcher)
+        val wrapper = createWrapper(fs, ioPausedDispatcher)
+        val key1 = CoreObjectKey("cancelled-handoff-1")
+        val key2 = CoreObjectKey("cancelled-handoff-2")
+
+        ioPausedDispatcher.paused = true
+        val getA = async { wrapper.getString(key1) }
+        runCurrent()
+
+        val getB = async(waiterPausedDispatcher) { wrapper.getString(key2) }
+        runCurrent()
+
+        waiterPausedDispatcher.paused = true
+        ioPausedDispatcher.resumeAll()
+        runCurrent()
+
+        wrapper.close()
+        getB.cancel()
+
+        waiterPausedDispatcher.resumeAll()
+        advanceUntilIdle()
+
+        assertNull(getA.await())
+        assertTrue(getB.isCancelled)
+        fs.checkNoOpenFiles()
+    }
+
+    @Test
+    fun okioDiskLruCacheOpenCancellationAfterJournalCreationClosesJournalWriter() = runTest {
+        val fs = FakeFileSystem()
+        val baseDispatcher = StandardTestDispatcher(testScheduler)
+        val ioPausedDispatcher = PausedDispatcher(baseDispatcher)
+        val callerPausedDispatcher = PausedDispatcher(baseDispatcher)
+
+        ioPausedDispatcher.paused = true
+        val openJob =
+            async(callerPausedDispatcher) {
+                OkioDiskLruCache.open(
+                    fileSystem = fs,
+                    directory = cacheDir,
+                    maxSize = 1024L * 1024L,
+                    dispatcher = ioPausedDispatcher,
+                )
+            }
+        runCurrent()
+
+        // Let initialize() create the journal and open journalWriter on ioPausedDispatcher, then
+        // hold the return hop on callerPausedDispatcher and cancel open() before it returns.
+        callerPausedDispatcher.paused = true
+        ioPausedDispatcher.resumeAll()
+        runCurrent()
+        assertTrue(fs.exists(cacheDir / OkioDiskLruCache.JOURNAL_FILE))
+
+        openJob.cancel()
+        callerPausedDispatcher.resumeAll()
+        advanceUntilIdle()
+
+        assertTrue(openJob.isCancelled)
+        fs.checkNoOpenFiles()
+    }
+
+
     private class PausedDispatcher(private val delegate: CoroutineDispatcher) :
         CoroutineDispatcher() {
         private val pending = ArrayDeque<Pair<CoroutineContext, Runnable>>()
