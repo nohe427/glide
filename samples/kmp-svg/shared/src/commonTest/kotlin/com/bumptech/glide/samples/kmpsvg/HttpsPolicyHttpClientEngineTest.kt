@@ -3,6 +3,7 @@ package com.bumptech.glide.samples.kmpsvg
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
 import com.bumptech.glide.core.PlatformImage
+import com.bumptech.glide.core.concurrent.AtomicInt
 import com.bumptech.glide.core.load.CoreDataSource
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -12,7 +13,6 @@ import io.ktor.client.request.get
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -31,7 +31,7 @@ import okio.IOException
 abstract class HttpsPolicyHttpClientEngineTest {
     @Test
     fun requireHttpsEngineRejectsInitialHttpWithoutCallingDelegateAndAllowsHttps() = runTest {
-        val delegateHits = AtomicInteger(0)
+        val delegateHits = AtomicInt(0)
         val mockEngine = MockEngine { request ->
             delegateHits.incrementAndGet()
             if (request.url.toString() == HTTPS_VALID_URL) {
@@ -61,10 +61,10 @@ abstract class HttpsPolicyHttpClientEngineTest {
             val blockedGlideResult =
                 core.execute(ImageRequest(HTTP_BLOCKED_URL, PlatformImage::class))
             assertIs<GlideResult.Failure>(blockedGlideResult)
-            assertEquals(0, delegateHits.get())
+            assertEquals(0, delegateHits.value)
 
             assertFailsWith<IOException> { client.get(HTTP_BLOCKED_URL) }
-            assertEquals(0, delegateHits.get())
+            assertEquals(0, delegateHits.value)
 
             val allowedResult =
                 assertIs<GlideResult.Success<PlatformImage>>(
@@ -74,7 +74,7 @@ abstract class HttpsPolicyHttpClientEngineTest {
                 assertEquals(CoreDataSource.REMOTE, success.dataSource)
                 assertTrue(countNonTransparentPixels(success.value) > 0)
             }
-            assertEquals(1, delegateHits.get())
+            assertEquals(1, delegateHits.value)
         } finally {
             withContext(NonCancellable) { core.clearDiskCache() }
             core.shutdown()
@@ -151,8 +151,8 @@ abstract class HttpsPolicyHttpClientEngineTest {
     }
 
     private suspend fun verifyHttpsToHttpRedirectRejected(status: HttpStatusCode) {
-        val httpsHopHits = AtomicInteger(0)
-        val httpTargetHits = AtomicInteger(0)
+        val httpsHopHits = AtomicInt(0)
+        val httpTargetHits = AtomicInt(0)
         val mockEngine = MockEngine { request ->
             when (request.url.toString()) {
                 HTTPS_REDIRECT_START_URL -> {
@@ -193,17 +193,17 @@ abstract class HttpsPolicyHttpClientEngineTest {
         try {
             val result = core.execute(ImageRequest(HTTPS_REDIRECT_START_URL, PlatformImage::class))
             assertIs<GlideResult.Failure>(result)
-            assertEquals(1, httpsHopHits.get())
-            assertEquals(0, httpTargetHits.get())
+            assertEquals(1, httpsHopHits.value)
+            assertEquals(0, httpTargetHits.value)
 
             val defaultDirectResponse = client.get(HTTPS_REDIRECT_START_URL)
             assertEquals(status, defaultDirectResponse.status)
-            assertEquals(EXPECTED_TWO_HOPS, httpsHopHits.get())
-            assertEquals(0, httpTargetHits.get())
+            assertEquals(EXPECTED_TWO_HOPS, httpsHopHits.value)
+            assertEquals(0, httpTargetHits.value)
 
             assertFailsWith<IOException> { permissiveRedirectClient.get(HTTPS_REDIRECT_START_URL) }
-            assertEquals(EXPECTED_THREE_HOPS, httpsHopHits.get())
-            assertEquals(0, httpTargetHits.get())
+            assertEquals(EXPECTED_THREE_HOPS, httpsHopHits.value)
+            assertEquals(0, httpTargetHits.value)
         } finally {
             withContext(NonCancellable) { core.clearDiskCache() }
             core.shutdown()
