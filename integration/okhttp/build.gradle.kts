@@ -7,6 +7,10 @@ plugins {
 
 android {
     namespace = "com.bumptech.glide.integration.okhttp"
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -15,4 +19,7 @@ dependencies {
 
     api(libs.okhttp2)
     api(libs.androidx.annotation)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.truth)
 }
