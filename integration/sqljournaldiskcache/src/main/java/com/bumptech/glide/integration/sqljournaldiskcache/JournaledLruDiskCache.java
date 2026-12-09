@@ -392,19 +392,35 @@ final class JournaledLruDiskCache {
     openIfNotOpen();
     verifyCanaryOrClear();
     EntryCache.Entry entry = entries.acquireWriteLock(key);
+    boolean lockHandedOff = false;
+    try {
+      // Hold lifecycleLock.readLock() after entry's write lock (matching commitPut/delete) so
+      // clear() cannot delete files, reset EntryCache, and increment clearGeneration between
+      // exists() and updating entry state.
+      lifecycleLock.readLock().lock();
+      try {
+        File permanentFile = getCacheFile(key);
+        if (fileSystem.exists(permanentFile)) {
+          entry.setPresent(permanentFile);
+          lockHandedOff = true;
+          return null;
+        }
 
-    File permanentFile = getCacheFile(key);
-    if (fileSystem.exists(permanentFile)) {
-      entry.setPresent(permanentFile);
-      return null;
+        entry.beginWrite(clearGeneration);
+      } finally {
+        lifecycleLock.readLock().unlock();
+      }
+      File result = getTempFile(key);
+      if (LOG_VERBOSE) {
+        Log.v(TAG, "Completed begin put in: " + getElapsedTime(startTime) + ", key: " + key);
+      }
+      lockHandedOff = true;
+      return result;
+    } finally {
+      if (!lockHandedOff) {
+        entry.releaseWriteLock();
+      }
     }
-
-    entry.beginWrite(clearGeneration);
-    File result = getTempFile(key);
-    if (LOG_VERBOSE) {
-      Log.v(TAG, "Completed begin put in: " + getElapsedTime(startTime) + ", key: " + key);
-    }
-    return result;
   }
 
   /**
