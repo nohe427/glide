@@ -1258,6 +1258,149 @@ public class DefaultImageHeaderParserTest {
     assertThat(ByteStreams.toByteArray(bis)).isEqualTo(data);
   }
 
+  @Test
+  public void getType_pngWebpAvif_usesBoundedSkipsAndPreservesSmallMark() throws IOException {
+    byte[] tail = buildTrailingPayload(16 * 1024);
+    DefaultImageHeaderParser parser = new DefaultImageHeaderParser();
+
+    byte[] pngHeader = generatePngHeaderWithIhdr(6);
+    CountingInputStream pngCounting =
+        new CountingInputStream(new ByteArrayInputStream(concat(pngHeader, tail)));
+    assertEquals(ImageType.PNG_A, parser.getType(pngCounting));
+    assertThat(pngCounting.bytesRead).isEqualTo(pngHeader.length);
+    assertThat(pngCounting.skipCalls).isEqualTo(1);
+    assertThat(pngCounting.singleByteReadCalls).isEqualTo(5);
+    assertThat(ByteStreams.toByteArray(pngCounting)).isEqualTo(tail);
+
+    CountingInputStream pngMarkUnderlying =
+        new CountingInputStream(new ByteArrayInputStream(concat(pngHeader, tail)));
+    BufferedInputStream pngBis = new BufferedInputStream(pngMarkUnderlying, 32);
+    pngBis.mark(64);
+    assertEquals(ImageType.PNG_A, parser.getType(pngBis));
+    assertThat(pngMarkUnderlying.bytesRead).isLessThan(8192);
+    pngBis.reset();
+    assertThat(ByteStreams.toByteArray(pngBis)).isEqualTo(concat(pngHeader, tail));
+
+    // Extended WebP with alpha (21-byte header).
+    byte[] webpHeader =
+        new byte[] {
+          0x52, 0x49, 0x46, 0x46, 0x3c, 0x50, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
+          0x38, 0x58, 0x30, 0x50, 0x00, 0x00, 0x10
+        };
+    CountingInputStream webpCounting =
+        new CountingInputStream(new ByteArrayInputStream(concat(webpHeader, tail)));
+    assertEquals(ImageType.WEBP_A, parser.getType(webpCounting));
+    assertThat(webpCounting.bytesRead).isEqualTo(webpHeader.length);
+    assertThat(webpCounting.skipCalls).isEqualTo(2);
+    assertThat(ByteStreams.toByteArray(webpCounting)).isEqualTo(tail);
+
+    // AVIF ftyp box with major brand "mif1" and minor brand "avif" (28-byte header).
+    byte[] avifHeader =
+        new byte[] {
+          0x00, 0x00, 0x00, 0x1C, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x69, 0x66, 0x31, 0x00, 0x00,
+          0x00, 0x00, 0x6d, 0x69, 0x61, 0x66, 0x61, 0x76, 0x69, 0x66, 0x4d, 0x41, 0x31, 0x42
+        };
+    CountingInputStream avifCounting =
+        new CountingInputStream(new ByteArrayInputStream(concat(avifHeader, tail)));
+    assertEquals(ImageType.AVIF, parser.getType(avifCounting));
+    assertThat(avifCounting.bytesRead).isEqualTo(avifHeader.length);
+    assertThat(avifCounting.skipCalls).isEqualTo(1);
+    assertThat(ByteStreams.toByteArray(avifCounting)).isEqualTo(tail);
+  }
+
+  @Test
+  public void getOrientation_withLargeSkippedAppSegments_usesOOfSegmentsSkipAndBulkReadCalls()
+      throws IOException {
+    byte[] app0 = buildJpegAppSegment(0xE0, 32 * 1024);
+    byte[] app13 = buildJpegAppSegment(0xED, 32 * 1024);
+    byte[] exifBody = buildJpegWithExifOrientation(6);
+    // Strip leading 2-byte SOI from exifBody so we can append it after skipped APP segments.
+    byte[] exifSegment = Arrays.copyOfRange(exifBody, 2, exifBody.length);
+    byte[] header =
+        concat(new byte[] {(byte) 0xFF, (byte) 0xD8}, concat(concat(app0, app13), exifSegment));
+    byte[] tail = buildTrailingPayload(16 * 1024);
+    byte[] data = concat(header, tail);
+
+    DefaultImageHeaderParser parser = new DefaultImageHeaderParser();
+    CountingInputStream counting = new CountingInputStream(new ByteArrayInputStream(data));
+    assertEquals(6, parser.getOrientation(counting, byteArrayPool));
+    assertThat(counting.bytesRead).isEqualTo(header.length);
+    assertThat(counting.singleByteReadCalls).isAtMost(16);
+    assertThat(counting.skipCalls).isEqualTo(2);
+    assertThat(counting.bulkReadCalls).isEqualTo(1);
+    assertThat(counting.totalIoCalls()).isLessThan(24);
+    assertThat(ByteStreams.toByteArray(counting)).isEqualTo(tail);
+
+    // Also verify synchronized calls when reading through RecyclableBufferedInputStream.
+    RecyclableBufferedInputStream recyclable =
+        new RecyclableBufferedInputStream(new ByteArrayInputStream(data), byteArrayPool);
+    recyclable.mark(5 * 1024 * 1024);
+    CountingInputStream bufferedWrapperCounting = new CountingInputStream(recyclable);
+    assertEquals(6, parser.getOrientation(bufferedWrapperCounting, byteArrayPool));
+    assertThat(bufferedWrapperCounting.bytesRead).isEqualTo(header.length);
+    assertThat(bufferedWrapperCounting.totalIoCalls()).isLessThan(24);
+    recyclable.reset();
+    assertThat(ByteStreams.toByteArray(recyclable)).isEqualTo(data);
+  }
+
+  @Test
+  public void getOrientation_withLargeExifSegment_usesBulkReadsAndPreservesTail()
+      throws IOException {
+    // Max JPEG segment contents length is 65533 (65535 - 2).
+    byte[] header = buildJpegWithLargeExifOrientation(8, 65533);
+    byte[] tail = buildTrailingPayload(16 * 1024);
+    byte[] data = concat(header, tail);
+
+    DefaultImageHeaderParser parser = new DefaultImageHeaderParser();
+    CountingInputStream counting = new CountingInputStream(new ByteArrayInputStream(data));
+    assertEquals(8, parser.getOrientation(counting, byteArrayPool));
+    assertThat(counting.bytesRead).isEqualTo(header.length);
+    assertThat(counting.singleByteReadCalls).isAtMost(8);
+    assertThat(counting.bulkReadCalls).isEqualTo(1);
+    assertThat(counting.totalIoCalls()).isLessThan(16);
+    assertThat(ByteStreams.toByteArray(counting)).isEqualTo(tail);
+  }
+
+  @Test
+  public void hasJpegMpf_withLargeIccAndMpfSegments_usesBulkReadsAndPreservesTail()
+      throws IOException {
+    byte[] iccApp2 = buildJpegApp2SegmentWithPayload(new byte[] {'I', 'C', 'C'}, 65000);
+    byte[] mpfApp2 = buildJpegApp2SegmentWithPayload(
+        DefaultImageHeaderParser.JPEG_MPF_SEGMENT_PREAMBLE_BYTES, 1024);
+    byte[] header = concat(new byte[] {(byte) 0xFF, (byte) 0xD8}, concat(iccApp2, mpfApp2));
+    byte[] tail = buildTrailingPayload(16 * 1024);
+    byte[] data = concat(header, tail);
+
+    DefaultImageHeaderParser parser = new DefaultImageHeaderParser();
+    CountingInputStream counting = new CountingInputStream(new ByteArrayInputStream(data));
+    assertThat(parser.hasJpegMpf(counting, byteArrayPool)).isTrue();
+    assertThat(counting.bytesRead).isEqualTo(header.length);
+    assertThat(counting.singleByteReadCalls).isAtMost(12);
+    assertThat(counting.bulkReadCalls).isEqualTo(2);
+    assertThat(counting.totalIoCalls()).isLessThan(20);
+    assertThat(ByteStreams.toByteArray(counting)).isEqualTo(tail);
+  }
+
+  @Test
+  public void getOrientation_whenSkipAlwaysReturnsZero_usesBoundedBulkScratchFallback()
+      throws IOException {
+    byte[] app0 = buildJpegAppSegment(0xE0, 65533);
+    byte[] exifBody = buildJpegWithExifOrientation(3);
+    byte[] exifSegment = Arrays.copyOfRange(exifBody, 2, exifBody.length);
+    byte[] header = concat(new byte[] {(byte) 0xFF, (byte) 0xD8}, concat(app0, exifSegment));
+    byte[] tail = buildTrailingPayload(8 * 1024);
+    byte[] data = concat(header, tail);
+
+    DefaultImageHeaderParser parser = new DefaultImageHeaderParser();
+    CountingInputStream counting =
+        new CountingInputStream(new AlwaysZeroSkipInputStream(new ByteArrayInputStream(data)));
+    assertEquals(3, parser.getOrientation(counting, byteArrayPool));
+    assertThat(counting.bytesRead).isEqualTo(header.length);
+    assertThat(counting.singleByteReadCalls).isAtMost(12);
+    assertThat(counting.bulkReadCalls).isAtMost(20);
+    assertThat(ByteStreams.toByteArray(counting)).isEqualTo(tail);
+  }
+
   private static void assertGetTypeReadsExactHeaderAndPreservesTail(
       byte[] header, ImageType expectedType, byte[] tail) throws IOException {
     byte[] data = concat(header, tail);
@@ -1319,6 +1462,49 @@ public class DefaultImageHeaderParserTest {
         .putShort((short) segmentLength)
         .put(preamble)
         .put((byte) 0);
+    return buffer.array();
+  }
+
+  private static byte[] buildJpegAppSegment(int markerType, int contentsLength) {
+    if (contentsLength < 0 || contentsLength > 65533) {
+      throw new IllegalArgumentException("Invalid JPEG segment length: " + contentsLength);
+    }
+    int segmentLength = 2 + contentsLength;
+    ByteBuffer buffer = ByteBuffer.allocate(2 + segmentLength);
+    buffer
+        .put((byte) DefaultImageHeaderParser.SEGMENT_START_ID)
+        .put((byte) markerType)
+        .putShort((short) segmentLength);
+    return buffer.array();
+  }
+
+  private static byte[] buildJpegWithLargeExifOrientation(int orientation, int contentsLength) {
+    if (contentsLength < 0 || contentsLength > 65533) {
+      throw new IllegalArgumentException("Invalid JPEG segment length: " + contentsLength);
+    }
+    byte[] exifBase = buildJpegWithExifOrientation(orientation);
+    int segmentLength = 2 + contentsLength;
+    ByteBuffer buffer = ByteBuffer.allocate(2 + 2 + segmentLength);
+    buffer
+        .putShort((short) DefaultImageHeaderParser.EXIF_MAGIC_NUMBER)
+        .put((byte) DefaultImageHeaderParser.SEGMENT_START_ID)
+        .put((byte) DefaultImageHeaderParser.EXIF_SEGMENT_TYPE)
+        .putShort((short) segmentLength)
+        .put(exifBase, 6, exifBase.length - 6);
+    return buffer.array();
+  }
+
+  private static byte[] buildJpegApp2SegmentWithPayload(byte[] prefix, int contentsLength) {
+    if (contentsLength < 0 || contentsLength > 65533) {
+      throw new IllegalArgumentException("Invalid JPEG segment length: " + contentsLength);
+    }
+    int segmentLength = 2 + contentsLength;
+    ByteBuffer buffer = ByteBuffer.allocate(2 + segmentLength);
+    buffer
+        .put((byte) DefaultImageHeaderParser.SEGMENT_START_ID)
+        .put((byte) DefaultImageHeaderParser.APP2_SEGMENT_TYPE)
+        .putShort((short) segmentLength)
+        .put(prefix);
     return buffer.array();
   }
 
@@ -1406,15 +1592,34 @@ public class DefaultImageHeaderParserTest {
     }
   }
 
+  private static class AlwaysZeroSkipInputStream extends FilterInputStream {
+    AlwaysZeroSkipInputStream(InputStream in) {
+      super(in);
+    }
+
+    @Override
+    public long skip(long byteCount) {
+      return 0L;
+    }
+  }
+
   private static class CountingInputStream extends FilterInputStream {
     int bytesRead;
+    int singleByteReadCalls;
+    int bulkReadCalls;
+    int skipCalls;
 
     CountingInputStream(InputStream in) {
       super(in);
     }
 
+    int totalIoCalls() {
+      return singleByteReadCalls + bulkReadCalls + skipCalls;
+    }
+
     @Override
     public int read() throws IOException {
+      singleByteReadCalls++;
       int result = super.read();
       if (result != -1) {
         bytesRead++;
@@ -1424,6 +1629,7 @@ public class DefaultImageHeaderParserTest {
 
     @Override
     public int read(@NonNull byte[] buffer, int byteOffset, int byteCount) throws IOException {
+      bulkReadCalls++;
       int read = super.read(buffer, byteOffset, byteCount);
       if (read > 0) {
         bytesRead += read;
@@ -1433,6 +1639,7 @@ public class DefaultImageHeaderParserTest {
 
     @Override
     public long skip(long byteCount) throws IOException {
+      skipCalls++;
       long skipped = super.skip(byteCount);
       if (skipped > 0) {
         bytesRead += (int) skipped;
