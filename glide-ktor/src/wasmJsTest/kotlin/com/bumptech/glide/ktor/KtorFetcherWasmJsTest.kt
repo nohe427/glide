@@ -39,6 +39,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.test.runTest
@@ -61,8 +62,19 @@ private fun installMockRedirectFetch(finalBody: String, errorStatus: Int): Unit 
             const mode = init?.redirect !== undefined ? String(init.redirect) : "undefined";
             globalThis.__glideRedirects.push(mode);
             globalThis.__glideFetchInits.push({
+                url: url,
+                redirect: mode,
                 credentials: String(init?.credentials),
-                mode: String(init?.mode)
+                mode: String(init?.mode),
+                hasMarkerHeader: Boolean(
+                    init?.headers &&
+                        (typeof init.headers.has === "function"
+                            ? init.headers.has("x-glide-wasm-follow-redirect")
+                            : Object.prototype.hasOwnProperty.call(
+                                init.headers,
+                                "x-glide-wasm-follow-redirect"
+                            ))
+                )
             });
             if (url.indexOf("/sync-throw") >= 0) {
                 throw new TypeError("Synchronous fetch failure");
@@ -432,6 +444,7 @@ class KtorWasmJsPlatformRegressionTest {
                 assertEquals("follow", recordedRedirectAt(0))
                 assertEquals("include", recordedFetchOption("credentials", 0))
                 assertEquals("same-origin", recordedFetchOption("mode", 0))
+                assertEquals("false", recordedFetchOption("hasMarkerHeader", 0))
             } finally {
                 client.close()
             }
@@ -531,6 +544,192 @@ class KtorWasmJsPlatformRegressionTest {
             client.close()
         }
     }
+}
+
+class KtorWasmJsFollowRedirectsFetchOptionsTest {
+    @Test
+    fun followRedirectsFalseWithDefaultRequestFetchOptionsForcesFollowAndPreservesOptions() =
+        runTest {
+            withMockedGlobalFetch {
+                val template =
+                    HttpRequestBuilder().apply {
+                        fetchOptions {
+                            credentials = "include".toJsString()
+                            mode = "cors".toJsString()
+                        }
+                    }
+                val client =
+                    HttpClient(Js) {
+                        followRedirects = false
+                        defaultRequest { setAttributes { putAll(template.attributes) } }
+                    }
+                try {
+                    val fetcher = KtorFetcher(client, CoreGlideUrl("https://cdn.example/redirect"))
+                    try {
+                        val result = fetchWasmBytes(fetcher)
+                        assertTrue(result.isSuccess, "Expected fetch to succeed: $result")
+                        assertEquals(FINAL_WASM_BODY, result.getOrThrow().decodeToString())
+                    } finally {
+                        fetcher.cleanup()
+                    }
+                    val directResponse = client.get("https://cdn.example/redirect")
+                    assertEquals(2, recordedRedirectCount())
+                    assertEquals("follow", recordedRedirectAt(0))
+                    assertEquals("include", recordedFetchOption("credentials", 0))
+                    assertEquals("cors", recordedFetchOption("mode", 0))
+                    assertEquals("false", recordedFetchOption("hasMarkerHeader", 0))
+                    assertEquals("manual", recordedRedirectAt(1))
+                    assertEquals("include", recordedFetchOption("credentials", 1))
+                    assertEquals("cors", recordedFetchOption("mode", 1))
+                    assertEquals(0, directResponse.status.value)
+                } finally {
+                    client.close()
+                }
+            }
+        }
+
+    @Test
+    fun followRedirectsFalseWithOnRequestPluginFetchOptionsForcesFollowAndPreservesOptions() =
+        runTest {
+            withMockedGlobalFetch {
+                val plugin =
+                    createClientPlugin("TestFollowRedirectOverridePlugin") {
+                        onRequest { request, _ ->
+                            request.fetchOptions {
+                                credentials = "same-origin".toJsString()
+                                mode = "no-cors".toJsString()
+                                redirect = "manual".toJsString()
+                            }
+                        }
+                    }
+                val client =
+                    HttpClient(Js) {
+                        followRedirects = false
+                        install(plugin)
+                    }
+                try {
+                    val fetcher = KtorFetcher(client, CoreGlideUrl("https://cdn.example/redirect"))
+                    try {
+                        val result = fetchWasmBytes(fetcher)
+                        assertTrue(result.isSuccess, "Expected fetch to succeed: $result")
+                        assertEquals(FINAL_WASM_BODY, result.getOrThrow().decodeToString())
+                    } finally {
+                        fetcher.cleanup()
+                    }
+                    val directResponse = client.get("https://cdn.example/redirect")
+                    assertEquals(2, recordedRedirectCount())
+                    assertEquals("follow", recordedRedirectAt(0))
+                    assertEquals("same-origin", recordedFetchOption("credentials", 0))
+                    assertEquals("no-cors", recordedFetchOption("mode", 0))
+                    assertEquals("false", recordedFetchOption("hasMarkerHeader", 0))
+                    assertEquals("manual", recordedRedirectAt(1))
+                    assertEquals("same-origin", recordedFetchOption("credentials", 1))
+                    assertEquals("no-cors", recordedFetchOption("mode", 1))
+                    assertEquals(0, directResponse.status.value)
+                } finally {
+                    client.close()
+                }
+            }
+        }
+
+    @Test
+    fun followRedirectsFalseWithPreExistingFetchOptionsForcesFollowAndPreservesOptions() = runTest {
+        withMockedGlobalFetch {
+            val client = HttpClient(Js) { followRedirects = false }
+            try {
+                val builder =
+                    HttpRequestBuilder().apply {
+                        fetchOptions {
+                            credentials = "include".toJsString()
+                            mode = "same-origin".toJsString()
+                        }
+                    }
+                configurePlatformSingleHopRequest(builder, client)
+                val response =
+                    client
+                        .prepareGet {
+                            takeFrom(builder)
+                            url("https://cdn.example/redirect")
+                        }
+                        .execute()
+                assertEquals(HttpStatusCode.OK, response.status)
+                assertEquals(1, recordedRedirectCount())
+                assertEquals("follow", recordedRedirectAt(0))
+                assertEquals("include", recordedFetchOption("credentials", 0))
+                assertEquals("same-origin", recordedFetchOption("mode", 0))
+                assertEquals("false", recordedFetchOption("hasMarkerHeader", 0))
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun followRedirectsFalseWithDefaultRequestAndConcurrentDirectCallPreservesIsolation() =
+        runTest {
+            withMockedGlobalFetch {
+                val template =
+                    HttpRequestBuilder().apply {
+                        fetchOptions {
+                            credentials = "include".toJsString()
+                            mode = "cors".toJsString()
+                        }
+                    }
+                val client =
+                    HttpClient(Js) {
+                        followRedirects = false
+                        defaultRequest { setAttributes { putAll(template.attributes) } }
+                        engine {
+                            configureRequest {
+                                cache = "no-store".toJsString()
+                                redirect = "manual".toJsString()
+                            }
+                        }
+                    }
+                try {
+                    val fetcher =
+                        KtorFetcher(
+                            client,
+                            CoreGlideUrl("https://cdn.example/redirect?caller=fetcher"),
+                        )
+                    try {
+                        val fetcherDeferred = async { fetchWasmBytes(fetcher) }
+                        val directDeferred = async {
+                            client.get("https://cdn.example/redirect?caller=direct")
+                        }
+                        val fetcherResult = fetcherDeferred.await()
+                        val directResponse = directDeferred.await()
+                        assertTrue(
+                            fetcherResult.isSuccess,
+                            "Expected fetch success: $fetcherResult",
+                        )
+                        assertEquals(FINAL_WASM_BODY, fetcherResult.getOrThrow().decodeToString())
+                        assertEquals(0, directResponse.status.value)
+                        assertEquals(2, recordedRedirectCount())
+                        val fetcherIdx = indexOfRecordedUrlContaining("caller=fetcher")
+                        val directIdx = indexOfRecordedUrlContaining("caller=direct")
+                        assertTrue(fetcherIdx >= 0 && directIdx >= 0)
+                        assertEquals("follow", recordedFetchOption("redirect", fetcherIdx))
+                        assertEquals("include", recordedFetchOption("credentials", fetcherIdx))
+                        assertEquals("cors", recordedFetchOption("mode", fetcherIdx))
+                        assertEquals("false", recordedFetchOption("hasMarkerHeader", fetcherIdx))
+                        assertEquals("manual", recordedFetchOption("redirect", directIdx))
+                        assertEquals("include", recordedFetchOption("credentials", directIdx))
+                        assertEquals("cors", recordedFetchOption("mode", directIdx))
+                        assertEquals("false", recordedFetchOption("hasMarkerHeader", directIdx))
+                    } finally {
+                        fetcher.cleanup()
+                    }
+                } finally {
+                    client.close()
+                }
+            }
+        }
+
+    private fun indexOfRecordedUrlContaining(substring: String): Int =
+        (0 until recordedRedirectCount()).firstOrNull {
+            recordedFetchOption("url", it).contains(substring)
+        } ?: -1
 }
 
 private suspend inline fun withMockedGlobalFetch(block: () -> Unit) {
