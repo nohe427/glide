@@ -1,6 +1,7 @@
 package com.bumptech.glide.load;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 
 import android.content.Context;
@@ -15,6 +16,7 @@ import com.bumptech.glide.util.ByteBufferUtil;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -147,6 +149,147 @@ public class ImageHeaderParserUtilsTest {
     }
 
     assertAllParsersReceivedTheSameData();
+  }
+
+  @Test
+  public void getType_withNonMarkableStream_releasesBufferAndLeavesStreamOpen()
+      throws IOException {
+    int initialSize = seedArrayPoolWithStandardBuffer();
+    NonMarkableInputStream stream = new NonMarkableInputStream(expectedData);
+
+    ImageHeaderParserUtils.getType(parsers, stream, lruArrayPool);
+
+    assertAllParsersReceivedTheSameData();
+    assertThat(stream.closeCount).isEqualTo(0);
+    assertThat(lruArrayPool.getCoreArrayPool().getCurrentSize()).isEqualTo(initialSize);
+  }
+
+  @Test
+  public void getOrientation_withNonMarkableStream_releasesBufferAndLeavesStreamOpen()
+      throws IOException {
+    int initialSize = seedArrayPoolWithStandardBuffer();
+    NonMarkableInputStream stream = new NonMarkableInputStream(expectedData);
+
+    ImageHeaderParserUtils.getOrientation(parsers, stream, lruArrayPool);
+
+    assertAllParsersReceivedTheSameData();
+    assertThat(stream.closeCount).isEqualTo(0);
+    assertThat(lruArrayPool.getCoreArrayPool().getCurrentSize()).isEqualTo(initialSize);
+  }
+
+  @Test
+  public void hasJpegMpf_withNonMarkableStream_releasesBufferAndLeavesStreamOpen()
+      throws IOException {
+    int initialSize = seedArrayPoolWithStandardBuffer();
+    NonMarkableInputStream stream = new NonMarkableInputStream(expectedData);
+
+    ImageHeaderParserUtils.hasJpegMpf(parsers, stream, lruArrayPool);
+
+    assertAllParsersReceivedTheSameData();
+    assertThat(stream.closeCount).isEqualTo(0);
+    assertThat(lruArrayPool.getCoreArrayPool().getCurrentSize()).isEqualTo(initialSize);
+  }
+
+  @Test
+  public void streamOverloads_withNonMarkableStreamAndThrowingParser_stillReleaseBuffer() {
+    int initialSize = seedArrayPoolWithStandardBuffer();
+    List<ImageHeaderParser> throwingParsers = new ArrayList<>();
+    throwingParsers.add(new ThrowingImageHeaderParser());
+
+    NonMarkableInputStream typeStream = new NonMarkableInputStream(expectedData);
+    assertThrows(
+        IOException.class,
+        () -> ImageHeaderParserUtils.getType(throwingParsers, typeStream, lruArrayPool));
+    assertThat(typeStream.closeCount).isEqualTo(0);
+    assertThat(lruArrayPool.getCoreArrayPool().getCurrentSize()).isEqualTo(initialSize);
+
+    NonMarkableInputStream orientationStream = new NonMarkableInputStream(expectedData);
+    assertThrows(
+        IOException.class,
+        () ->
+            ImageHeaderParserUtils.getOrientation(
+                throwingParsers, orientationStream, lruArrayPool));
+    assertThat(orientationStream.closeCount).isEqualTo(0);
+    assertThat(lruArrayPool.getCoreArrayPool().getCurrentSize()).isEqualTo(initialSize);
+
+    NonMarkableInputStream mpfStream = new NonMarkableInputStream(expectedData);
+    assertThrows(
+        IOException.class,
+        () -> ImageHeaderParserUtils.hasJpegMpf(throwingParsers, mpfStream, lruArrayPool));
+    assertThat(mpfStream.closeCount).isEqualTo(0);
+    assertThat(lruArrayPool.getCoreArrayPool().getCurrentSize()).isEqualTo(initialSize);
+  }
+
+  private int seedArrayPoolWithStandardBuffer() {
+    lruArrayPool.put(new byte[ArrayPool.STANDARD_BUFFER_SIZE_BYTES]);
+    return lruArrayPool.getCoreArrayPool().getCurrentSize();
+  }
+
+  private static final class NonMarkableInputStream extends FilterInputStream {
+    int closeCount;
+
+    NonMarkableInputStream(byte[] data) {
+      super(new ByteArrayInputStream(data));
+    }
+
+    @Override
+    public boolean markSupported() {
+      return false;
+    }
+
+    @Override
+    public synchronized void mark(int readlimit) {
+      // No-op: mark is not supported.
+    }
+
+    @Override
+    public synchronized void reset() throws IOException {
+      throw new IOException("mark/reset not supported");
+    }
+
+    @Override
+    public void close() throws IOException {
+      closeCount++;
+      super.close();
+    }
+  }
+
+  private static final class ThrowingImageHeaderParser implements ImageHeaderParser {
+    @NonNull
+    @Override
+    public ImageType getType(@NonNull InputStream is) throws IOException {
+      throw new IOException("boom");
+    }
+
+    @NonNull
+    @Override
+    public ImageType getType(@NonNull ByteBuffer byteBuffer) throws IOException {
+      throw new IOException("boom");
+    }
+
+    @Override
+    public int getOrientation(@NonNull InputStream is, @NonNull ArrayPool byteArrayPool)
+        throws IOException {
+      throw new IOException("boom");
+    }
+
+    @Override
+    public int getOrientation(@NonNull ByteBuffer byteBuffer, @NonNull ArrayPool byteArrayPool)
+        throws IOException {
+      throw new IOException("boom");
+    }
+
+    @Override
+    public boolean hasJpegMpf(@NonNull InputStream is, @NonNull ArrayPool byteArrayPool)
+        throws IOException {
+      throw new IOException("boom");
+    }
+
+    @Override
+    public boolean hasJpegMpf(@NonNull ByteBuffer byteBuffer, @NonNull ArrayPool byteArrayPool)
+        throws IOException {
+      throw new IOException("boom");
+    }
   }
 
   private void assertAllParsersReceivedTheSameData() {

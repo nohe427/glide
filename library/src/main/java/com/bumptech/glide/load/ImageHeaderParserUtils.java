@@ -37,24 +37,32 @@ public final class ImageHeaderParserUtils {
       return ImageType.UNKNOWN;
     }
 
+    RecyclableBufferedInputStream bufferedStreamToRelease = null;
     if (!is.markSupported()) {
-      is = new RecyclableBufferedInputStream(is, byteArrayPool);
+      bufferedStreamToRelease = new RecyclableBufferedInputStream(is, byteArrayPool);
+      is = bufferedStreamToRelease;
     }
 
-    is.mark(MARK_READ_LIMIT);
     final InputStream finalIs = is;
-    return getTypeInternal(
-        parsers,
-        new TypeReader() {
-          @Override
-          public ImageType getTypeAndRewind(ImageHeaderParser parser) throws IOException {
-            try {
-              return parser.getType(finalIs);
-            } finally {
-              finalIs.reset();
+    try {
+      finalIs.mark(MARK_READ_LIMIT);
+      return getTypeInternal(
+          parsers,
+          new TypeReader() {
+            @Override
+            public ImageType getTypeAndRewind(ImageHeaderParser parser) throws IOException {
+              try {
+                return parser.getType(finalIs);
+              } finally {
+                finalIs.reset();
+              }
             }
-          }
-        });
+          });
+    } finally {
+      if (bufferedStreamToRelease != null) {
+        bufferedStreamToRelease.release();
+      }
+    }
   }
 
   /** Returns the ImageType for the given ByteBuffer. */
@@ -170,24 +178,32 @@ public final class ImageHeaderParserUtils {
       return ImageHeaderParser.UNKNOWN_ORIENTATION;
     }
 
+    RecyclableBufferedInputStream bufferedStreamToRelease = null;
     if (!is.markSupported()) {
-      is = new RecyclableBufferedInputStream(is, byteArrayPool);
+      bufferedStreamToRelease = new RecyclableBufferedInputStream(is, byteArrayPool);
+      is = bufferedStreamToRelease;
     }
 
-    is.mark(MARK_READ_LIMIT);
     final InputStream finalIs = is;
-    return getOrientationInternal(
-        parsers,
-        new OrientationReader() {
-          @Override
-          public int getOrientationAndRewind(ImageHeaderParser parser) throws IOException {
-            try {
-              return parser.getOrientation(finalIs, byteArrayPool);
-            } finally {
-              finalIs.reset();
+    try {
+      finalIs.mark(MARK_READ_LIMIT);
+      return getOrientationInternal(
+          parsers,
+          new OrientationReader() {
+            @Override
+            public int getOrientationAndRewind(ImageHeaderParser parser) throws IOException {
+              try {
+                return parser.getOrientation(finalIs, byteArrayPool);
+              } finally {
+                finalIs.reset();
+              }
             }
-          }
-        });
+          });
+    } finally {
+      if (bufferedStreamToRelease != null) {
+        bufferedStreamToRelease.release();
+      }
+    }
   }
 
   @RequiresApi(Build.VERSION_CODES.LOLLIPOP)
@@ -278,24 +294,32 @@ public final class ImageHeaderParserUtils {
       return false;
     }
 
+    RecyclableBufferedInputStream bufferedStreamToRelease = null;
     if (!is.markSupported()) {
-      is = new RecyclableBufferedInputStream(is, byteArrayPool);
+      bufferedStreamToRelease = new RecyclableBufferedInputStream(is, byteArrayPool);
+      is = bufferedStreamToRelease;
     }
 
-    is.mark(MARK_READ_LIMIT);
     final InputStream finalIs = is;
-    return hasJpegMpfInternal(
-        parsers,
-        new JpegMpfReader() {
-          @Override
-          public boolean getHasJpegMpfAndRewind(ImageHeaderParser parser) throws IOException {
-            try {
-              return parser.hasJpegMpf(finalIs, byteArrayPool);
-            } finally {
-              finalIs.reset();
+    try {
+      finalIs.mark(MARK_READ_LIMIT);
+      return hasJpegMpfInternal(
+          parsers,
+          new JpegMpfReader() {
+            @Override
+            public boolean getHasJpegMpfAndRewind(ImageHeaderParser parser) throws IOException {
+              try {
+                return parser.hasJpegMpf(finalIs, byteArrayPool);
+              } finally {
+                finalIs.reset();
+              }
             }
-          }
-        });
+          });
+    } finally {
+      if (bufferedStreamToRelease != null) {
+        bufferedStreamToRelease.release();
+      }
+    }
   }
 
   /** Returns whether the given {@link ParcelFileDescriptorRewinder} references MPF. */

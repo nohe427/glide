@@ -1,6 +1,7 @@
 package com.bumptech.glide.load.resource.bitmap;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -11,7 +12,10 @@ import android.util.DisplayMetrics;
 import com.bumptech.glide.load.ImageHeaderParser;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.ResourceDecoder;
+import com.bumptech.glide.load.data.InputStreamRewinder;
 import com.bumptech.glide.load.engine.Resource;
+import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
+import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
 import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPoolAdapter;
 import com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool;
 import com.bumptech.glide.load.resource.DefaultOnHeaderDecodedListener;
@@ -21,11 +25,13 @@ import com.bumptech.glide.testutil.TestResourceUtil;
 import com.google.common.io.ByteStreams;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -313,6 +319,305 @@ public class ImageReaderTest {
     assertThat(res2).isNotNull();
     assertThat(res2.get().getIntrinsicWidth()).isEqualTo(10);
     assertThat(res2.get().getIntrinsicHeight()).isEqualTo(1);
+  }
+
+  @Test
+  public void downsampler_inputStream_releasesPooledBuffersAfterDecode() throws IOException {
+    int initialPoolSize = seedArrayPool(4);
+    TrackingArrayPool trackingPool = new TrackingArrayPool(byteArrayPool);
+    DisplayMetrics metrics = new DisplayMetrics();
+    metrics.densityDpi = DisplayMetrics.DENSITY_DEFAULT;
+    Downsampler downsampler =
+        new Downsampler(parsers, metrics, new BitmapPoolAdapter(), trackingPool);
+    byte[] jpegBytes = openResourceBytes(ROTATED_JPEG_RESOURCE_NAME);
+
+    Resource<Bitmap> result =
+        downsampler.decode(new NonMarkableByteArrayInputStream(jpegBytes), 100, 100, new Options());
+
+    assertThat(result).isNotNull();
+    assertThat(result.get().getWidth()).isGreaterThan(0);
+    assertThat(trackingPool.standardBufferGetCount).isEqualTo(2);
+    assertThat(trackingPool.putCount).isEqualTo(trackingPool.getCount);
+    assertThat(byteArrayPool.getCoreArrayPool().getCurrentSize()).isEqualTo(initialPoolSize);
+  }
+
+  @Test
+  public void downsampler_inputStream_whenDecodeThrows_stillReleasesPooledBuffers() {
+    int initialPoolSize = seedArrayPool(4);
+    TrackingArrayPool trackingPool = new TrackingArrayPool(byteArrayPool);
+    DisplayMetrics metrics = new DisplayMetrics();
+    metrics.densityDpi = DisplayMetrics.DENSITY_DEFAULT;
+    Downsampler downsampler =
+        new Downsampler(parsers, metrics, new BitmapPoolAdapter(), trackingPool);
+    byte[] pngBytes = createSolidPngBytes(16, 16);
+
+    assertThrows(
+        IOException.class,
+        () ->
+            downsampler.decode(
+                new NonMarkableByteArrayInputStream(pngBytes),
+                16,
+                16,
+                new Options(),
+                new Downsampler.DecodeCallbacks() {
+                  @Override
+                  public void onObtainBounds() {}
+
+                  @Override
+                  public void onDecodeComplete(BitmapPool bitmapPool, Bitmap downsampled)
+                      throws IOException {
+                    throw new IOException("forced callback failure");
+                  }
+                }));
+
+    assertThat(trackingPool.standardBufferGetCount).isEqualTo(2);
+    assertThat(trackingPool.putCount).isEqualTo(trackingPool.getCount);
+    assertThat(byteArrayPool.getCoreArrayPool().getCurrentSize()).isEqualTo(initialPoolSize);
+  }
+
+  @Test
+  public void streamBitmapDecoder_withInputStreamRewinder_avoidsDoubleBufferingAndLeaks()
+      throws IOException {
+    int initialPoolSize = seedArrayPool(4);
+    TrackingArrayPool trackingPool = new TrackingArrayPool(byteArrayPool);
+    DisplayMetrics metrics = new DisplayMetrics();
+    metrics.densityDpi = DisplayMetrics.DENSITY_DEFAULT;
+    Downsampler downsampler =
+        new Downsampler(parsers, metrics, new BitmapPoolAdapter(), trackingPool);
+    StreamBitmapDecoder decoder = new StreamBitmapDecoder(downsampler, trackingPool);
+    byte[] jpegBytes = openResourceBytes(ROTATED_JPEG_RESOURCE_NAME);
+
+    InputStreamRewinder rewinder =
+        new InputStreamRewinder(new NonMarkableByteArrayInputStream(jpegBytes), trackingPool);
+    try {
+      // InputStreamRewinder checked out 1 stream buffer; decode must only check out inTempStorage.
+      assertThat(trackingPool.standardBufferGetCount).isEqualTo(1);
+      Resource<Bitmap> result = decoder.decode(rewinder.rewindAndGet(), 100, 100, new Options());
+      assertThat(result).isNotNull();
+      assertThat(result.get().getWidth()).isGreaterThan(0);
+      assertThat(trackingPool.standardBufferGetCount).isEqualTo(2);
+      assertThat(trackingPool.putCount).isEqualTo(trackingPool.getCount - 1);
+      assertThat(byteArrayPool.getCoreArrayPool().getCurrentSize())
+          .isEqualTo(initialPoolSize - ArrayPool.STANDARD_BUFFER_SIZE_BYTES);
+    } finally {
+      rewinder.cleanup();
+    }
+
+    assertThat(trackingPool.putCount).isEqualTo(trackingPool.getCount);
+    assertThat(byteArrayPool.getCoreArrayPool().getCurrentSize()).isEqualTo(initialPoolSize);
+  }
+
+  @Test
+  public void streamBitmapDecoder_withRawInputStream_allocatesSingleStreamBufferAndLeaksZero()
+      throws IOException {
+    int initialPoolSize = seedArrayPool(4);
+    TrackingArrayPool trackingPool = new TrackingArrayPool(byteArrayPool);
+    DisplayMetrics metrics = new DisplayMetrics();
+    metrics.densityDpi = DisplayMetrics.DENSITY_DEFAULT;
+    Downsampler downsampler =
+        new Downsampler(parsers, metrics, new BitmapPoolAdapter(), trackingPool);
+    StreamBitmapDecoder decoder = new StreamBitmapDecoder(downsampler, trackingPool);
+    byte[] jpegBytes = openResourceBytes(ROTATED_JPEG_RESOURCE_NAME);
+
+    Resource<Bitmap> result =
+        decoder.decode(new NonMarkableByteArrayInputStream(jpegBytes), 100, 100, new Options());
+
+    assertThat(result).isNotNull();
+    assertThat(result.get().getWidth()).isGreaterThan(0);
+    // 1 RecyclableBufferedInputStream buffer + 1 Downsampler inTempStorage buffer.
+    assertThat(trackingPool.standardBufferGetCount).isEqualTo(2);
+    assertThat(trackingPool.putCount).isEqualTo(trackingPool.getCount);
+    assertThat(byteArrayPool.getCoreArrayPool().getCurrentSize()).isEqualTo(initialPoolSize);
+  }
+
+  @Test
+  public void streamBitmapDecoder_whenStreamExceedsMarkReadLimit_preservesRewinderMarkAndReset()
+      throws IOException {
+    int initialPoolSize = seedArrayPool(4);
+    TrackingArrayPool trackingPool = new TrackingArrayPool(byteArrayPool);
+    DisplayMetrics metrics = new DisplayMetrics();
+    metrics.densityDpi = DisplayMetrics.DENSITY_DEFAULT;
+    Downsampler downsampler =
+        new Downsampler(parsers, metrics, new BitmapPoolAdapter(), trackingPool);
+    StreamBitmapDecoder decoder = new StreamBitmapDecoder(downsampler, trackingPool);
+
+    byte[] oversizedGarbage = new byte[6 * 1024 * 1024];
+    oversizedGarbage[0] = (byte) 0xAB;
+    InputStreamRewinder rewinder =
+        new InputStreamRewinder(
+            new NonMarkableByteArrayInputStream(oversizedGarbage), trackingPool);
+    try {
+      Resource<Bitmap> result = decoder.decode(rewinder.rewindAndGet(), 100, 100, new Options());
+      assertThat(result).isNull();
+
+      // MarkEnforcingInputStream prevents header parsing from overflowing the 5 MiB mark limit, so
+      // InputStreamRewinder can still rewind to byte 0 for subsequent decoders.
+      InputStream rewound = rewinder.rewindAndGet();
+      assertThat(rewound.read()).isEqualTo(0xAB);
+    } finally {
+      rewinder.cleanup();
+    }
+    assertThat(byteArrayPool.getCoreArrayPool().getCurrentSize()).isEqualTo(initialPoolSize);
+  }
+
+  @Test
+  public void streamBitmapDecoder_withImageLargerThanStandardBuffer_decodesAndFixesMarkLimit()
+      throws IOException {
+    int initialPoolSize = seedArrayPool(4);
+    TrackingArrayPool trackingPool = new TrackingArrayPool(byteArrayPool);
+    DisplayMetrics metrics = new DisplayMetrics();
+    metrics.densityDpi = DisplayMetrics.DENSITY_DEFAULT;
+    Downsampler downsampler =
+        new Downsampler(parsers, metrics, new BitmapPoolAdapter(), trackingPool);
+    StreamBitmapDecoder decoder = new StreamBitmapDecoder(downsampler, trackingPool);
+
+    byte[] largePngBytes = createNoisyPngBytes(300, 300);
+    assertThat(largePngBytes.length).isGreaterThan(ArrayPool.STANDARD_BUFFER_SIZE_BYTES);
+
+    Resource<Bitmap> result =
+        decoder.decode(
+            new NonMarkableByteArrayInputStream(largePngBytes), 300, 300, new Options());
+
+    assertThat(result).isNotNull();
+    assertThat(result.get().getWidth()).isEqualTo(300);
+    assertThat(result.get().getHeight()).isEqualTo(300);
+    assertThat(trackingPool.maxPutLength).isEqualTo(ArrayPool.STANDARD_BUFFER_SIZE_BYTES);
+    assertThat(byteArrayPool.getCoreArrayPool().getCurrentSize()).isEqualTo(initialPoolSize);
+  }
+
+  @Test
+  public void streamBitmapDecoder_whenStreamThrowsDuringDecode_propagatesIOExceptionAndCleansUp() {
+    int initialPoolSize = seedArrayPool(4);
+    TrackingArrayPool trackingPool = new TrackingArrayPool(byteArrayPool);
+    DisplayMetrics metrics = new DisplayMetrics();
+    metrics.densityDpi = DisplayMetrics.DENSITY_DEFAULT;
+    Downsampler downsampler =
+        new Downsampler(parsers, metrics, new BitmapPoolAdapter(), trackingPool);
+    StreamBitmapDecoder decoder = new StreamBitmapDecoder(downsampler, trackingPool);
+
+    final byte[] validHeader = createNoisyPngBytes(300, 300);
+    InputStream failingStream =
+        new InputStream() {
+          private int pos;
+
+          @Override
+          public int read() throws IOException {
+            throw new IOException("forced read failure");
+          }
+
+          @Override
+          public int read(byte[] b, int off, int len) throws IOException {
+            // Serve the first 256 bytes so inJustDecodeBounds succeeds, then fail mid-image.
+            if (pos == 0) {
+              int firstChunk = Math.min(len, 256);
+              System.arraycopy(validHeader, 0, b, off, firstChunk);
+              pos += firstChunk;
+              return firstChunk;
+            }
+            throw new IOException("forced stream failure");
+          }
+        };
+
+    assertThrows(
+        IOException.class, () -> decoder.decode(failingStream, 300, 300, new Options()));
+    assertThat(trackingPool.getCount).isEqualTo(trackingPool.putCount);
+    assertThat(byteArrayPool.getCoreArrayPool().getCurrentSize()).isEqualTo(initialPoolSize);
+  }
+
+  private int seedArrayPool(int count) {
+    for (int i = 0; i < count; i++) {
+      byteArrayPool.put(new byte[ArrayPool.STANDARD_BUFFER_SIZE_BYTES]);
+    }
+    return byteArrayPool.getCoreArrayPool().getCurrentSize();
+  }
+
+  private static byte[] createNoisyPngBytes(int width, int height) {
+    Bitmap bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+    Random random = new Random(42L);
+    int[] pixels = new int[width * height];
+    for (int i = 0; i < pixels.length; i++) {
+      pixels[i] = 0xFF000000 | random.nextInt(0x00FFFFFF);
+    }
+    bmp.setPixels(pixels, 0, width, 0, 0, width, height);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    assertThat(bmp.compress(Bitmap.CompressFormat.PNG, 100, out)).isTrue();
+    return out.toByteArray();
+  }
+
+  private static final class NonMarkableByteArrayInputStream extends FilterInputStream {
+    NonMarkableByteArrayInputStream(byte[] bytes) {
+      super(new ByteArrayInputStream(bytes));
+    }
+
+    @Override
+    public boolean markSupported() {
+      return false;
+    }
+
+    @Override
+    public synchronized void mark(int readlimit) {
+      // No-op.
+    }
+
+    @Override
+    public synchronized void reset() throws IOException {
+      throw new IOException("mark/reset not supported");
+    }
+  }
+
+  private static final class TrackingArrayPool implements ArrayPool {
+    private final ArrayPool delegate;
+    int getCount;
+    int putCount;
+    int standardBufferGetCount;
+    int maxPutLength;
+
+    TrackingArrayPool(ArrayPool delegate) {
+      this.delegate = delegate;
+    }
+
+    @Deprecated
+    @Override
+    public <T> void put(T array, Class<T> arrayClass) {
+      put(array);
+    }
+
+    @Override
+    public <T> void put(T array) {
+      putCount++;
+      if (array instanceof byte[]) {
+        maxPutLength = Math.max(maxPutLength, ((byte[]) array).length);
+      }
+      delegate.put(array);
+    }
+
+    @Override
+    public <T> T get(int size, Class<T> arrayClass) {
+      getCount++;
+      if (size >= ArrayPool.STANDARD_BUFFER_SIZE_BYTES) {
+        standardBufferGetCount++;
+      }
+      return delegate.get(size, arrayClass);
+    }
+
+    @Override
+    public <T> T getExact(int size, Class<T> arrayClass) {
+      getCount++;
+      if (size >= ArrayPool.STANDARD_BUFFER_SIZE_BYTES) {
+        standardBufferGetCount++;
+      }
+      return delegate.getExact(size, arrayClass);
+    }
+
+    @Override
+    public void clearMemory() {
+      delegate.clearMemory();
+    }
+
+    @Override
+    public void trimMemory(int level) {
+      delegate.trimMemory(level);
+    }
   }
 
   private Downsampler createDownsampler() {

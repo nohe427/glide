@@ -40,6 +40,8 @@ interface ImageReader {
 
   void stopGrowingBuffers();
 
+  void cleanup();
+
   final class ByteArrayReader implements ImageReader {
 
     private final byte[] bytes;
@@ -75,6 +77,9 @@ interface ImageReader {
 
     @Override
     public void stopGrowingBuffers() {}
+
+    @Override
+    public void cleanup() {}
   }
 
   final class FileReader implements ImageReader {
@@ -160,6 +165,9 @@ interface ImageReader {
 
     @Override
     public void stopGrowingBuffers() {}
+
+    @Override
+    public void cleanup() {}
   }
 
   final class ByteBufferReader implements ImageReader {
@@ -215,50 +223,111 @@ interface ImageReader {
     @Override
     public void stopGrowingBuffers() {}
 
+    @Override
+    public void cleanup() {}
+
     private InputStream stream() {
       return ByteBufferUtil.toStream(ByteBufferUtil.rewind(buffer));
     }
   }
 
   final class InputStreamImageReader implements ImageReader {
-    private final InputStreamRewinder dataRewinder;
+    @Nullable private final InputStreamRewinder dataRewinder;
+    @Nullable private final RecyclableBufferedInputStream bufferedStream;
+    @Nullable private final InputStream stream;
     private final ArrayPool byteArrayPool;
     private final List<ImageHeaderParser> parsers;
+    private boolean markLimitFixed;
 
     InputStreamImageReader(
         InputStream is, List<ImageHeaderParser> parsers, ArrayPool byteArrayPool) {
+      this(
+          is instanceof RecyclableBufferedInputStream ? (RecyclableBufferedInputStream) is : null,
+          is,
+          parsers,
+          byteArrayPool);
+    }
+
+    InputStreamImageReader(
+        @Nullable RecyclableBufferedInputStream bufferedStream,
+        InputStream stream,
+        List<ImageHeaderParser> parsers,
+        ArrayPool byteArrayPool) {
       this.byteArrayPool = Preconditions.checkNotNull(byteArrayPool);
       this.parsers = Preconditions.checkNotNull(parsers);
+      if (bufferedStream != null) {
+        this.dataRewinder = null;
+        this.bufferedStream = bufferedStream;
+        this.stream = Preconditions.checkNotNull(stream);
+        this.bufferedStream.mark(ImageHeaderParserUtils.MARK_READ_LIMIT);
+      } else {
+        this.dataRewinder = new InputStreamRewinder(stream, byteArrayPool);
+        this.bufferedStream = null;
+        this.stream = null;
+      }
+    }
 
-      dataRewinder = new InputStreamRewinder(is, byteArrayPool);
+    private InputStream rewindStream() throws IOException {
+      if (dataRewinder != null) {
+        return dataRewinder.rewindAndGet();
+      }
+      stream.reset();
+      return stream;
     }
 
     @Nullable
     @Override
     public Bitmap decodeBitmap(BitmapFactory.Options options) throws IOException {
-      InputStream inputStream = dataRewinder.rewindAndGet();
-      return GlideBitmapFactory.decodeStream(inputStream, options, this);
+      InputStream inputStream = rewindStream();
+      boolean enforceBoundsMark = dataRewinder == null && options.inJustDecodeBounds;
+      if (enforceBoundsMark) {
+        inputStream.mark(ImageHeaderParserUtils.MARK_READ_LIMIT);
+      }
+      try {
+        return GlideBitmapFactory.decodeStream(inputStream, options, this);
+      } finally {
+        if (enforceBoundsMark) {
+          inputStream.reset();
+        }
+      }
     }
 
     @Override
     public ImageHeaderParser.ImageType getImageType() throws IOException {
-      return ImageHeaderParserUtils.getType(parsers, dataRewinder.rewindAndGet(), byteArrayPool);
+      return ImageHeaderParserUtils.getType(parsers, rewindStream(), byteArrayPool);
     }
 
     @Override
     public int getImageOrientation() throws IOException {
-      return ImageHeaderParserUtils.getOrientation(
-          parsers, dataRewinder.rewindAndGet(), byteArrayPool);
+      return ImageHeaderParserUtils.getOrientation(parsers, rewindStream(), byteArrayPool);
     }
 
     @Override
     public boolean hasJpegMpf() throws IOException {
-      return ImageHeaderParserUtils.hasJpegMpf(parsers, dataRewinder.rewindAndGet(), byteArrayPool);
+      try {
+        return ImageHeaderParserUtils.hasJpegMpf(parsers, rewindStream(), byteArrayPool);
+      } finally {
+        if (markLimitFixed) {
+          stopGrowingBuffers();
+        }
+      }
     }
 
     @Override
     public void stopGrowingBuffers() {
-      dataRewinder.fixMarkLimits();
+      markLimitFixed = true;
+      if (dataRewinder != null) {
+        dataRewinder.fixMarkLimits();
+      } else if (bufferedStream != null) {
+        bufferedStream.fixMarkLimit();
+      }
+    }
+
+    @Override
+    public void cleanup() {
+      if (dataRewinder != null) {
+        dataRewinder.cleanup();
+      }
     }
   }
 
@@ -303,6 +372,11 @@ interface ImageReader {
     @Override
     public void stopGrowingBuffers() {
       // Nothing to do here.
+    }
+
+    @Override
+    public void cleanup() {
+      dataRewinder.cleanup();
     }
   }
 }

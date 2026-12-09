@@ -46,22 +46,25 @@ public class StreamBitmapDecoder implements ResourceDecoder<InputStream, Bitmap>
       ownsBufferedStream = true;
     }
 
-    // Use to retrieve exceptions thrown while reading.
-    // TODO(#126): when the framework no longer returns partially decoded Bitmaps or provides a
-    // way to determine if a Bitmap is partially decoded, consider removing.
-    ExceptionPassthroughInputStream exceptionStream =
-        ExceptionPassthroughInputStream.obtain(bufferedStream);
-
-    // Use to read data.
-    // Ensures that we can always reset after reading an image header so that we can still
-    // attempt to decode the full image even when the header decode fails and/or overflows our read
-    // buffer. See #283.
-    MarkEnforcingInputStream invalidatingStream = new MarkEnforcingInputStream(exceptionStream);
-    UntrustedCallbacks callbacks = new UntrustedCallbacks(bufferedStream, exceptionStream);
+    ExceptionPassthroughInputStream exceptionStream = null;
     try {
-      return downsampler.decode(invalidatingStream, width, height, options, callbacks);
+      // Use to retrieve exceptions thrown while reading.
+      // TODO(#126): when the framework no longer returns partially decoded Bitmaps or provides a
+      // way to determine if a Bitmap is partially decoded, consider removing.
+      exceptionStream = ExceptionPassthroughInputStream.obtain(bufferedStream);
+
+      // Use to read data.
+      // Ensures that we can always reset after reading an image header so that we can still
+      // attempt to decode the full image even when the header decode fails and/or overflows our
+      // read buffer. See #283.
+      MarkEnforcingInputStream invalidatingStream = new MarkEnforcingInputStream(exceptionStream);
+      UntrustedCallbacks callbacks = new UntrustedCallbacks(bufferedStream, exceptionStream);
+      return downsampler.decode(
+          bufferedStream, invalidatingStream, width, height, options, callbacks);
     } finally {
-      exceptionStream.release();
+      if (exceptionStream != null) {
+        exceptionStream.release();
+      }
       if (ownsBufferedStream) {
         bufferedStream.release();
       }

@@ -263,6 +263,22 @@ public final class Downsampler {
         callbacks);
   }
 
+  Resource<Bitmap> decode(
+      RecyclableBufferedInputStream bufferedStream,
+      InputStream stream,
+      int requestedWidth,
+      int requestedHeight,
+      Options options,
+      DecodeCallbacks callbacks)
+      throws IOException {
+    return decode(
+        new ImageReader.InputStreamImageReader(bufferedStream, stream, parsers, byteArrayPool),
+        requestedWidth,
+        requestedHeight,
+        options,
+        callbacks);
+  }
+
   @VisibleForTesting
   void decode(byte[] bytes, int requestedWidth, int requestedHeight, Options options)
       throws IOException {
@@ -305,18 +321,20 @@ public final class Downsampler {
       Options options,
       DecodeCallbacks callbacks)
       throws IOException {
-    byte[] bytesForOptions = byteArrayPool.get(ArrayPool.STANDARD_BUFFER_SIZE_BYTES, byte[].class);
-    BitmapFactory.Options bitmapFactoryOptions = getDefaultOptions();
-    bitmapFactoryOptions.inTempStorage = bytesForOptions;
-
-    DecodeFormat decodeFormat = options.get(DECODE_FORMAT);
-    PreferredColorSpace preferredColorSpace = options.get(PREFERRED_COLOR_SPACE);
-    DownsampleStrategy downsampleStrategy = options.get(DownsampleStrategy.OPTION);
-    boolean fixBitmapToRequestedDimensions = options.get(FIX_BITMAP_SIZE_TO_REQUESTED_DIMENSIONS);
-    boolean isHardwareConfigAllowed =
-        options.get(ALLOW_HARDWARE_CONFIG) != null && options.get(ALLOW_HARDWARE_CONFIG);
-
+    byte[] bytesForOptions = null;
+    BitmapFactory.Options bitmapFactoryOptions = null;
     try {
+      bytesForOptions = byteArrayPool.get(ArrayPool.STANDARD_BUFFER_SIZE_BYTES, byte[].class);
+      bitmapFactoryOptions = getDefaultOptions();
+      bitmapFactoryOptions.inTempStorage = bytesForOptions;
+
+      DecodeFormat decodeFormat = options.get(DECODE_FORMAT);
+      PreferredColorSpace preferredColorSpace = options.get(PREFERRED_COLOR_SPACE);
+      DownsampleStrategy downsampleStrategy = options.get(DownsampleStrategy.OPTION);
+      boolean fixBitmapToRequestedDimensions = options.get(FIX_BITMAP_SIZE_TO_REQUESTED_DIMENSIONS);
+      boolean isHardwareConfigAllowed =
+          options.get(ALLOW_HARDWARE_CONFIG) != null && options.get(ALLOW_HARDWARE_CONFIG);
+
       Bitmap result =
           decodeFromWrappedStreams(
               imageReader,
@@ -331,8 +349,13 @@ public final class Downsampler {
               callbacks);
       return BitmapResource.obtain(result, bitmapPool);
     } finally {
-      releaseOptions(bitmapFactoryOptions);
-      byteArrayPool.put(bytesForOptions);
+      if (bitmapFactoryOptions != null) {
+        releaseOptions(bitmapFactoryOptions);
+      }
+      if (bytesForOptions != null) {
+        byteArrayPool.put(bytesForOptions);
+      }
+      imageReader.cleanup();
     }
   }
 

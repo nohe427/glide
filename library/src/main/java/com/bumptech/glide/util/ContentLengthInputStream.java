@@ -15,7 +15,7 @@ public final class ContentLengthInputStream extends FilterInputStream {
   private static final int UNKNOWN = -1;
 
   private final long contentLength;
-  private int readSoFar;
+  private long readSoFar;
 
   @NonNull
   public static InputStream obtain(
@@ -49,7 +49,9 @@ public final class ContentLengthInputStream extends FilterInputStream {
 
   @Override
   public synchronized int available() throws IOException {
-    return (int) Math.max(contentLength - readSoFar, in.available());
+    return (int)
+        Math.min(
+            (long) Integer.MAX_VALUE, Math.max(contentLength - readSoFar, (long) in.available()));
   }
 
   @Override
@@ -67,6 +69,15 @@ public final class ContentLengthInputStream extends FilterInputStream {
   @Override
   public synchronized int read(byte[] buffer, int byteOffset, int byteCount) throws IOException {
     return checkReadSoFarOrThrow(super.read(buffer, byteOffset, byteCount));
+  }
+
+  @Override
+  public synchronized long skip(long byteCount) throws IOException {
+    long skipped = super.skip(byteCount);
+    if (skipped > 0) {
+      readSoFar += skipped;
+    }
+    return skipped;
   }
 
   private int checkReadSoFarOrThrow(int read) throws IOException {
