@@ -1,4 +1,5 @@
 @file:OptIn(ExperimentalWasmJsInterop::class)
+@file:Suppress("MagicNumber", "TooManyFunctions")
 
 package com.bumptech.glide.compose.resources
 
@@ -27,6 +28,8 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -281,6 +284,311 @@ class WasmComposeResourceUriReaderAndCancellationTest {
         }
     }
 
+    @Test
+    fun jsArrayBufferToByteArrayCoversChunkBoundariesAndLargePayloads() = runTest {
+        withTestComposeResourcesEnvironment {
+            val sizes =
+                listOf(
+                    0,
+                    1,
+                    2,
+                    7,
+                    8,
+                    9,
+                    15,
+                    16,
+                    17,
+                    63,
+                    64,
+                    65,
+                    1023,
+                    1024,
+                    65_535,
+                    65_536,
+                    65_537,
+                    131_071,
+                    131_072,
+                    131_073,
+                    262_144,
+                    1_048_576,
+                )
+            for (size in sizes) {
+                val expected = buildDeterministicBytes(size)
+                assertContentEquals(
+                    expected,
+                    jsArrayBufferToByteArray(jsBuildDeterministicArrayBuffer(size)),
+                    "jsArrayBufferToByteArray mismatch for size=$size",
+                )
+            }
+
+            for (size in listOf(0, 1, 65_535, 65_536, 65_537, 262_144, 1_048_576)) {
+                val expected = buildDeterministicBytes(size)
+                val fetchState = jsInstallStaticPayloadFetchMock(size)
+                try {
+                    val actual =
+                        fetchWasmResourceUriBytes("/composeResources/test/payload_$size.bin")
+                    assertContentEquals(
+                        expected,
+                        actual,
+                        "fetchWasmResourceUriBytes mismatch for size=$size",
+                    )
+                } finally {
+                    jsRestoreFetchMock(fetchState)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun jsArrayBufferToByteArrayPreservesFullByteRangeAcrossTailLengths() {
+        val allBytes = ByteArray(256) { it.toByte() }
+        for (tail in 0..7) {
+            val input =
+                ByteArray(allBytes.size + tail) { idx ->
+                    if (idx < allBytes.size) allBytes[idx] else (0xFF - idx).toByte()
+                }
+            assertContentEquals(
+                input,
+                jsArrayBufferToByteArray(jsBuildArrayBufferFromByteArray(input)),
+                "Full 0..255 byte range mismatch for tail=$tail",
+            )
+        }
+    }
+
+    @Test
+    fun jsArrayBufferToByteArrayUsesChunkedBulkCopyWithZeroPerByteReads() = runTest {
+        withTestComposeResourcesEnvironment {
+            val savedUint8 = jsSaveUint8ArrayConstructor()
+            try {
+                val counter = jsInstallUint8ArrayCountingWrapper()
+                val cases =
+                    listOf(0 to 0, 1 to 1, 65_536 to 1, 65_537 to 2, 262_144 to 4, 1_048_576 to 16)
+                for ((size, expectedChunks) in cases) {
+                    val expected = buildDeterministicBytes(size)
+                    val arrayBuffer = jsBuildDeterministicArrayBuffer(size)
+
+                    jsResetUint8ArrayCounters(counter)
+                    val directActual = jsArrayBufferToByteArray(arrayBuffer)
+                    assertContentEquals(expected, directActual)
+                    assertEquals(0, jsReadCounterInt(counter, "indexReads"))
+                    assertEquals(expectedChunks, jsReadCounterInt(counter, "subarrayCalls"))
+                    assertEquals(1, jsReadCounterInt(counter, "newFromBufferCalls"))
+                    assertEquals(1, jsReadCounterInt(counter, "lengthReads"))
+
+                    val fetchState = jsInstallStaticPayloadFetchMock(size)
+                    try {
+                        jsResetUint8ArrayCounters(counter)
+                        val fetchedActual =
+                            fetchWasmResourceUriBytes("/composeResources/test/chunk_$size.bin")
+                        assertContentEquals(expected, fetchedActual)
+                        val newFromBuf = jsReadCounterInt(counter, "newFromBufferCalls")
+                        val lenReads = jsReadCounterInt(counter, "lengthReads")
+                        val idxReads = jsReadCounterInt(counter, "indexReads")
+                        val subCalls = jsReadCounterInt(counter, "subarrayCalls")
+                        assertEquals(0, idxReads)
+                        assertEquals(expectedChunks, subCalls)
+                        assertEquals(1, newFromBuf)
+                        assertEquals(1, lenReads)
+                        val totalInterop = newFromBuf + lenReads + idxReads + subCalls
+                        println(
+                            "INTEROP_COUNT size=$size newFromBuf=$newFromBuf lenReads=$lenReads " +
+                                "indexReads=$idxReads subarrayCalls=$subCalls " +
+                                "totalInterop=$totalInterop"
+                        )
+                    } finally {
+                        jsRestoreFetchMock(fetchState)
+                    }
+                }
+            } finally {
+                jsRestoreUint8ArrayConstructor(savedUint8)
+            }
+        }
+    }
+
+    @Test
+    fun jsArrayBufferToByteArrayFallsBackWhenLinearMemoryIsUnavailableOrDetached() = runTest {
+        val originalProvider = wasmResourceLinearMemoryProvider
+        val testSizes = listOf(0, 1, 17, 65_537, 131_073)
+        try {
+            val brokenProviders: List<() -> JsAny?> =
+                listOf(
+                    { null },
+                    { error("Simulated missing wasmMemory") },
+                    { jsCreateMemoryWithoutBuffer() },
+                    { jsCreateMemoryWithThrowingBufferGetter() },
+                    { jsCreateMemoryWithDetachedBuffer() },
+                    { jsCreateFailAfterFirstReadMemory(originalProvider()!!) },
+                )
+            for (provider in brokenProviders) {
+                wasmResourceLinearMemoryProvider = provider
+                for (size in testSizes) {
+                    val expected = buildDeterministicBytes(size)
+                    val buffer = jsBuildDeterministicArrayBuffer(size)
+                    assertContentEquals(expected, jsArrayBufferToByteArray(buffer))
+                }
+            }
+        } finally {
+            wasmResourceLinearMemoryProvider = originalProvider
+        }
+
+        val memory = wasmResourceLinearMemoryProvider()!!
+        val preGrow = buildDeterministicBytes(131_073)
+        assertContentEquals(
+            preGrow,
+            jsArrayBufferToByteArray(jsBuildDeterministicArrayBuffer(131_073)),
+        )
+        val prevBuffer = jsReadMemoryBuffer(memory)
+        val grewPages = jsGrowWasmMemory(memory, 1)
+        assertTrue(grewPages >= 0, "Expected WebAssembly.Memory.grow(1) to succeed")
+        assertEquals(0, jsArrayBufferByteLength(prevBuffer))
+        val postGrow = buildDeterministicBytes(131_073)
+        assertContentEquals(
+            postGrow,
+            jsArrayBufferToByteArray(jsBuildDeterministicArrayBuffer(131_073)),
+        )
+    }
+
+    @Test
+    fun wasmResourceFetchInteropThroughputSmokeLogsTimingsDeterministically() = runTest {
+        withTestComposeResourcesEnvironment {
+            for (size in listOf(0, 262_144, 1_048_576)) {
+                val expected = buildDeterministicBytes(size)
+                val ab = jsBuildDeterministicArrayBuffer(size)
+                val iters = if (size >= 1_048_576) 10 else 20
+                repeat(3) { assertEquals(size, jsArrayBufferToByteArray(ab).size) }
+                val directPerfStart = jsPerformanceNow()
+                val directMonoStart = TimeSource.Monotonic.markNow()
+                var lastDirect = ByteArray(0)
+                repeat(iters) { lastDirect = jsArrayBufferToByteArray(ab) }
+                val directPerfMs = (jsPerformanceNow() - directPerfStart) / iters
+                val directMonoMs = directMonoStart.elapsedNow().inWholeMicroseconds / 1000.0 / iters
+                assertContentEquals(expected, lastDirect)
+
+                val fetchState = jsInstallStaticPayloadFetchMock(size)
+                try {
+                    repeat(3) {
+                        val warmup =
+                            fetchWasmResourceUriBytes("/composeResources/test/bench_$size.bin")
+                        assertEquals(size, warmup.size)
+                    }
+                    val perfStart = jsPerformanceNow()
+                    val monoStart = TimeSource.Monotonic.markNow()
+                    var lastFetched = ByteArray(0)
+                    repeat(iters) {
+                        lastFetched =
+                            fetchWasmResourceUriBytes("/composeResources/test/bench_$size.bin")
+                    }
+                    val fetchPerfMs = (jsPerformanceNow() - perfStart) / iters
+                    val fetchMonoMs = monoStart.elapsedNow().inWholeMicroseconds / 1000.0 / iters
+                    assertContentEquals(expected, lastFetched)
+                    println(
+                        "BENCH_TIMING size=$size iters=$iters " +
+                            "directPerfMs=$directPerfMs directMonoMs=$directMonoMs " +
+                            "fetchPerfMs=$fetchPerfMs fetchMonoMs=$fetchMonoMs"
+                    )
+                } finally {
+                    jsRestoreFetchMock(fetchState)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun fetchWasmResourceUriBytesRejectsCleanlyWithoutHangingOnExoticJsErrors() =
+        runTest(timeout = 5.seconds) {
+            withTestComposeResourcesEnvironment {
+                val expectedSubstrings =
+                    listOf(
+                        "nullProtoEmpty" to "",
+                        "nullProtoWithMessage" to "null-proto error",
+                        "symbol" to "Symbol(boom-symbol)",
+                        "throwingMessageGetter" to "",
+                        "throwingToString" to "",
+                        "throwingMessageObjectToString" to "",
+                        "throwingProxy" to "",
+                        "nullValue" to "Unknown JS error",
+                        "undefinedValue" to "Unknown JS error",
+                        "stringValue" to "string-rejection-error",
+                        "errorObject" to "standard-js-error",
+                    )
+                for ((kind, expectedSubstring) in expectedSubstrings) {
+                    assertRejectingFetchKind(kind, rejectOnArrayBuffer = false, expectedSubstring)
+                    assertRejectingFetchKind(kind, rejectOnArrayBuffer = true, expectedSubstring)
+                }
+
+                for (nonThenableKind in listOf("nonThenable", "throwingThenGetter")) {
+                    val state = jsInstallNonThenableFetchMock(nonThenableKind)
+                    try {
+                        assertFailsWith<IllegalStateException>(
+                            "Expected IllegalStateException for $nonThenableKind"
+                        ) {
+                            fetchWasmResourceUriBytes("/composeResources/test/$nonThenableKind.png")
+                        }
+                    } finally {
+                        jsRestoreFetchMock(state)
+                    }
+                }
+            }
+        }
+
+    private suspend fun assertRejectingFetchKind(
+        kind: String,
+        rejectOnArrayBuffer: Boolean,
+        expectedSubstring: String,
+    ) {
+        val state = jsInstallRejectingFetchMock(kind, rejectOnArrayBuffer = rejectOnArrayBuffer)
+        val stage = if (rejectOnArrayBuffer) "arrayBuffer()" else "fetch()"
+        try {
+            val ex =
+                assertFailsWith<IllegalStateException>(
+                    "Expected rejection during $stage for kind=$kind"
+                ) {
+                    fetchWasmResourceUriBytes("/composeResources/test/${stage}_$kind.png")
+                }
+            val msg = ex.message.orEmpty()
+            assertTrue(msg.isNotEmpty(), "Expected non-empty message for $stage kind=$kind")
+            if (expectedSubstring.isNotEmpty()) {
+                assertTrue(
+                    msg.contains(expectedSubstring),
+                    "Expected '$expectedSubstring' in '$msg' for $stage kind=$kind",
+                )
+            }
+        } finally {
+            jsRestoreFetchMock(state)
+        }
+    }
+
+    @Test
+    fun awaitJsPromiseSingleShotResumptionHandlesDoubleSettlementAndCancellation() =
+        runTest(timeout = 5.seconds) {
+            val doubleRejectThenable = jsCreateDoubleRejectThenable()
+            val rejectEx =
+                assertFailsWith<IllegalStateException> { awaitJsPromise(doubleRejectThenable) }
+            assertTrue(rejectEx.message.orEmpty().isNotEmpty())
+
+            val fulfillThenReject = jsCreateFulfillThenRejectThenable()
+            val value = awaitJsPromise(fulfillThenReject)
+            assertTrue(value != null)
+
+            val rejectThenThrow = jsCreateRejectThenThrowThenable()
+            assertFailsWith<IllegalStateException> { awaitJsPromise(rejectThenThrow) }
+
+            val deferredReject = jsCreateDeferredRejectPromise()
+            var cancelled = false
+            val job =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    awaitJsPromise(jsDeferredPromise(deferredReject)) { cancelled = true }
+                }
+            job.cancel()
+            jsTriggerDeferredRejectNullProto(deferredReject)
+            awaitMicrotaskYield()
+            assertTrue(cancelled)
+            assertFailsWith<CancellationException> { job.await() }
+        }
+
+    private fun buildDeterministicBytes(size: Int): ByteArray =
+        ByteArray(size) { index -> ((index * 31 + 17) and 0xFF).toByte() }
+
     private fun coreArrayPool() =
         com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool()
 
@@ -420,3 +728,268 @@ private fun jsRestoreFetchMock(state: JsAny): Unit =
             if (globalThis.window) globalThis.window.fetch = state.prevWindowFetch;
         }"""
     )
+
+private fun jsPerformanceNow(): Double =
+    js(
+        "typeof performance !== 'undefined' && typeof performance.now === 'function' ? " +
+            "performance.now() : Date.now()"
+    )
+
+private fun jsInstallStaticPayloadFetchMock(size: Int): JsAny =
+    js(
+        """(() => {
+            const buf = new ArrayBuffer(size);
+            const view = new Uint8Array(buf);
+            for (let i = 0; i < size; i++) {
+                view[i] = (i * 31 + 17) & 0xFF;
+            }
+            const state = {
+                prevFetch: globalThis.fetch,
+                prevWindowFetch: globalThis.window ? globalThis.window.fetch : undefined,
+            };
+            const mockFetch = () => Promise.resolve({
+                ok: true,
+                status: 200,
+                arrayBuffer: () => Promise.resolve(buf),
+            });
+            globalThis.fetch = mockFetch;
+            if (globalThis.window) globalThis.window.fetch = mockFetch;
+            return state;
+        })()"""
+    )
+
+private fun jsSaveUint8ArrayConstructor(): JsAny = js("globalThis.Uint8Array")
+
+private fun jsRestoreUint8ArrayConstructor(orig: JsAny): Unit =
+    js("{ globalThis.Uint8Array = orig; }")
+
+private fun jsInstallUint8ArrayCountingWrapper(): JsAny =
+    js(
+        """(() => {
+            const Orig = globalThis.Uint8Array;
+            const counts = {
+                newFromBufferCalls: 0,
+                lengthReads: 0,
+                indexReads: 0,
+                subarrayCalls: 0,
+            };
+            const wrap = (raw) => new Proxy(raw, {
+                get(target, prop) {
+                    if (prop === 'length') {
+                        counts.lengthReads += 1;
+                        return target.length;
+                    }
+                    if (prop === 'subarray') {
+                        counts.subarrayCalls += 1;
+                        return (s, e) => target.subarray(s, e);
+                    }
+                    if (typeof prop === 'string' && /^(0|[1-9][0-9]*)$/.test(prop)) {
+                        counts.indexReads += 1;
+                    }
+                    const v = Reflect.get(target, prop, target);
+                    return typeof v === 'function' ? v.bind(target) : v;
+                },
+            });
+            globalThis.Uint8Array = function(...args) {
+                if (args.length === 1 && args[0] instanceof ArrayBuffer) {
+                    counts.newFromBufferCalls += 1;
+                    return wrap(new Orig(args[0]));
+                }
+                return new Orig(...args);
+            };
+            globalThis.Uint8Array.prototype = Orig.prototype;
+            return counts;
+        })()"""
+    )
+
+private fun jsResetUint8ArrayCounters(counter: JsAny): Unit =
+    js(
+        """{
+            counter.newFromBufferCalls = 0;
+            counter.lengthReads = 0;
+            counter.indexReads = 0;
+            counter.subarrayCalls = 0;
+        }"""
+    )
+
+private fun jsReadCounterInt(counter: JsAny, prop: String): Int = js("counter[prop] | 0")
+
+private fun jsBuildDeterministicArrayBuffer(size: Int): JsAny =
+    js(
+        """(() => {
+            const buf = new ArrayBuffer(size);
+            const view = new Uint8Array(buf);
+            for (let i = 0; i < size; i++) {
+                view[i] = (i * 31 + 17) & 0xFF;
+            }
+            return buf;
+        })()"""
+    )
+
+private fun jsBuildArrayBufferFromByteArray(bytes: ByteArray): JsAny {
+    val arr = jsNewTestUint8Array(bytes.size)
+    for (i in bytes.indices) {
+        jsSetTestUint8ArrayByte(arr, i, bytes[i].toInt() and 0xFF)
+    }
+    return jsUint8ArrayBuffer(arr)
+}
+
+private fun jsNewTestUint8Array(length: Int): JsAny = js("new Uint8Array(length)")
+
+private fun jsSetTestUint8ArrayByte(arr: JsAny, index: Int, value: Int): Unit =
+    js("{ arr[index] = value; }")
+
+private fun jsUint8ArrayBuffer(arr: JsAny): JsAny = js("arr.buffer")
+
+private fun jsCreateMemoryWithoutBuffer(): JsAny = js("({})")
+
+private fun jsCreateMemoryWithThrowingBufferGetter(): JsAny =
+    js("({ get buffer() { throw new Error('Simulated buffer access error'); } })")
+
+private fun jsCreateMemoryWithDetachedBuffer(): JsAny = js("({ buffer: new ArrayBuffer(0) })")
+
+private fun jsCreateFailAfterFirstReadMemory(realMemory: JsAny): JsAny =
+    js(
+        """{
+            let reads = 0;
+            return {
+                get buffer() {
+                    reads += 1;
+                    return reads === 1 ? realMemory.buffer : null;
+                }
+            };
+        }"""
+    )
+
+private fun jsReadMemoryBuffer(memory: JsAny): JsAny = js("memory.buffer")
+
+private fun jsGrowWasmMemory(memory: JsAny, pages: Int): Int = js("memory.grow(pages) | 0")
+
+private fun jsArrayBufferByteLength(buffer: JsAny): Int = js("buffer.byteLength | 0")
+
+private fun jsInstallRejectingFetchMock(kind: String, rejectOnArrayBuffer: Boolean): JsAny =
+    js(
+        """(() => {
+            const makeReason = () => {
+                switch (kind) {
+                    case 'nullProtoEmpty':
+                        return Object.create(null);
+                    case 'nullProtoWithMessage':
+                        return Object.assign(Object.create(null), { message: 'null-proto error' });
+                    case 'symbol':
+                        return Symbol('boom-symbol');
+                    case 'throwingMessageGetter':
+                        return {
+                            get message() { throw new Error('Hostile message getter'); },
+                            toString() { throw new Error('Hostile toString'); },
+                        };
+                    case 'throwingToString':
+                        return {
+                            toString() { throw new Error('Hostile toString'); },
+                        };
+                    case 'throwingMessageObjectToString':
+                        return {
+                            message: {
+                                toString() { throw new Error('Hostile message.toString'); },
+                            },
+                        };
+                    case 'throwingProxy':
+                        return new Proxy({}, {
+                            get() { throw new Error('Hostile proxy get trap'); },
+                        });
+                    case 'nullValue':
+                        return null;
+                    case 'undefinedValue':
+                        return undefined;
+                    case 'stringValue':
+                        return 'string-rejection-error';
+                    default:
+                        return new Error('standard-js-error');
+                }
+            };
+            const state = {
+                prevFetch: globalThis.fetch,
+                prevWindowFetch: globalThis.window ? globalThis.window.fetch : undefined,
+            };
+            const mockFetch = () => {
+                if (!rejectOnArrayBuffer) {
+                    return Promise.reject(makeReason());
+                }
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    arrayBuffer: () => Promise.reject(makeReason()),
+                });
+            };
+            globalThis.fetch = mockFetch;
+            if (globalThis.window) globalThis.window.fetch = mockFetch;
+            return state;
+        })()"""
+    )
+
+private fun jsInstallNonThenableFetchMock(kind: String): JsAny =
+    js(
+        """(() => {
+            const state = {
+                prevFetch: globalThis.fetch,
+                prevWindowFetch: globalThis.window ? globalThis.window.fetch : undefined,
+            };
+            const mockFetch = () => {
+                if (kind === 'throwingThenGetter') {
+                    return {
+                        get then() { throw new Error('Hostile then getter'); },
+                    };
+                }
+                return {};
+            };
+            globalThis.fetch = mockFetch;
+            if (globalThis.window) globalThis.window.fetch = mockFetch;
+            return state;
+        })()"""
+    )
+
+private fun jsCreateDoubleRejectThenable(): JsAny =
+    js(
+        """({
+            then(_onFulfilled, onRejected) {
+                onRejected(Object.create(null));
+                onRejected(new Error('second rejection'));
+            }
+        })"""
+    )
+
+private fun jsCreateFulfillThenRejectThenable(): JsAny =
+    js(
+        """({
+            then(onFulfilled, onRejected) {
+                onFulfilled({ ok: true });
+                onRejected(Object.create(null));
+            }
+        })"""
+    )
+
+private fun jsCreateRejectThenThrowThenable(): JsAny =
+    js(
+        """({
+            then(_onFulfilled, onRejected) {
+                onRejected(Symbol('first-reject'));
+                throw new Error('sync throw after reject');
+            }
+        })"""
+    )
+
+private fun jsCreateDeferredRejectPromise(): JsAny =
+    js(
+        """(() => {
+            const box = { promise: null, reject: null };
+            box.promise = new Promise((_resolve, reject) => {
+                box.reject = reject;
+            });
+            return box;
+        })()"""
+    )
+
+private fun jsDeferredPromise(box: JsAny): JsAny = js("box.promise")
+
+private fun jsTriggerDeferredRejectNullProto(box: JsAny): Unit =
+    js("{ box.reject(Object.create(null)); }")
