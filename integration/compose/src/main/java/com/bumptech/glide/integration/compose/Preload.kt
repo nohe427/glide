@@ -94,6 +94,50 @@ public fun <DataT : Any> rememberGlidePreloadingData(
     numberOfItemsToPreload: Int = DEFAULT_ITEMS_TO_PRELOAD,
     fixedVisibleItemCount: Int? = null,
     requestBuilderTransform: PreloadRequestBuilderTransform<DataT>,
+): GlidePreloadingData<DataT> =
+    rememberGlidePreloadingDataImpl(
+        dataSize = dataSize,
+        dataGetter = dataGetter,
+        liveDataSizeProvider = null,
+        preloadImageSize = preloadImageSize,
+        numberOfItemsToPreload = numberOfItemsToPreload,
+        fixedVisibleItemCount = fixedVisibleItemCount,
+        requestBuilderTransform = requestBuilderTransform,
+    )
+
+/**
+ * A helper for [rememberGlidePreloadingData] that accepts a [List]. See the more general equivalent
+ * for details.
+ */
+@Composable
+public fun <DataT : Any> rememberGlidePreloadingData(
+    data: List<DataT>,
+    preloadImageSize: Size,
+    numberOfItemsToPreload: Int = DEFAULT_ITEMS_TO_PRELOAD,
+    fixedVisibleItemCount: Int? = null,
+    requestBuilderTransform: PreloadRequestBuilderTransform<DataT>,
+): GlidePreloadingData<DataT> {
+    return rememberGlidePreloadingDataImpl(
+        dataSize = data.size,
+        dataGetter = data::get,
+        liveDataSizeProvider = data::size,
+        preloadImageSize = preloadImageSize,
+        numberOfItemsToPreload = numberOfItemsToPreload,
+        fixedVisibleItemCount = fixedVisibleItemCount,
+        requestBuilderTransform = requestBuilderTransform,
+    )
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun <DataT : Any> rememberGlidePreloadingDataImpl(
+    dataSize: Int,
+    dataGetter: (Int) -> DataT,
+    liveDataSizeProvider: (() -> Int)?,
+    preloadImageSize: Size,
+    numberOfItemsToPreload: Int,
+    fixedVisibleItemCount: Int?,
+    requestBuilderTransform: PreloadRequestBuilderTransform<DataT>,
 ): GlidePreloadingData<DataT> {
     val requestManager = LocalContext.current.let { remember(it) { Glide.with(it) } }
     val controller =
@@ -108,6 +152,7 @@ public fun <DataT : Any> rememberGlidePreloadingData(
                         dataAccessor = dataGetter,
                         requestBuilderTransform = requestBuilderTransform,
                         size = preloadImageSize,
+                        liveDataSizeProvider = liveDataSizeProvider,
                     ),
             )
         }
@@ -115,6 +160,7 @@ public fun <DataT : Any> rememberGlidePreloadingData(
         controller.prepareForComposition(
             dataSize = dataSize,
             dataAccessor = dataGetter,
+            liveDataSizeProvider = liveDataSizeProvider,
             requestBuilderTransform = requestBuilderTransform,
             preloadImageSize = preloadImageSize,
             numberOfItemsToPreload = numberOfItemsToPreload,
@@ -139,33 +185,12 @@ public fun <DataT : Any> rememberGlidePreloadingData(
     }
 }
 
-/**
- * A helper for [rememberGlidePreloadingData] that accepts a [List]. See the more general equivalent
- * for details.
- */
-@Composable
-public fun <DataT : Any> rememberGlidePreloadingData(
-    data: List<DataT>,
-    preloadImageSize: Size,
-    numberOfItemsToPreload: Int = DEFAULT_ITEMS_TO_PRELOAD,
-    fixedVisibleItemCount: Int? = null,
-    requestBuilderTransform: PreloadRequestBuilderTransform<DataT>,
-): GlidePreloadingData<DataT> {
-    return rememberGlidePreloadingData(
-        dataSize = data.size,
-        dataGetter = data::get,
-        preloadImageSize = preloadImageSize,
-        numberOfItemsToPreload = numberOfItemsToPreload,
-        fixedVisibleItemCount = fixedVisibleItemCount,
-        requestBuilderTransform = requestBuilderTransform,
-    )
-}
-
 private class PreloaderData<DataT>(
     var dataSize: Int,
     var dataAccessor: (Int) -> DataT,
     var requestBuilderTransform: PreloadRequestBuilderTransform<DataT>,
     size: Size,
+    var liveDataSizeProvider: (() -> Int)? = null,
 ) {
     var size: Size = size
         private set
@@ -178,15 +203,19 @@ private class PreloaderData<DataT>(
         dataAccessor: (Int) -> DataT,
         requestBuilderTransform: PreloadRequestBuilderTransform<DataT>,
         size: Size,
+        liveDataSizeProvider: (() -> Int)?,
     ) {
         this.dataSize = dataSize
         this.dataAccessor = dataAccessor
         this.requestBuilderTransform = requestBuilderTransform
+        this.liveDataSizeProvider = liveDataSizeProvider
         if (this.size != size) {
             this.size = size
             this.sizeIntArray = size.toIntArray()
         }
     }
+
+    fun boundedDataSize(): Int = clampDataSize(dataSize, liveDataSizeProvider)
 
     fun preloadRequests(requestManager: RequestManager, item: DataT): RequestBuilder<Drawable> {
         return buildPreloadRequest(requestManager, item, size, requestBuilderTransform)
@@ -264,6 +293,7 @@ private class PreloadController<DataT : Any>(
 
     private var pendingDataSize: Int = preloaderData.dataSize
     private var pendingDataAccessor: (Int) -> DataT = preloaderData.dataAccessor
+    private var pendingLiveDataSizeProvider: (() -> Int)? = preloaderData.liveDataSizeProvider
     private var pendingTransform: PreloadRequestBuilderTransform<DataT> =
         preloaderData.requestBuilderTransform
     private var pendingSize: Size = preloaderData.size
@@ -330,29 +360,32 @@ private class PreloadController<DataT : Any>(
     fun prepareForComposition(
         dataSize: Int,
         dataAccessor: (Int) -> DataT,
+        liveDataSizeProvider: (() -> Int)?,
         requestBuilderTransform: PreloadRequestBuilderTransform<DataT>,
         preloadImageSize: Size,
         numberOfItemsToPreload: Int,
         fixedVisibleItemCount: Int?,
     ): Int {
+        val boundedDataSize = clampDataSize(dataSize, liveDataSizeProvider)
         val configChanged =
-            dataSize != pendingDataSize ||
+            boundedDataSize != pendingDataSize ||
                 dataAccessor != pendingDataAccessor ||
                 requestBuilderTransform != pendingTransform ||
                 preloadImageSize != pendingSize ||
                 numberOfItemsToPreload != pendingMaxPreload ||
                 fixedVisibleItemCount != pendingFixedVisibleItemCount
-        val activeChanged = activeTracker.hasAnyItemChanged(dataSize, dataAccessor)
+        val activeChanged = activeTracker.hasAnyItemChanged(boundedDataSize, dataAccessor)
         if (activeChanged) {
             visibleGeneration++
         }
         val windowChanged =
             !configChanged &&
                 !activeChanged &&
-                windowCache.hasAnyWindowItemChanged(dataSize, dataAccessor)
+                windowCache.hasAnyWindowItemChanged(boundedDataSize, dataAccessor)
 
-        pendingDataSize = dataSize
+        pendingDataSize = boundedDataSize
         pendingDataAccessor = dataAccessor
+        pendingLiveDataSizeProvider = liveDataSizeProvider
         pendingTransform = requestBuilderTransform
         pendingSize = preloadImageSize
         pendingMaxPreload = numberOfItemsToPreload
@@ -366,7 +399,7 @@ private class PreloadController<DataT : Any>(
 
     fun getPreloadItemsForListPreloader(position: Int): List<DataT> {
         var result: List<DataT> = emptyList()
-        if (!suppressListPreloaderOnce && position in 0 until preloaderData.dataSize) {
+        if (!suppressListPreloaderOnce && position in 0 until preloaderData.boundedDataSize()) {
             val item = preloaderData.dataAccessor(position)
             val covered =
                 windowCache.isCoveredSupplementally(
@@ -406,7 +439,15 @@ private class PreloadController<DataT : Any>(
         val prevIncreasing = preloaderIsIncreasing
         maxPreload = pendingMaxPreload
         fixedVisibleItemCount = pendingFixedVisibleItemCount
-        preloaderData.update(pendingDataSize, pendingDataAccessor, pendingTransform, pendingSize)
+        val effectiveDataSize = clampDataSize(pendingDataSize, pendingLiveDataSizeProvider)
+        pendingDataSize = effectiveDataSize
+        preloaderData.update(
+            effectiveDataSize,
+            pendingDataAccessor,
+            pendingTransform,
+            pendingSize,
+            pendingLiveDataSizeProvider,
+        )
 
         val dataSize = preloaderData.dataSize
         if (maxPreloadChanged) {
@@ -453,7 +494,7 @@ private class PreloadController<DataT : Any>(
             preloader.onScroll(/* absListView= */ null, firstVisible, visibleCount, dataSize)
         }
         windowCache.reconcile(windowStart, windowEnd, newIncreasing, preloaderData, requestManager)
-        activeTracker.syncItems(dataSize, preloaderData.dataAccessor)
+        activeTracker.syncItems(preloaderData.boundedDataSize(), preloaderData.dataAccessor)
     }
 
     private fun resetPreloaderOnClearIfNeeded(forceRebuild: Boolean = false) {
@@ -704,6 +745,9 @@ private class PreloadWindowCache<DataT : Any>(initialCapacity: Int) {
         data: PreloaderData<DataT>,
         requestManager: RequestManager,
     ) {
+        if (index !in 0 until data.boundedDataSize()) {
+            return
+        }
         val item = data.dataAccessor(index)
         val slot = getOrCreateSlot(index)
         if (!slot.matches(index, item, data.size, data.requestBuilderTransform)) {
@@ -845,6 +889,15 @@ private class PreloadDimensionsProvider<DataT : Any>(
 }
 
 private fun Size.toIntArray() = intArrayOf(width.toInt(), height.toInt())
+
+private fun clampDataSize(dataSize: Int, liveDataSizeProvider: (() -> Int)?): Int {
+    val liveSize = liveDataSizeProvider?.invoke()
+    return if (liveSize != null) {
+        minOf(dataSize, liveSize).coerceAtLeast(0)
+    } else {
+        dataSize
+    }
+}
 
 private fun resolveDirection(
     firstVisible: Int,

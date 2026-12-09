@@ -12,17 +12,27 @@ import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.PixelFormat
 import android.graphics.drawable.Animatable
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
+import android.os.Handler
 import android.os.Looper
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -35,12 +45,21 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.bumptech.glide.Glide
 import com.bumptech.glide.GlideBuilder
+import com.bumptech.glide.Priority
 import com.bumptech.glide.integration.ktx.ExperimentGlideFlows
 import com.bumptech.glide.integration.ktx.ImmediateGlideSize
 import com.bumptech.glide.integration.ktx.InternalGlideApi
 import com.bumptech.glide.integration.ktx.Size as GlideSize
 import com.bumptech.glide.integration.ktx.Status
+import com.bumptech.glide.load.DataSource
+import com.bumptech.glide.load.Options
+import com.bumptech.glide.load.data.DataFetcher
+import com.bumptech.glide.load.model.ModelLoader
+import com.bumptech.glide.load.model.ModelLoaderFactory
+import com.bumptech.glide.load.model.MultiModelLoaderFactory
+import com.bumptech.glide.signature.ObjectKey
 import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
@@ -1955,6 +1974,272 @@ class RememberGlidePreloadingDataUnitTest {
 
             override fun getDataSource(): com.bumptech.glide.load.DataSource =
                 com.bumptech.glide.load.DataSource.LOCAL
+        }
+    }
+}
+// endregion
+
+// region #403, #405, #406 rememberGlidePreloadingData regression tests
+@RunWith(AndroidJUnit4::class)
+class RememberGlidePreloadingDataRegressionTest {
+
+    @Suppress("DEPRECATION") @get:Rule val composeRule = createComposeRule()
+
+    private val context: Context = ApplicationProvider.getApplicationContext()
+
+    @After
+    fun tearDown() {
+        Glide.tearDown()
+    }
+
+    @Test
+    fun rememberGlidePreloadingData_snapshotStateListClearsBeforeFlush_doesNotCrash() {
+        val harness = PreloadHarness(context)
+        val data = mutableStateListOf<TestModel>().apply { repeat(5) { add(TestModel(it, 0)) } }
+        var clearGeneration by mutableStateOf(0)
+        var handledGeneration = 0
+        composeRule.setContent {
+            val preloading =
+                rememberGlidePreloadingData(
+                    data = data,
+                    preloadImageSize = Size(32f, 32f),
+                    numberOfItemsToPreload = 3,
+                    fixedVisibleItemCount = 1,
+                ) { item, rb ->
+                    rb.load(item)
+                }
+            TestLazyRow(preloading = preloading)
+            DisposableEffect(clearGeneration) {
+                if (clearGeneration > handledGeneration) {
+                    handledGeneration = clearGeneration
+                    Handler(Looper.getMainLooper()).postAtFrontOfQueue { data.clear() }
+                }
+                onDispose {}
+            }
+        }
+        drainCompose()
+        harness.awaitStarted(1, 0)
+        harness.awaitStarted(2, 0)
+        harness.awaitStarted(3, 0)
+        drainCompose()
+
+        composeRule.runOnIdle {
+            data.add(TestModel(5, 0))
+            clearGeneration++
+        }
+        drainCompose()
+
+        harness.clearCounts()
+        composeRule.runOnIdle {
+            data.addAll(listOf(TestModel(10, 0), TestModel(11, 0), TestModel(12, 0)))
+        }
+        drainCompose()
+        harness.awaitStarted(11, 0)
+        harness.awaitStarted(12, 0)
+        assertEquals(1, harness.loadCount(11, 0))
+        assertEquals(1, harness.loadCount(12, 0))
+    }
+
+    @Test
+    fun rememberGlidePreloadingData_snapshotStateListShrinksBeforeFlush_doesNotCrash() {
+        val harness = PreloadHarness(context)
+        val data = mutableStateListOf(TestModel(0, 0), TestModel(1, 0))
+        var shrinkGeneration by mutableStateOf(0)
+        var handledGeneration = 0
+        composeRule.setContent {
+            val preloading =
+                rememberGlidePreloadingData(
+                    data = data,
+                    preloadImageSize = Size(32f, 32f),
+                    numberOfItemsToPreload = 3,
+                    fixedVisibleItemCount = 1,
+                ) { item, rb ->
+                    rb.load(item)
+                }
+            TestLazyRow(preloading = preloading)
+            DisposableEffect(shrinkGeneration) {
+                if (shrinkGeneration > handledGeneration) {
+                    handledGeneration = shrinkGeneration
+                    Handler(Looper.getMainLooper()).postAtFrontOfQueue {
+                        while (data.size > 2) {
+                            data.removeAt(data.lastIndex)
+                        }
+                    }
+                }
+                onDispose {}
+            }
+        }
+        drainCompose()
+        harness.awaitStarted(1, 0)
+        drainCompose()
+
+        composeRule.runOnIdle {
+            data.addAll(listOf(TestModel(2, 0), TestModel(3, 0), TestModel(4, 0)))
+            shrinkGeneration++
+        }
+        drainCompose()
+
+        harness.clearCounts()
+        composeRule.runOnIdle { data.addAll(listOf(TestModel(12, 0), TestModel(13, 0))) }
+        drainCompose()
+        harness.awaitStarted(12, 0)
+        harness.awaitStarted(13, 0)
+        assertEquals(1, harness.loadCount(12, 0))
+        assertEquals(1, harness.loadCount(13, 0))
+    }
+
+    @Test
+    fun rememberGlidePreloadingData_mutableListShrinksAndRegrows_preloadsRestoredItems() {
+        val harness = PreloadHarness(context)
+        val data = MutableList(5) { TestModel(it, 0) }
+        var tick by mutableStateOf(0)
+        var shrinkGeneration by mutableStateOf(0)
+        var handledGeneration = 0
+        composeRule.setContent {
+            val preloading =
+                rememberGlidePreloadingData(
+                    data = data,
+                    preloadImageSize = Size(32f, 32f),
+                    numberOfItemsToPreload = 3,
+                    fixedVisibleItemCount = 1,
+                ) { item, rb ->
+                    rb.load(item)
+                }
+            Box(Modifier.size((32 + (tick % 2)).dp))
+            TestLazyRow(preloading = preloading)
+            DisposableEffect(shrinkGeneration) {
+                if (shrinkGeneration > handledGeneration) {
+                    handledGeneration = shrinkGeneration
+                    while (data.size > 1) {
+                        data.removeAt(data.lastIndex)
+                    }
+                }
+                onDispose {}
+            }
+        }
+        drainCompose()
+        harness.awaitStarted(1, 0)
+        harness.awaitStarted(2, 0)
+        harness.awaitStarted(3, 0)
+        drainCompose()
+
+        composeRule.runOnIdle {
+            data[1] = TestModel(1, 1)
+            tick++
+            shrinkGeneration++
+        }
+        drainCompose()
+
+        harness.clearCounts()
+        composeRule.runOnIdle {
+            data.addAll(
+                listOf(TestModel(11, 0), TestModel(12, 0), TestModel(13, 0), TestModel(14, 0))
+            )
+            tick++
+        }
+        drainCompose()
+        harness.awaitStarted(11, 0)
+        harness.awaitStarted(12, 0)
+        harness.awaitStarted(13, 0)
+        assertEquals(1, harness.loadCount(11, 0))
+        assertEquals(1, harness.loadCount(12, 0))
+        assertEquals(1, harness.loadCount(13, 0))
+    }
+
+    @Composable
+    private fun TestLazyRow(
+        preloading: GlidePreloadingData<TestModel>,
+        listState: LazyListState = rememberLazyListState(),
+    ) {
+        LazyRow(state = listState, modifier = Modifier.size(32.dp)) {
+            items(preloading.size) { index ->
+                preloading[index]
+                Box(Modifier.size(32.dp))
+            }
+        }
+    }
+
+    private fun drainCompose() {
+        composeRule.waitForIdle()
+        shadowOf(Looper.getMainLooper()).idle()
+        composeRule.waitForIdle()
+    }
+
+    private data class TestModel(val id: Int, val version: Int)
+
+    private class PreloadHarness(context: Context) {
+        private val loadCounts = ConcurrentHashMap<String, AtomicInteger>()
+
+        init {
+            Glide.tearDown()
+            Glide.init(context, GlideBuilder())
+            Glide.get(context)
+                .registry
+                .prepend(TestModel::class.java, Drawable::class.java, HarnessFactory(this))
+        }
+
+        fun clearCounts() {
+            loadCounts.clear()
+        }
+
+        fun loadCount(id: Int, version: Int): Int = loadCounts["$id:$version"]?.get() ?: 0
+
+        fun awaitStarted(id: Int, version: Int) {
+            val deadline = System.nanoTime() + Duration.ofSeconds(2).toNanos()
+            while (loadCount(id, version) == 0 && System.nanoTime() < deadline) {
+                Thread.sleep(1)
+            }
+            assertTrue(loadCount(id, version) > 0)
+        }
+
+        private class HarnessFactory(private val harness: PreloadHarness) :
+            ModelLoaderFactory<TestModel, Drawable> {
+            override fun build(
+                multiFactory: MultiModelLoaderFactory
+            ): ModelLoader<TestModel, Drawable> = HarnessLoader(harness)
+
+            override fun teardown() = Unit
+        }
+
+        private class HarnessLoader(private val harness: PreloadHarness) :
+            ModelLoader<TestModel, Drawable> {
+            override fun buildLoadData(
+                model: TestModel,
+                width: Int,
+                height: Int,
+                options: Options,
+            ): ModelLoader.LoadData<Drawable> =
+                ModelLoader.LoadData(ObjectKey(model), HarnessFetcher(harness, model))
+
+            override fun handles(model: TestModel): Boolean = true
+        }
+
+        private class HarnessFetcher(
+            private val harness: PreloadHarness,
+            private val model: TestModel,
+        ) : DataFetcher<Drawable> {
+            @Volatile private var cancelled = false
+
+            override fun loadData(
+                priority: Priority,
+                callback: DataFetcher.DataCallback<in Drawable>,
+            ) {
+                val tag = "${model.id}:${model.version}"
+                harness.loadCounts.computeIfAbsent(tag) { AtomicInteger(0) }.incrementAndGet()
+                if (!cancelled) {
+                    callback.onDataReady(ColorDrawable(0xFF00FF00.toInt()))
+                }
+            }
+
+            override fun cleanup() = Unit
+
+            override fun cancel() {
+                cancelled = true
+            }
+
+            override fun getDataClass(): Class<Drawable> = Drawable::class.java
+
+            override fun getDataSource(): DataSource = DataSource.LOCAL
         }
     }
 }
