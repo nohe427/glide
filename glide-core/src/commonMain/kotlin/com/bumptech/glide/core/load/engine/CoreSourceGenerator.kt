@@ -3,6 +3,7 @@ package com.bumptech.glide.core.load.engine
 import com.bumptech.glide.core.concurrent.AtomicRef
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.data.CoreDataFetcher
+import com.bumptech.glide.core.load.data.CoreDataRewinder
 import com.bumptech.glide.core.load.model.CoreModelLoader
 import com.bumptech.glide.core.util.CoreLogger
 import kotlinx.coroutines.CancellationException
@@ -123,9 +124,11 @@ public class CoreSourceGenerator(private val helper: CoreDecodeHelper<*>) :
     ): CoreDataFetcherGenerator.FetchOutcome? {
         var isLoadingFromSourceData = false
         var directOutcome: CoreDataFetcherGenerator.FetchOutcome? = null
+        var rewinder: CoreDataRewinder<Any>? = null
         try {
-            val rewinder = helper.getRewinder(dataToCache)
-            val data = rewinder.rewindAndGet()
+            val activeRewinder = helper.getRewinder(dataToCache)
+            rewinder = activeRewinder
+            val data = activeRewinder.rewindAndGet()
             val encoder = helper.getSourceEncoder(data)
             val originalKey = CoreDataCacheKey(loadData.sourceKey, helper.signature)
             val diskCache = helper.diskCache
@@ -134,7 +137,6 @@ public class CoreSourceGenerator(private val helper: CoreDecodeHelper<*>) :
             val probe = diskCache.get(originalKey)
             if (probe != null) {
                 probe.close()
-                rewinder.cleanup()
                 currentLoadDataDataSource = loadData.fetcher.dataSource
                 sourceCacheGenerator = CoreDataCacheGenerator(listOf(loadData.sourceKey), helper)
             } else {
@@ -145,11 +147,12 @@ public class CoreSourceGenerator(private val helper: CoreDecodeHelper<*>) :
                             "decoding data directly",
                     )
                 }
+                val rewoundData = activeRewinder.rewindAndGet()
                 isLoadingFromSourceData = true
                 directOutcome =
                     CoreDataFetcherGenerator.FetchOutcome.DataReady(
                         sourceKey = loadData.sourceKey,
-                        data = rewinder.rewindAndGet(),
+                        data = rewoundData,
                         fetcher = loadData.fetcher,
                         dataSource = loadData.fetcher.dataSource,
                         attemptedKey = loadData.sourceKey,
@@ -162,8 +165,14 @@ public class CoreSourceGenerator(private val helper: CoreDecodeHelper<*>) :
                 CoreLogger.d(TAG, "Failed to properly rewind or write data to cache", e)
             }
         } finally {
-            if (!isLoadingFromSourceData) {
-                loadData.fetcher.cleanup()
+            var rewinderCleanedUp = false
+            try {
+                rewinder?.cleanup()
+                rewinderCleanedUp = true
+            } finally {
+                if (!isLoadingFromSourceData || !rewinderCleanedUp) {
+                    loadData.fetcher.cleanup()
+                }
             }
         }
         return directOutcome

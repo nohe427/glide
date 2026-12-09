@@ -1,5 +1,6 @@
 package com.bumptech.glide.core.load.engine.cache
 
+import com.bumptech.glide.core.concurrent.AtomicRef
 import com.bumptech.glide.core.concurrent.ReentrantLock
 import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.util.CoreLogger
@@ -804,12 +805,8 @@ public class OkioDiskLruCache(
          * Opens a [BufferedSource] to read the last committed value at [index], or returns `null`
          * if no value has been committed yet or the file is missing.
          */
-        public suspend fun newSource(index: Int = 0): BufferedSource? {
-            checkIndex(index)
-            return withCacheLock {
-                check(entry.currentEditor === this@Editor) {
-                    "Editor is no longer active for key: ${entry.key}"
-                }
+        public suspend fun newSource(index: Int = 0): BufferedSource? =
+            openEditorHandle(index) {
                 if (!entry.readable) {
                     null
                 } else {
@@ -821,23 +818,37 @@ public class OkioDiskLruCache(
                     }
                 }
             }
-        }
 
         /**
          * Opens a [BufferedSink] to write a new staging value at [index]. Callers must flush and
          * close the returned sink before calling [commit].
          */
-        public suspend fun newSink(index: Int = 0): BufferedSink {
-            checkIndex(index)
-            return withCacheLock {
-                check(entry.currentEditor === this@Editor) {
-                    "Editor is no longer active for key: ${entry.key}"
-                }
+        public suspend fun newSink(index: Int = 0): BufferedSink =
+            openEditorHandle(index) {
                 if (!entry.readable) {
                     written[index] = true
                 }
                 fileSystem.createDirectories(directory)
                 fileSystem.sink(dirtyFile(entry.key, index)).buffer()
+            }
+
+        @Suppress("TooGenericExceptionCaught")
+        private suspend inline fun <T : Closeable?> openEditorHandle(
+            index: Int,
+            crossinline openLocked: () -> T,
+        ): T {
+            checkIndex(index)
+            val openedHandle = AtomicRef<T?>(null)
+            return try {
+                withCacheLock {
+                    check(entry.currentEditor === this@Editor) {
+                        "Editor is no longer active for key: ${entry.key}"
+                    }
+                    openLocked().also { openedHandle.value = it }
+                }
+            } catch (t: Throwable) {
+                closeOnFailure(openedHandle.getAndSet(null), t)
+                throw t
             }
         }
 
@@ -987,6 +998,20 @@ public class OkioDiskLruCache(
             } catch (e: IOException) {
                 if (CoreLogger.isLoggable(TAG, CoreLogger.WARN)) {
                     CoreLogger.w(TAG, "Error closing disk cache stream", e)
+                }
+            }
+        }
+
+        @Suppress("TooGenericExceptionCaught")
+        private fun closeOnFailure(closeable: Closeable?, failure: Throwable) {
+            if (closeable == null) {
+                return
+            }
+            try {
+                closeable.close()
+            } catch (closeFailure: Throwable) {
+                if (closeFailure !== failure) {
+                    failure.addSuppressed(closeFailure)
                 }
             }
         }
