@@ -47,9 +47,10 @@ public final class AvifByteBufferBitmapDecoder implements ResourceDecoder<ByteBu
     if (source.isDirect()) {
       return source.position() == 0 ? source : source.slice();
     }
-    ByteBuffer sourceCopy = ByteBuffer.allocateDirect(source.remaining());
+    int remaining = source.remaining();
+    ByteBuffer sourceCopy = ByteBuffer.allocateDirect(remaining);
     if (source.hasArray()) {
-      sourceCopy.put(source.array(), source.arrayOffset() + source.position(), source.remaining());
+      sourceCopy.put(source.array(), source.arrayOffset() + source.position(), remaining);
     } else {
       sourceCopy.put(source.slice());
     }
@@ -97,7 +98,8 @@ public final class AvifByteBufferBitmapDecoder implements ResourceDecoder<ByteBu
 
   @Override
   public boolean handles(ByteBuffer source, Options options) throws IOException {
-    ImageType type = ImageHeaderParserUtils.getType(parsers, source.slice());
-    return type.equals(ImageType.AVIF) || type.equals(ImageType.ANIMATED_AVIF);
+    ByteBuffer buffer = source.position() == 0 ? source : source.slice();
+    ImageType type = ImageHeaderParserUtils.getType(parsers, buffer);
+    return type == ImageType.AVIF || type == ImageType.ANIMATED_AVIF;
   }
 }

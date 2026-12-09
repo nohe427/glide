@@ -36,12 +36,16 @@ public final class AvifStreamBitmapDecoder implements ResourceDecoder<InputStrea
   @Nullable
   public Resource<Bitmap> decode(InputStream source, int width, int height, Options options)
       throws IOException {
-    return avifByteBufferDecoder.decode(ByteBufferUtil.fromStream(source), width, height, options);
+    return avifByteBufferDecoder.decode(
+        ByteBufferUtil.fromStream(source, /* useHeapBuffer= */ false, arrayPool),
+        width,
+        height,
+        options);
   }
 
   @Override
   public boolean handles(InputStream source, Options options) throws IOException {
     ImageType type = ImageHeaderParserUtils.getType(parsers, source, arrayPool);
-    return type.equals(ImageType.AVIF) || type.equals(ImageType.ANIMATED_AVIF);
+    return type == ImageType.AVIF || type == ImageType.ANIMATED_AVIF;
   }
 }

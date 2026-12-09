@@ -1,6 +1,7 @@
 package com.bumptech.glide.integration.avif;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -16,6 +17,7 @@ import android.os.Build;
 import com.bumptech.glide.load.DecodeFormat;
 import com.bumptech.glide.load.Options;
 import com.bumptech.glide.load.engine.Resource;
+import com.bumptech.glide.load.engine.bitmap_recycle.ArrayPool;
 import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool;
 import com.bumptech.glide.load.engine.bitmap_recycle.BitmapPoolAdapter;
 import com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool;
@@ -24,8 +26,11 @@ import com.bumptech.glide.load.resource.bitmap.DefaultImageHeaderParser;
 import com.bumptech.glide.load.resource.bitmap.Downsampler;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -392,6 +397,185 @@ public final class AvifByteBufferBitmapDecoderTest {
             Collections.singletonList(new DefaultImageHeaderParser()), decoder, new LruArrayPool());
     assertThat(streamDecoder.handles(new ByteArrayInputStream(avif), new Options())).isTrue();
     assertThat(streamDecoder.handles(new ByteArrayInputStream(nonAvif), new Options())).isFalse();
+  }
+
+  @Test
+  public void handles_zeroAndNonZeroPositionBuffers_preservesPosition() throws IOException {
+    byte[] avif = avifHeaderBytes();
+    byte[] prefixed = new byte[4 + avif.length];
+    System.arraycopy(avif, 0, prefixed, 4, avif.length);
+
+    ByteBuffer zeroPosHeap = ByteBuffer.wrap(avif);
+    assertThat(decoder.handles(zeroPosHeap, new Options())).isTrue();
+    assertThat(zeroPosHeap.position()).isEqualTo(0);
+
+    ByteBuffer zeroPosDirect = directAvifBuffer();
+    assertThat(decoder.handles(zeroPosDirect, new Options())).isTrue();
+    assertThat(zeroPosDirect.position()).isEqualTo(0);
+
+    ByteBuffer nonZeroPosHeap = ByteBuffer.wrap(prefixed);
+    nonZeroPosHeap.position(4);
+    assertThat(decoder.handles(nonZeroPosHeap, new Options())).isTrue();
+    assertThat(nonZeroPosHeap.position()).isEqualTo(4);
+
+    ByteBuffer nonZeroPosDirect = ByteBuffer.allocateDirect(prefixed.length);
+    nonZeroPosDirect.put(prefixed);
+    nonZeroPosDirect.position(4);
+    assertThat(decoder.handles(nonZeroPosDirect, new Options())).isTrue();
+    assertThat(nonZeroPosDirect.position()).isEqualTo(4);
+  }
+
+  @Test
+  public void streamDecoder_decodesRepeatedMultiChunkStreams_reusesLruArrayPoolBuffers()
+      throws IOException {
+    ShadowAvifDecoder.setInfo(WIDTH, HEIGHT, /* depth= */ 8, /* alphaPresent= */ false);
+    TrackingLruArrayPool trackingPool = new TrackingLruArrayPool(new LruArrayPool());
+    AvifStreamBitmapDecoder streamDecoder =
+        new AvifStreamBitmapDecoder(
+            Collections.singletonList(new DefaultImageHeaderParser()), decoder, trackingPool);
+
+    byte[] header = avifHeaderBytes();
+    byte[] payload = new byte[4 * 16384 + 123];
+    System.arraycopy(header, 0, payload, 0, header.length);
+    payload[16384] = 0x5A;
+    payload[payload.length - 1] = 0x3C;
+
+    Resource<Bitmap> first =
+        streamDecoder.decode(new ByteArrayInputStream(payload), WIDTH, HEIGHT, new Options());
+    assertThat(first).isNotNull();
+    assertThat(ShadowAvifDecoder.getLastDecodeBuffer().isDirect()).isTrue();
+    assertThat(ShadowAvifDecoder.getLastDecodeBuffer().position()).isEqualTo(0);
+    assertThat(ShadowAvifDecoder.getLastDecodeLength()).isEqualTo(payload.length);
+    assertThat(ShadowAvifDecoder.getLastDecodeBuffer().get(16384)).isEqualTo((byte) 0x5A);
+    assertThat(ShadowAvifDecoder.getLastDecodeBuffer().get(payload.length - 1))
+        .isEqualTo((byte) 0x3C);
+
+    assertThat(trackingPool.getCalls).isEqualTo(5);
+    assertThat(trackingPool.putCalls).isEqualTo(5);
+    Set<byte[]> firstReturned = trackingPool.snapshotReturnedArrays();
+    assertThat(firstReturned).hasSize(5);
+
+    trackingPool.resetTracking();
+    Resource<Bitmap> second =
+        streamDecoder.decode(new ByteArrayInputStream(payload), WIDTH, HEIGHT, new Options());
+    assertThat(second).isNotNull();
+    assertThat(trackingPool.getCalls).isEqualTo(5);
+    assertThat(trackingPool.putCalls).isEqualTo(5);
+    Set<byte[]> secondRented = trackingPool.snapshotRentedArrays();
+    assertThat(secondRented).hasSize(5);
+    for (byte[] reused : secondRented) {
+      assertThat(firstReturned).contains(reused);
+    }
+  }
+
+  @Test
+  public void streamDecoder_whenStreamReadThrows_returnsRentedBuffersToLruArrayPool() {
+    TrackingLruArrayPool trackingPool = new TrackingLruArrayPool(new LruArrayPool());
+    AvifStreamBitmapDecoder streamDecoder =
+        new AvifStreamBitmapDecoder(
+            Collections.singletonList(new DefaultImageHeaderParser()), decoder, trackingPool);
+    InputStream failingStream =
+        new InputStream() {
+          private int readCalls;
+
+          @Override
+          public int read() throws IOException {
+            throw new IOException("Read failed");
+          }
+
+          @Override
+          public int read(byte[] b, int off, int len) throws IOException {
+            readCalls++;
+            if (readCalls > 1) {
+              throw new IOException("Read failed on second chunk");
+            }
+            return len;
+          }
+        };
+
+    assertThrows(
+        IOException.class,
+        () -> streamDecoder.decode(failingStream, WIDTH, HEIGHT, new Options()));
+    assertThat(trackingPool.getCalls).isEqualTo(2);
+    assertThat(trackingPool.putCalls).isEqualTo(2);
+    assertThat(trackingPool.snapshotReturnedArrays())
+        .containsExactlyElementsIn(trackingPool.snapshotRentedArrays());
+  }
+
+  private static final class TrackingLruArrayPool implements ArrayPool {
+    private final LruArrayPool delegate;
+    private final Set<byte[]> rentedArrays = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<byte[]> returnedArrays = Collections.newSetFromMap(new IdentityHashMap<>());
+    private int getCalls;
+    private int putCalls;
+
+    TrackingLruArrayPool(LruArrayPool delegate) {
+      this.delegate = delegate;
+    }
+
+    void resetTracking() {
+      getCalls = 0;
+      putCalls = 0;
+      rentedArrays.clear();
+      returnedArrays.clear();
+    }
+
+    Set<byte[]> snapshotRentedArrays() {
+      Set<byte[]> copy = Collections.newSetFromMap(new IdentityHashMap<>());
+      copy.addAll(rentedArrays);
+      return copy;
+    }
+
+    Set<byte[]> snapshotReturnedArrays() {
+      Set<byte[]> copy = Collections.newSetFromMap(new IdentityHashMap<>());
+      copy.addAll(returnedArrays);
+      return copy;
+    }
+
+    @Deprecated
+    @Override
+    public <T> void put(T array, Class<T> arrayClass) {
+      put(array);
+    }
+
+    @Override
+    public <T> void put(T array) {
+      putCalls++;
+      if (array instanceof byte[]) {
+        returnedArrays.add((byte[]) array);
+      }
+      delegate.put(array);
+    }
+
+    @Override
+    public <T> T get(int size, Class<T> arrayClass) {
+      getCalls++;
+      T result = delegate.get(size, arrayClass);
+      if (result instanceof byte[]) {
+        rentedArrays.add((byte[]) result);
+      }
+      return result;
+    }
+
+    @Override
+    public <T> T getExact(int size, Class<T> arrayClass) {
+      getCalls++;
+      T result = delegate.getExact(size, arrayClass);
+      if (result instanceof byte[]) {
+        rentedArrays.add((byte[]) result);
+      }
+      return result;
+    }
+
+    @Override
+    public void clearMemory() {
+      delegate.clearMemory();
+    }
+
+    @Override
+    public void trimMemory(int level) {
+      delegate.trimMemory(level);
+    }
   }
 
   private static ByteBuffer directAvifBuffer() {
