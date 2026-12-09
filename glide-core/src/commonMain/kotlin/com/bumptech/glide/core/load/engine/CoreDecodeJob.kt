@@ -186,21 +186,35 @@ public class CoreDecodeJob<R : Any>(
             is CoreDataFetcherGenerator.FetchOutcome.DataReady -> {
                 val resource = decodeFromData(outcome)
                 if (resource != null) {
-                    if (resource is CoreInitializable) {
-                        resource.initialize()
-                    }
-                    val cacheKeys = decodeHelper.getCacheKeys()
-                    val isAlternate = cacheKeys.isNotEmpty() && outcome.sourceKey != cacheKeys[0]
-                    DecodedResult(
-                        resource = resource,
-                        dataSource = outcome.dataSource,
-                        isLoadedFromAlternateCacheKey = isAlternate,
-                    )
+                    initializeAndWrapResult(resource, outcome)
                 } else {
+                    deferredEncodeManager.recycleAndUnlockIfPending()
                     null
                 }
             }
         }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun initializeAndWrapResult(
+        resource: CoreResource<R>,
+        outcome: CoreDataFetcherGenerator.FetchOutcome.DataReady,
+    ): DecodedResult<R> {
+        try {
+            if (resource is CoreInitializable) {
+                resource.initialize()
+            }
+            val cacheKeys = decodeHelper.getCacheKeys()
+            val isAlternate = cacheKeys.isNotEmpty() && outcome.sourceKey != cacheKeys[0]
+            return DecodedResult(
+                resource = resource,
+                dataSource = outcome.dataSource,
+                isLoadedFromAlternateCacheKey = isAlternate,
+            )
+        } catch (t: Throwable) {
+            recycleSuppressingFailure(resource, t)
+            throw t
+        }
+    }
 
     private fun createGenerator(targetStage: Stage): CoreDataFetcherGenerator? =
         when (targetStage) {
@@ -227,21 +241,29 @@ public class CoreDecodeJob<R : Any>(
         outcome: CoreDataFetcherGenerator.FetchOutcome.DataReady
     ): CoreResource<R>? {
         try {
-            val data = outcome.data ?: return null
-            val scopeToken = decodePolicyHook.enterDecodeScope(decodeHelper.options)
-            return try {
-                decodeFromFetcher(
-                    data = data,
-                    dataSource = outcome.dataSource,
-                    sourceKey = outcome.sourceKey,
-                    declaredDataClass = outcome.fetcher.dataClass,
-                )
-            } catch (e: CoreGlideException) {
-                throwables.add(e)
-                null
-            } finally {
-                decodePolicyHook.exitDecodeScope(scopeToken)
+            val data = outcome.data
+            var result: CoreResource<R>? = null
+            if (data != null) {
+                val scopeToken = decodePolicyHook.enterDecodeScope(decodeHelper.options)
+                result =
+                    try {
+                        decodeFromFetcher(
+                            data = data,
+                            dataSource = outcome.dataSource,
+                            sourceKey = outcome.sourceKey,
+                            declaredDataClass = outcome.fetcher.dataClass,
+                        )
+                    } catch (e: CoreGlideException) {
+                        throwables.add(e)
+                        null
+                    } finally {
+                        decodePolicyHook.exitDecodeScope(scopeToken)
+                    }
             }
+            if (result == null) {
+                deferredEncodeManager.recycleAndUnlockIfPending()
+            }
+            return result
         } finally {
             outcome.fetcher.cleanup()
         }
@@ -292,29 +314,58 @@ public class CoreDecodeJob<R : Any>(
         }
     }
 
+    @Suppress("TooGenericExceptionCaught")
     private fun <Z : Any> onResourceDecodedInternal(
         dataSource: CoreDataSource,
         sourceKey: CoreKey,
         decoded: CoreResource<Z>,
     ): CoreResource<Z> {
+        // Any pending entry from an earlier failed path or stage is stale once a new resource
+        // enters decode post-processing, even if this path skips deferred encoding.
+        deferredEncodeManager.recycleAndUnlockIfPending()
         val resourceClass = decoded.resourceClass
         var appliedTransformation: CoreTransformation<Z>? = null
         var transformed = decoded
-        if (dataSource != CoreDataSource.RESOURCE_DISK_CACHE) {
-            appliedTransformation = decodeHelper.getTransformation(resourceClass)
-            if (!decodePolicyHook.shouldBypassTransformation(decoded, decodeHelper.options)) {
-                transformed =
-                    appliedTransformation.transform(
-                        resource = decoded,
-                        outWidth = decodeHelper.width,
-                        outHeight = decodeHelper.height,
-                    )
+        var decodedRecycled = false
+        try {
+            if (dataSource != CoreDataSource.RESOURCE_DISK_CACHE) {
+                appliedTransformation = decodeHelper.getTransformation(resourceClass)
+                if (!decodePolicyHook.shouldBypassTransformation(decoded, decodeHelper.options)) {
+                    transformed =
+                        appliedTransformation.transform(
+                            resource = decoded,
+                            outWidth = decodeHelper.width,
+                            outHeight = decodeHelper.height,
+                        )
+                }
             }
+            if (decoded != transformed) {
+                decodedRecycled = true
+                decoded.recycle()
+            }
+            return maybeInitDeferredEncode(
+                dataSource = dataSource,
+                sourceKey = sourceKey,
+                appliedTransformation = appliedTransformation,
+                transformed = transformed,
+            )
+        } catch (t: Throwable) {
+            if (!decodedRecycled) {
+                recycleSuppressingFailure(decoded, t)
+            }
+            if (transformed !== decoded && !deferredEncodeManager.hasResourceToEncode()) {
+                recycleSuppressingFailure(transformed, t)
+            }
+            throw t
         }
-        if (decoded != transformed) {
-            decoded.recycle()
-        }
+    }
 
+    private fun <Z : Any> maybeInitDeferredEncode(
+        dataSource: CoreDataSource,
+        sourceKey: CoreKey,
+        appliedTransformation: CoreTransformation<Z>?,
+        transformed: CoreResource<Z>,
+    ): CoreResource<Z> {
         val encoder: CoreResourceEncoder<Z>?
         val encodeStrategy: CoreEncodeStrategy
         if (decodeHelper.isResourceEncoderAvailable(transformed)) {
@@ -354,6 +405,15 @@ public class CoreDecodeJob<R : Any>(
             }
         }
         return result
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun recycleSuppressingFailure(resource: CoreResource<*>, primaryFailure: Throwable) {
+        try {
+            resource.recycle()
+        } catch (recycleFailure: Throwable) {
+            primaryFailure.addSuppressed(recycleFailure)
+        }
     }
 
     private fun buildResourceDiskCacheKey(
@@ -404,16 +464,41 @@ public class CoreDecodeJob<R : Any>(
                 }
             }
         } finally {
-            lockedResource?.unlock()
-            deferredEncodeManager.unlockAndClear()
+            releaseAfterNotify(resource, lockedResource)
+        }
+    }
+
+    private fun releaseAfterNotify(
+        resource: CoreResource<R>,
+        lockedResource: CoreLockedResource<R>?,
+    ) {
+        try {
+            if (!isCallbackNotified) {
+                (lockedResource ?: resource).recycle()
+            }
+        } finally {
+            try {
+                lockedResource?.unlock()
+            } finally {
+                if (isCallbackNotified) {
+                    deferredEncodeManager.unlockAndClear()
+                } else {
+                    deferredEncodeManager.recycleAndUnlockIfPending()
+                }
+            }
         }
     }
 
     private fun cleanupUndeliveredDecoded(decoded: DecodedResult<R>?) {
         if (!isCallbackNotified) {
-            decoded?.resource?.recycle()
+            try {
+                decoded?.resource?.recycle()
+            } finally {
+                deferredEncodeManager.recycleAndUnlockIfPending()
+            }
+        } else {
+            deferredEncodeManager.unlockAndClear()
         }
-        deferredEncodeManager.unlockAndClear()
     }
 
     private fun handleUnexpectedFailure(t: Throwable, decoded: DecodedResult<R>?) {
@@ -442,6 +527,7 @@ public class CoreDecodeJob<R : Any>(
     }
 
     private fun notifyFailed() {
+        deferredEncodeManager.recycleAndUnlockIfPending()
         setNotifiedOrThrow()
         val exception = CoreGlideException("Failed to load resource", throwables.toList())
         callback.onLoadFailed(exception)
@@ -491,6 +577,7 @@ public class CoreDecodeJob<R : Any>(
             encoder: CoreResourceEncoder<X>,
             toEncode: CoreLockedResource<X>,
         ) {
+            recycleAndUnlockIfPending()
             this.key = key
             this.encoder = encoder as CoreResourceEncoder<Any>
             this.toEncode = toEncode as CoreLockedResource<Any>
@@ -510,7 +597,7 @@ public class CoreDecodeJob<R : Any>(
                         resourceEncoder.encode(locked, sink, options)
                     }
                 } finally {
-                    toEncode = null
+                    clear()
                     locked.unlock()
                 }
             }
@@ -520,6 +607,18 @@ public class CoreDecodeJob<R : Any>(
             val locked = toEncode
             clear()
             locked?.unlock()
+        }
+
+        fun recycleAndUnlockIfPending() {
+            val locked = toEncode
+            if (locked != null) {
+                clear()
+                try {
+                    locked.recycle()
+                } finally {
+                    locked.unlock()
+                }
+            }
         }
 
         fun clear() {

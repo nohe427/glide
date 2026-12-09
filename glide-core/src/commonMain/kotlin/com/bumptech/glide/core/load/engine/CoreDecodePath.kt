@@ -43,8 +43,7 @@ public class CoreDecodePath<DataType : Any, ResourceType : Any, Transcode : Any>
         callback: DecodeCallback<ResourceType>,
     ): CoreResource<Transcode>? {
         val decoded = decodeResource(rewinder, width, height, options)
-        val transformed = callback.onResourceDecoded(decoded)
-        return transcoder.transcode(transformed, options)
+        return transformAndTranscode(decoded, options, callback)
     }
 
     /**
@@ -61,8 +60,31 @@ public class CoreDecodePath<DataType : Any, ResourceType : Any, Transcode : Any>
         callback: DecodeCallback<ResourceType>,
     ): CoreResource<Transcode>? {
         val decoded = decodeResourceSuspending(rewinder, width, height, options)
+        return transformAndTranscode(decoded, options, callback)
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun transformAndTranscode(
+        decoded: CoreResource<ResourceType>,
+        options: CoreOptions,
+        callback: DecodeCallback<ResourceType>,
+    ): CoreResource<Transcode>? {
         val transformed = callback.onResourceDecoded(decoded)
-        return transcoder.transcode(transformed, options)
+        val transcoded =
+            try {
+                transcoder.transcode(transformed, options)
+            } catch (t: Throwable) {
+                try {
+                    transformed.recycle()
+                } catch (recycleFailure: Throwable) {
+                    t.addSuppressed(recycleFailure)
+                }
+                throw t
+            }
+        if (transcoded == null) {
+            transformed.recycle()
+        }
+        return transcoded
     }
 
     @Suppress("TooGenericExceptionCaught")
