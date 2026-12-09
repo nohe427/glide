@@ -48,6 +48,8 @@ private const val DEGREES_180 = 180f
 private const val DEGREES_MINUS_90 = -90f
 private const val ROUNDING_OFFSET = 0.5f
 private const val DOUBLE_ROUNDING_OFFSET = 0.5
+private const val HALF_SCALE_FACTOR = 0.5f
+private const val MIN_SCALED_AXIS_NUMERATOR = 0.51
 private const val JPEG_MAX_NATIVE_SAMPLE_SIZE = 8
 private const val MIN_DECODES_BETWEEN_FD_CHECKS = 50
 private const val MAX_FDS_FOR_HARDWARE_CONFIGS_P = 20_000
@@ -226,13 +228,13 @@ public object AndroidBitmapDecoder {
                     .takeIf { it.outWidth > 0 && it.outHeight > 0 }
             } ?: return null
 
-        val (imageType, orientation) =
-            FileSystem.SYSTEM.source(path).buffer().use { source ->
-                val type = CoreImageHeaderParserUtils.getType(headerParsers, source)
-                val orient =
-                    CoreImageHeaderParserUtils.getOrientation(headerParsers, source, arrayPool)
-                type to orient
-            }
+        val imageType: CoreImageType
+        val orientation: Int
+        FileSystem.SYSTEM.source(path).buffer().use { source ->
+            imageType = CoreImageHeaderParserUtils.getType(headerParsers, source)
+            orientation =
+                CoreImageHeaderParserUtils.getOrientation(headerParsers, source, arrayPool)
+        }
         val decodeOpts =
             buildDecodeOptions(
                 sourceWidth = bounds.outWidth,
@@ -404,31 +406,29 @@ public object AndroidBitmapDecoder {
         val strategy = options.get(CoreDownsampleStrategy.OPTION) ?: CoreDownsampleStrategy.DEFAULT
         val exactScaleFactor =
             strategy.getScaleFactor(orientedWidth, orientedHeight, targetWidth, targetHeight)
-        val canDownsample = exactScaleFactor > 0f && exactScaleFactor < 1f
+        if (exactScaleFactor <= 0f || exactScaleFactor >= 1f) {
+            return DecodeScaling(sampleSize = 1)
+        }
         val sampleSize =
-            if (
-                !canDownsample ||
-                    AndroidBitmapScalingHelper.isPreNNoDownsample(sdkInt, sourceMimeType)
-            ) {
+            if (AndroidBitmapScalingHelper.isPreNNoDownsample(sdkInt, sourceMimeType)) {
                 1
             } else {
-                calculateInSampleSize(
+                calculateInSampleSizeFromScaleFactor(
                     sourceWidth = orientedWidth,
                     sourceHeight = orientedHeight,
                     targetWidth = targetWidth,
                     targetHeight = targetHeight,
                     strategy = strategy,
+                    exactScaleFactor = exactScaleFactor,
                 )
             }
-        if (!canDownsample) {
-            return DecodeScaling(sampleSize = sampleSize)
-        }
         return resolveDensityScaling(
             orientedWidth = orientedWidth,
             orientedHeight = orientedHeight,
             targetWidth = targetWidth,
             targetHeight = targetHeight,
             sampleSize = sampleSize,
+            exactScaleFactor = exactScaleFactor,
             rotated = rotated,
             imageType = imageType,
             sdkInt = sdkInt,
@@ -444,30 +444,56 @@ public object AndroidBitmapDecoder {
         targetWidth: Int,
         targetHeight: Int,
         sampleSize: Int,
+        exactScaleFactor: Float,
         rotated: Boolean,
         imageType: CoreImageType,
         sdkInt: Int,
         strategy: CoreDownsampleStrategy,
         sampleBoundsProvider: (Int) -> Pair<Int, Int>?,
     ): DecodeScaling {
-        val (powerOfTwoWidth, powerOfTwoHeight) =
-            AndroidBitmapScalingHelper.resolvePowerOfTwoDimensions(
-                orientedWidth = orientedWidth,
-                orientedHeight = orientedHeight,
-                sampleSize = sampleSize,
-                rotated = rotated,
-                imageType = imageType,
-                sdkInt = sdkInt,
-                sampleBoundsProvider = sampleBoundsProvider,
-            )
-        val adjustedScaleFactor =
-            strategy.getScaleFactor(powerOfTwoWidth, powerOfTwoHeight, targetWidth, targetHeight)
+        val powerOfTwoWidth: Int
+        val powerOfTwoHeight: Int
+        val adjustedScaleFactor: Float
+        if (sampleSize <= 1) {
+            powerOfTwoWidth = orientedWidth
+            powerOfTwoHeight = orientedHeight
+            adjustedScaleFactor = exactScaleFactor
+        } else {
+            val resolvedDimensions =
+                AndroidBitmapScalingHelper.resolvePowerOfTwoDimensions(
+                    orientedWidth = orientedWidth,
+                    orientedHeight = orientedHeight,
+                    sampleSize = sampleSize,
+                    rotated = rotated,
+                    imageType = imageType,
+                    sdkInt = sdkInt,
+                    sampleBoundsProvider = sampleBoundsProvider,
+                )
+            powerOfTwoWidth = resolvedDimensions.first
+            powerOfTwoHeight = resolvedDimensions.second
+            adjustedScaleFactor =
+                strategy.getScaleFactor(
+                    powerOfTwoWidth,
+                    powerOfTwoHeight,
+                    targetWidth,
+                    targetHeight,
+                )
+        }
         if (adjustedScaleFactor <= 0f || adjustedScaleFactor >= 1f) {
             return DecodeScaling(sampleSize = sampleSize)
         }
-        val scaleDouble = adjustedScaleFactor.toDouble()
+        var scaleDouble = adjustedScaleFactor.toDouble()
+        if (adjustedScaleFactor < HALF_SCALE_FACTOR) {
+            val minPowerOfTwoDimension = minOf(powerOfTwoWidth, powerOfTwoHeight).coerceAtLeast(1)
+            // BitmapFactory density scaling rounds uniformly; keep minor axis >= 1px so Skia
+            // does not round it to 0px and return null on elongated images.
+            if (scaleDouble * minPowerOfTwoDimension < DOUBLE_ROUNDING_OFFSET) {
+                scaleDouble = MIN_SCALED_AXIS_NUMERATOR / minPowerOfTwoDimension
+            }
+        }
         val density = AndroidBitmapScalingHelper.getDensityMultiplier(scaleDouble)
-        val targetDensity = AndroidBitmapScalingHelper.adjustTargetDensityForError(scaleDouble)
+        val targetDensity =
+            AndroidBitmapScalingHelper.adjustTargetDensityForError(scaleDouble, density)
         return if (targetDensity > 0 && density > 0 && targetDensity != density) {
             DecodeScaling(
                 sampleSize = sampleSize,
@@ -552,6 +578,25 @@ public object AndroidBitmapDecoder {
         if (exactScaleFactor <= 0f || exactScaleFactor >= 1f) {
             return 1
         }
+        return calculateInSampleSizeFromScaleFactor(
+            sourceWidth = sourceWidth,
+            sourceHeight = sourceHeight,
+            targetWidth = targetWidth,
+            targetHeight = targetHeight,
+            strategy = strategy,
+            exactScaleFactor = exactScaleFactor,
+        )
+    }
+
+    @Suppress("LongParameterList")
+    private fun calculateInSampleSizeFromScaleFactor(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        targetWidth: Int,
+        targetHeight: Int,
+        strategy: CoreDownsampleStrategy,
+        exactScaleFactor: Float,
+    ): Int {
         val rounding =
             strategy.getSampleSizeRounding(sourceWidth, sourceHeight, targetWidth, targetHeight)
         val outWidth = (exactScaleFactor * sourceWidth + ROUNDING_OFFSET).toInt().coerceAtLeast(1)
@@ -750,8 +795,7 @@ private object AndroidBitmapScalingHelper {
         return Math.round(Int.MAX_VALUE * factor).toInt()
     }
 
-    fun adjustTargetDensityForError(adjustedScaleFactor: Double): Int {
-        val densityMultiplier = getDensityMultiplier(adjustedScaleFactor)
+    fun adjustTargetDensityForError(adjustedScaleFactor: Double, densityMultiplier: Int): Int {
         val targetDensity =
             if (densityMultiplier > 0) {
                 roundHalfUp(densityMultiplier * adjustedScaleFactor)

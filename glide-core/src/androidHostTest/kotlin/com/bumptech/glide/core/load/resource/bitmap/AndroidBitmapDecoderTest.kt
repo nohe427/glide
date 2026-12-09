@@ -13,6 +13,7 @@ import com.bumptech.glide.core.AndroidPlatformImage
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
+import com.bumptech.glide.core.load.CoreImageType
 import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.engine.AndroidDecodePolicyHook
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
@@ -35,6 +36,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+@Suppress("TooManyFunctions")
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [Build.VERSION_CODES.UPSIDE_DOWN_CAKE])
 class AndroidBitmapDecoderTest {
@@ -304,6 +306,108 @@ class AndroidBitmapDecoderTest {
         }
     }
 
+    @Test
+    fun elongatedImagesClampMinorAxisToAtLeastOnePixelOnDensityScaling() {
+        val samples =
+            listOf(
+                "2000x2" to createQuadrantPngBytes(ELONGATED_MAJOR_2000, ELONGATED_MINOR_2),
+                "2x2000" to createQuadrantPngBytes(ELONGATED_MINOR_2, ELONGATED_MAJOR_2000),
+                "2000x1" to createQuadrantPngBytes(ELONGATED_MAJOR_2000, ELONGATED_MINOR_1),
+                "1x2000" to createQuadrantPngBytes(ELONGATED_MINOR_1, ELONGATED_MAJOR_2000),
+            )
+        val strategies =
+            listOf(CoreDownsampleStrategy.FIT_CENTER, CoreDownsampleStrategy.CENTER_INSIDE)
+
+        for (strategy in strategies) {
+            val opts = CoreOptions().set(CoreDownsampleStrategy.OPTION, strategy)
+            for ((label, bytes) in samples) {
+                assertElongatedDecodeNonEmpty(label, bytes, strategy, opts)
+            }
+            withTempPngFile(samples[0].second) { path ->
+                val pathRes =
+                    assertNotNull(
+                        pathDecoder.decode(path, TARGET_10, TARGET_10, opts),
+                        "Path decode returned null for 2000x2 with $strategy",
+                    )
+                assertTrue(pathRes.get().width >= 1 && pathRes.get().height >= 1)
+                pathRes.recycle()
+            }
+            assertElongatedDensityClamp(opts)
+        }
+    }
+
+    private fun assertElongatedDecodeNonEmpty(
+        label: String,
+        bytes: ByteArray,
+        strategy: CoreDownsampleStrategy,
+        opts: CoreOptions,
+    ) {
+        val byteRes =
+            assertNotNull(
+                byteArrayDecoder.decode(bytes, TARGET_10, TARGET_10, opts),
+                "ByteArray decode returned null for $label with $strategy",
+            )
+        val byteBmp = (byteRes.get() as AndroidPlatformImage.BitmapImage).bitmap
+        assertTrue(
+            "Expected width >= 1 for $label ($strategy), got ${byteBmp.width}",
+            byteBmp.width >= 1,
+        )
+        assertTrue(
+            "Expected height >= 1 for $label ($strategy), got ${byteBmp.height}",
+            byteBmp.height >= 1,
+        )
+        byteRes.recycle()
+
+        val sourceRes =
+            assertNotNull(
+                sourceDecoder.decode(Buffer().write(bytes), TARGET_10, TARGET_10, opts),
+                "Source decode returned null for $label with $strategy",
+            )
+        val sourceBmp = (sourceRes.get() as AndroidPlatformImage.BitmapImage).bitmap
+        assertTrue(sourceBmp.width >= 1 && sourceBmp.height >= 1)
+        sourceRes.recycle()
+    }
+
+    private fun assertElongatedDensityClamp(opts: CoreOptions) {
+        // Verify density ratio preserves >= 0.5px on the minor sampled axis for both PNG
+        // (powerOfTwo 1000x1) and JPEG (powerOfTwo 125x2 at sampleSize=8).
+        val pngOptions =
+            AndroidBitmapDecoder.buildDecodeOptions(
+                sourceWidth = ELONGATED_MAJOR_2000,
+                sourceHeight = ELONGATED_MINOR_2,
+                requestedWidth = TARGET_10,
+                requestedHeight = TARGET_10,
+                orientation = 1,
+                hasAlpha = true,
+                imageType = CoreImageType.PNG_A,
+                options = opts,
+            )
+        assertTrue(pngOptions.inScaled)
+        val pngRatio = pngOptions.inTargetDensity.toDouble() / pngOptions.inDensity.toDouble()
+        assertTrue(
+            "Expected PNG density ratio >= 0.5 for 1px minor axis, got $pngRatio",
+            pngRatio >= MIN_HALF_PIXEL_THRESHOLD,
+        )
+
+        val jpegOptions =
+            AndroidBitmapDecoder.buildDecodeOptions(
+                sourceWidth = SOURCE_1000,
+                sourceHeight = TARGET_10,
+                requestedWidth = TARGET_10,
+                requestedHeight = TARGET_10,
+                orientation = 1,
+                hasAlpha = false,
+                imageType = CoreImageType.JPEG,
+                options = opts,
+            )
+        assertTrue(jpegOptions.inScaled)
+        val jpegRatio = jpegOptions.inTargetDensity.toDouble() / jpegOptions.inDensity.toDouble()
+        assertTrue(
+            "Expected JPEG 2px minor axis scaled >= 0.5px, got ${jpegRatio * 2}",
+            jpegRatio * 2 >= MIN_HALF_PIXEL_THRESHOLD,
+        )
+    }
+
     private inline fun <T> withTempPngFile(bytes: ByteArray, block: (okio.Path) -> T): T {
         val tempFile = File.createTempFile("glide-android-test-", ".png")
         return try {
@@ -355,12 +459,18 @@ class AndroidBitmapDecoderTest {
         private const val FIT_CENTER_LANDSCAPE_H = 75
         private const val CENTER_OUTSIDE_LANDSCAPE_W = 133
         private const val WIDE_200 = 200
+        private const val TARGET_10 = 10
         private const val TARGET_64 = 64
         private const val TARGET_90 = 90
         private const val TARGET_100 = 100
         private const val TARGET_128 = 128
         private const val TARGET_150 = 150
         private const val TARGET_300 = 300
+        private const val SOURCE_1000 = 1000
+        private const val ELONGATED_MAJOR_2000 = 2000
+        private const val ELONGATED_MINOR_2 = 2
+        private const val ELONGATED_MINOR_1 = 1
+        private const val MIN_HALF_PIXEL_THRESHOLD = 0.5
         private const val BYTES_PER_ARGB_PIXEL = 4
         private const val POW2_128_ARGB_BYTES = TARGET_128 * TARGET_128 * BYTES_PER_ARGB_PIXEL
         private const val SOURCE_127_ARGB_BYTES = SOURCE_127 * SOURCE_127 * BYTES_PER_ARGB_PIXEL
