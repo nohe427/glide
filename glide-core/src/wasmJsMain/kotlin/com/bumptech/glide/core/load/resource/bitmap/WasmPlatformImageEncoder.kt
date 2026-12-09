@@ -18,6 +18,7 @@ import com.bumptech.glide.core.util.CoreLogger
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
 import kotlin.js.js
+import kotlinx.coroutines.CancellationException
 import okio.BufferedSink
 import okio.IOException
 
@@ -108,23 +109,29 @@ internal class WasmPlatformImageEncoder : CoreResourceEncoder<WasmPlatformImage>
         quality: Int,
         sink: BufferedSink,
     ): Boolean {
-        if (jsHasDocumentCanvas() && jsHasImageData()) {
-            val rgba = argbPixelsToRgbaClampedArray(pixels, width, height, hasAlpha)
-            if (rgba != null) {
-                val imageData = jsCreateImageData(rgba, width, height)
-                val dataUrl =
-                    jsEncodeCanvasToDataUrl(
-                        source = imageData,
-                        isImageData = true,
-                        width = width,
-                        height = height,
-                        mimeType = format.mimeType,
-                        quality = quality.toDouble() / MAX_COMPRESSION_QUALITY.toDouble(),
-                    )
-                if (dataUrl != null && writeDataUrlToSink(dataUrl, sink)) {
-                    return true
+        val dataUrl =
+            guardJsInterop("Failed encoding pixel buffer via canvas") {
+                if (jsHasDocumentCanvas() && jsHasImageData()) {
+                    val rgba = argbPixelsToRgbaClampedArray(pixels, width, height, hasAlpha)
+                    if (rgba != null) {
+                        val imageData = jsCreateImageData(rgba, width, height)
+                        jsEncodeCanvasToDataUrl(
+                            source = imageData,
+                            isImageData = true,
+                            width = width,
+                            height = height,
+                            mimeType = format.mimeType,
+                            quality = quality.toDouble() / MAX_COMPRESSION_QUALITY.toDouble(),
+                        )
+                    } else {
+                        null
+                    }
+                } else {
+                    null
                 }
             }
+        if (dataUrl != null && writeDataUrlToSink(dataUrl, sink)) {
+            return true
         }
         return if (format == EncodeFormat.PNG || !isExplicitFormat) {
             PureKotlinPngWriter.writeFromArgbPixels(width, height, hasAlpha, pixels, sink)
@@ -144,22 +151,33 @@ internal class WasmPlatformImageEncoder : CoreResourceEncoder<WasmPlatformImage>
         quality: Int,
         sink: BufferedSink,
     ): Boolean {
-        if (jsHasDocumentCanvas()) {
-            val dataUrl =
-                jsEncodeCanvasToDataUrl(
-                    source = bitmap,
-                    isImageData = false,
-                    width = width,
-                    height = height,
-                    mimeType = format.mimeType,
-                    quality = quality.toDouble() / MAX_COMPRESSION_QUALITY.toDouble(),
-                )
-            if (dataUrl != null && writeDataUrlToSink(dataUrl, sink)) {
-                return true
+        val dataUrl =
+            guardJsInterop("Failed encoding ImageBitmap via canvas") {
+                if (jsHasDocumentCanvas()) {
+                    jsEncodeCanvasToDataUrl(
+                        source = bitmap,
+                        isImageData = false,
+                        width = width,
+                        height = height,
+                        mimeType = format.mimeType,
+                        quality = quality.toDouble() / MAX_COMPRESSION_QUALITY.toDouble(),
+                    )
+                } else {
+                    null
+                }
             }
+        if (dataUrl != null && writeDataUrlToSink(dataUrl, sink)) {
+            return true
         }
-        if ((format == EncodeFormat.PNG || !isExplicitFormat) && jsHasOffscreenCanvas()) {
-            val rgbaBytes = jsExtractOffscreenCanvasRgba(bitmap, width, height)
+        if (format == EncodeFormat.PNG || !isExplicitFormat) {
+            val rgbaBytes =
+                guardJsInterop("Failed extracting ImageBitmap pixels via OffscreenCanvas") {
+                    if (jsHasOffscreenCanvas()) {
+                        jsExtractOffscreenCanvasRgba(bitmap, width, height)
+                    } else {
+                        null
+                    }
+                }
             if (rgbaBytes != null) {
                 return PureKotlinPngWriter.writeFromRgbaArray(
                     width = width,
@@ -184,22 +202,36 @@ internal class WasmPlatformImageEncoder : CoreResourceEncoder<WasmPlatformImage>
         if (pixelCount <= 0L || pixelCount > maxPixels || pixels.size.toLong() < pixelCount) {
             return null
         }
-        val rgba = jsNewUint8ClampedArray((pixelCount * RGBA_BYTES_PER_PIXEL).toInt())
-        var dst = 0
-        for (i in 0 until pixelCount.toInt()) {
-            val argb = pixels[i]
-            val r = (argb ushr SHIFT_RED) and BYTE_MASK
-            val g = (argb ushr SHIFT_GREEN) and BYTE_MASK
-            val b = argb and BYTE_MASK
-            val a = if (hasAlpha) (argb ushr SHIFT_ALPHA) and BYTE_MASK else BYTE_MASK
-            jsUint8ClampedArraySet(rgba, dst, r)
-            jsUint8ClampedArraySet(rgba, dst + GREEN_OFFSET, g)
-            jsUint8ClampedArraySet(rgba, dst + BLUE_OFFSET, b)
-            jsUint8ClampedArraySet(rgba, dst + ALPHA_OFFSET, a)
-            dst += RGBA_BYTES_PER_PIXEL
+        return guardJsInterop("Failed allocating RGBA Uint8ClampedArray") {
+            val rgba = jsNewUint8ClampedArray((pixelCount * RGBA_BYTES_PER_PIXEL).toInt())
+            var dst = 0
+            for (i in 0 until pixelCount.toInt()) {
+                val argb = pixels[i]
+                val r = (argb ushr SHIFT_RED) and BYTE_MASK
+                val g = (argb ushr SHIFT_GREEN) and BYTE_MASK
+                val b = argb and BYTE_MASK
+                val a = if (hasAlpha) (argb ushr SHIFT_ALPHA) and BYTE_MASK else BYTE_MASK
+                jsUint8ClampedArraySet(rgba, dst, r)
+                jsUint8ClampedArraySet(rgba, dst + GREEN_OFFSET, g)
+                jsUint8ClampedArraySet(rgba, dst + BLUE_OFFSET, b)
+                jsUint8ClampedArraySet(rgba, dst + ALPHA_OFFSET, a)
+                dst += RGBA_BYTES_PER_PIXEL
+            }
+            rgba
         }
-        return rgba
     }
+
+    @Suppress("TooGenericExceptionCaught")
+    private inline fun <T> guardJsInterop(operation: String, block: () -> T): T? =
+        try {
+            block()
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) {
+                throw t
+            }
+            logFailure(operation, t)
+            null
+        }
 
     @Suppress("ReturnCount")
     private fun writeDataUrlToSink(dataUrl: String, sink: BufferedSink): Boolean {
@@ -360,6 +392,7 @@ private object PureKotlinPngWriter {
         }
     }
 
+    @Suppress("TooGenericExceptionCaught")
     fun writeFromRgbaArray(
         width: Int,
         height: Int,
@@ -371,20 +404,27 @@ private object PureKotlinPngWriter {
         if (pixelCount <= 0L) {
             return false
         }
-        return writePng(width, height, hasAlpha, sink) { writer ->
-            var idx = 0
-            for (y in 0 until height) {
-                writer.pushByte(0)
-                for (x in 0 until width) {
-                    writer.pushByte(jsUint8ArrayGet(rgba, idx))
-                    writer.pushByte(jsUint8ArrayGet(rgba, idx + 1))
-                    writer.pushByte(jsUint8ArrayGet(rgba, idx + 2))
-                    if (hasAlpha) {
-                        writer.pushByte(jsUint8ArrayGet(rgba, idx + 3))
+        return try {
+            writePng(width, height, hasAlpha, sink) { writer ->
+                var idx = 0
+                for (y in 0 until height) {
+                    writer.pushByte(0)
+                    for (x in 0 until width) {
+                        writer.pushByte(jsUint8ArrayGet(rgba, idx))
+                        writer.pushByte(jsUint8ArrayGet(rgba, idx + 1))
+                        writer.pushByte(jsUint8ArrayGet(rgba, idx + 2))
+                        if (hasAlpha) {
+                            writer.pushByte(jsUint8ArrayGet(rgba, idx + 3))
+                        }
+                        idx += RGBA_BYTES_PER_PIXEL
                     }
-                    idx += RGBA_BYTES_PER_PIXEL
                 }
             }
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error || t is Exception) {
+                throw t
+            }
+            false
         }
     }
 

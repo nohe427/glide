@@ -6,11 +6,42 @@ import com.bumptech.glide.core.concurrent.AtomicBoolean
 import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
 import com.bumptech.glide.core.gifdecoder.GifAnimationPayload
 import com.bumptech.glide.core.load.engine.CoreResource
+import com.bumptech.glide.core.util.CoreLogger
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
 import kotlin.reflect.KClass
+import kotlinx.coroutines.CancellationException
 
 private const val RGBA_BYTES_PER_PIXEL = 4L
+private const val WASM_PLATFORM_IMAGE_TAG = "WasmPlatformImage"
+
+@Suppress("TooGenericExceptionCaught")
+internal inline fun <T> runJsInteropChecked(operation: String, block: () -> T): T =
+    try {
+        block()
+    } catch (t: Throwable) {
+        if (t is CancellationException || t is Error || t is Exception) {
+            throw t
+        }
+        val detail = t.message?.takeIf { it.isNotEmpty() }
+        val message = if (detail != null) "$operation: $detail" else operation
+        throw IllegalStateException(message, t)
+    }
+
+@Suppress("TooGenericExceptionCaught")
+@OptIn(ExperimentalWasmJsInterop::class)
+internal fun closeImageBitmapQuietly(bitmap: JsAny) {
+    try {
+        jsImageBitmapClose(bitmap)
+    } catch (t: Throwable) {
+        if (t is CancellationException || t is Error) {
+            throw t
+        }
+        if (CoreLogger.isLoggable(WASM_PLATFORM_IMAGE_TAG, CoreLogger.DEBUG)) {
+            CoreLogger.d(WASM_PLATFORM_IMAGE_TAG, "Failed closing ImageBitmap", t)
+        }
+    }
+}
 
 /**
  * WebAssembly implementation of [PlatformImage] supporting both browser GPU-backed `ImageBitmap`
@@ -103,7 +134,7 @@ private constructor(
             imageBitmapRef = null
             pixelBufferRef = null
             if (bitmap != null) {
-                jsImageBitmapClose(bitmap)
+                closeImageBitmapQuietly(bitmap)
             }
         }
     }
@@ -119,17 +150,36 @@ private constructor(
          * Dimensions are read eagerly from `imageBitmap.width` and `imageBitmap.height`.
          */
         @ExperimentalWasmJsInterop
+        @Suppress("TooGenericExceptionCaught")
         public fun fromImageBitmap(
             imageBitmap: JsAny,
             hasAlpha: Boolean = true,
-        ): WasmPlatformImage =
-            WasmPlatformImage(
-                measuredWidth = jsImageBitmapWidth(imageBitmap).coerceAtLeast(0),
-                measuredHeight = jsImageBitmapHeight(imageBitmap).coerceAtLeast(0),
+        ): WasmPlatformImage {
+            val measuredWidth: Int
+            val measuredHeight: Int
+            try {
+                measuredWidth =
+                    runJsInteropChecked("Failed reading ImageBitmap.width") {
+                            jsImageBitmapWidth(imageBitmap)
+                        }
+                        .coerceAtLeast(0)
+                measuredHeight =
+                    runJsInteropChecked("Failed reading ImageBitmap.height") {
+                            jsImageBitmapHeight(imageBitmap)
+                        }
+                        .coerceAtLeast(0)
+            } catch (t: Throwable) {
+                closeImageBitmapQuietly(imageBitmap)
+                throw t
+            }
+            return WasmPlatformImage(
+                measuredWidth = measuredWidth,
+                measuredHeight = measuredHeight,
                 hasAlpha = hasAlpha,
                 imageBitmap = imageBitmap,
                 pixels = null,
             )
+        }
 
         /**
          * Creates a pixel-buffer-backed [WasmPlatformImage] from packed ARGB_8888 [pixels] in

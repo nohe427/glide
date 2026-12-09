@@ -5,12 +5,12 @@ package com.bumptech.glide.core.load.resource.bitmap
 import com.bumptech.glide.core.WasmPlatformImage
 import com.bumptech.glide.core.WasmPlatformImageResource
 import com.bumptech.glide.core.awaitJsPromise
+import com.bumptech.glide.core.closeImageBitmapQuietly
 import com.bumptech.glide.core.jsCreateBlob
 import com.bumptech.glide.core.jsCreateImageBitmap
 import com.bumptech.glide.core.jsCreateImageBitmapResized
 import com.bumptech.glide.core.jsHasBlob
 import com.bumptech.glide.core.jsHasCreateImageBitmap
-import com.bumptech.glide.core.jsImageBitmapClose
 import com.bumptech.glide.core.jsImageBitmapHeight
 import com.bumptech.glide.core.jsImageBitmapWidth
 import com.bumptech.glide.core.load.CoreImageHeaderParser
@@ -21,6 +21,7 @@ import com.bumptech.glide.core.load.CoreSuspendResourceDecoder
 import com.bumptech.glide.core.load.engine.CoreResource
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
 import com.bumptech.glide.core.request.target.CoreTarget
+import com.bumptech.glide.core.runJsInteropChecked
 import com.bumptech.glide.core.toJsUint8Array
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
@@ -87,7 +88,11 @@ public class WasmImageDecoder(
             if (bytes.isEmpty()) {
                 return null
             }
-            if (!jsHasCreateImageBitmap()) {
+            val hasCreateImageBitmap =
+                runJsInteropChecked("Failed checking createImageBitmap availability") {
+                    jsHasCreateImageBitmap()
+                }
+            if (!hasCreateImageBitmap) {
                 throw UnsupportedOperationException(
                     "Browser createImageBitmap API is unavailable in this environment."
                 )
@@ -197,29 +202,30 @@ public class WasmImageDecoder(
         ): JsAny? {
             val fullBitmap =
                 WasmImageDecodeHelper.awaitCreateImageBitmap(decodeSource, resizeTarget = null)
-            var result: JsAny? = null
-            if (fullBitmap != null) {
+                    ?: return null
+            var transferOwnershipToCaller = false
+            return try {
+                val dimensions = WasmImageDecodeHelper.readImageBitmapDimensions(fullBitmap)
                 val resizeTarget =
                     calculateResizeTarget(
-                        sourceWidth = jsImageBitmapWidth(fullBitmap),
-                        sourceHeight = jsImageBitmapHeight(fullBitmap),
+                        sourceWidth = dimensions.width,
+                        sourceHeight = dimensions.height,
                         requestedWidth = requestedWidth,
                         requestedHeight = requestedHeight,
                         orientation = 1,
                         options = options,
                     )
-                result =
-                    if (resizeTarget == null) {
-                        fullBitmap
-                    } else {
-                        try {
-                            WasmImageDecodeHelper.awaitCreateImageBitmap(fullBitmap, resizeTarget)
-                        } finally {
-                            jsImageBitmapClose(fullBitmap)
-                        }
-                    }
+                if (resizeTarget == null) {
+                    transferOwnershipToCaller = true
+                    fullBitmap
+                } else {
+                    WasmImageDecodeHelper.awaitCreateImageBitmap(fullBitmap, resizeTarget)
+                }
+            } finally {
+                if (!transferOwnershipToCaller) {
+                    closeImageBitmapQuietly(fullBitmap)
+                }
             }
-            return result
         }
 
         internal fun parseHeaderDimensions(bytes: ByteArray): ImageDimensions? =
@@ -230,9 +236,18 @@ public class WasmImageDecoder(
 }
 
 private object WasmImageDecodeHelper {
-    fun createJsDecodeSource(bytes: ByteArray, imageType: CoreImageType): JsAny {
-        val jsBytes = bytes.toJsUint8Array()
-        return if (jsHasBlob()) jsCreateBlob(jsBytes, mimeTypeFor(imageType)) else jsBytes
+    fun createJsDecodeSource(bytes: ByteArray, imageType: CoreImageType): JsAny =
+        runJsInteropChecked("Failed creating JS decode source") {
+            val jsBytes = bytes.toJsUint8Array()
+            if (jsHasBlob()) jsCreateBlob(jsBytes, mimeTypeFor(imageType)) else jsBytes
+        }
+
+    fun readImageBitmapDimensions(bitmap: JsAny): WasmImageDecoder.Companion.ImageDimensions {
+        val width =
+            runJsInteropChecked("Failed reading ImageBitmap.width") { jsImageBitmapWidth(bitmap) }
+        val height =
+            runJsInteropChecked("Failed reading ImageBitmap.height") { jsImageBitmapHeight(bitmap) }
+        return WasmImageDecoder.Companion.ImageDimensions(width, height)
     }
 
     fun needsTwoStepFallback(
@@ -252,15 +267,20 @@ private object WasmImageDecodeHelper {
     suspend fun awaitCreateImageBitmap(
         decodeSource: JsAny,
         resizeTarget: WasmImageDecoder.Companion.ImageDimensions?,
-    ): JsAny? {
-        val promise =
-            if (resizeTarget != null) {
-                jsCreateImageBitmapResized(decodeSource, resizeTarget.width, resizeTarget.height)
-            } else {
-                jsCreateImageBitmap(decodeSource)
-            }
-        return awaitJsPromise(promise, onDiscarded = ::jsImageBitmapClose)
-    }
+    ): JsAny? =
+        runJsInteropChecked("Failed decoding ImageBitmap") {
+            val promise =
+                if (resizeTarget != null) {
+                    jsCreateImageBitmapResized(
+                        decodeSource,
+                        resizeTarget.width,
+                        resizeTarget.height,
+                    )
+                } else {
+                    jsCreateImageBitmap(decodeSource)
+                }
+            awaitJsPromise(promise, onDiscarded = ::closeImageBitmapQuietly)
+        }
 
     fun computeScaledDimensions(
         orientedWidth: Int,
