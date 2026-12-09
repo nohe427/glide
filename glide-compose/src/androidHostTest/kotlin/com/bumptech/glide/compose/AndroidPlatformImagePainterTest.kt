@@ -14,7 +14,11 @@ import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.ShapeDrawable
 import android.graphics.drawable.VectorDrawable
+import android.graphics.drawable.shapes.RectShape
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -80,6 +84,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -511,6 +516,136 @@ class AndroidDrawableAndGifPainterBridgeTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun nonAnimatableStatefulDrawablesIsolateMutatedStateAndCallbacksAcrossPainters() {
+        val vectorDrawable = VectorDrawable()
+        val gradientDrawable =
+            GradientDrawable().apply {
+                setColor(AndroidColor.GREEN)
+                setSize(BMP_WIDTH, BMP_HEIGHT)
+            }
+        val shapeDrawable =
+            ShapeDrawable(RectShape()).apply {
+                intrinsicWidth = BMP_WIDTH
+                intrinsicHeight = BMP_HEIGHT
+                paint.color = AndroidColor.BLUE
+            }
+        val layerDrawable =
+            LayerDrawable(arrayOf(ColorDrawable(AndroidColor.RED), GradientDrawable())).apply {
+                setBounds(0, 0, BMP_WIDTH, BMP_HEIGHT)
+            }
+
+        for (sourceDrawable in
+            listOf<Drawable>(vectorDrawable, gradientDrawable, shapeDrawable, layerDrawable)) {
+            AndroidPainterTestSupport.verifyStatefulDrawableIsolation(sourceDrawable)
+        }
+        AndroidPainterTestSupport.verifyShapeDrawablePixelIsolation(shapeDrawable)
+    }
+
+    @Test
+    fun uncloneableCustomDrawableIsolatesCallbacksAndDrawStateAcrossPainters() {
+        val sharedDrawable = RecordingCustomDrawable(BMP_WIDTH, BMP_HEIGHT)
+        val image = AndroidPlatformImage.DrawableImage(sharedDrawable)
+        val p1 = assertIs<AndroidDrawablePainter>(image.toPainter(FilterQuality.High))
+        val p2 = assertIs<AndroidDrawablePainter>(image.toPainter(FilterQuality.None))
+        assertSame(sharedDrawable, p1.drawable)
+        assertSame(sharedDrawable, p2.drawable)
+
+        p1.onRemembered()
+        p2.onRemembered()
+        assertNotNull(sharedDrawable.callback)
+        assertTrue(sharedDrawable.isVisible)
+
+        // Draw p1 with non-default alpha/tint/RTL, then p2 with defaults (Compose skips apply*).
+        AndroidPainterTestSupport.drawDrawable(
+            painter = p1,
+            size = Size(SMALL_DRAW_DIM, SMALL_DRAW_DIM),
+            alpha = HALF_ALPHA,
+            colorFilter = ColorFilter.tint(Color.Red),
+            layoutDirection = LayoutDirection.Rtl,
+        )
+        assertEquals(EXPECTED_HALF_ALPHA_INT, sharedDrawable.lastAlpha)
+        assertNotNull(sharedDrawable.lastColorFilter)
+        assertEquals(View.LAYOUT_DIRECTION_RTL, sharedDrawable.layoutDirection)
+
+        AndroidPainterTestSupport.drawDrawable(
+            painter = p2,
+            size = Size(DRAW_W, DRAW_H),
+            alpha = DefaultAlpha,
+            colorFilter = null,
+            layoutDirection = LayoutDirection.Ltr,
+        )
+        assertEquals(MAX_ALPHA_INT, sharedDrawable.lastAlpha)
+        assertNull(sharedDrawable.lastColorFilter)
+        assertEquals(View.LAYOUT_DIRECTION_LTR, sharedDrawable.layoutDirection)
+        assertFalse(sharedDrawable.isFilterBitmap)
+
+        // Re-drawing p1 with its unchanged non-default attributes must restore p1's state.
+        AndroidPainterTestSupport.drawDrawable(
+            painter = p1,
+            size = Size(SMALL_DRAW_DIM, SMALL_DRAW_DIM),
+            alpha = HALF_ALPHA,
+            colorFilter = ColorFilter.tint(Color.Red),
+            layoutDirection = LayoutDirection.Rtl,
+        )
+        assertEquals(EXPECTED_HALF_ALPHA_INT, sharedDrawable.lastAlpha)
+        assertNotNull(sharedDrawable.lastColorFilter)
+        assertEquals(View.LAYOUT_DIRECTION_RTL, sharedDrawable.layoutDirection)
+        assertTrue(sharedDrawable.isFilterBitmap)
+
+        // Invalidation notifies both remembered painters, and forgetting p1 preserves p2.
+        sharedDrawable.setIntrinsicDimensions(UPDATED_W, UPDATED_H)
+        sharedDrawable.invalidateSelf()
+        assertEquals(Size(UPDATED_W.toFloat(), UPDATED_H.toFloat()), p1.intrinsicSize)
+        assertEquals(Size(UPDATED_W.toFloat(), UPDATED_H.toFloat()), p2.intrinsicSize)
+
+        p1.onForgotten()
+        assertNotNull(sharedDrawable.callback)
+        assertTrue(sharedDrawable.isVisible)
+        sharedDrawable.setIntrinsicDimensions(BMP_WIDTH, BMP_HEIGHT)
+        sharedDrawable.invalidateSelf()
+        assertEquals(Size(BMP_WIDTH.toFloat(), BMP_HEIGHT.toFloat()), p2.intrinsicSize)
+
+        p2.onForgotten()
+        assertNull(sharedDrawable.callback)
+        assertFalse(sharedDrawable.isVisible)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun preRememberAnimatedImageDrawableIsolatesLifecycleAcrossTwoPainters() {
+        val gifBytes = GifBytesTestBuilder.buildThreeFrameDisposalPreviousGif()
+        val source = ImageDecoder.createSource(ByteBuffer.wrap(gifBytes))
+        val animatedDrawable = assertIs<AnimatedImageDrawable>(ImageDecoder.decodeDrawable(source))
+        val image = AndroidPlatformImage.DrawableImage(animatedDrawable)
+
+        val p1 = assertIs<AndroidDrawablePainter>(image.toPainter(FilterQuality.High))
+        val p2 = assertIs<AndroidDrawablePainter>(image.toPainter(FilterQuality.Low))
+        p1.onRemembered()
+        p2.onRemembered()
+        assertTrue(p1.isAnimationRunning)
+        assertTrue(p2.isAnimationRunning)
+        assertNotNull(animatedDrawable.callback)
+
+        p1.stopAnimation()
+        assertFalse(p1.isAnimationRunning)
+        assertTrue(p2.isAnimationRunning)
+        assertTrue(animatedDrawable.isRunning)
+
+        p1.onForgotten()
+        assertTrue(p2.isAnimationRunning)
+        assertTrue(animatedDrawable.isRunning)
+        assertTrue(animatedDrawable.isVisible)
+        assertNotNull(animatedDrawable.callback)
+
+        p2.onForgotten()
+        assertFalse(p2.isAnimationRunning)
+        assertFalse(animatedDrawable.isRunning)
+        assertFalse(animatedDrawable.isVisible)
+        assertNull(animatedDrawable.callback)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun decodedAnimatedImageDrawableAnimatesThroughAndroidDrawablePainter() {
         val gifBytes = GifBytesTestBuilder.buildThreeFrameDisposalPreviousGif()
         val source = ImageDecoder.createSource(ByteBuffer.wrap(gifBytes))
@@ -715,6 +850,91 @@ private object AndroidPainterTestSupport {
         ) {
             with(painter) { draw(size = size, alpha = alpha, colorFilter = colorFilter) }
         }
+    }
+
+    fun drawDrawableToBitmap(
+        painter: AndroidDrawablePainter,
+        size: Size,
+        alpha: Float = DefaultAlpha,
+        colorFilter: ColorFilter? = null,
+        layoutDirection: LayoutDirection = LayoutDirection.Ltr,
+    ): Bitmap {
+        val backing =
+            Bitmap.createBitmap(size.width.toInt(), size.height.toInt(), Bitmap.Config.ARGB_8888)
+        CanvasDrawScope().draw(
+            density = Density(1f),
+            layoutDirection = layoutDirection,
+            canvas = ComposeCanvas(AndroidCanvas(backing)),
+            size = size,
+        ) {
+            with(painter) { draw(size = size, alpha = alpha, colorFilter = colorFilter) }
+        }
+        return backing
+    }
+
+    fun verifyStatefulDrawableIsolation(sourceDrawable: Drawable) {
+        val image = AndroidPlatformImage.DrawableImage(sourceDrawable)
+        val p1 = assertIs<AndroidDrawablePainter>(image.toPainter(FilterQuality.High))
+        val p2 = assertIs<AndroidDrawablePainter>(image.toPainter(FilterQuality.None))
+        assertNotSame(sourceDrawable, p1.drawable)
+        assertNotSame(sourceDrawable, p2.drawable)
+        assertNotSame(p1.drawable, p2.drawable)
+
+        p1.onRemembered()
+        p2.onRemembered()
+        assertNotNull(p1.drawable.callback)
+        assertNotNull(p2.drawable.callback)
+        assertNotSame(p1.drawable.callback, p2.drawable.callback)
+
+        drawDrawable(
+            painter = p1,
+            size = Size(SMALL_DRAW_DIM, SMALL_DRAW_DIM),
+            alpha = HALF_ALPHA,
+            colorFilter = ColorFilter.tint(Color.Red),
+            layoutDirection = LayoutDirection.Rtl,
+        )
+        drawDrawable(
+            painter = p2,
+            size = Size(DRAW_W, DRAW_H),
+            alpha = DefaultAlpha,
+            colorFilter = null,
+            layoutDirection = LayoutDirection.Ltr,
+        )
+
+        assertEquals(MAX_ALPHA_INT, p2.drawable.alpha)
+        assertNull(p2.drawable.colorFilter)
+        assertEquals(View.LAYOUT_DIRECTION_LTR, p2.drawable.layoutDirection)
+        assertEquals(AndroidRect(0, 0, DRAW_W.toInt(), DRAW_H.toInt()), p2.drawable.bounds)
+
+        val p3 = assertIs<AndroidDrawablePainter>(image.toPainter())
+        assertNotSame(p1.drawable, p3.drawable)
+        assertEquals(MAX_ALPHA_INT, p3.drawable.alpha)
+        assertNull(p3.drawable.colorFilter)
+
+        p1.onForgotten()
+        assertNull(p1.drawable.callback)
+        assertNotNull(p2.drawable.callback)
+        assertTrue(p2.drawable.isVisible)
+        p2.onForgotten()
+    }
+
+    fun verifyShapeDrawablePixelIsolation(shapeDrawable: ShapeDrawable) {
+        val shapeImage = AndroidPlatformImage.DrawableImage(shapeDrawable)
+        val tintedPainter = assertIs<AndroidDrawablePainter>(shapeImage.toPainter())
+        val cleanPainter = assertIs<AndroidDrawablePainter>(shapeImage.toPainter())
+        tintedPainter.onRemembered()
+        cleanPainter.onRemembered()
+        drawDrawable(
+            painter = tintedPainter,
+            size = Size(DRAW_W, DRAW_H),
+            alpha = HALF_ALPHA,
+            colorFilter = ColorFilter.tint(Color.Red),
+            layoutDirection = LayoutDirection.Rtl,
+        )
+        val cleanOutput = drawDrawableToBitmap(painter = cleanPainter, size = Size(DRAW_W, DRAW_H))
+        assertEquals(AndroidColor.BLUE, cleanOutput.getPixel(1, 1))
+        tintedPainter.onForgotten()
+        cleanPainter.onForgotten()
     }
 
     fun renderComposeView(content: @Composable () -> Unit) {
@@ -1102,6 +1322,7 @@ private object GifBytesTestBuilder {
 
 private const val BMP_WIDTH = 24
 private const val BMP_HEIGHT = 16
+private const val SMALL_DRAW_DIM = 12f
 private const val DRAW_W = 48f
 private const val DRAW_H = 32f
 private const val DRAW_BACKING_DIM = 64

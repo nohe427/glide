@@ -44,7 +44,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineScope
@@ -227,6 +229,126 @@ class AndroidPlatformImagePainterAndLifecycleTest {
         }
     }
 
+    @Test
+    fun preRememberCloneableAnimatableDrawableIsolatesCallbacksAndState() {
+        val cloneableAnim = FakeCloneableAnimatableDrawable(ANIM_WIDTH, ANIM_HEIGHT)
+        val cloneableImage = AndroidPlatformImage.DrawableImage(cloneableAnim)
+        val clonePainterOne = assertIs<AndroidDrawablePainter>(cloneableImage.toPainter())
+        val clonePainterTwo = assertIs<AndroidDrawablePainter>(cloneableImage.toPainter())
+        assertSame(cloneableAnim, clonePainterOne.drawable)
+        assertNotSame(clonePainterOne.drawable, clonePainterTwo.drawable)
+
+        clonePainterOne.onRemembered()
+        clonePainterTwo.onRemembered()
+        assertTrue(clonePainterOne.isAnimationRunning)
+        assertTrue(clonePainterTwo.isAnimationRunning)
+
+        clonePainterOne.stopAnimation()
+        assertFalse(clonePainterOne.isAnimationRunning)
+        assertTrue(clonePainterTwo.isAnimationRunning)
+
+        clonePainterOne.onForgotten()
+        assertNull(clonePainterOne.drawable.callback)
+        assertTrue(clonePainterTwo.isAnimationRunning)
+        assertNotNull(clonePainterTwo.drawable.callback)
+        clonePainterTwo.onForgotten()
+        assertFalse(clonePainterTwo.isAnimationRunning)
+        assertNull(clonePainterTwo.drawable.callback)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun preRememberUncloneableAnimatableSharedAcrossGlidePaintersIsolatesLifecycle() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(dispatcher + SupervisorJob())
+        val sharedAnim = FakeAnimatableDrawable(width = ANIM_WIDTH, height = ANIM_HEIGHT)
+        val core = LifecycleTestSupport.createAnimatableCore(dispatcher, sharedAnim)
+        val ownerOne = TestLifecycleOwner(Lifecycle.State.STARTED, Dispatchers.Unconfined)
+        val ownerTwo = TestLifecycleOwner(Lifecycle.State.STARTED, Dispatchers.Unconfined)
+        val lifecycleOne = GlideLifecycleState(GlideLifecycleStatus.STARTED)
+        val lifecycleTwo = GlideLifecycleState(GlideLifecycleStatus.STARTED)
+        val observerOne = attachAndroidLifecycleObserver(ownerOne.lifecycle, lifecycleOne)
+        val observerTwo = attachAndroidLifecycleObserver(ownerTwo.lifecycle, lifecycleTwo)
+        try {
+            val manager = GlideRequestManager(core)
+            val glidePainterOne =
+                GlidePainter(
+                    requestBuilder = manager.load("shared-anim-1").skipMemoryCache(true),
+                    size = ImmediateGlideSize(GlideSize(ANIM_WIDTH, ANIM_HEIGHT)),
+                    scope = scope,
+                    lifecycleState = lifecycleOne,
+                )
+            val glidePainterTwo =
+                GlidePainter(
+                    requestBuilder = manager.load("shared-anim-2").skipMemoryCache(true),
+                    size = ImmediateGlideSize(GlideSize(ANIM_WIDTH, ANIM_HEIGHT)),
+                    scope = scope,
+                    lifecycleState = lifecycleTwo,
+                )
+
+            glidePainterOne.onRemembered()
+            glidePainterTwo.onRemembered()
+            advanceUntilIdle()
+            verifySharedAnimatableLifecycleTransitions(
+                sharedAnim = sharedAnim,
+                glidePainterOne = glidePainterOne,
+                glidePainterTwo = glidePainterTwo,
+                ownerOne = ownerOne,
+                ownerTwo = ownerTwo,
+                advance = { advanceUntilIdle() },
+            )
+        } finally {
+            ownerOne.lifecycle.removeObserver(observerOne)
+            ownerTwo.lifecycle.removeObserver(observerTwo)
+            scope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    private fun verifySharedAnimatableLifecycleTransitions(
+        sharedAnim: FakeAnimatableDrawable,
+        glidePainterOne: GlidePainter,
+        glidePainterTwo: GlidePainter,
+        ownerOne: TestLifecycleOwner,
+        ownerTwo: TestLifecycleOwner,
+        advance: () -> Unit,
+    ) {
+        val delegateOne = assertIs<AndroidDrawablePainter>(glidePainterOne.activeDelegatePainter)
+        val delegateTwo = assertIs<AndroidDrawablePainter>(glidePainterTwo.activeDelegatePainter)
+        assertTrue(delegateOne.isAnimationRunning)
+        assertTrue(delegateTwo.isAnimationRunning)
+        assertTrue(sharedAnim.isRunning)
+
+        ownerOne.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        advance()
+        assertFalse(delegateOne.isAnimationRunning)
+        assertTrue(delegateTwo.isAnimationRunning)
+        assertTrue(sharedAnim.isRunning)
+
+        glidePainterOne.onForgotten()
+        advance()
+        assertTrue(delegateTwo.isAnimationRunning)
+        assertTrue(sharedAnim.isRunning)
+        assertTrue(sharedAnim.isVisible)
+        assertNotNull(sharedAnim.callback)
+
+        ownerTwo.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        advance()
+        assertFalse(delegateTwo.isAnimationRunning)
+        assertFalse(sharedAnim.isRunning)
+
+        ownerTwo.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        advance()
+        assertTrue(delegateTwo.isAnimationRunning)
+        assertTrue(sharedAnim.isRunning)
+
+        glidePainterTwo.onForgotten()
+        advance()
+        assertFalse(sharedAnim.isRunning)
+        assertFalse(sharedAnim.isVisible)
+        assertNull(sharedAnim.callback)
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun coreGifAnimatedImagePainterPausesAndResumesWithAndroidLifecycle() = runTest {
@@ -324,6 +446,45 @@ class AndroidPlatformImagePainterAndLifecycleTest {
         override fun isRunning(): Boolean = running
 
         override fun mutate(): Drawable = this
+    }
+
+    private class FakeCloneableAnimatableDrawable(private val width: Int, private val height: Int) :
+        Drawable(), Animatable {
+        private var running: Boolean = false
+        private val state = FakeAnimatableConstantState(width, height)
+
+        override fun getIntrinsicWidth(): Int = width
+
+        override fun getIntrinsicHeight(): Int = height
+
+        override fun draw(canvas: Canvas) = Unit
+
+        override fun setAlpha(alpha: Int) = Unit
+
+        override fun setColorFilter(colorFilter: AndroidColorFilter?) = Unit
+
+        @Deprecated("Deprecated in Java") override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+        override fun start() {
+            running = true
+        }
+
+        override fun stop() {
+            running = false
+        }
+
+        override fun isRunning(): Boolean = running
+
+        override fun getConstantState(): ConstantState = state
+
+        override fun mutate(): Drawable = this
+
+        private class FakeAnimatableConstantState(private val width: Int, private val height: Int) :
+            ConstantState() {
+            override fun newDrawable(): Drawable = FakeCloneableAnimatableDrawable(width, height)
+
+            override fun getChangingConfigurations(): Int = 0
+        }
     }
 
     private class LifecycleTestFrameClock : MonotonicFrameClock {

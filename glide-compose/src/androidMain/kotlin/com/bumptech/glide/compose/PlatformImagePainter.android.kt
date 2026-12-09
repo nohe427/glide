@@ -1,6 +1,7 @@
 package com.bumptech.glide.compose
 
 import android.graphics.Bitmap
+import android.graphics.ColorFilter as AndroidColorFilter
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.BitmapDrawable
@@ -35,6 +36,8 @@ import com.bumptech.glide.core.gifdecoder.AndroidGifBitmapBridge
 import com.bumptech.glide.core.gifdecoder.CoreGifDecoder
 import com.bumptech.glide.core.gifdecoder.GifFrameBuffer
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
+import java.lang.ref.WeakReference
+import java.util.WeakHashMap
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 
@@ -55,15 +58,9 @@ internal actual fun PlatformImage.platformToPainter(
             } else {
                 EmptyPlatformImagePainter(width, height)
             }
-        is AndroidPlatformImage.DrawableImage -> {
-            val resolvedDrawable =
-                if (drawable is Animatable && drawable.callback != null) {
-                    drawable.constantState?.newDrawable() ?: drawable
-                } else {
-                    drawable
-                }
-            resolvedDrawable.toAndroidPainter(width, height, filterQuality)
-        }
+        is AndroidPlatformImage.DrawableImage ->
+            AndroidDrawablePainter.resolvePainterDrawable(drawable)
+                .toAndroidPainter(width, height, filterQuality)
         else -> EmptyPlatformImagePainter(width, height)
     }
 
@@ -150,98 +147,82 @@ internal fun Bitmap.isHardwareConfig(): Boolean =
  * direction, [FilterQuality] bitmap filtering, and [Animatable] pause/resume via
  * [GlideAnimatablePainter].
  */
+@Suppress("TooManyFunctions")
 internal class AndroidDrawablePainter(
     internal val drawable: Drawable,
     internal val filterQuality: FilterQuality = DrawScope.DefaultFilterQuality,
 ) : Painter(), RememberObserver, GlideAnimatablePainter {
+    private val state: DrawableAttachmentState = stateFor(drawable)
     private var drawInvalidateTick by mutableIntStateOf(0)
     private var drawableIntrinsicSize by mutableStateOf(drawable.composeIntrinsicSize)
-    private var mainHandler: Handler? = null
-
-    private fun ensureMainHandler(): Handler =
-        mainHandler ?: Handler(Looper.getMainLooper()).also { mainHandler = it }
-
-    private val callback: Drawable.Callback =
-        object : Drawable.Callback {
-            override fun invalidateDrawable(d: Drawable) {
-                drawInvalidateTick++
-                drawableIntrinsicSize = drawable.composeIntrinsicSize
-            }
-
-            override fun scheduleDrawable(d: Drawable, what: Runnable, time: Long) {
-                ensureMainHandler().postAtTime(what, drawable, time)
-            }
-
-            override fun unscheduleDrawable(d: Drawable, what: Runnable) {
-                mainHandler?.removeCallbacks(what, drawable)
-            }
-        }
+    internal var currentAlpha: Int = state.initialAlpha
+    internal var activeAndroidColorFilter: AndroidColorFilter? = state.initialColorFilter
+    internal var currentLayoutDirection: Int = state.initialLayoutDirection
 
     init {
-        drawable.setFilterBitmap(filterQuality != FilterQuality.None)
+        if (!state.isEmptyAnimatedImage) {
+            drawable.setFilterBitmap(filterQuality != FilterQuality.None)
+        }
         if (drawable.intrinsicWidth >= 0 && drawable.intrinsicHeight >= 0) {
             drawable.setBounds(0, 0, drawable.intrinsicWidth, drawable.intrinsicHeight)
         }
+        state.onPainterInitialized(this)
     }
 
     override val intrinsicSize: Size
         get() = drawableIntrinsicSize
 
     override val isAnimationRunning: Boolean
-        get() = (drawable as? Animatable)?.isRunning == true
+        get() = (drawable as? Animatable)?.isRunning == true && state.isAnimationActive(this)
 
-    override fun startAnimation() {
-        val animatable = drawable as? Animatable ?: return
-        if (!drawable.isUninitializedAnimatedImageDrawable()) {
-            animatable.start()
-        }
-    }
+    override fun startAnimation() = state.setAnimationRequested(this, drawable, running = true)
 
-    override fun stopAnimation() {
-        val animatable = drawable as? Animatable ?: return
-        if (!drawable.isUninitializedAnimatedImageDrawable()) {
-            animatable.stop()
-        }
-    }
+    override fun stopAnimation() = state.setAnimationRequested(this, drawable, running = false)
 
-    override fun onRemembered() {
-        drawable.callback = callback
-        drawable.setVisible(true, true)
-        startAnimation()
-    }
+    override fun onRemembered() = state.attach(this, drawable)
 
     override fun onAbandoned() = onForgotten()
 
-    override fun onForgotten() {
-        stopAnimation()
-        drawable.setVisible(false, false)
-        drawable.callback = null
-        mainHandler?.removeCallbacksAndMessages(drawable)
+    override fun onForgotten() = state.detach(this, drawable)
+
+    internal fun onDrawableInvalidated() {
+        drawInvalidateTick++
+        drawableIntrinsicSize = drawable.composeIntrinsicSize
     }
 
     override fun applyAlpha(alpha: Float): Boolean {
-        drawable.alpha =
+        val resolved =
             if (alpha.isFinite()) {
                 (alpha * MAX_ALPHA).roundToInt().coerceIn(0, MAX_ALPHA)
             } else {
                 MAX_ALPHA
             }
+        currentAlpha = resolved
+        if (!state.isEmptyAnimatedImage) {
+            drawable.alpha = resolved
+        }
         return true
     }
 
     override fun applyColorFilter(colorFilter: ColorFilter?): Boolean {
-        drawable.colorFilter = colorFilter?.asAndroidColorFilter()
+        val androidFilter = colorFilter?.asAndroidColorFilter()
+        activeAndroidColorFilter = androidFilter
+        if (!state.isEmptyAnimatedImage) {
+            drawable.colorFilter = androidFilter
+        }
         return true
     }
 
-    override fun applyLayoutDirection(layoutDirection: LayoutDirection): Boolean =
-        drawable.setLayoutDirection(
+    override fun applyLayoutDirection(layoutDirection: LayoutDirection): Boolean {
+        val resolved =
             if (layoutDirection == LayoutDirection.Rtl) {
                 View.LAYOUT_DIRECTION_RTL
             } else {
                 View.LAYOUT_DIRECTION_LTR
             }
-        )
+        currentLayoutDirection = resolved
+        return drawable.setLayoutDirection(resolved)
+    }
 
     internal fun drawForTest(scope: DrawScope) {
         with(scope) { onDraw() }
@@ -251,6 +232,7 @@ internal class AndroidDrawablePainter(
         drawIntoCanvas { canvas ->
             // Read tick state so Compose redraws whenever invalidateDrawable() fires.
             drawInvalidateTick
+            state.syncStateForDraw(this@AndroidDrawablePainter, drawable)
 
             drawable.setBounds(
                 0,
@@ -265,6 +247,174 @@ internal class AndroidDrawablePainter(
             } finally {
                 canvas.restore()
             }
+        }
+    }
+
+    internal companion object {
+        private val states = WeakHashMap<Drawable, DrawableAttachmentState>()
+
+        @Synchronized
+        private fun stateFor(drawable: Drawable): DrawableAttachmentState =
+            states.getOrPut(drawable) { DrawableAttachmentState(drawable) }
+
+        @Synchronized
+        fun resolvePainterDrawable(drawable: Drawable): Drawable =
+            when {
+                drawable is ColorDrawable || drawable is BitmapDrawable -> drawable
+                drawable is Animatable -> resolveAnimatableDrawable(drawable)
+                else -> cloneStatefulDrawable(drawable)
+            }
+
+        private fun resolveAnimatableDrawable(drawable: Drawable): Drawable {
+            val existing = stateFor(drawable)
+            val canUseDirectly = drawable.callback == null && !existing.claimed
+            existing.claimed = true
+            if (canUseDirectly) {
+                return drawable
+            }
+            val cloned = drawable.constantState?.newDrawable()?.mutate() ?: drawable
+            if (cloned !== drawable) {
+                if (cloned.alpha != existing.initialAlpha) cloned.alpha = existing.initialAlpha
+                if (cloned.colorFilter != existing.initialColorFilter) {
+                    cloned.colorFilter = existing.initialColorFilter
+                }
+                if (cloned.layoutDirection != existing.initialLayoutDirection) {
+                    cloned.setLayoutDirection(existing.initialLayoutDirection)
+                }
+            }
+            return cloned
+        }
+
+        private fun cloneStatefulDrawable(drawable: Drawable): Drawable {
+            val state = drawable.constantState ?: return drawable
+            val cloned = state.newDrawable().mutate()
+            if (cloned !== drawable) {
+                if (drawable.level != 0) cloned.level = drawable.level
+                if (drawable.alpha != MAX_ALPHA) cloned.alpha = drawable.alpha
+                drawable.colorFilter?.let { cloned.colorFilter = it }
+            }
+            return cloned
+        }
+    }
+}
+
+private class DrawableAttachmentState(initialDrawable: Drawable) : Drawable.Callback {
+    val isEmptyAnimatedImage: Boolean = initialDrawable.isUninitializedAnimatedImageDrawable()
+    val initialAlpha: Int = if (isEmptyAnimatedImage) MAX_ALPHA else initialDrawable.alpha
+    val initialColorFilter: AndroidColorFilter? =
+        if (isEmptyAnimatedImage) null else initialDrawable.colorFilter
+    val initialLayoutDirection: Int = initialDrawable.layoutDirection
+
+    var claimed: Boolean = false
+    private var everInitialized: Boolean = false
+    @Volatile private var lastConfiguredRef: WeakReference<AndroidDrawablePainter>? = null
+    @Volatile private var syncingThread: Thread? = null
+    private val attachedPainters = linkedSetOf<AndroidDrawablePainter>()
+    private val animatingPainters = linkedSetOf<AndroidDrawablePainter>()
+    private var mainHandler: Handler? = null
+
+    @Synchronized
+    override fun invalidateDrawable(d: Drawable) {
+        if (syncingThread === Thread.currentThread()) {
+            return
+        }
+        for (painter in attachedPainters) {
+            painter.onDrawableInvalidated()
+        }
+    }
+
+    @Synchronized
+    override fun scheduleDrawable(d: Drawable, what: Runnable, time: Long) {
+        val handler = mainHandler ?: Handler(Looper.getMainLooper()).also { mainHandler = it }
+        handler.postAtTime(what, d, time)
+    }
+
+    @Synchronized
+    override fun unscheduleDrawable(d: Drawable, what: Runnable) {
+        mainHandler?.removeCallbacks(what, d)
+    }
+
+    @Synchronized
+    fun onPainterInitialized(painter: AndroidDrawablePainter) {
+        claimed = true
+        lastConfiguredRef =
+            if (!everInitialized) {
+                everInitialized = true
+                WeakReference(painter)
+            } else {
+                null
+            }
+    }
+
+    fun syncStateForDraw(painter: AndroidDrawablePainter, drawable: Drawable) {
+        if (lastConfiguredRef?.get() === painter) {
+            return
+        }
+        syncingThread = Thread.currentThread()
+        try {
+            if (!isEmptyAnimatedImage) {
+                drawable.setFilterBitmap(painter.filterQuality != FilterQuality.None)
+                drawable.alpha = painter.currentAlpha
+                drawable.colorFilter = painter.activeAndroidColorFilter
+            }
+            drawable.setLayoutDirection(painter.currentLayoutDirection)
+        } finally {
+            syncingThread = null
+        }
+        lastConfiguredRef = WeakReference(painter)
+    }
+
+    @Synchronized
+    fun attach(painter: AndroidDrawablePainter, drawable: Drawable) {
+        if (attachedPainters.add(painter) && attachedPainters.size == 1) {
+            drawable.callback = this
+            drawable.setVisible(true, true)
+        }
+        if (animatingPainters.add(painter) && animatingPainters.size == 1) {
+            setDrawableRunning(drawable, running = true)
+        }
+    }
+
+    @Synchronized
+    fun detach(painter: AndroidDrawablePainter, drawable: Drawable) {
+        attachedPainters.remove(painter)
+        val wasAnimating = animatingPainters.remove(painter)
+        val becomeEmpty = attachedPainters.isEmpty()
+        if (animatingPainters.isEmpty() && (wasAnimating || becomeEmpty)) {
+            setDrawableRunning(drawable, running = false)
+        }
+        if (becomeEmpty) {
+            drawable.setVisible(false, false)
+            drawable.callback = null
+            mainHandler?.removeCallbacksAndMessages(drawable)
+        }
+    }
+
+    @Synchronized
+    fun setAnimationRequested(
+        painter: AndroidDrawablePainter,
+        drawable: Drawable,
+        running: Boolean,
+    ) {
+        val changed =
+            when {
+                painter !in attachedPainters -> animatingPainters.isEmpty()
+                running -> animatingPainters.add(painter) && animatingPainters.size == 1
+                else -> animatingPainters.remove(painter) && animatingPainters.isEmpty()
+            }
+        if (changed) {
+            setDrawableRunning(drawable, running)
+        }
+    }
+
+    @Synchronized
+    fun isAnimationActive(painter: AndroidDrawablePainter): Boolean =
+        attachedPainters.size <= 1 || painter in animatingPainters
+
+    private fun setDrawableRunning(drawable: Drawable, running: Boolean) {
+        val animatable = drawable as? Animatable ?: return
+        if (!isEmptyAnimatedImage) {
+            if (running) animatable.start() else animatable.stop()
         }
     }
 }

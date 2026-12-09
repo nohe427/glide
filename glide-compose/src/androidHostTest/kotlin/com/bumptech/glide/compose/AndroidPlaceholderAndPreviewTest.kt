@@ -8,9 +8,12 @@ import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.ColorFilter as AndroidColorFilter
 import android.graphics.PixelFormat
+import android.graphics.drawable.Animatable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.VectorDrawable
 import android.view.View
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
@@ -22,6 +25,10 @@ import androidx.compose.runtime.Composition
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,19 +46,27 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.bumptech.glide.compose.test.TestPlatformImageFactory
+import com.bumptech.glide.compose.test.assertDisplaysImageSize
+import com.bumptech.glide.compose.test.assertSuccessRequestState
+import com.bumptech.glide.compose.test.runGlideComposeTest
 import com.bumptech.glide.core.AndroidPlatformImage
 import com.bumptech.glide.core.GlideCore
+import com.bumptech.glide.core.load.CoreDataSource
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.Dispatchers
@@ -65,23 +80,60 @@ class AndroidPlaceholderAndPreviewTest {
     @Test
     fun placeholderDrawableConvertsColorBitmapCustomAndNullWithoutGlideCore() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-
-        val colorPlaceholder = placeholder(ColorDrawable(AndroidColor.BLUE))
-        val colorPainter = assertIs<ColorPainter>(colorPlaceholder.maybePainter())
-        assertEquals(Color.Blue, colorPainter.color)
-
+        val colorDrawable = ColorDrawable(AndroidColor.BLUE)
         val bitmap = Bitmap.createBitmap(BMP_W, BMP_H, Bitmap.Config.ARGB_8888)
-        val bitmapPlaceholder = placeholder(BitmapDrawable(context.resources, bitmap))
-        val bitmapPainter = assertIs<BitmapPainter>(bitmapPlaceholder.maybePainter())
-        assertEquals(BMP_W.toFloat(), bitmapPainter.intrinsicSize.width)
-        assertEquals(BMP_H.toFloat(), bitmapPainter.intrinsicSize.height)
-
+        val bitmapDrawable = BitmapDrawable(context.resources, bitmap)
         val customDrawable = RecordingDrawable(BMP_W, BMP_H)
-        val drawablePlaceholder = placeholder(customDrawable)
-        assertIs<AndroidDrawablePainter>(drawablePlaceholder.maybePainter())
 
+        val colorPlaceholder = placeholder(colorDrawable)
+        val bitmapPlaceholder = placeholder(bitmapDrawable)
+        val drawablePlaceholder = placeholder(customDrawable)
         val nullPlaceholder = placeholder(null as Drawable?)
+
+        // Keyed composable placeholders resolve in composition rather than eagerly in
+        // maybePainter().
+        assertIs<Placeholder.OfComposablePainter>(colorPlaceholder)
+        assertIs<Placeholder.OfComposablePainter>(bitmapPlaceholder)
+        assertIs<Placeholder.OfComposablePainter>(drawablePlaceholder)
+        assertNull(colorPlaceholder.maybePainter())
+        assertNull(bitmapPlaceholder.maybePainter())
+        assertNull(drawablePlaceholder.maybePainter())
         assertNull(nullPlaceholder.maybePainter())
+
+        assertEquals(colorPlaceholder, placeholder(colorDrawable))
+        assertEquals(colorPlaceholder.hashCode(), placeholder(colorDrawable).hashCode())
+        assertEquals(bitmapPlaceholder, placeholder(bitmapDrawable))
+        assertEquals(drawablePlaceholder, placeholder(customDrawable))
+        assertEquals(nullPlaceholder, placeholder(null as Drawable?))
+        assertNotEquals(bitmapPlaceholder, drawablePlaceholder)
+
+        val recomposer = Recomposer(Dispatchers.Unconfined + ImmediateFrameClock)
+        val composition = Composition(UnitApplier(), recomposer)
+        try {
+            var resolvedColor: Painter? = null
+            var resolvedBitmap: Painter? = null
+            var resolvedDrawable: Painter? = null
+            var resolvedNull: Painter? = ColorPainter(Color.Red)
+
+            composition.setContent {
+                resolvedColor = colorPlaceholder.resolvePainter()
+                resolvedBitmap = bitmapPlaceholder.resolvePainter()
+                resolvedDrawable = drawablePlaceholder.resolvePainter()
+                resolvedNull = nullPlaceholder.resolvePainter()
+            }
+            Snapshot.sendApplyNotifications()
+
+            val colorPainter = assertIs<ColorPainter>(resolvedColor)
+            assertEquals(Color.Blue, colorPainter.color)
+            val bitmapPainter = assertIs<BitmapPainter>(resolvedBitmap)
+            assertEquals(BMP_W.toFloat(), bitmapPainter.intrinsicSize.width)
+            assertEquals(BMP_H.toFloat(), bitmapPainter.intrinsicSize.height)
+            assertIs<AndroidDrawablePainter>(resolvedDrawable)
+            assertNull(resolvedNull)
+        } finally {
+            composition.dispose()
+            recomposer.cancel()
+        }
     }
 
     @Test
@@ -465,22 +517,6 @@ class AndroidPlaceholderAndPreviewTest {
         override fun mutate(): Drawable = this
     }
 
-    private class UnitApplier : AbstractApplier<Unit>(Unit) {
-        override fun insertTopDown(index: Int, instance: Unit) = Unit
-
-        override fun insertBottomUp(index: Int, instance: Unit) = Unit
-
-        override fun remove(index: Int, count: Int) = Unit
-
-        override fun move(from: Int, to: Int, count: Int) = Unit
-
-        override fun onClear() = Unit
-    }
-
-    private object ImmediateFrameClock : MonotonicFrameClock {
-        override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R = onFrame(0L)
-    }
-
     private class StrictNoGlideCoreContext(base: Context) : ContextWrapper(base) {
         override fun getApplicationContext(): Context = this
 
@@ -504,4 +540,281 @@ class AndroidPlaceholderAndPreviewTest {
         private const val SUB_PREVIEW_CONTAINER_TAG = "sub-preview-container"
         private const val SUB_PREVIEW_LOADING_TAG = "sub-preview-loading"
     }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class AndroidDrawablePlaceholderStabilityTest {
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun inlineDrawablePlaceholderPreservesRequestAcrossParentRecompositions() =
+        runGlideComposeTest {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val bitmapDrawable =
+                BitmapDrawable(
+                    context.resources,
+                    Bitmap.createBitmap(BMP_W, BMP_H, Bitmap.Config.ARGB_8888),
+                )
+            val gradientDrawable =
+                GradientDrawable().apply {
+                    setColor(AndroidColor.CYAN)
+                    setSize(BMP_W, BMP_H)
+                }
+            val animDrawable = RecordingAnimatablePlaceholderDrawable(BMP_W, BMP_H)
+            val models =
+                listOf(
+                    MODEL_INLINE_BITMAP,
+                    MODEL_INLINE_VECTOR,
+                    MODEL_INLINE_GRADIENT,
+                    MODEL_INLINE_ANIM,
+                )
+            val drawables: List<Drawable> =
+                listOf(bitmapDrawable, VectorDrawable(), gradientDrawable, animDrawable)
+            val gates = models.map { fakeRequestManager.gate(it, CoreDataSource.REMOTE) }
+            val loadingCounts = IntArray(models.size)
+
+            var parentTick by mutableIntStateOf(0)
+            var imageAlpha by mutableFloatStateOf(1f)
+            setContent {
+                InlineDrawableRecompositionScene(
+                    models = models,
+                    drawables = drawables,
+                    failureDrawable = gradientDrawable,
+                    parentTick = parentTick,
+                    imageAlpha = imageAlpha,
+                    onLoading = { index -> loadingCounts[index]++ },
+                )
+            }
+
+            advanceUntilRequestIdle()
+            gates.forEach { it.awaitStarted() }
+            assertSingleInFlightLoads(models, loadingCounts)
+            assertTrue(animDrawable.isRunning)
+            assertNotNull(animDrawable.callback)
+
+            repeat(RECOMPOSE_PASSES) { step ->
+                parentTick++
+                imageAlpha = if (step % 2 == 0) REDUCED_ALPHA else 1f
+                advanceUntilRequestIdle()
+                assertSingleInFlightLoads(models, loadingCounts)
+            }
+
+            gates.forEach {
+                it.complete(
+                    TestPlatformImageFactory.createSolid(FULL_DIM, FULL_DIM, AndroidColor.GREEN),
+                    CoreDataSource.REMOTE,
+                )
+            }
+            advanceUntilRequestIdle()
+            assertFalse(animDrawable.isRunning)
+            assertNull(animDrawable.callback)
+        }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun hoistedDrawablePlaceholderIsolatesObserverAndDrawableStateAcrossSiblings() =
+        runGlideComposeTest {
+            val animDrawable = RecordingAnimatablePlaceholderDrawable(BMP_W, BMP_H)
+            val gradientDrawable =
+                GradientDrawable().apply {
+                    setColor(AndroidColor.MAGENTA)
+                    setSize(BMP_W, BMP_H)
+                }
+            val sharedAnimPlaceholder = placeholder(animDrawable)
+            val sharedGradientPlaceholder = placeholder(gradientDrawable)
+            assertDistinctResolvedDrawables(sharedGradientPlaceholder)
+
+            val gateA = fakeRequestManager.gate(MODEL_HOISTED_A, CoreDataSource.REMOTE)
+            val gateB = fakeRequestManager.gate(MODEL_HOISTED_B, CoreDataSource.REMOTE)
+            val gateC = fakeRequestManager.gate(MODEL_HOISTED_C, CoreDataSource.REMOTE)
+            setContent {
+                HoistedDrawableSiblingsScene(sharedAnimPlaceholder, sharedGradientPlaceholder)
+            }
+
+            advanceUntilRequestIdle()
+            listOf(gateA, gateB, gateC).forEach { it.awaitStarted() }
+            assertTrue(animDrawable.isRunning)
+            assertTrue(animDrawable.isVisible)
+            assertNotNull(animDrawable.callback)
+
+            gateA.complete(
+                TestPlatformImageFactory.createSolid(FULL_DIM, FULL_DIM, AndroidColor.BLUE),
+                CoreDataSource.REMOTE,
+            )
+            advanceUntilRequestIdle()
+            onNodeWithContentDescription(DESC_HOISTED_A)
+                .assertSuccessRequestState()
+                .assertDisplaysImageSize(FULL_DIM, FULL_DIM)
+            assertTrue(animDrawable.isRunning)
+            assertTrue(animDrawable.isVisible)
+            assertNotNull(animDrawable.callback)
+
+            gateB.complete(
+                TestPlatformImageFactory.createSolid(FULL_DIM, FULL_DIM, AndroidColor.RED),
+                CoreDataSource.REMOTE,
+            )
+            gateC.complete(
+                TestPlatformImageFactory.createSolid(FULL_DIM, FULL_DIM, AndroidColor.GREEN),
+                CoreDataSource.REMOTE,
+            )
+            advanceUntilRequestIdle()
+            assertFalse(animDrawable.isRunning)
+            assertFalse(animDrawable.isVisible)
+            assertNull(animDrawable.callback)
+        }
+
+    @androidx.compose.runtime.Composable
+    private fun InlineDrawableRecompositionScene(
+        models: List<String>,
+        drawables: List<Drawable>,
+        failureDrawable: Drawable,
+        parentTick: Int,
+        imageAlpha: Float,
+        onLoading: (Int) -> Unit,
+    ) {
+        Column {
+            Box(modifier = Modifier.size(VIEW_SIZE_DP.dp).testTag("tick-$parentTick"))
+            for (index in models.indices) {
+                GlideImage(
+                    model = models[index],
+                    contentDescription = "inline-drawable-$index",
+                    modifier = Modifier.size(VIEW_SIZE_DP.dp),
+                    alpha = imageAlpha,
+                    loading = placeholder(drawables[index]),
+                    failure = placeholder(failureDrawable),
+                    onState = { state ->
+                        if (state is RequestState.Loading) {
+                            onLoading(index)
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun HoistedDrawableSiblingsScene(
+        sharedAnimPlaceholder: Placeholder,
+        sharedGradientPlaceholder: Placeholder,
+    ) {
+        Column {
+            GlideImage(
+                model = MODEL_HOISTED_A,
+                contentDescription = DESC_HOISTED_A,
+                modifier = Modifier.size(VIEW_SIZE_DP.dp),
+                loading = sharedAnimPlaceholder,
+            )
+            GlideImage(
+                model = MODEL_HOISTED_B,
+                contentDescription = DESC_HOISTED_B,
+                modifier = Modifier.size(VIEW_SIZE_DP.dp),
+                loading = sharedAnimPlaceholder,
+            )
+            GlideImage(
+                model = MODEL_HOISTED_C,
+                contentDescription = DESC_HOISTED_C,
+                modifier = Modifier.size(VIEW_SIZE_DP.dp),
+                loading = sharedGradientPlaceholder,
+            )
+        }
+    }
+
+    private fun com.bumptech.glide.compose.test.GlideComposeTestScope.assertSingleInFlightLoads(
+        models: List<String>,
+        loadingCounts: IntArray,
+    ) {
+        for (index in models.indices) {
+            val recorded = fakeRequestManager.requestsFor(models[index])
+            assertEquals(1, recorded.size, "Unexpected restart for ${models[index]}")
+            assertFalse(recorded.single().isCancelled)
+            assertEquals(1, loadingCounts[index])
+        }
+    }
+
+    private fun assertDistinctResolvedDrawables(sharedPlaceholder: Placeholder) {
+        val recomposer = Recomposer(Dispatchers.Unconfined + ImmediateFrameClock)
+        val composition = Composition(UnitApplier(), recomposer)
+        try {
+            var slotOnePainter: Painter? = null
+            var slotTwoPainter: Painter? = null
+            composition.setContent {
+                slotOnePainter = sharedPlaceholder.resolvePainter()
+                slotTwoPainter = sharedPlaceholder.resolvePainter()
+            }
+            Snapshot.sendApplyNotifications()
+            val p1 = assertIs<AndroidDrawablePainter>(slotOnePainter)
+            val p2 = assertIs<AndroidDrawablePainter>(slotTwoPainter)
+            assertNotSame(p1, p2)
+            assertNotSame(p1.drawable, p2.drawable)
+        } finally {
+            composition.dispose()
+            recomposer.cancel()
+        }
+    }
+
+    private class RecordingAnimatablePlaceholderDrawable(
+        private val width: Int,
+        private val height: Int,
+    ) : Drawable(), Animatable {
+        private var running: Boolean = false
+
+        override fun getIntrinsicWidth(): Int = width
+
+        override fun getIntrinsicHeight(): Int = height
+
+        override fun draw(canvas: Canvas) = Unit
+
+        override fun setAlpha(alpha: Int) = Unit
+
+        override fun setColorFilter(colorFilter: AndroidColorFilter?) = Unit
+
+        @Deprecated("Deprecated in Java") override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+        override fun start() {
+            running = true
+        }
+
+        override fun stop() {
+            running = false
+        }
+
+        override fun isRunning(): Boolean = running
+
+        override fun mutate(): Drawable = this
+    }
+
+    private companion object {
+        private const val BMP_W = 24
+        private const val BMP_H = 16
+        private const val FULL_DIM = 48
+        private const val VIEW_SIZE_DP = 40
+        private const val RECOMPOSE_PASSES = 4
+        private const val REDUCED_ALPHA = 0.75f
+        private const val MODEL_INLINE_BITMAP = "android://inline-bitmap"
+        private const val MODEL_INLINE_VECTOR = "android://inline-vector"
+        private const val MODEL_INLINE_GRADIENT = "android://inline-gradient"
+        private const val MODEL_INLINE_ANIM = "android://inline-anim"
+        private const val MODEL_HOISTED_A = "android://hoisted-a"
+        private const val MODEL_HOISTED_B = "android://hoisted-b"
+        private const val MODEL_HOISTED_C = "android://hoisted-c"
+        private const val DESC_HOISTED_A = "hoisted-a"
+        private const val DESC_HOISTED_B = "hoisted-b"
+        private const val DESC_HOISTED_C = "hoisted-c"
+    }
+}
+
+private class UnitApplier : AbstractApplier<Unit>(Unit) {
+    override fun insertTopDown(index: Int, instance: Unit) = Unit
+
+    override fun insertBottomUp(index: Int, instance: Unit) = Unit
+
+    override fun remove(index: Int, count: Int) = Unit
+
+    override fun move(from: Int, to: Int, count: Int) = Unit
+
+    override fun onClear() = Unit
+}
+
+private object ImmediateFrameClock : MonotonicFrameClock {
+    override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R = onFrame(0L)
 }
