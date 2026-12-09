@@ -11,8 +11,8 @@ android {
 
 dependencies {
   implementation(project(":library"))
-  implementation(libs.cronet)
-  implementation(libs.guava)
+  api(libs.cronet)
+  api(libs.guava)
   implementation(project(":annotation"))
   annotationProcessor(project(":annotation:compiler"))
 
