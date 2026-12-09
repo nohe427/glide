@@ -11,14 +11,26 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Size
+import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.PlatformImage
+import com.bumptech.glide.core.concurrent.AtomicBoolean
+import com.bumptech.glide.core.concurrent.ReentrantLock
+import com.bumptech.glide.core.concurrent.withLock
+import com.bumptech.glide.core.load.CoreDataSource
+import com.bumptech.glide.core.load.engine.CoreGlideException
 import com.bumptech.glide.core.load.engine.MainFrameScheduler
 import com.bumptech.glide.core.request.CoreRequest
+import com.bumptech.glide.core.request.CoreRequestListener
+import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.core.request.target.CoreSizeReadyCallback
 import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.core.request.transition.CoreTransition
+import com.bumptech.glide.core.util.WeakSet
+import kotlinx.coroutines.CompletableJob
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 /** Default number of items preloaded ahead of the visible window. */
@@ -142,6 +154,7 @@ internal constructor(
         require(headerItemCount >= 0) {
             "headerItemCount must be non-negative, got $headerItemCount"
         }
+        CoordinatedPreloadLifecycle.getOrCreate(requestManager.glideCore)
     }
 
     /** Snapshot of [PreloadKey]s currently tracked as active in the preload window. */
@@ -474,57 +487,217 @@ private fun enqueuePreloadRequest(
             builder.thumbnailSizeMultiplier != null ||
             builder.errorBuilder != null ||
             builder.fallbackBuilder != null
-    if (!hasCoordinatedBranches) {
-        return builder.glideCore.enqueuePreload(builder.buildImageRequest(resolvedSize))
+    return if (!hasCoordinatedBranches) {
+        builder.glideCore.enqueuePreload(builder.buildImageRequest(resolvedSize))
+    } else {
+        enqueueCoordinatedPreloadRequest(builder = builder, resolvedSize = resolvedSize)
     }
-    val loadScope = CoroutineScope(SupervisorJob() + builder.glideCore.dispatchers.sourceDispatcher)
+}
+
+private fun enqueueCoordinatedPreloadRequest(
+    builder: GlideRequestBuilder,
+    resolvedSize: GlideSize,
+): CoreRequest {
+    val lifecycle = CoordinatedPreloadLifecycle.getOrCreate(builder.glideCore)
     val target =
         CoordinatedPreloadTarget(
             width = resolvedSize.width,
             height = resolvedSize.height,
             mainFrameScheduler = builder.glideCore.mainFrameScheduler,
+            lifecycle = lifecycle,
         )
     val rootRequest =
         CoordinatedRequestFactory.build(
-            builder = builder,
+            builder = withTerminalFailureListener(builder, target),
             resolvedSize = resolvedSize,
             target = target,
-            loadScope = loadScope,
+            loadScope = lifecycle.createLoadScope(builder.glideCore.dispatchers.sourceDispatcher),
             events = null,
         )
     target.request = rootRequest
-    rootRequest.begin()
+    if (!lifecycle.registerActive(rootRequest)) {
+        rootRequest.clear()
+    } else {
+        rootRequest.begin()
+    }
     return rootRequest
 }
 
+private fun withTerminalFailureListener(
+    builder: GlideRequestBuilder,
+    listener: CoreRequestListener<PlatformImage>,
+): GlideRequestBuilder {
+    val resolvedConfig =
+        if (builder.config === RequestConfig.DEFAULT) {
+            builder.glideCore.defaultRequestConfig
+        } else {
+            builder.config
+        }
+    val updatedConfig = resolvedConfig.copy { addListener(listener) }
+    return GlideRequestBuilder(
+        glideCore = builder.glideCore,
+        model = builder.model,
+        config = updatedConfig,
+        clearOnStop = builder.clearOnStop,
+        thumbnailBuilder = builder.thumbnailBuilder,
+        thumbnailSizeMultiplier = builder.thumbnailSizeMultiplier,
+        errorBuilder = builder.errorBuilder?.let { withTerminalFailureListener(it, listener) },
+        fallbackBuilder =
+            builder.fallbackBuilder?.let { withTerminalFailureListener(it, listener) },
+        hasExplicitOverride = builder.hasExplicitOverride,
+        hasExplicitPriority = builder.hasExplicitPriority,
+        defaultConfig = builder.defaultConfig,
+        hasExplicitDiskCacheStrategy = builder.hasExplicitDiskCacheStrategy,
+        hasExplicitMemoryCacheable = builder.hasExplicitMemoryCacheable,
+        baseConfig = updatedConfig,
+        modelOptionsProvider = builder.modelOptionsProvider,
+    )
+}
+
+private fun CoreRequest.isTerminatedWithoutSuccess(): Boolean =
+    !isRunning && !isComplete && !isCleared
+
+@Suppress("TooManyFunctions")
 private class CoordinatedPreloadTarget(
     private val width: Int,
     private val height: Int,
     private val mainFrameScheduler: MainFrameScheduler,
-) : CoreTarget<PlatformImage, Any?> {
+    private val lifecycle: CoordinatedPreloadLifecycle,
+) : CoreTarget<PlatformImage, Any?>, CoreRequestListener<PlatformImage>, () -> Unit {
     override var request: CoreRequest? = null
+    private val isClearScheduled = AtomicBoolean(false)
+
+    override fun invoke() {
+        request?.clear()
+    }
 
     override fun onLoadStarted(placeholder: Any?) = Unit
 
-    override fun onLoadFailed(errorPlaceholder: Any?) = Unit
+    override fun onLoadFailed(errorPlaceholder: Any?) {
+        scheduleClearIfTerminated()
+    }
 
     override fun onResourceReady(
         resource: PlatformImage,
         transition: CoreTransition<in PlatformImage, *>?,
     ) {
         val activeRequest = request
-        if (activeRequest != null && activeRequest.isComplete) {
-            mainFrameScheduler.scheduleNextFrame { activeRequest.clear() }
+        if (
+            activeRequest != null &&
+                (activeRequest.isComplete || activeRequest.isTerminatedWithoutSuccess())
+        ) {
+            scheduleTerminalClear()
         }
     }
 
-    override fun onLoadCleared(placeholder: Any?) = Unit
+    override fun onLoadCleared(placeholder: Any?) {
+        request?.let(lifecycle::unregisterActive)
+    }
+
+    override fun onLoadFailed(
+        e: CoreGlideException?,
+        model: Any?,
+        target: CoreTarget<PlatformImage, *>,
+        isFirstResource: Boolean,
+    ): Boolean {
+        scheduleClearIfTerminated()
+        return false
+    }
+
+    override fun onResourceReady(
+        resource: PlatformImage,
+        model: Any,
+        target: CoreTarget<PlatformImage, *>,
+        dataSource: CoreDataSource,
+        isFirstResource: Boolean,
+    ): Boolean = false
 
     override fun getSize(cb: CoreSizeReadyCallback) {
         cb.onSizeReady(width, height)
     }
 
     override fun removeCallback(cb: CoreSizeReadyCallback) = Unit
+
+    private fun scheduleClearIfTerminated() {
+        val activeRequest = request
+        if (activeRequest != null && activeRequest.isTerminatedWithoutSuccess()) {
+            scheduleTerminalClear()
+        }
+    }
+
+    private fun scheduleTerminalClear() {
+        if (!lifecycle.isShutdown && isClearScheduled.compareAndSet(false, true)) {
+            mainFrameScheduler.scheduleNextFrame(this)
+        }
+    }
+}
+
+private class CoordinatedPreloadLifecycle(glideCore: GlideCore) : () -> Unit {
+    private val coreWeakSet = WeakSet<GlideCore>().apply { add(glideCore) }
+    private val lock = ReentrantLock()
+    private val parentJob: CompletableJob = SupervisorJob()
+    private val activeRequests = LinkedHashSet<CoreRequest>()
+    private var shutdownFlag: Boolean = false
+
+    val isShutdown: Boolean
+        get() = lock.withLock { shutdownFlag }
+
+    fun createLoadScope(dispatcher: CoroutineDispatcher): CoroutineScope =
+        CoroutineScope(parentJob + dispatcher)
+
+    fun registerActive(request: CoreRequest): Boolean =
+        lock.withLock {
+            if (shutdownFlag) {
+                false
+            } else {
+                activeRequests.add(request)
+                true
+            }
+        }
+
+    fun unregisterActive(request: CoreRequest) {
+        lock.withLock { activeRequests.remove(request) }
+    }
+
+    override fun invoke() {
+        val requestsToClear =
+            lock.withLock {
+                if (shutdownFlag) {
+                    emptyList()
+                } else {
+                    shutdownFlag = true
+                    activeRequests.toList().also { activeRequests.clear() }
+                }
+            }
+        parentJob.cancel()
+        for (request in requestsToClear) {
+            request.clear()
+        }
+    }
+
+    companion object {
+        private val registryLock = ReentrantLock()
+        private val entries = ArrayList<CoordinatedPreloadLifecycle>()
+
+        fun getOrCreate(glideCore: GlideCore): CoordinatedPreloadLifecycle =
+            registryLock.withLock {
+                val iterator = entries.iterator()
+                var matched: CoordinatedPreloadLifecycle? = null
+                while (iterator.hasNext()) {
+                    val entry = iterator.next()
+                    if (entry.coreWeakSet.isEmpty()) {
+                        iterator.remove()
+                    } else if (entry.coreWeakSet.contains(glideCore)) {
+                        matched = entry
+                    }
+                }
+                matched
+                    ?: CoordinatedPreloadLifecycle(glideCore).also { newEntry ->
+                        entries.add(newEntry)
+                        glideCore.registerShutdownHook(newEntry)
+                    }
+            }
+    }
 }
 
 /**

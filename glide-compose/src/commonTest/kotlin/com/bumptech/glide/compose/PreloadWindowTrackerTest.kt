@@ -4,14 +4,20 @@ import androidx.compose.ui.geometry.Size
 import com.bumptech.glide.core.CorePriority
 import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.GlideResult
+import com.bumptech.glide.core.MemoryPressure
 import com.bumptech.glide.core.PlatformImage
+import com.bumptech.glide.core.concurrent.ReentrantLock
+import com.bumptech.glide.core.concurrent.withLock
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.CoreEncoder
+import com.bumptech.glide.core.load.CoreKey
 import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.CoreResourceDecoder
 import com.bumptech.glide.core.load.data.CoreDataFetcher
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
+import com.bumptech.glide.core.load.engine.CoreEngineKey
 import com.bumptech.glide.core.load.engine.CoreResource
+import com.bumptech.glide.core.load.engine.cache.CoreDiskCache
 import com.bumptech.glide.core.load.engine.executor.GlideDispatchers
 import com.bumptech.glide.core.load.model.CoreModelLoader
 import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
@@ -19,19 +25,27 @@ import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
 import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
 import com.bumptech.glide.core.registry.MutableTypeHierarchy
 import com.bumptech.glide.core.request.CoreRequest
+import com.bumptech.glide.core.request.RequestConfig
+import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.core.signature.CoreObjectKey
+import kotlin.math.roundToInt
 import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
@@ -805,6 +819,484 @@ class PreloadWindowTrackerCoordinatedPreloadTest {
     }
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
+class PreloadWindowTrackerCoordinatedCleanupTest {
+    @Test
+    fun thumbnailSucceedsBeforePrimaryFails_releasesThumbnailFromActiveResources() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val mainFrameScope = CoroutineScope(dispatcher + SupervisorJob())
+        val core = createPreloadTestGlideCore(dispatcher, mainFrameScope)
+        val gates = PrimaryFailureGates()
+        try {
+            val manager = GlideRequestManager(core)
+            val tracker = createPrimaryAndMultiplierFailureTracker(manager, gates)
+            tracker.onVisibleRangeChanged(0, 0)
+            testScheduler.runCurrent()
+
+            val thumbKey =
+                buildPreloadEngineKey(manager.load(gates.thumbModel).override(32, 32), 32, 32)
+            val multThumbKey =
+                buildPreloadEngineKey(
+                    manager.load(gates.multModel).override(64, 64).sizeMultiplier(0.25f),
+                    64,
+                    64,
+                )
+
+            gates.thumb.complete(Unit)
+            gates.mult.complete(Unit)
+            advanceUntilIdle()
+            assertNotNull(core.engine.activeResources.get(thumbKey))
+            assertNull(core.engine.activeResources.get(multThumbKey))
+
+            gates.full.complete(Unit)
+            advanceUntilIdle()
+            assertNull(core.engine.activeResources.get(thumbKey))
+            assertEquals(2, tracker.activePreloadCount)
+            assertLoadedFromMemoryCache(
+                core,
+                manager.load(gates.thumbModel).override(32, 32),
+                expectedWidth = 32,
+            )
+
+            core.trimMemory(MemoryPressure.BACKGROUND)
+            assertNull(core.engine.tryLoadFromMemory(thumbKey))
+            assertNull(core.engine.tryLoadFromMemory(multThumbKey))
+            tracker.clear()
+        } finally {
+            gates.completeAll()
+            mainFrameScope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun errorBranchWithThumbnails_waitsForErrorThenReleasesBothWhenErrorFails() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val mainFrameScope = CoroutineScope(dispatcher + SupervisorJob())
+        val fetchTracker = PreloadFetchTracker()
+        val core = createPreloadTestGlideCore(dispatcher, mainFrameScope, fetchTracker)
+        val gates = ErrorBranchFailureGates()
+        try {
+            val manager = GlideRequestManager(core)
+            val tracker = createErrorBranchFailureTracker(manager, gates)
+            tracker.onVisibleRangeChanged(0, 0)
+            testScheduler.runCurrent()
+
+            gates.thumb.complete(Unit)
+            advanceUntilIdle()
+            gates.full.complete(Unit)
+            testScheduler.runCurrent()
+            assertTrue(fetchTracker.fetchesFor("err-branch-fail").isNotEmpty())
+
+            gates.errThumb.complete(Unit)
+            advanceUntilIdle()
+            val thumbKey =
+                buildPreloadEngineKey(manager.load(gates.thumbModel).override(32, 32), 32, 32)
+            val errThumbKey =
+                buildPreloadEngineKey(manager.load(gates.errThumbModel).override(24, 24), 24, 24)
+            assertNotNull(core.engine.activeResources.get(thumbKey))
+            assertNotNull(core.engine.activeResources.get(errThumbKey))
+
+            gates.err.complete(Unit)
+            advanceUntilIdle()
+            assertNull(core.engine.activeResources.get(thumbKey))
+            assertNull(core.engine.activeResources.get(errThumbKey))
+            core.clearMemory()
+            assertNull(core.engine.tryLoadFromMemory(thumbKey))
+            assertNull(core.engine.tryLoadFromMemory(errThumbKey))
+            tracker.clear()
+        } finally {
+            gates.completeAll()
+            mainFrameScope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun chainedThumbnailsFallbackAndEarlyPrimaryFail_releaseActiveThumbnailsOnTerminalFail() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val mainFrameScope = CoroutineScope(dispatcher + SupervisorJob())
+            val core = createPreloadTestGlideCore(dispatcher, mainFrameScope)
+            val gates = ChainedAndFallbackFailureGates()
+            try {
+                val manager = GlideRequestManager(core)
+                val tracker = createChainedAndFallbackFailureTracker(manager, gates)
+                tracker.onVisibleRangeChanged(0, 0)
+                testScheduler.runCurrent()
+
+                gates.chainLow.complete(Unit)
+                gates.chainHigh.complete(Unit)
+                gates.fbThumb.complete(Unit)
+                advanceUntilIdle()
+
+                val chainLowKey =
+                    buildPreloadEngineKey(
+                        manager.load(gates.chainLowModel).override(16, 16),
+                        16,
+                        16,
+                    )
+                val fbThumbKey =
+                    buildPreloadEngineKey(manager.load(gates.fbThumbModel).override(20, 20), 20, 20)
+                assertNotNull(core.engine.activeResources.get(chainLowKey))
+                assertNotNull(core.engine.activeResources.get(fbThumbKey))
+
+                gates.chainFull.complete(Unit)
+                gates.fb.complete(Unit)
+                gates.earlyFull.complete(Unit)
+                advanceUntilIdle()
+                gates.lateThumb.complete(Unit)
+                advanceUntilIdle()
+
+                val lateThumbKey =
+                    buildPreloadEngineKey(
+                        manager.load(gates.lateThumbModel).override(28, 28),
+                        28,
+                        28,
+                    )
+                assertNull(core.engine.activeResources.get(chainLowKey))
+                assertNull(core.engine.activeResources.get(fbThumbKey))
+                assertNull(core.engine.activeResources.get(lateThumbKey))
+                core.clearMemory()
+                assertNull(core.engine.tryLoadFromMemory(chainLowKey))
+                assertNull(core.engine.tryLoadFromMemory(fbThumbKey))
+                tracker.clear()
+            } finally {
+                gates.completeAll()
+                mainFrameScope.coroutineContext[Job]?.cancel()
+                core.shutdown()
+            }
+        }
+
+    @Test
+    fun glideCoreShutdown_cancelsCoordinatedLoadScopeAndClearsActiveResources() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val mainFrameScope = CoroutineScope(dispatcher + SupervisorJob())
+        val fetchTracker = PreloadFetchTracker()
+        val diskCache = SuspendingProbeDiskCache()
+        val core = createPreloadTestGlideCore(dispatcher, mainFrameScope, fetchTracker, diskCache)
+        val thumbGate = CompletableDeferred<Unit>()
+        val fullGate = CompletableDeferred<Unit>()
+        try {
+            val manager = GlideRequestManager(core)
+            val thumbModel = PreloadModel("shutdown-thumb-ok", gate = thumbGate)
+            val tracker = createShutdownProbeTracker(manager, thumbModel, fullGate)
+            tracker.onVisibleRangeChanged(0, 0)
+            testScheduler.runCurrent()
+
+            thumbGate.complete(Unit)
+            advanceUntilIdle()
+            val thumbKey = buildPreloadEngineKey(manager.load(thumbModel).override(32, 32), 32, 32)
+            assertNotNull(core.engine.activeResources.get(thumbKey))
+            assertTrue(
+                diskCache.capturedJobs.isNotEmpty() && diskCache.capturedJobs.all { it.isActive }
+            )
+
+            core.shutdown()
+            testScheduler.runCurrent()
+
+            assertTrue(diskCache.capturedJobs.all { it.isCancelled })
+            assertTrue("shutdown-full-gated" in fetchTracker.cancelledModels)
+            assertEquals(0, core.engine.activeJobCount)
+            assertNull(core.engine.activeResources.get(thumbKey))
+
+            val fetchCountBefore = fetchTracker.fetches.size
+            tracker.onVisibleRangeChanged(0, 0)
+            advanceUntilIdle()
+            assertEquals(fetchCountBefore, fetchTracker.fetches.size)
+            tracker.clear()
+        } finally {
+            thumbGate.complete(Unit)
+            fullGate.complete(Unit)
+            mainFrameScope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    @Test
+    fun clearingCoordinatedPreloadOnWindowExit_preservesSharedEngineJobForCoSubscriber() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val mainFrameScope = CoroutineScope(dispatcher + SupervisorJob())
+        val fetchTracker = PreloadFetchTracker()
+        val core = createPreloadTestGlideCore(dispatcher, mainFrameScope, fetchTracker)
+        val fullGate = CompletableDeferred<Unit>()
+        val thumbGate = CompletableDeferred<Unit>()
+        try {
+            val manager = GlideRequestManager(core)
+            val sharedFullModel = PreloadModel("shared-full", gate = fullGate)
+            val tracker = createCoSubscriberTracker(manager, sharedFullModel, thumbGate)
+            tracker.onVisibleRangeChanged(0, 0)
+            testScheduler.runCurrent()
+
+            val uiDeferred = async {
+                core.execute(manager.load(sharedFullModel).override(64, 64).buildImageRequest())
+            }
+            testScheduler.runCurrent()
+            assertEquals(1, fetchTracker.fetchesFor("shared-full").size)
+
+            tracker.onVisibleRangeChanged(3, 3)
+            testScheduler.runCurrent()
+            assertTrue("shared-thumb" in fetchTracker.cancelledModels)
+            assertFalse("shared-full" in fetchTracker.cancelledModels)
+
+            fullGate.complete(Unit)
+            advanceUntilIdle()
+            val success = assertIs<GlideResult.Success<PlatformImage>>(uiDeferred.await())
+            success.release()
+            tracker.clear()
+        } finally {
+            fullGate.complete(Unit)
+            thumbGate.complete(Unit)
+            mainFrameScope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    private fun createPrimaryAndMultiplierFailureTracker(
+        manager: GlideRequestManager,
+        gates: PrimaryFailureGates,
+    ): PreloadWindowTracker<String> {
+        val items = listOf("anchor", "thumb-fail", "mult-fail")
+        return PreloadWindowTracker(
+            requestManager = manager,
+            maxPreload = 2,
+            dataSize = items.size,
+            dataGetter = items::get,
+            preloadSizeProvider = { _, _ -> GlideSize(64, 64) },
+            requestBuilderTransform = { item, builder ->
+                when (item) {
+                    "thumb-fail" ->
+                        builder
+                            .load(
+                                PreloadModel("primary-fail", shouldFail = true, gate = gates.full)
+                            )
+                            .thumbnail(manager.load(gates.thumbModel).override(32, 32))
+                    "mult-fail" -> builder.load(gates.multModel).thumbnail(0.25f)
+                    else -> builder
+                }
+            },
+        )
+    }
+
+    private fun createErrorBranchFailureTracker(
+        manager: GlideRequestManager,
+        gates: ErrorBranchFailureGates,
+    ): PreloadWindowTracker<String> {
+        val items = listOf("anchor", "err-fail")
+        return PreloadWindowTracker(
+            requestManager = manager,
+            maxPreload = 1,
+            dataSize = items.size,
+            dataGetter = items::get,
+            preloadSizeProvider = { _, _ -> GlideSize(64, 64) },
+            requestBuilderTransform = { item, builder ->
+                if (item == "err-fail") {
+                    builder
+                        .load(PreloadModel("err-case-full", shouldFail = true, gate = gates.full))
+                        .thumbnail(manager.load(gates.thumbModel).override(32, 32))
+                        .error(
+                            manager
+                                .load(
+                                    PreloadModel(
+                                        "err-branch-fail",
+                                        shouldFail = true,
+                                        gate = gates.err,
+                                    )
+                                )
+                                .override(48, 48)
+                                .thumbnail(manager.load(gates.errThumbModel).override(24, 24))
+                        )
+                } else {
+                    builder
+                }
+            },
+        )
+    }
+
+    private fun createChainedAndFallbackFailureTracker(
+        manager: GlideRequestManager,
+        gates: ChainedAndFallbackFailureGates,
+    ): PreloadWindowTracker<String> {
+        val items = listOf("anchor", "chained-fail", "null-fb-fail", "early-fail")
+        return PreloadWindowTracker(
+            requestManager = manager,
+            maxPreload = 3,
+            dataSize = items.size,
+            dataGetter = items::get,
+            preloadSizeProvider = { _, _ -> GlideSize(64, 64) },
+            requestBuilderTransform = { item, builder ->
+                when (item) {
+                    "chained-fail" ->
+                        builder
+                            .load(
+                                PreloadModel(
+                                    "chain-full-fail",
+                                    shouldFail = true,
+                                    gate = gates.chainFull,
+                                )
+                            )
+                            .thumbnail(
+                                listOf(
+                                    manager
+                                        .load(
+                                            PreloadModel(
+                                                "chain-high-fail",
+                                                shouldFail = true,
+                                                gate = gates.chainHigh,
+                                            )
+                                        )
+                                        .override(32, 32),
+                                    manager.load(gates.chainLowModel).override(16, 16),
+                                )
+                            )
+                    "null-fb-fail" ->
+                        builder
+                            .load(null)
+                            .fallback(
+                                manager
+                                    .load(
+                                        PreloadModel("fb-fail", shouldFail = true, gate = gates.fb)
+                                    )
+                                    .thumbnail(manager.load(gates.fbThumbModel).override(20, 20))
+                            )
+                    "early-fail" ->
+                        builder
+                            .load(
+                                PreloadModel(
+                                    "early-fail-full",
+                                    shouldFail = true,
+                                    gate = gates.earlyFull,
+                                )
+                            )
+                            .thumbnail(manager.load(gates.lateThumbModel).override(28, 28))
+                    else -> builder
+                }
+            },
+        )
+    }
+
+    private fun createShutdownProbeTracker(
+        manager: GlideRequestManager,
+        thumbModel: PreloadModel,
+        fullGate: CompletableDeferred<Unit>,
+    ): PreloadWindowTracker<String> {
+        val items = listOf("anchor", "gated", "disk-suspended")
+        return PreloadWindowTracker(
+            requestManager = manager,
+            maxPreload = 2,
+            dataSize = items.size,
+            dataGetter = items::get,
+            preloadSizeProvider = { _, _ -> GlideSize(64, 64) },
+            requestBuilderTransform = { item, builder ->
+                when (item) {
+                    "gated" ->
+                        builder
+                            .load(PreloadModel("shutdown-full-gated", gate = fullGate))
+                            .diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+                            .thumbnail(
+                                manager
+                                    .load(thumbModel)
+                                    .override(32, 32)
+                                    .diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+                            )
+                    "disk-suspended" ->
+                        builder
+                            .load(PreloadModel("shutdown-disk-suspended"))
+                            .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                            .thumbnail(
+                                manager
+                                    .load(PreloadModel("disk-thumb-suspended"))
+                                    .override(32, 32)
+                                    .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                            )
+                    else -> builder
+                }
+            },
+        )
+    }
+
+    private fun createCoSubscriberTracker(
+        manager: GlideRequestManager,
+        sharedFullModel: PreloadModel,
+        thumbGate: CompletableDeferred<Unit>,
+    ): PreloadWindowTracker<String> {
+        val items = listOf("anchor", "shared", "other-1", "other-2", "other-3")
+        return PreloadWindowTracker(
+            requestManager = manager,
+            maxPreload = 1,
+            dataSize = items.size,
+            dataGetter = items::get,
+            preloadSizeProvider = { _, _ -> GlideSize(64, 64) },
+            requestBuilderTransform = { item, builder ->
+                if (item == "shared") {
+                    builder
+                        .load(sharedFullModel)
+                        .thumbnail(
+                            manager
+                                .load(PreloadModel("shared-thumb", gate = thumbGate))
+                                .override(32, 32)
+                        )
+                } else {
+                    builder
+                }
+            },
+        )
+    }
+
+    private class PrimaryFailureGates {
+        val thumb = CompletableDeferred<Unit>()
+        val full = CompletableDeferred<Unit>()
+        val mult = CompletableDeferred<Unit>()
+        val thumbModel = PreloadModel("thumb-first-ok", gate = thumb)
+        val multModel = PreloadModel("mult-primary-fail", failAtWidths = setOf(64), gate = mult)
+
+        fun completeAll() {
+            thumb.complete(Unit)
+            full.complete(Unit)
+            mult.complete(Unit)
+        }
+    }
+
+    private class ErrorBranchFailureGates {
+        val thumb = CompletableDeferred<Unit>()
+        val full = CompletableDeferred<Unit>()
+        val err = CompletableDeferred<Unit>()
+        val errThumb = CompletableDeferred<Unit>()
+        val thumbModel = PreloadModel("err-case-thumb", gate = thumb)
+        val errThumbModel = PreloadModel("err-branch-thumb", gate = errThumb)
+
+        fun completeAll() {
+            thumb.complete(Unit)
+            full.complete(Unit)
+            err.complete(Unit)
+            errThumb.complete(Unit)
+        }
+    }
+
+    private class ChainedAndFallbackFailureGates {
+        val chainLow = CompletableDeferred<Unit>()
+        val chainHigh = CompletableDeferred<Unit>()
+        val chainFull = CompletableDeferred<Unit>()
+        val fbThumb = CompletableDeferred<Unit>()
+        val fb = CompletableDeferred<Unit>()
+        val lateThumb = CompletableDeferred<Unit>()
+        val earlyFull = CompletableDeferred<Unit>()
+        val chainLowModel = PreloadModel("chain-low-ok", gate = chainLow)
+        val fbThumbModel = PreloadModel("fb-thumb-ok", gate = fbThumb)
+        val lateThumbModel = PreloadModel("late-thumb-ok", gate = lateThumb)
+
+        fun completeAll() {
+            chainLow.complete(Unit)
+            chainHigh.complete(Unit)
+            chainFull.complete(Unit)
+            fbThumb.complete(Unit)
+            fb.complete(Unit)
+            lateThumb.complete(Unit)
+            earlyFull.complete(Unit)
+        }
+    }
+}
+
 private suspend fun assertLoadedFromMemoryCache(
     core: GlideCore,
     builder: GlideRequestBuilder,
@@ -819,10 +1311,40 @@ private suspend fun assertLoadedFromMemoryCache(
     success.release()
 }
 
+private fun buildPreloadEngineKey(
+    builder: GlideRequestBuilder,
+    width: Int,
+    height: Int,
+): CoreEngineKey {
+    val config =
+        if (builder.config === RequestConfig.DEFAULT) {
+            builder.glideCore.defaultRequestConfig
+        } else {
+            builder.config
+        }
+    val effectiveWidth =
+        if (width == CoreTarget.SIZE_ORIGINAL) width
+        else (config.sizeMultiplier * width).roundToInt()
+    val effectiveHeight =
+        if (height == CoreTarget.SIZE_ORIGINAL) height
+        else (config.sizeMultiplier * height).roundToInt()
+    return CoreEngineKey(
+        model = checkNotNull(builder.model),
+        signature = config.signature,
+        width = effectiveWidth,
+        height = effectiveHeight,
+        resourceClass = Any::class,
+        transcodeClass = PlatformImage::class,
+        transformations = config.transformations,
+        options = config.options,
+    )
+}
+
 private data class PreloadModel(
     val id: String,
     val shouldFail: Boolean = false,
     val gate: CompletableDeferred<Unit>? = null,
+    val failAtWidths: Set<Int> = emptySet(),
 )
 
 private data class PreloadRecordedFetch(
@@ -873,7 +1395,7 @@ private class PreloadFakeFetcher(
         )
         val deliver: () -> Unit = {
             if (!isCancelled) {
-                if (model.shouldFail) {
+                if (model.shouldFail || width in model.failAtWidths) {
                     callback.onLoadFailed(IllegalStateException("Failed ${model.id}"))
                 } else {
                     callback.onDataReady(model)
@@ -896,12 +1418,40 @@ private class PreloadFakeFetcher(
     }
 }
 
+private class SuspendingProbeDiskCache : CoreDiskCache {
+    private val lock = ReentrantLock()
+    private val jobs = mutableListOf<Job>()
+
+    val capturedJobs: List<Job>
+        get() = lock.withLock { jobs.toList() }
+
+    override suspend fun get(key: CoreKey): CoreDiskCache.Snapshot? {
+        val job = currentCoroutineContext()[Job]
+        if (job != null) {
+            lock.withLock { jobs.add(job) }
+        }
+        awaitCancellation()
+    }
+
+    override suspend fun put(key: CoreKey, writer: suspend (BufferedSink) -> Boolean) = Unit
+
+    override suspend fun delete(key: CoreKey) = Unit
+
+    override suspend fun clear() = Unit
+}
+
 private fun createPreloadTestGlideCore(
     dispatcher: TestDispatcher,
     mainFrameScope: CoroutineScope,
     fetchTracker: PreloadFetchTracker = PreloadFetchTracker(),
+    diskCache: CoreDiskCache? = null,
 ): GlideCore =
     GlideCore.builder()
+        .apply {
+            if (diskCache != null) {
+                diskCache(diskCache)
+            }
+        }
         .dispatchers(
             GlideDispatchers(
                 diskDispatcher = dispatcher,

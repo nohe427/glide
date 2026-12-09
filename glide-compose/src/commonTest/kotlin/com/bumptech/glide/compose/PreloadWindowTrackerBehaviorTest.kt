@@ -27,12 +27,16 @@ import com.bumptech.glide.compose.test.GlideComposeTestScope
 import com.bumptech.glide.compose.test.TestPlatformImageFactory
 import com.bumptech.glide.compose.test.runGlideComposeTest
 import com.bumptech.glide.core.CorePriority
+import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
+import com.bumptech.glide.core.load.engine.CoreEngineKey
 import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 abstract class PreloadWindowTrackerBehaviorTest {
@@ -399,6 +403,100 @@ abstract class PreloadWindowTrackerBehaviorTest {
         }
 
     @Test
+    fun lazyListPreloader_coordinatedThumbWhenPrimaryFails_releasesFromActiveResources() =
+        runGlideComposeTest {
+            val data = List(ITEM_COUNT) { index -> "$PREFIX_COORD$index" }
+            val thumbGates =
+                data.associateWith { fakeRequestManager.gate("$PREFIX_COORD_THUMB$it") }
+            val fullGates = data.associateWith { fakeRequestManager.gate(it) }
+            val thumbImage = TestPlatformImageFactory.createSolid(THUMB_W, THUMB_H, COLOR_GRAY)
+
+            setContent { CoordinatedThumbnailListHost(data) }
+            settleFrames()
+
+            val item4 = "${PREFIX_COORD}4"
+            val thumbModel = "$PREFIX_COORD_THUMB$item4"
+            val thumbKey = engineKeyWithCrop(thumbModel)
+
+            thumbGates.getValue(item4).complete(thumbImage)
+            settleFrames()
+            assertNotNull(fakeRequestManager.glideCore.engine.activeResources.get(thumbKey))
+
+            fullGates.getValue(item4).fail()
+            settleFrames()
+
+            assertNull(fakeRequestManager.glideCore.engine.activeResources.get(thumbKey))
+            assertTrue(isCachedWithCropAndData(thumbModel))
+
+            fakeRequestManager.glideCore.clearMemory()
+            assertFalse(isCachedWithCropAndData(thumbModel))
+        }
+
+    @Test
+    fun lazyListPreloader_coordinatedThumbAndErrorBothFail_releasesFromActiveResources() =
+        runGlideComposeTest {
+            val data = List(ITEM_COUNT) { index -> "$PREFIX_COORD$index" }
+            val thumbGates =
+                data.associateWith { fakeRequestManager.gate("$PREFIX_COORD_THUMB$it") }
+            val fullGates = data.associateWith { fakeRequestManager.gate(it) }
+            val errorGates = data.associateWith { fakeRequestManager.gate("$PREFIX_COORD_ERR$it") }
+            val thumbImage = TestPlatformImageFactory.createSolid(THUMB_W, THUMB_H, COLOR_GRAY)
+
+            setContent { CoordinatedThumbnailListHost(data, errorPrefix = PREFIX_COORD_ERR) }
+            settleFrames()
+
+            val item4 = "${PREFIX_COORD}4"
+            val thumbModel = "$PREFIX_COORD_THUMB$item4"
+            val thumbKey = engineKeyWithCrop(thumbModel)
+
+            thumbGates.getValue(item4).complete(thumbImage)
+            settleFrames()
+            fullGates.getValue(item4).fail()
+            settleFrames()
+            assertTrue(errorGates.getValue(item4).isStarted)
+            assertNotNull(fakeRequestManager.glideCore.engine.activeResources.get(thumbKey))
+
+            errorGates.getValue(item4).fail()
+            settleFrames()
+
+            assertNull(fakeRequestManager.glideCore.engine.activeResources.get(thumbKey))
+            assertTrue(isCachedWithCropAndData(thumbModel))
+
+            fakeRequestManager.glideCore.clearMemory()
+            assertFalse(isCachedWithCropAndData(thumbModel))
+        }
+
+    @Test
+    fun lazyListPreloader_glideCoreShutdown_cancelsInFlightCoordinatedPreloads() =
+        runGlideComposeTest {
+            val data = List(ITEM_COUNT) { index -> "$PREFIX_COORD$index" }
+            val thumbGates =
+                data.associateWith { fakeRequestManager.gate("$PREFIX_COORD_THUMB$it") }
+            val fullGates = data.associateWith { fakeRequestManager.gate(it) }
+            val thumbImage = TestPlatformImageFactory.createSolid(THUMB_W, THUMB_H, COLOR_GRAY)
+
+            setContent { CoordinatedThumbnailListHost(data) }
+            settleFrames()
+
+            val item4 = "${PREFIX_COORD}4"
+            val item5 = "${PREFIX_COORD}5"
+            val thumbKey = engineKeyWithCrop("$PREFIX_COORD_THUMB$item4")
+
+            thumbGates.getValue(item4).complete(thumbImage)
+            settleFrames()
+            assertNotNull(fakeRequestManager.glideCore.engine.activeResources.get(thumbKey))
+
+            fakeRequestManager.glideCore.shutdown()
+            settleFrames()
+
+            assertTrue(fullGates.getValue(item4).isCancelled)
+            assertTrue(thumbGates.getValue(item5).isCancelled)
+            assertTrue(fullGates.getValue(item5).isCancelled)
+            assertEquals(0, fakeRequestManager.glideCore.engine.activeJobCount)
+            assertNull(fakeRequestManager.glideCore.engine.activeResources.get(thumbKey))
+        }
+
+    @Test
     fun lazyGridPreloader_errorNullFallbackAndSizeMultiplier_warmMemoryCache() =
         runGlideComposeTest {
             val data = List(ITEM_COUNT) { index -> "$PREFIX_ERR_GRID$index" }
@@ -436,7 +534,7 @@ abstract class PreloadWindowTrackerBehaviorTest {
         }
 
     @Composable
-    private fun CoordinatedThumbnailListHost(data: List<String>) {
+    private fun CoordinatedThumbnailListHost(data: List<String>, errorPrefix: String? = null) {
         val listState = rememberLazyListState()
         rememberGlideLazyListPreloader(
             state = listState,
@@ -444,11 +542,13 @@ abstract class PreloadWindowTrackerBehaviorTest {
             preloadSize = GlideSize(PRELOAD_W, PRELOAD_H),
             maxPreload = MAX_PRELOAD_TWO,
         ) { item, builder ->
-            builder
-                .load(item)
-                .centerCrop()
-                .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
-                .thumbnail("$PREFIX_COORD_THUMB$item")
+            val withThumb =
+                builder
+                    .load(item)
+                    .centerCrop()
+                    .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                    .thumbnail("$PREFIX_COORD_THUMB$item")
+            if (errorPrefix != null) withThumb.error("$errorPrefix$item") else withThumb
         }
         LazyColumn(
             state = listState,
@@ -518,6 +618,26 @@ abstract class PreloadWindowTrackerBehaviorTest {
                 .centerCrop()
                 .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
         )
+
+    private fun GlideComposeTestScope.engineKeyWithCrop(model: Any): CoreEngineKey {
+        val config =
+            fakeRequestManager
+                .load(model)
+                .override(PRELOAD_W, PRELOAD_H)
+                .centerCrop()
+                .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                .config
+        return CoreEngineKey(
+            model = model,
+            signature = config.signature,
+            width = PRELOAD_W,
+            height = PRELOAD_H,
+            resourceClass = Any::class,
+            transcodeClass = PlatformImage::class,
+            transformations = config.transformations,
+            options = config.options,
+        )
+    }
 
     @Composable
     private fun mutableListPreloadSection(items: List<String>): PreloadWindowTracker<String> =
@@ -641,6 +761,7 @@ abstract class PreloadWindowTrackerBehaviorTest {
         private const val PREFIX_REV = "preload://rev/"
         private const val PREFIX_COORD = "preload://coord/"
         private const val PREFIX_COORD_THUMB = "thumb:"
+        private const val PREFIX_COORD_ERR = "err:"
         private const val PREFIX_ERR_GRID = "preload://err-grid/"
         private const val MODEL_GRID_ERR = "preload://grid-error"
         private const val MODEL_GRID_FALLBACK = "preload://grid-fallback"
