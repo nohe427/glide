@@ -5,11 +5,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.widget.ImageView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.test.core.app.ApplicationProvider;
@@ -23,16 +25,22 @@ import com.bumptech.glide.load.engine.Resource;
 import com.bumptech.glide.load.engine.executor.GlideExecutor;
 import com.bumptech.glide.load.engine.executor.GlideExecutor.UncaughtThrowableStrategy;
 import com.bumptech.glide.load.resource.bitmap.BitmapDrawableEncoder;
+import com.bumptech.glide.request.ErrorRequestCoordinator;
 import com.bumptech.glide.request.FutureTarget;
+import com.bumptech.glide.request.Request;
 import com.bumptech.glide.request.RequestListener;
 import com.bumptech.glide.request.target.Target;
 import com.bumptech.glide.test.ResourceIds;
+import com.bumptech.glide.test.TrackedGlideExecutors;
 import com.bumptech.glide.testutil.ConcurrencyHelper;
 import com.bumptech.glide.testutil.TearDownGlide;
 import com.bumptech.glide.testutil.WaitModelLoader;
 import com.bumptech.glide.testutil.WaitModelLoader.WaitModel;
 import java.io.File;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -126,18 +134,89 @@ public class ErrorHandlingTest {
   }
 
   @Test
-  public void clearRequest_withError_afterPrimaryFails_clearsErrorRequest() {
+  public void clearRequest_withError_afterPrimaryFails_clearsErrorRequest()
+      throws InterruptedException, TimeoutException {
+    TrackedGlideExecutors trackedExecutors = new TrackedGlideExecutors();
+    Glide.init(context, trackedExecutors.applyTo(new GlideBuilder()));
+
     WaitModel<Integer> errorModel = WaitModelLoader.waitOn(ResourceIds.raw.canonical);
+    Request request;
+    try {
+      FutureTarget<Drawable> target =
+          Glide.with(context)
+              .load((Object) null)
+              .error(Glide.with(context).load(errorModel).listener(requestListener))
+              .submit();
 
-    FutureTarget<Drawable> target =
-        Glide.with(context)
-            .load((Object) null)
-            .error(Glide.with(context).load(errorModel).listener(requestListener))
-            .submit();
+      request = target.getRequest();
+      assertThat(request).isInstanceOf(ErrorRequestCoordinator.class);
+      assertThat(request.isRunning()).isTrue();
+      assertThat(request.isCleared()).isFalse();
 
-    Glide.with(context).clear(target);
-    errorModel.countDown();
+      Glide.with(context).clear(target);
+      assertThat(target.getRequest()).isNull();
+      assertThat(request.isCleared()).isTrue();
+      assertThat(request.isRunning()).isFalse();
+    } finally {
+      errorModel.countDown();
+    }
 
+    drainTrackedExecutorsAndTearDown(trackedExecutors);
+
+    assertThat(request.isComplete()).isFalse();
+    assertThat(request.isAnyResourceSet()).isFalse();
+    verifyNoInteractions(requestListener);
+  }
+
+  @Test
+  public void clearRequest_withErrorIntoImageView_afterPrimaryFails_neverDeliversResource()
+      throws InterruptedException, TimeoutException {
+    TrackedGlideExecutors trackedExecutors = new TrackedGlideExecutors();
+    Glide.init(context, trackedExecutors.applyTo(new GlideBuilder()));
+
+    ImageView imageView = new ImageView(context);
+    imageView.measure(100, 100);
+    imageView.layout(0, 0, 100, 100);
+
+    WaitModel<Integer> errorModel = WaitModelLoader.waitOn(ResourceIds.raw.canonical);
+    AtomicReference<Request> requestRef = new AtomicReference<>();
+    try {
+      concurrency.runOnMainThread(
+          () -> {
+            Target<Drawable> target =
+                Glide.with(context)
+                    .load((Object) null)
+                    .error(Glide.with(context).load(errorModel).listener(requestListener))
+                    .into(imageView);
+            Request request = target.getRequest();
+            assertThat(request).isInstanceOf(ErrorRequestCoordinator.class);
+            assertThat(request.isRunning()).isTrue();
+            assertThat(request.isCleared()).isFalse();
+            requestRef.set(request);
+
+            Glide.with(context).clear(target);
+            assertThat(target.getRequest()).isNull();
+            assertThat(request.isCleared()).isTrue();
+            assertThat(request.isRunning()).isFalse();
+            assertThat(imageView.getDrawable()).isNull();
+          });
+    } finally {
+      errorModel.countDown();
+    }
+
+    drainTrackedExecutorsAndTearDown(trackedExecutors);
+
+    Request request = requestRef.get();
+    assertThat(request).isNotNull();
+    assertThat(request.isComplete()).isFalse();
+    assertThat(request.isAnyResourceSet()).isFalse();
+    assertThat(imageView.getDrawable()).isNull();
+    verifyNoInteractions(requestListener);
+  }
+
+  private void drainTrackedExecutorsAndTearDown(TrackedGlideExecutors trackedExecutors)
+      throws InterruptedException, TimeoutException {
+    trackedExecutors.awaitIdle(10, TimeUnit.SECONDS);
     // Make sure any pending requests run.
     concurrency.pokeMainThread();
     Glide.tearDown();

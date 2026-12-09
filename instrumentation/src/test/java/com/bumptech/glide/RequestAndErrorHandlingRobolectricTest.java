@@ -21,11 +21,13 @@ import com.bumptech.glide.load.engine.Resource;
 import com.bumptech.glide.load.engine.executor.GlideExecutor;
 import com.bumptech.glide.load.engine.executor.GlideExecutor.UncaughtThrowableStrategy;
 import com.bumptech.glide.load.resource.bitmap.BitmapDrawableEncoder;
+import com.bumptech.glide.request.ErrorRequestCoordinator;
 import com.bumptech.glide.request.FutureTarget;
 import com.bumptech.glide.request.Request;
 import com.bumptech.glide.request.RequestListener;
 import com.bumptech.glide.request.target.Target;
 import com.bumptech.glide.test.GlideApp;
+import com.bumptech.glide.test.TrackedGlideExecutors;
 import com.bumptech.glide.testutil.ConcurrencyHelper;
 import com.bumptech.glide.testutil.WaitModelLoader;
 import com.bumptech.glide.testutil.WaitModelLoader.WaitModel;
@@ -143,6 +145,139 @@ public final class RequestAndErrorHandlingRobolectricTest {
     assertThat(strategy.error).isSameInstanceAs(FailEncoder.TO_THROW);
     assertThat(listener.readyCount.get()).isEqualTo(1);
     assertThat(listener.failedCount.get()).isEqualTo(0);
+  }
+
+  @Test
+  public void clear_withError_afterPrimaryFails_clearsErrorRequestAndNeverDeliversResource()
+      throws Exception {
+    TrackedGlideExecutors trackedExecutors = new TrackedGlideExecutors();
+    Glide.init(context, trackedExecutors.applyTo(new GlideBuilder()));
+
+    ImageView imageView = newMeasuredImageView();
+    WaitModel<Integer> errorModel = WaitModelLoader.waitOn(R.raw.canonical);
+    CountingRequestListener listener = new CountingRequestListener();
+    Request request;
+    try {
+      Target<Drawable> target =
+          GlideApp.with(context)
+              .load((Object) null)
+              .error(GlideApp.with(context).load(errorModel).listener(listener))
+              .into(imageView);
+      request = target.getRequest();
+      assertThat(request).isInstanceOf(ErrorRequestCoordinator.class);
+      assertThat(request.isRunning()).isTrue();
+      assertThat(request.isCleared()).isFalse();
+
+      Shadows.shadowOf(Looper.getMainLooper()).idle();
+      assertThat(listener.readyCount.get()).isEqualTo(0);
+      assertThat(listener.failedCount.get()).isEqualTo(0);
+      assertThat(imageView.getDrawable()).isNull();
+
+      GlideApp.with(context).clear(target);
+      Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+      assertThat(target.getRequest()).isNull();
+      assertThat(request.isRunning()).isFalse();
+      assertThat(request.isCleared()).isTrue();
+      assertThat(imageView.getDrawable()).isNull();
+    } finally {
+      errorModel.countDown();
+    }
+
+    awaitIdleAndAssertErrorNotDelivered(trackedExecutors, request, listener);
+    assertThat(imageView.getDrawable()).isNull();
+  }
+
+  @Test
+  public void
+      clear_withError_afterPrimaryFails_withFutureTarget_clearsErrorRequestAndNeverDelivers()
+          throws Exception {
+    TrackedGlideExecutors trackedExecutors = new TrackedGlideExecutors();
+    Glide.init(context, trackedExecutors.applyTo(new GlideBuilder()));
+
+    WaitModel<Integer> errorModel = WaitModelLoader.waitOn(R.raw.canonical);
+    CountingRequestListener listener = new CountingRequestListener();
+    Request request;
+    try {
+      FutureTarget<Drawable> target =
+          Glide.with(context)
+              .load((Object) null)
+              .error(Glide.with(context).load(errorModel).listener(listener))
+              .submit();
+      request = target.getRequest();
+      assertThat(request).isInstanceOf(ErrorRequestCoordinator.class);
+      assertThat(request.isRunning()).isTrue();
+      assertThat(request.isCleared()).isFalse();
+
+      Glide.with(context).clear(target);
+      assertThat(target.getRequest()).isNull();
+      assertThat(request.isCleared()).isTrue();
+      assertThat(request.isRunning()).isFalse();
+    } finally {
+      errorModel.countDown();
+    }
+
+    awaitIdleAndAssertErrorNotDelivered(trackedExecutors, request, listener);
+    Glide.tearDown();
+    Shadows.shadowOf(Looper.getMainLooper()).idle();
+  }
+
+  @Test
+  public void onStop_thenClear_withError_afterPrimaryFails_clearsPausedErrorRequest()
+      throws Exception {
+    TrackedGlideExecutors trackedExecutors = new TrackedGlideExecutors();
+    Glide.init(context, trackedExecutors.applyTo(new GlideBuilder()));
+
+    ImageView imageView = newMeasuredImageView();
+    WaitModel<Integer> errorModel = WaitModelLoader.waitOn(R.raw.canonical);
+    CountingRequestListener listener = new CountingRequestListener();
+    Request request;
+    try {
+      Target<Drawable> target =
+          GlideApp.with(context)
+              .load((Object) null)
+              .error(GlideApp.with(context).load(errorModel).listener(listener))
+              .into(imageView);
+      request = target.getRequest();
+      assertThat(request).isInstanceOf(ErrorRequestCoordinator.class);
+      assertThat(request.isRunning()).isTrue();
+
+      GlideApp.with(context).onStop();
+      Shadows.shadowOf(Looper.getMainLooper()).idle();
+      assertThat(request.isRunning()).isFalse();
+      assertThat(request.isCleared()).isFalse();
+      assertThat(imageView.getDrawable()).isNull();
+
+      GlideApp.with(context).clear(target);
+      Shadows.shadowOf(Looper.getMainLooper()).idle();
+      assertThat(target.getRequest()).isNull();
+      assertThat(request.isCleared()).isTrue();
+      assertThat(request.isRunning()).isFalse();
+    } finally {
+      errorModel.countDown();
+    }
+
+    awaitIdleAndAssertErrorNotDelivered(trackedExecutors, request, listener);
+    assertThat(imageView.getDrawable()).isNull();
+  }
+
+  private static void awaitIdleAndAssertErrorNotDelivered(
+      TrackedGlideExecutors trackedExecutors, Request request, CountingRequestListener listener)
+      throws Exception {
+    trackedExecutors.awaitIdle(10, TimeUnit.SECONDS);
+    Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(request.isComplete()).isFalse();
+    assertThat(request.isAnyResourceSet()).isFalse();
+    assertThat(listener.readyCount.get()).isEqualTo(0);
+    assertThat(listener.failedCount.get()).isEqualTo(0);
+  }
+
+  private ImageView newMeasuredImageView() {
+    ImageView imageView = new ImageView(context);
+    imageView.measure(100, 100);
+    imageView.layout(0, 0, 100, 100);
+    return imageView;
   }
 
   private static final class CountingRequestListener implements RequestListener<Drawable> {
