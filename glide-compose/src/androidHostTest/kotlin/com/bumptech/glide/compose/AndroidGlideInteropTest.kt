@@ -8,16 +8,21 @@ import android.graphics.Color as AndroidColor
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.layout.ContentScale
 import androidx.test.core.app.ApplicationProvider
 import com.bumptech.glide.core.AndroidPlatformImage
 import com.bumptech.glide.core.CoreMemoryPoolCleaner
+import com.bumptech.glide.core.CorePriority
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
 import com.bumptech.glide.core.MemoryPressure
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
 import com.bumptech.glide.core.load.CoreKey
+import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.engine.CoreResource
 import com.bumptech.glide.core.load.engine.bitmap_recycle.CoreLruArrayPool
 import com.bumptech.glide.core.load.engine.cache.CoreMemoryCache
@@ -317,6 +322,44 @@ class AndroidGlideInteropTest {
         }
         assertFailsWith<ClassNotFoundException> {
             Class.forName("com.bumptech.glide.integration.compose.GlideImageKt", false, classLoader)
+        }
+    }
+
+    @Test
+    fun createAndroidGlideCoreWithDefaultRequestConfigPropagatesThroughAsRequestManager() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val loadingPainter = ColorPainter(Color.Gray)
+        val errorPainter = ColorPainter(Color.Red)
+        val fallbackPainter = ColorPainter(Color.Yellow)
+        val defaultConfig =
+            RequestConfig.builder()
+                .override(SAMPLE_WIDTH_A, SAMPLE_HEIGHT_A)
+                .priority(CorePriority.HIGH)
+                .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+                .skipMemoryCache(true)
+                .placeholder(loadingPainter)
+                .error(errorPainter)
+                .fallback(fallbackPainter)
+                .build()
+        val core =
+            createAndroidGlideCore(
+                context = context,
+                registerMemoryPressureBridge = false,
+                defaultRequestConfig = defaultConfig,
+            )
+        try {
+            val manager = core.asRequestManager()
+            val builder =
+                manager.load("https://example.com/a.png").applyContentScale(ContentScale.Fit)
+            assertEquals(GlideSize(SAMPLE_WIDTH_A, SAMPLE_HEIGHT_A), builder.overrideSize())
+            assertEquals(CorePriority.HIGH, builder.config.priority)
+            assertEquals(CoreDiskCacheStrategy.DATA, builder.config.diskCacheStrategy)
+            assertFalse(builder.config.isMemoryCacheable)
+            assertSame(loadingPainter, builder.config.placeholderToken)
+            assertSame(errorPainter, builder.config.errorToken)
+            assertSame(fallbackPainter, builder.config.fallbackToken)
+        } finally {
+            core.shutdown()
         }
     }
 

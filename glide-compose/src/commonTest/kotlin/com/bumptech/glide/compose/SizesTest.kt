@@ -286,28 +286,86 @@ class SizesTest {
         assertEquals(GlideSize(INITIAL_WIDTH, INITIAL_HEIGHT), observer.getSize())
     }
 
+    @Test
+    fun sizeObservingModifierNode_intrinsicPassesDelegateWithoutLatchingSizeOriginal() = runTest {
+        val observer = SizeObserver()
+        val deferred = async { observer.getSize() }
+        val node = SizeObservingModifierElement(observer).create()
+        val scope = FakeMeasureScope()
+        val measurable =
+            FakeMeasurable(
+                width = INITIAL_WIDTH,
+                height = INITIAL_HEIGHT,
+                minIntrinsicW = INTRINSIC_MIN_W,
+                maxIntrinsicW = INTRINSIC_MAX_W,
+                minIntrinsicH = INTRINSIC_MIN_H,
+                maxIntrinsicH = INTRINSIC_MAX_H,
+            )
+
+        with(node) {
+            assertEquals(INTRINSIC_MIN_W, scope.minIntrinsicWidth(measurable, INTRINSIC_QUERY_DIM))
+            assertEquals(INTRINSIC_MAX_W, scope.maxIntrinsicWidth(measurable, INTRINSIC_QUERY_DIM))
+            assertEquals(INTRINSIC_MIN_H, scope.minIntrinsicHeight(measurable, INTRINSIC_QUERY_DIM))
+            assertEquals(INTRINSIC_MAX_H, scope.maxIntrinsicHeight(measurable, INTRINSIC_QUERY_DIM))
+        }
+        testScheduler.runCurrent()
+        assertEquals(0, measurable.measureCalls)
+        assertFalse(observer.isResolved)
+        assertFalse(deferred.isCompleted)
+
+        with(node) {
+            scope.measure(measurable, Constraints(maxWidth = BOUNDED_W, maxHeight = BOUNDED_H))
+        }
+        assertEquals(1, measurable.measureCalls)
+        assertTrue(observer.isResolved)
+        assertEquals(GlideSize(BOUNDED_W, BOUNDED_H), deferred.await())
+    }
+
+    @Test
+    fun sizeObservingModifierNode_observeConstraintsSkipsAlreadyResolvedObserver() = runTest {
+        val observer = SizeObserver()
+        val node = SizeObservingModifierElement(observer).create()
+        observer.setSize(GlideSize(INITIAL_WIDTH, INITIAL_HEIGHT))
+        assertTrue(observer.isResolved)
+
+        node.observeConstraints(Constraints(maxWidth = UPDATED_WIDTH, maxHeight = UPDATED_HEIGHT))
+
+        assertEquals(GlideSize(INITIAL_WIDTH, INITIAL_HEIGHT), observer.getSize())
+    }
+
     private class FakeMeasureScope(
         override val density: Float = 1f,
         override val fontScale: Float = 1f,
         override val layoutDirection: LayoutDirection = LayoutDirection.Ltr,
     ) : MeasureScope
 
-    private class FakeMeasurable(private val width: Int, private val height: Int) : Measurable {
+    private class FakeMeasurable(
+        private val width: Int,
+        private val height: Int,
+        private val minIntrinsicW: Int = width,
+        private val maxIntrinsicW: Int = width,
+        private val minIntrinsicH: Int = height,
+        private val maxIntrinsicH: Int = height,
+    ) : Measurable {
         override val parentData: Any? = null
+        var measureCalls: Int = 0
+            private set
 
-        override fun minIntrinsicWidth(height: Int): Int = width
+        override fun minIntrinsicWidth(height: Int): Int = minIntrinsicW
 
-        override fun maxIntrinsicWidth(height: Int): Int = width
+        override fun maxIntrinsicWidth(height: Int): Int = maxIntrinsicW
 
-        override fun minIntrinsicHeight(width: Int): Int = height
+        override fun minIntrinsicHeight(width: Int): Int = minIntrinsicH
 
-        override fun maxIntrinsicHeight(width: Int): Int = height
+        override fun maxIntrinsicHeight(width: Int): Int = maxIntrinsicH
 
-        override fun measure(constraints: Constraints): Placeable =
-            FakePlaceable(
+        override fun measure(constraints: Constraints): Placeable {
+            measureCalls++
+            return FakePlaceable(
                 width.coerceIn(constraints.minWidth, constraints.maxWidth),
                 height.coerceIn(constraints.minHeight, constraints.maxHeight),
             )
+        }
     }
 
     private class FakePlaceable(width: Int, height: Int) : Placeable() {
@@ -330,5 +388,12 @@ class SizesTest {
         private const val INITIAL_HEIGHT = 60
         private const val UPDATED_WIDTH = 200
         private const val UPDATED_HEIGHT = 150
+        private const val INTRINSIC_MIN_W = 41
+        private const val INTRINSIC_MAX_W = 82
+        private const val INTRINSIC_MIN_H = 23
+        private const val INTRINSIC_MAX_H = 64
+        private const val INTRINSIC_QUERY_DIM = 100
+        private const val BOUNDED_W = 120
+        private const val BOUNDED_H = 90
     }
 }

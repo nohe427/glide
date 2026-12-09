@@ -4,6 +4,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
@@ -69,6 +71,9 @@ public class AsyncGlideSize(private val getSizeAsync: suspend () -> GlideSize) :
 internal class SizeObserver {
     private val size = CompletableDeferred<GlideSize>()
 
+    val isResolved: Boolean
+        get() = size.isCompleted
+
     fun setSize(size: GlideSize) {
         this.size.complete(size)
     }
@@ -82,13 +87,15 @@ internal data class SizeAndModifier(val size: ResolvableGlideSize, val modifier:
 internal fun rememberSizeAndModifier(
     overrideSize: GlideSize?,
     modifier: Modifier,
+    requestKey: Any? = Unit,
 ): SizeAndModifier =
     if (overrideSize != null) {
         SizeAndModifier(remember(overrideSize) { ImmediateGlideSize(overrideSize) }, modifier)
     } else {
         // Attach sizeObservingModifier outside remember so modifier updates never allocate a new
-        // SizeObserver/AsyncGlideSize and restart GlidePainter loads.
-        val sizeObserver = remember { SizeObserver() }
+        // SizeObserver/AsyncGlideSize and restart GlidePainter loads, while requestKey changes
+        // allocate a fresh SizeObserver so updated requests observe current layout constraints.
+        val sizeObserver = remember(requestKey) { SizeObserver() }
         val asyncSize = remember(sizeObserver) { AsyncGlideSize(sizeObserver::getSize) }
         SizeAndModifier(asyncSize, modifier.sizeObservingModifier(sizeObserver))
     }
@@ -159,7 +166,30 @@ internal class SizeObservingModifierNode(internal var sizeObserver: SizeObserver
         return layout(placeable.width, placeable.height) { placeable.place(0, 0) }
     }
 
+    override fun IntrinsicMeasureScope.minIntrinsicWidth(
+        measurable: IntrinsicMeasurable,
+        height: Int,
+    ): Int = measurable.minIntrinsicWidth(height)
+
+    override fun IntrinsicMeasureScope.maxIntrinsicWidth(
+        measurable: IntrinsicMeasurable,
+        height: Int,
+    ): Int = measurable.maxIntrinsicWidth(height)
+
+    override fun IntrinsicMeasureScope.minIntrinsicHeight(
+        measurable: IntrinsicMeasurable,
+        width: Int,
+    ): Int = measurable.minIntrinsicHeight(width)
+
+    override fun IntrinsicMeasureScope.maxIntrinsicHeight(
+        measurable: IntrinsicMeasurable,
+        width: Int,
+    ): Int = measurable.maxIntrinsicHeight(width)
+
     internal fun observeConstraints(constraints: Constraints) {
+        if (sizeObserver.isResolved) {
+            return
+        }
         val inferredSize = constraints.inferredGlideSize()
         if (inferredSize != null) {
             sizeObserver.setSize(inferredSize)

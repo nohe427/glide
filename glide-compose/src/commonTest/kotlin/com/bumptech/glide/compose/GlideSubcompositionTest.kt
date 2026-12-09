@@ -1,6 +1,9 @@
 package com.bumptech.glide.compose
 
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.unit.Constraints
 import com.bumptech.glide.core.CorePriority
 import com.bumptech.glide.core.GlideCore
@@ -17,6 +20,7 @@ import com.bumptech.glide.core.load.model.CoreModelLoader
 import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
 import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
 import com.bumptech.glide.core.registry.MutableTypeHierarchy
+import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.core.signature.CoreObjectKey
 import kotlin.reflect.KClass
 import kotlin.test.Test
@@ -25,7 +29,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -271,12 +277,133 @@ class GlideSubcompositionTest {
         assertEquals(Size.Unspecified, previewScope.painter.intrinsicSize)
     }
 
+    @Test
+    fun coreDefaultConfig_resolvesTokensAndConfigForSubcompositionScope() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(dispatcher + SupervisorJob())
+        val tracker = FakeTracker()
+        val loadingPainter = ColorPainter(Color.Gray)
+        val errorPainter = ColorPainter(Color.Red)
+        val fallbackPainter = ColorPainter(Color.Yellow)
+        val failGate = CompletableDeferred<Unit>()
+        val defaultConfig =
+            RequestConfig.builder()
+                .override(DEFAULT_CFG_W, DEFAULT_CFG_H)
+                .priority(CorePriority.HIGH)
+                .diskCacheStrategy(CoreDiskCacheStrategy.NONE)
+                .skipMemoryCache(true)
+                .placeholder(loadingPainter)
+                .error(errorPainter)
+                .fallback(fallbackPainter)
+                .build()
+        val core = createTestGlideCore(dispatcher, tracker, defaultConfig)
+        try {
+            val manager = GlideRequestManager(core)
+            assertSubcompositionCoreDefaults(
+                manager = manager,
+                scope = scope,
+                tracker = tracker,
+                loadingPainter = loadingPainter,
+                errorPainter = errorPainter,
+                fallbackPainter = fallbackPainter,
+                failGate = failGate,
+            )
+            advanceUntilIdle()
+        } finally {
+            failGate.complete(Unit)
+            scope.coroutineContext[Job]?.cancel()
+            core.shutdown()
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun kotlinx.coroutines.test.TestScope.assertSubcompositionCoreDefaults(
+        manager: GlideRequestManager,
+        scope: CoroutineScope,
+        tracker: FakeTracker,
+        loadingPainter: Painter,
+        errorPainter: Painter,
+        fallbackPainter: Painter,
+        failGate: CompletableDeferred<Unit>,
+    ) {
+        val failBuilder = manager.load(FakeModel("sub-fail", shouldFail = true, gate = failGate))
+        val nullBuilder = manager.load(null)
+        assertEquals(GlideSize(DEFAULT_CFG_W, DEFAULT_CFG_H), failBuilder.overrideSize())
+        assertSame(loadingPainter, resolveEffectiveConfig(failBuilder).placeholderToken)
+        assertEquals(
+            errorPainter to true,
+            resolveBuilderFailurePainter(false, null, failBuilder, loadingPainter),
+        )
+        assertEquals(
+            fallbackPainter to true,
+            resolveBuilderFailurePainter(false, null, nullBuilder, loadingPainter),
+        )
+
+        val failPainter = createSubcompositionTokenPainter(failBuilder, scope)
+        val nullPainter = createSubcompositionTokenPainter(nullBuilder, scope)
+        val failScope = GlideSubcompositionScopeImpl(failPainter)
+        val nullScope = GlideSubcompositionScopeImpl(nullPainter)
+
+        failPainter.onRemembered()
+        nullPainter.onRemembered()
+        testScheduler.runCurrent()
+        assertSame(loadingPainter, failPainter.activeDelegatePainter)
+
+        failGate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        assertIs<RequestState.Failure>(failScope.state)
+        assertIs<RequestState.Failure>(nullScope.state)
+        assertSame(errorPainter, failPainter.activeDelegatePainter)
+        assertSame(fallbackPainter, nullPainter.activeDelegatePainter)
+
+        val okBuilder = manager.load(FakeModel("sub-ok", width = 16, height = 16))
+        val okPainter = createSubcompositionTokenPainter(okBuilder, scope)
+        okPainter.onRemembered()
+        testScheduler.advanceUntilIdle()
+        assertIs<RequestState.Success>(okPainter.requestState)
+        assertEquals(DEFAULT_CFG_W to DEFAULT_CFG_H, tracker.lastRequestedSize)
+
+        failPainter.onForgotten()
+        nullPainter.onForgotten()
+        okPainter.onForgotten()
+    }
+
+    private fun createSubcompositionTokenPainter(
+        builder: GlideRequestBuilder,
+        scope: CoroutineScope,
+    ): GlidePainter {
+        val effectiveConfig = resolveEffectiveConfig(builder)
+        val loadingPainter = effectiveConfig.placeholderToken as? Painter
+        val (failurePainter, hasExplicitFailure) =
+            resolveBuilderFailurePainter(
+                explicitFailureProvided = false,
+                explicitFailurePainter = null,
+                requestBuilder = builder,
+                fallbackLoadingPainter = loadingPainter,
+            )
+        return GlidePainter(
+            requestBuilder = builder,
+            size = ImmediateGlideSize(checkNotNull(builder.overrideSize())),
+            scope = scope,
+            lifecycleState = GlideLifecycleState(GlideLifecycleStatus.STARTED),
+            loadingPainter = loadingPainter,
+            failurePainter = failurePainter,
+            hasExplicitFailurePlaceholder = hasExplicitFailure,
+        )
+    }
+
+    private companion object {
+        const val DEFAULT_CFG_W = 72
+        const val DEFAULT_CFG_H = 48
+    }
+
     private data class FakeModel(
         val id: String,
         val width: Int = 16,
         val height: Int = 16,
         val dataSource: CoreDataSource = CoreDataSource.LOCAL,
         val shouldFail: Boolean = false,
+        val gate: CompletableDeferred<Unit>? = null,
     )
 
     private data class FakePlatformImage(
@@ -291,8 +418,13 @@ class GlideSubcompositionTest {
         var lastRequestedSize: Pair<Int, Int>? = null
     }
 
-    private fun createTestGlideCore(dispatcher: TestDispatcher, tracker: FakeTracker): GlideCore =
+    private fun createTestGlideCore(
+        dispatcher: TestDispatcher,
+        tracker: FakeTracker,
+        defaultConfig: RequestConfig = RequestConfig.DEFAULT,
+    ): GlideCore =
         GlideCore.builder()
+            .defaultRequestConfig(defaultConfig)
             .dispatchers(
                 GlideDispatchers(
                     diskDispatcher = dispatcher,
@@ -337,7 +469,22 @@ class GlideSubcompositionTest {
                                                     callback:
                                                         CoreDataFetcher.DataCallback<in FakeModel>,
                                                 ) {
-                                                    if (model.shouldFail) {
+                                                    if (
+                                                        model.gate != null &&
+                                                            !model.gate.isCompleted
+                                                    ) {
+                                                        model.gate.invokeOnCompletion {
+                                                            if (model.shouldFail) {
+                                                                callback.onLoadFailed(
+                                                                    IllegalStateException(
+                                                                        "Failed: ${model.id}"
+                                                                    )
+                                                                )
+                                                            } else {
+                                                                callback.onDataReady(model)
+                                                            }
+                                                        }
+                                                    } else if (model.shouldFail) {
                                                         callback.onLoadFailed(
                                                             IllegalStateException(
                                                                 "Failed: ${model.id}"

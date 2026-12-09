@@ -78,16 +78,25 @@ internal constructor(
         )
     }
 
+    private val effectiveDefaultConfig: RequestConfig
+        get() =
+            if (defaultConfig === RequestConfig.DEFAULT) {
+                glideCore.defaultRequestConfig
+            } else {
+                defaultConfig
+            }
+
     /** Starts a new immutable [GlideRequestBuilder] for loading [model]. */
     public fun load(model: Any?): GlideRequestBuilder {
+        val baseDefault = effectiveDefaultConfig
         val hasExplicitDiskCache =
-            defaultConfig.diskCacheStrategy != RequestConfig.DEFAULT.diskCacheStrategy
+            baseDefault.diskCacheStrategy != RequestConfig.DEFAULT.diskCacheStrategy
         val hasExplicitMemoryCache =
-            defaultConfig.isMemoryCacheable != RequestConfig.DEFAULT.isMemoryCacheable
+            baseDefault.isMemoryCacheable != RequestConfig.DEFAULT.isMemoryCacheable
         val resolvedBase =
             resolveModelCacheDefaults(
-                config = defaultConfig,
-                defaultConfig = defaultConfig,
+                config = baseDefault,
+                defaultConfig = baseDefault,
                 model = model,
                 hasExplicitDiskCacheStrategy = hasExplicitDiskCache,
                 hasExplicitMemoryCacheable = hasExplicitMemoryCache,
@@ -98,10 +107,10 @@ internal constructor(
             config = applyModelOptions(resolvedBase, model, modelOptionsProvider),
             clearOnStop = false,
             hasExplicitOverride =
-                defaultConfig.overrideWidth != CoreTarget.SIZE_ORIGINAL ||
-                    defaultConfig.overrideHeight != CoreTarget.SIZE_ORIGINAL,
-            hasExplicitPriority = defaultConfig.priority != RequestConfig.DEFAULT.priority,
-            defaultConfig = defaultConfig,
+                baseDefault.overrideWidth != CoreTarget.SIZE_ORIGINAL ||
+                    baseDefault.overrideHeight != CoreTarget.SIZE_ORIGINAL,
+            hasExplicitPriority = baseDefault.priority != RequestConfig.DEFAULT.priority,
+            defaultConfig = baseDefault,
             hasExplicitDiskCacheStrategy = hasExplicitDiskCache,
             hasExplicitMemoryCacheable = hasExplicitMemoryCache,
             baseConfig = resolvedBase,

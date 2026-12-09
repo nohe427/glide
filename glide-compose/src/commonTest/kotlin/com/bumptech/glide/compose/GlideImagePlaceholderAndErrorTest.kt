@@ -5,9 +5,12 @@ package com.bumptech.glide.compose
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,13 +59,32 @@ import com.bumptech.glide.compose.test.onNodeWithDefaultContentDescription
 import com.bumptech.glide.compose.test.readAllPixels
 import com.bumptech.glide.compose.test.runGlideComposeTest
 import com.bumptech.glide.compose.test.sampleNormalized
+import com.bumptech.glide.core.CorePriority
+import com.bumptech.glide.core.GlideCore
+import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
+import com.bumptech.glide.core.load.CoreOptions
+import com.bumptech.glide.core.load.CoreResourceDecoder
+import com.bumptech.glide.core.load.data.CoreDataFetcher
+import com.bumptech.glide.core.load.engine.CoreResource
+import com.bumptech.glide.core.load.engine.executor.GlideDispatchers
+import com.bumptech.glide.core.load.model.CoreModelLoader
+import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
+import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
+import com.bumptech.glide.core.registry.MutableTypeHierarchy
+import com.bumptech.glide.core.request.RequestConfig
+import com.bumptech.glide.core.signature.CoreObjectKey
+import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.yield
 
 abstract class GlideImagePlaceholderAndErrorTest {
@@ -665,6 +687,154 @@ abstract class GlideImagePlaceholderAndErrorTest {
                 )
             }
         }
+
+    @Test
+    fun coreDefaultConfig_tokensApplyAcrossGlideImageSubcompositionAndPainter() =
+        runGlideComposeTest {
+            val defaultLoading = TrackingPainter(Size(PLACEHOLDER_DIM, PLACEHOLDER_DIM))
+            val defaultError = TrackingPainter(Size(PLACEHOLDER_DIM, PLACEHOLDER_DIM))
+            val defaultFallback = TrackingPainter(Size(PLACEHOLDER_DIM, PLACEHOLDER_DIM))
+            val nullLoading = TrackingPainter(Size(PLACEHOLDER_DIM, PLACEHOLDER_DIM))
+            val nullError = TrackingPainter(Size(PLACEHOLDER_DIM, PLACEHOLDER_DIM))
+            val nullFallback = TrackingPainter(Size(PLACEHOLDER_DIM, PLACEHOLDER_DIM))
+            val explicitLoading = TrackingPainter(Size(PLACEHOLDER_DIM, PLACEHOLDER_DIM))
+            val explicitError = TrackingPainter(Size(PLACEHOLDER_DIM, PLACEHOLDER_DIM))
+            val gate = CompletableDeferred<Unit>()
+            val core = createTokenTestCore(defaultLoading, defaultError, defaultFallback, gate)
+            val nullCore = createTokenTestCore(nullLoading, nullError, nullFallback, gate)
+            try {
+                val manager =
+                    GlideRequestManager(core).withModelOptions(key = "token-scope") {
+                        GlideExtraOptions.EMPTY
+                    }
+                val nullManager = GlideRequestManager(nullCore)
+                val painters = CoreDefaultTokenPainters()
+                setContent {
+                    CoreDefaultTokensScene(
+                        manager = manager,
+                        nullManager = nullManager,
+                        explicitLoading = explicitLoading,
+                        explicitError = explicitError,
+                        painters = painters,
+                    )
+                }
+                advanceUntilRequestIdle()
+                assertEquals(3, defaultLoading.rememberedCount)
+                assertEquals(0, defaultLoading.forgottenCount)
+                assertEquals(1, explicitLoading.rememberedCount)
+                assertEquals(0, defaultError.rememberedCount)
+                assertEquals(0, defaultFallback.rememberedCount)
+                assertEquals(3, nullFallback.rememberedCount)
+                assertEquals(0, nullError.rememberedCount)
+                assertIs<RequestState.Loading>(painters.directPrimary?.requestState)
+                assertIs<RequestState.Failure>(painters.directNull?.requestState)
+                assertIs<RequestState.Loading>(painters.subPrimary?.requestState)
+                assertIs<RequestState.Failure>(painters.subNull?.requestState)
+
+                gate.complete(Unit)
+                advanceUntilRequestIdle()
+                assertEquals(3, defaultLoading.forgottenCount)
+                assertEquals(3, defaultError.rememberedCount)
+                assertEquals(1, explicitLoading.forgottenCount)
+                assertEquals(1, explicitError.rememberedCount)
+                assertEquals(0, defaultFallback.rememberedCount)
+                assertIs<RequestState.Failure>(painters.directPrimary?.requestState)
+                assertIs<RequestState.Failure>(painters.subPrimary?.requestState)
+            } finally {
+                gate.complete(Unit)
+                core.shutdown()
+                nullCore.shutdown()
+            }
+        }
+}
+
+private class CoreDefaultTokenPainters {
+    var directPrimary: GlidePainter? = null
+    var directNull: GlidePainter? = null
+    var subPrimary: GlidePainter? = null
+    var subNull: GlidePainter? = null
+}
+
+@Composable
+private fun CoreDefaultTokensScene(
+    manager: GlideRequestManager,
+    nullManager: GlideRequestManager,
+    explicitLoading: Painter,
+    explicitError: Painter,
+    painters: CoreDefaultTokenPainters,
+) {
+    Column {
+        CoreDefaultGlideImageTokens(manager, nullManager, explicitLoading, explicitError)
+        CoreDefaultPainterAndSubcompositionTokens(manager, nullManager, painters)
+    }
+}
+
+@Composable
+private fun CoreDefaultGlideImageTokens(
+    manager: GlideRequestManager,
+    nullManager: GlideRequestManager,
+    explicitLoading: Painter,
+    explicitError: Painter,
+) {
+    GlideImage(
+        model = MODEL_TOKEN_PRIMARY,
+        contentDescription = DESC_TOKEN_PRIMARY,
+        modifier = Modifier.size(VIEW_SIZE_DP.dp),
+        requestManager = manager,
+    )
+    GlideImage(
+        model = null,
+        contentDescription = DESC_TOKEN_NULL,
+        modifier = Modifier.size(VIEW_SIZE_DP.dp),
+        requestManager = nullManager,
+    )
+    GlideImage(
+        model = MODEL_TOKEN_PRIMARY,
+        contentDescription = DESC_TOKEN_OVERRIDE,
+        modifier = Modifier.size(VIEW_SIZE_DP.dp),
+        loading = placeholder(explicitLoading),
+        failure = placeholder(explicitError),
+        requestManager = manager,
+    )
+    GlideImage(
+        model = MODEL_TOKEN_PRIMARY,
+        contentDescription = DESC_TOKEN_NULL_OVERRIDE,
+        modifier = Modifier.size(VIEW_SIZE_DP.dp),
+        loading = placeholder(null as Painter?),
+        failure = placeholder(null as Painter?),
+        requestManager = manager,
+    )
+}
+
+@Composable
+private fun CoreDefaultPainterAndSubcompositionTokens(
+    manager: GlideRequestManager,
+    nullManager: GlideRequestManager,
+    painters: CoreDefaultTokenPainters,
+) {
+    painters.directPrimary =
+        rememberGlidePainter(
+            model = MODEL_TOKEN_PRIMARY,
+            requestManager = manager,
+            options = glideRequestOptions { override(FULL_W, FULL_H) },
+        )
+    painters.directNull = rememberGlidePainter(model = null, requestManager = nullManager)
+    GlideSubcomposition(
+        model = MODEL_TOKEN_PRIMARY,
+        modifier = Modifier.size(VIEW_SIZE_DP.dp),
+        requestManager = manager,
+    ) {
+        painters.subPrimary = painter as? GlidePainter
+        Image(painter = painter, contentDescription = null, modifier = Modifier.fillMaxSize())
+    }
+    GlideSubcomposition(
+        model = null,
+        modifier = Modifier.size(VIEW_SIZE_DP.dp),
+        requestManager = nullManager,
+    ) {
+        painters.subNull = painter as? GlidePainter
+        Image(painter = painter, contentDescription = null, modifier = Modifier.fillMaxSize())
+    }
 }
 
 // --- Shared Test Helpers ---
@@ -1178,3 +1348,112 @@ private const val MODEL_THUMB_PRESERVE = "thumb://preserve"
 private const val MODEL_FULL_FAIL_PRESERVE = "full://fail-preserve"
 private const val MODEL_THUMB_OVERRIDE = "thumb://override"
 private const val MODEL_FULL_FAIL_OVERRIDE = "full://fail-override"
+private const val MODEL_TOKEN_PRIMARY = "token://primary"
+private const val DESC_TOKEN_PRIMARY = "desc-token-primary"
+private const val DESC_TOKEN_NULL = "desc-token-null"
+private const val DESC_TOKEN_OVERRIDE = "desc-token-override"
+private const val DESC_TOKEN_NULL_OVERRIDE = "desc-token-null-override"
+
+private fun createTokenTestCore(
+    defaultLoading: Painter,
+    defaultError: Painter,
+    defaultFallback: Painter,
+    gate: CompletableDeferred<Unit>,
+): GlideCore {
+    val sampleImage = TestPlatformImageFactory.createSolid(FULL_W, FULL_H, COLOR_BLUE)
+    val defaultCfg =
+        RequestConfig.builder()
+            .placeholder(defaultLoading)
+            .error(defaultError)
+            .fallback(defaultFallback)
+            .build()
+    return GlideCore.builder()
+        .defaultRequestConfig(defaultCfg)
+        .dispatchers(
+            GlideDispatchers(
+                diskDispatcher = Dispatchers.Unconfined,
+                sourceDispatcher = Dispatchers.Unconfined,
+                sourceUnlimitedDispatcher = Dispatchers.Unconfined,
+                animationDispatcher = Dispatchers.Unconfined,
+            )
+        )
+        .mainFrameScheduler { action -> action() }
+        .components {
+            (typeHierarchy as? MutableTypeHierarchy)?.registerSubtype(
+                sampleImage::class,
+                PlatformImage::class,
+            )
+            append(String::class, String::class, TokenGatedLoaderFactory(gate))
+            append(
+                String::class,
+                PlatformImage::class,
+                object : CoreResourceDecoder<String, PlatformImage> {
+                    override fun handles(source: String, options: CoreOptions): Boolean = true
+
+                    override fun decode(
+                        source: String,
+                        width: Int,
+                        height: Int,
+                        options: CoreOptions,
+                    ): CoreResource<PlatformImage> =
+                        object : CoreResource<PlatformImage> {
+                            override val resourceClass: KClass<PlatformImage> = PlatformImage::class
+                            override val size: Int = sampleImage.byteSize
+
+                            override fun get(): PlatformImage = sampleImage
+
+                            override fun recycle() = Unit
+                        }
+                },
+            )
+        }
+        .build()
+}
+
+private class TokenGatedLoaderFactory(private val gate: CompletableDeferred<Unit>) :
+    CoreModelLoaderFactory<String, String> {
+    override fun build(multiFactory: CoreMultiModelLoaderFactory): CoreModelLoader<String, String> =
+        object : CoreModelLoader<String, String> {
+            override fun handles(model: String): Boolean = true
+
+            override fun buildLoadData(
+                model: String,
+                width: Int,
+                height: Int,
+                options: CoreOptions,
+            ): CoreModelLoader.LoadData<String> =
+                CoreModelLoader.LoadData(
+                    sourceKey = CoreObjectKey(model),
+                    fetcher =
+                        object : CoreDataFetcher<String> {
+                            private var handle: DisposableHandle? = null
+                            override val dataClass: KClass<String> = String::class
+                            override val dataSource: CoreDataSource = CoreDataSource.REMOTE
+
+                            override fun loadData(
+                                priority: CorePriority,
+                                callback: CoreDataFetcher.DataCallback<in String>,
+                            ) {
+                                handle =
+                                    gate.invokeOnCompletion {
+                                        callback.onLoadFailed(
+                                            IllegalStateException("Gated token test fail")
+                                        )
+                                    }
+                            }
+
+                            override fun cleanup() {
+                                handle?.dispose()
+                                handle = null
+                            }
+
+                            override fun cancel() {
+                                handle?.dispose()
+                                handle = null
+                            }
+                        },
+                )
+        }
+
+    override fun teardown() = Unit
+}

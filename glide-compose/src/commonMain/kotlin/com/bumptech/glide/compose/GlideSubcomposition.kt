@@ -128,13 +128,14 @@ private fun LiveGlideSubcomposition(
         }
 
     val overrideSize = requestBuilder.overrideSize()
-    val (size, finalModifier) = rememberSizeAndModifier(overrideSize, modifier)
+    val (size, finalModifier) = rememberSizeAndModifier(overrideSize, modifier, requestBuilder)
 
     val onStateState = rememberUpdatedState(onState)
     val onSuccessState = rememberUpdatedState(onSuccess)
     val onErrorState = rememberUpdatedState(onError)
 
-    val loadingPainter = requestBuilder.config.placeholderToken as? Painter
+    val effectiveConfig = resolveEffectiveConfig(requestBuilder)
+    val loadingPainter = effectiveConfig.placeholderToken as? Painter
     val (failurePainter, hasExplicitFailure) =
         resolveBuilderFailurePainter(
             explicitFailureProvided = false,

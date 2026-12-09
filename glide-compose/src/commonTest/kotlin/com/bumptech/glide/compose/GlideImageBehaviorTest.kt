@@ -3,15 +3,22 @@
 
 package com.bumptech.glide.compose
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
@@ -63,13 +70,32 @@ import com.bumptech.glide.compose.test.assertNoImage
 import com.bumptech.glide.compose.test.assertSuccessRequestState
 import com.bumptech.glide.compose.test.onNodeWithDefaultContentDescription
 import com.bumptech.glide.compose.test.runGlideComposeTest
+import com.bumptech.glide.core.CorePriority
+import com.bumptech.glide.core.GlideCore
+import com.bumptech.glide.core.GlideCoreModule
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
+import com.bumptech.glide.core.load.CoreEncodeStrategy
+import com.bumptech.glide.core.load.CoreEncoder
+import com.bumptech.glide.core.load.CoreKey
+import com.bumptech.glide.core.load.CoreOption
+import com.bumptech.glide.core.load.CoreOptions
+import com.bumptech.glide.core.load.CoreResourceDecoder
+import com.bumptech.glide.core.load.CoreResourceEncoder
 import com.bumptech.glide.core.load.CoreTransformation
 import com.bumptech.glide.core.load.KeyDigest
+import com.bumptech.glide.core.load.data.CoreDataFetcher
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.engine.CoreResource
+import com.bumptech.glide.core.load.engine.cache.CoreDiskCache
+import com.bumptech.glide.core.load.engine.cache.LruCoreMemoryCache
+import com.bumptech.glide.core.load.engine.executor.GlideDispatchers
+import com.bumptech.glide.core.load.model.CoreModelLoader
+import com.bumptech.glide.core.load.model.CoreModelLoaderFactory
+import com.bumptech.glide.core.load.model.CoreMultiModelLoaderFactory
 import com.bumptech.glide.core.load.resource.bitmap.CoreDownsampleStrategy
+import com.bumptech.glide.core.registry.MutableTypeHierarchy
+import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.core.signature.CoreObjectKey
 import kotlin.reflect.KClass
@@ -79,7 +105,11 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import okio.Buffer
+import okio.BufferedSink
+import okio.BufferedSource
 
 abstract class GlideImageBehaviorTest {
     @Test
@@ -753,6 +783,18 @@ abstract class GlideImageBehaviorTest {
         }
     }
 
+    @Test
+    fun intrinsicMeasuringParents_doNotLatchSizeOriginalBeforeBoundedMeasure() =
+        runGlideComposeTest {
+            verifyIntrinsicMeasuringParents()
+        }
+
+    @Test
+    fun coreDefaultRequestConfig_propagatesThroughSingleArgRequestManagerOnGlideImage() =
+        runGlideComposeTest {
+            verifyCoreDefaultRequestConfigPropagation()
+        }
+
     private class UpscaleToRequestedSizeTransformation : CoreTransformation<PlatformImage> {
         override fun transform(
             resource: CoreResource<PlatformImage>,
@@ -942,6 +984,388 @@ abstract class GlideImageBehaviorTest {
         private const val MODEL_OPTIONS_THUMB_CHILD = "behavior://options-thumb-child"
         private const val MODEL_OPTIONS_FULL_PARENT = "behavior://options-full-parent"
         private const val MODEL_FALLBACK_CHILD = "behavior://fallback-child"
+    }
+}
+
+private const val INTRINSIC_SIBLING_W_DP = 20
+private const val INTRINSIC_IMG_W_DP = 80
+private const val INTRINSIC_H_DP = 60
+private const val DESC_INTRINSIC_IMAGE = "intrinsic-image"
+private const val DESC_INTRINSIC_SUB = "intrinsic-sub"
+private const val MODEL_INTRINSIC_IMAGE = "behavior://intrinsic-image"
+private const val MODEL_INTRINSIC_SUB = "behavior://intrinsic-sub"
+private const val INTRINSIC_BLUE = 0xFF0000FF.toInt()
+
+private suspend fun GlideComposeTestScope.verifyIntrinsicMeasuringParents() {
+    val expectedW = with(density) { INTRINSIC_IMG_W_DP.dp.roundToPx() }
+    val expectedH = with(density) { INTRINSIC_H_DP.dp.roundToPx() }
+    val img = TestPlatformImageFactory.createSolid(expectedW, expectedH, INTRINSIC_BLUE)
+    fakeRequestManager.succeed(MODEL_INTRINSIC_IMAGE, img, CoreDataSource.LOCAL)
+    fakeRequestManager.succeed(MODEL_INTRINSIC_SUB, img, CoreDataSource.LOCAL)
+
+    setContent { IntrinsicMeasuringParentsScene() }
+
+    advanceUntilRequestIdle()
+    onNodeWithContentDescription(DESC_INTRINSIC_IMAGE)
+        .assertSuccessRequestState()
+        .assertDisplaysImageSize(expectedW, expectedH)
+    onNodeWithContentDescription(DESC_INTRINSIC_SUB).assertIsDisplayed()
+    assertEquals(
+        GlideSize(expectedW, expectedH),
+        fakeRequestManager.requestsFor(MODEL_INTRINSIC_IMAGE).single().size,
+    )
+    assertEquals(
+        GlideSize(expectedW, expectedH),
+        fakeRequestManager.requestsFor(MODEL_INTRINSIC_SUB).single().size,
+    )
+}
+
+private suspend fun GlideComposeTestScope.verifyCoreDefaultRequestConfigPropagation() {
+    val tracker = CoreDefaultExecutionTracker()
+    val sig = CoreObjectKey("behavior-core-sig")
+    val core = createCoreWithDefaultConfig(tracker, sig)
+    try {
+        val plainManager = GlideRequestManager(core)
+        val scopedManager =
+            plainManager.withModelOptions(key = "extra") {
+                GlideExtraOptions.EMPTY.withOption(SECONDARY_OPT, SECONDARY_OPT_VAL)
+            }
+        lateinit var directPainter: GlidePainter
+        setContent {
+            directPainter =
+                CoreDefaultRequestConfigScene(
+                    plainManager = plainManager,
+                    scopedManager = scopedManager,
+                )
+        }
+        advanceUntilRequestIdle()
+        assertCoreDefaultsExecuted(tracker, core, directPainter)
+    } finally {
+        core.shutdown()
+    }
+}
+
+private const val CORE_VIEW_SIZE_DP = 40
+private const val CORE_SMALL_W = 32
+private const val CORE_SMALL_H = 24
+private const val CORE_COLOR_GREEN = 0xFF00FF00.toInt()
+private const val CORE_OVERRIDE_W = 120
+private const val CORE_OVERRIDE_H = 80
+private const val OPT_W = 80
+private const val OPT_H = 60
+private const val HALF_MULTIPLIER = 0.5f
+private const val EXPECTED_SCALED_CORE_W = 60
+private const val EXPECTED_SCALED_CORE_H = 40
+private const val EXPECTED_SCALED_OPT_W = 40
+private const val EXPECTED_SCALED_OPT_H = 30
+private const val EXPECTED_DECODE_COUNT = 3
+private const val CORE_TIMEOUT_MS = 4321
+private const val SECONDARY_OPT_VAL = 99
+private const val MARKER_OPT_VAL = "core-default-value"
+private const val MEMORY_CACHE_BYTES = 64L * 1024L
+private const val DESC_CORE_FIT = "core-fit"
+private const val DESC_CORE_BYTES = "core-bytes"
+private val MARKER_OPT: CoreOption<String> =
+    CoreOption.memory("com.bumptech.glide.compose.behavior.Marker")
+private val SECONDARY_OPT: CoreOption<Int> =
+    CoreOption.memory("com.bumptech.glide.compose.behavior.Secondary", 0)
+
+@Composable
+private fun IntrinsicMeasuringParentsScene() {
+    Column {
+        Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+            Box(modifier = Modifier.width(INTRINSIC_SIBLING_W_DP.dp).height(INTRINSIC_H_DP.dp))
+            GlideImage(
+                model = MODEL_INTRINSIC_IMAGE,
+                contentDescription = DESC_INTRINSIC_IMAGE,
+                modifier = Modifier.width(INTRINSIC_IMG_W_DP.dp).fillMaxHeight(),
+            )
+        }
+        Column(modifier = Modifier.width(IntrinsicSize.Max)) {
+            Box(modifier = Modifier.width(INTRINSIC_IMG_W_DP.dp).height(INTRINSIC_SIBLING_W_DP.dp))
+            GlideSubcomposition(
+                model = MODEL_INTRINSIC_SUB,
+                modifier = Modifier.fillMaxWidth().height(INTRINSIC_H_DP.dp),
+            ) {
+                if (state is RequestState.Success) {
+                    Image(
+                        painter = painter,
+                        contentDescription = DESC_INTRINSIC_SUB,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoreDefaultRequestConfigScene(
+    plainManager: GlideRequestManager,
+    scopedManager: GlideRequestManager,
+): GlidePainter {
+    lateinit var directPainter: GlidePainter
+    Column {
+        GlideImage(
+            model = "core://fit-default",
+            contentDescription = DESC_CORE_FIT,
+            modifier = Modifier.size(CORE_VIEW_SIZE_DP.dp),
+            requestManager = plainManager,
+        )
+        GlideImage(
+            model = byteArrayOf(1, 2, 3, 4),
+            contentDescription = DESC_CORE_BYTES,
+            modifier = Modifier.size(CORE_VIEW_SIZE_DP.dp),
+            requestManager = scopedManager,
+            options = glideRequestOptions { override(OPT_W, OPT_H) },
+        )
+        directPainter =
+            rememberGlidePainter(model = "core://painter-fit", requestManager = plainManager)
+    }
+    return directPainter
+}
+
+private fun createCoreWithDefaultConfig(
+    tracker: CoreDefaultExecutionTracker,
+    sig: CoreObjectKey,
+): GlideCore {
+    val sampleImage =
+        TestPlatformImageFactory.createSolid(CORE_SMALL_W, CORE_SMALL_H, CORE_COLOR_GREEN)
+    val coreConfig =
+        RequestConfig.builder()
+            .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+            .priority(CorePriority.HIGH)
+            .signature(sig)
+            .skipMemoryCache(true)
+            .sizeMultiplier(HALF_MULTIPLIER)
+            .override(CORE_OVERRIDE_W, CORE_OVERRIDE_H)
+            .transform(PlatformImage::class, RecordingMarkerTransform(tracker))
+            .option(MARKER_OPT, MARKER_OPT_VAL)
+            .option(GLIDE_TIMEOUT_OPTION, CORE_TIMEOUT_MS)
+            .build()
+    return GlideCore.builder()
+        .memoryCache(tracker.memoryCache)
+        .diskCache(tracker.diskCache)
+        .dispatchers(
+            GlideDispatchers(
+                diskDispatcher = Dispatchers.Unconfined,
+                sourceDispatcher = Dispatchers.Unconfined,
+                sourceUnlimitedDispatcher = Dispatchers.Unconfined,
+                animationDispatcher = Dispatchers.Unconfined,
+            )
+        )
+        .mainFrameScheduler { action -> action() }
+        .registerModule(
+            object : GlideCoreModule {
+                override fun applyOptions(builder: GlideCore.Builder) {
+                    builder.defaultRequestConfig(coreConfig)
+                }
+            }
+        )
+        .components {
+            (typeHierarchy as? MutableTypeHierarchy)?.registerSubtype(
+                sampleImage::class,
+                PlatformImage::class,
+            )
+            registerStringAndByteLoaders(tracker, sampleImage)
+        }
+        .build()
+}
+
+private fun com.bumptech.glide.core.CoreRegistry.registerStringAndByteLoaders(
+    tracker: CoreDefaultExecutionTracker,
+    sampleImage: PlatformImage,
+) {
+    append(String::class, String::class, PassthroughLoaderFactory(String::class))
+    append(ByteArray::class, ByteArray::class, PassthroughLoaderFactory(ByteArray::class))
+    append(
+        String::class,
+        object : CoreEncoder<String> {
+            override fun encode(data: String, sink: BufferedSink, options: CoreOptions): Boolean {
+                sink.writeUtf8(data)
+                return true
+            }
+        },
+    )
+    append(
+        ByteArray::class,
+        object : CoreEncoder<ByteArray> {
+            override fun encode(
+                data: ByteArray,
+                sink: BufferedSink,
+                options: CoreOptions,
+            ): Boolean {
+                sink.write(data)
+                return true
+            }
+        },
+    )
+    append(String::class, PlatformImage::class, RecordingDecoder(tracker, sampleImage))
+    append(ByteArray::class, PlatformImage::class, RecordingDecoder(tracker, sampleImage))
+    append(PlatformImage::class, NoOpImageEncoder)
+}
+
+private fun GlideComposeTestScope.assertCoreDefaultsExecuted(
+    tracker: CoreDefaultExecutionTracker,
+    core: GlideCore,
+    directPainter: GlidePainter,
+) {
+    onNodeWithContentDescription(DESC_CORE_FIT).assertSuccessRequestState()
+    onNodeWithContentDescription(DESC_CORE_BYTES).assertSuccessRequestState()
+    assertEquals(GlidePainterStatus.SUCCEEDED, directPainter.status)
+    assertEquals(0L, tracker.memoryCache.currentSize)
+    assertEquals(EXPECTED_DECODE_COUNT, tracker.decodedSizes.size)
+    assertEquals(EXPECTED_DECODE_COUNT, tracker.transformCount)
+    assertTrue(tracker.diskCache.putCount >= EXPECTED_DECODE_COUNT)
+    assertEquals(EXPECTED_SCALED_CORE_W to EXPECTED_SCALED_CORE_H, tracker.decodedSizes[0])
+    assertEquals(EXPECTED_SCALED_OPT_W to EXPECTED_SCALED_OPT_H, tracker.decodedSizes[1])
+    assertEquals(EXPECTED_SCALED_CORE_W to EXPECTED_SCALED_CORE_H, tracker.decodedSizes[2])
+    for (opts in tracker.decodedOptions) {
+        assertEquals(MARKER_OPT_VAL, opts.get(MARKER_OPT))
+        assertEquals(CORE_TIMEOUT_MS, opts.get(GLIDE_TIMEOUT_OPTION))
+    }
+    assertEquals(SECONDARY_OPT_VAL, tracker.decodedOptions[1].get(SECONDARY_OPT))
+    assertEquals(CORE_TIMEOUT_MS, core.defaultRequestConfig.options.get(GLIDE_TIMEOUT_OPTION))
+}
+
+private class CoreDefaultExecutionTracker {
+    val memoryCache = LruCoreMemoryCache(MEMORY_CACHE_BYTES)
+    val diskCache = BehaviorRecordingDiskCache()
+    val decodedSizes = mutableListOf<Pair<Int, Int>>()
+    val decodedOptions = mutableListOf<CoreOptions>()
+    var transformCount = 0
+}
+
+private class RecordingMarkerTransform(private val tracker: CoreDefaultExecutionTracker) :
+    CoreTransformation<PlatformImage> {
+    override fun transform(
+        resource: CoreResource<PlatformImage>,
+        outWidth: Int,
+        outHeight: Int,
+    ): CoreResource<PlatformImage> {
+        tracker.transformCount++
+        return resource
+    }
+
+    override fun updateDiskCacheKey(digest: KeyDigest) {
+        digest.update(TRANSFORM_DIGEST_ID.encodeToByteArray())
+    }
+
+    override fun equals(other: Any?): Boolean = other is RecordingMarkerTransform
+
+    override fun hashCode(): Int = TRANSFORM_DIGEST_ID.hashCode()
+
+    private companion object {
+        const val TRANSFORM_DIGEST_ID = "behavior-core-default-transform"
+    }
+}
+
+private class PassthroughLoaderFactory<T : Any>(private val dataClass: KClass<T>) :
+    CoreModelLoaderFactory<T, T> {
+    override fun build(multiFactory: CoreMultiModelLoaderFactory): CoreModelLoader<T, T> =
+        object : CoreModelLoader<T, T> {
+            override fun handles(model: T): Boolean = true
+
+            override fun buildLoadData(
+                model: T,
+                width: Int,
+                height: Int,
+                options: CoreOptions,
+            ): CoreModelLoader.LoadData<T> =
+                CoreModelLoader.LoadData(
+                    sourceKey =
+                        CoreObjectKey(if (model is ByteArray) model.contentHashCode() else model),
+                    fetcher =
+                        object : CoreDataFetcher<T> {
+                            override val dataClass: KClass<T> =
+                                this@PassthroughLoaderFactory.dataClass
+                            override val dataSource: CoreDataSource = CoreDataSource.LOCAL
+
+                            override fun loadData(
+                                priority: CorePriority,
+                                callback: CoreDataFetcher.DataCallback<in T>,
+                            ) {
+                                callback.onDataReady(model)
+                            }
+
+                            override fun cleanup() = Unit
+
+                            override fun cancel() = Unit
+                        },
+                )
+        }
+
+    override fun teardown() = Unit
+}
+
+private class RecordingDecoder<T : Any>(
+    private val tracker: CoreDefaultExecutionTracker,
+    private val sampleImage: PlatformImage,
+) : CoreResourceDecoder<T, PlatformImage> {
+    override fun handles(source: T, options: CoreOptions): Boolean = true
+
+    override fun decode(
+        source: T,
+        width: Int,
+        height: Int,
+        options: CoreOptions,
+    ): CoreResource<PlatformImage> {
+        tracker.decodedSizes.add(width to height)
+        tracker.decodedOptions.add(options)
+        return object : CoreResource<PlatformImage> {
+            override val resourceClass: KClass<PlatformImage> = PlatformImage::class
+            override val size: Int = sampleImage.byteSize
+
+            override fun get(): PlatformImage = sampleImage
+
+            override fun recycle() = Unit
+        }
+    }
+}
+
+private object NoOpImageEncoder : CoreResourceEncoder<PlatformImage> {
+    override fun getEncodeStrategy(options: CoreOptions): CoreEncodeStrategy =
+        CoreEncodeStrategy.TRANSFORMED
+
+    override fun encode(
+        data: CoreResource<PlatformImage>,
+        sink: BufferedSink,
+        options: CoreOptions,
+    ): Boolean = true
+}
+
+private class BehaviorRecordingDiskCache : CoreDiskCache {
+    private val entries = LinkedHashMap<CoreKey, ByteArray>()
+    var putCount: Int = 0
+        private set
+
+    override suspend fun get(key: CoreKey): CoreDiskCache.Snapshot? {
+        val bytes = entries[key] ?: return null
+        return object : CoreDiskCache.Snapshot {
+            override val filePath: okio.Path? = null
+
+            override fun openSource(): BufferedSource = Buffer().write(bytes)
+
+            override fun close() = Unit
+        }
+    }
+
+    override suspend fun put(key: CoreKey, writer: suspend (BufferedSink) -> Boolean) {
+        putCount++
+        val buffer = Buffer()
+        if (writer(buffer)) {
+            entries[key] = buffer.readByteArray()
+        }
+    }
+
+    override suspend fun delete(key: CoreKey) {
+        entries.remove(key)
+    }
+
+    override suspend fun clear() {
+        entries.clear()
     }
 }
 

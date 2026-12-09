@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.DefaultAlpha
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -37,8 +38,10 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.bumptech.glide.compose.test.Constants
+import com.bumptech.glide.compose.test.FakeRequestBehavior
 import com.bumptech.glide.compose.test.GlideComposeTestScope
 import com.bumptech.glide.compose.test.TestPlatformImageFactory
 import com.bumptech.glide.compose.test.expectDataSource
@@ -53,6 +56,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
@@ -282,6 +286,136 @@ abstract class RecompositionStabilityTest {
         }
 
     @Test
+    fun rememberSizeAndModifier_requestKeyChangeAllocatesFreshObserver() = runGlideComposeTest {
+        var requestKeyState by mutableStateOf("req-1")
+        var modifierState by mutableStateOf<Modifier>(Modifier.size(VIEW_SIZE_DP.dp))
+        lateinit var observedSize: ResolvableGlideSize
+        lateinit var observedModifier: Modifier
+
+        setContent {
+            val (size, finalModifier) =
+                rememberSizeAndModifier(
+                    overrideSize = null,
+                    modifier = modifierState,
+                    requestKey = requestKeyState,
+                )
+            observedSize = size
+            observedModifier = finalModifier
+            Box(modifier = finalModifier)
+        }
+
+        awaitIdle()
+        val firstAsync = assertIs<AsyncGlideSize>(observedSize)
+        val firstElement = assertNotNull(findSizeObservingElement(observedModifier))
+
+        modifierState = Modifier.size((VIEW_SIZE_DP + MODIFIER_STEP_DP).dp).background(Color.Blue)
+        awaitIdle()
+        assertSame(firstAsync, observedSize)
+        assertEquals(firstElement, findSizeObservingElement(observedModifier))
+
+        requestKeyState = "req-2"
+        awaitIdle()
+        val secondAsync = assertIs<AsyncGlideSize>(observedSize)
+        val secondElement = assertNotNull(findSizeObservingElement(observedModifier))
+        assertNotSame(firstAsync, secondAsync)
+        assertNotEquals(firstElement, secondElement)
+
+        modifierState =
+            Modifier.size((VIEW_SIZE_DP + MODIFIER_STEP_DP * 2).dp).background(Color.Red)
+        awaitIdle()
+        assertSame(secondAsync, observedSize)
+        assertEquals(secondElement, findSizeObservingElement(observedModifier))
+    }
+
+    @Test
+    fun requestChangesAfterLayoutResize_observeFreshConstraintsInImageAndSubcomposition() =
+        runGlideComposeTest {
+            val initialPx = with(density) { VIEW_SIZE_DP.dp.roundToPx() }
+            val resizedPx = with(density) { RESIZED_VIEW_DP.dp.roundToPx() }
+            val finalPx = with(density) { FINAL_VIEW_DP.dp.roundToPx() }
+            seedResizeModels(initialPx, resizedPx, finalPx)
+            val state = ResizeRequestStabilityState(VIEW_SIZE_DP.dp)
+
+            setContent { ResizeRequestStabilityScene(state) }
+
+            advanceUntilRequestIdle()
+            assertEquals(
+                GlideSize(initialPx, initialPx),
+                fakeRequestManager.requestsFor(MODEL_RESIZE_IMAGE_1).single().size,
+            )
+            assertEquals(
+                GlideSize(initialPx, initialPx),
+                fakeRequestManager.requestsFor(MODEL_RESIZE_SUB_1).single().size,
+            )
+            onNodeWithTag(RESIZE_IMAGE_TAG)
+                .assert(expectSuccessRequestState())
+                .assert(expectDisplayedImageSize(initialPx, initialPx))
+
+            // Modifier resize alone preserves active load stability without restarting.
+            state.boxDp = RESIZED_VIEW_DP.dp
+            advanceUntilRequestIdle()
+            assertEquals(1, fakeRequestManager.requestsFor(MODEL_RESIZE_IMAGE_1).size)
+            assertEquals(1, fakeRequestManager.requestsFor(MODEL_RESIZE_SUB_1).size)
+
+            // Switching models after layout resize observes the new 96dp constraints, not stale
+            // 48dp.
+            state.imageModel = MODEL_RESIZE_IMAGE_2
+            state.subModel = MODEL_RESIZE_SUB_2
+            advanceUntilRequestIdle()
+            assertEquals(
+                GlideSize(resizedPx, resizedPx),
+                fakeRequestManager.requestsFor(MODEL_RESIZE_IMAGE_2).single().size,
+            )
+            assertEquals(
+                GlideSize(resizedPx, resizedPx),
+                fakeRequestManager.requestsFor(MODEL_RESIZE_SUB_2).single().size,
+            )
+            onNodeWithTag(RESIZE_IMAGE_TAG)
+                .assert(expectSuccessRequestState())
+                .assert(expectDisplayedImageSize(resizedPx, resizedPx))
+            onNodeWithTag(RESIZE_SUB_SUCCESS_TAG).assertIsDisplayed()
+
+            // Changing contentScale/options alongside a layout resize observes the latest size too.
+            state.contentScale = ContentScale.Crop
+            state.subOptions = glideRequestOptions { priority(CorePriority.HIGH) }
+            state.boxDp = FINAL_VIEW_DP.dp
+            advanceUntilRequestIdle()
+            assertEquals(
+                GlideSize(finalPx, finalPx),
+                fakeRequestManager.requestsFor(MODEL_RESIZE_IMAGE_2).last().size,
+            )
+            assertEquals(
+                GlideSize(finalPx, finalPx),
+                fakeRequestManager.requestsFor(MODEL_RESIZE_SUB_2).last().size,
+            )
+            onNodeWithTag(RESIZE_IMAGE_TAG)
+                .assert(expectSuccessRequestState())
+                .assert(expectDisplayedImageSize(finalPx, finalPx))
+        }
+
+    private fun GlideComposeTestScope.seedResizeModels(
+        initialPx: Int,
+        resizedPx: Int,
+        finalPx: Int,
+    ) {
+        val imgInitial = TestPlatformImageFactory.createSolid(initialPx, initialPx, COLOR_BLUE)
+        val imgResized = TestPlatformImageFactory.createSolid(resizedPx, resizedPx, COLOR_GREEN)
+        val imgFinal = TestPlatformImageFactory.createSolid(finalPx, finalPx, COLOR_RED)
+        fakeRequestManager.succeed(MODEL_RESIZE_IMAGE_1, imgInitial, CoreDataSource.LOCAL)
+        fakeRequestManager.succeed(MODEL_RESIZE_SUB_1, imgInitial, CoreDataSource.LOCAL)
+        fakeRequestManager.enqueueBehavior(
+            MODEL_RESIZE_IMAGE_2,
+            FakeRequestBehavior.ImmediateSuccess(imgResized, CoreDataSource.LOCAL),
+            FakeRequestBehavior.ImmediateSuccess(imgFinal, CoreDataSource.REMOTE),
+        )
+        fakeRequestManager.enqueueBehavior(
+            MODEL_RESIZE_SUB_2,
+            FakeRequestBehavior.ImmediateSuccess(imgResized, CoreDataSource.LOCAL),
+            FakeRequestBehavior.ImmediateSuccess(imgFinal, CoreDataSource.REMOTE),
+        )
+    }
+
+    @Test
     fun modifierChangesWithoutOverrideSize_neverRestartLoadOrClearDisplayedImage() =
         runGlideComposeTest {
             val imageGate = fakeRequestManager.gate(MODEL_MODIFIER_IMAGE, CoreDataSource.REMOTE)
@@ -386,6 +520,8 @@ abstract class RecompositionStabilityTest {
         const val OVERRIDE_SIZE_H = 128
         const val MODIFIER_STEP_DP = 4
         const val MODIFIER_PADDING_DP = 4
+        const val RESIZED_VIEW_DP = 96
+        const val FINAL_VIEW_DP = 112
         const val MODIFIER_MUTATION_STEPS = 3
         const val SIBLING_TICK_COUNT = 10
         const val LAMBDA_TICK_COUNT = 5
@@ -407,6 +543,10 @@ abstract class RecompositionStabilityTest {
         const val MODEL_CROSSFADE_SUB = "stability://crossfade-sub"
         const val MODEL_MODIFIER_IMAGE = "stability://modifier-image"
         const val MODEL_MODIFIER_SUB = "stability://modifier-sub"
+        const val MODEL_RESIZE_IMAGE_1 = "stability://resize-image-1"
+        const val MODEL_RESIZE_IMAGE_2 = "stability://resize-image-2"
+        const val MODEL_RESIZE_SUB_1 = "stability://resize-sub-1"
+        const val MODEL_RESIZE_SUB_2 = "stability://resize-sub-2"
 
         const val SIBLING_TEXT_TAG = "sibling_tick_text"
         const val LAMBDA_TEXT_TAG = "lambda_tick_text"
@@ -420,6 +560,8 @@ abstract class RecompositionStabilityTest {
         const val MODIFIER_SUB_LOADING_TAG = "modifier_sub_loading"
         const val MODIFIER_SUB_SUCCESS_TAG = "modifier_sub_success"
         const val MODIFIER_SUB_ERROR_TAG = "modifier_sub_error"
+        const val RESIZE_IMAGE_TAG = "resize_request_image"
+        const val RESIZE_SUB_SUCCESS_TAG = "resize_request_sub_success"
         const val PREVIEW_TICK_TAG = "preview_stability_tick"
         const val MODEL_PREVIEW_STABILITY = "stability://preview-painter"
         const val PREVIEW_IMAGE_DESC = "preview_stability_image"
@@ -1088,5 +1230,44 @@ private fun ModifierMutationSubcompositionContent(state: RequestState, painter: 
                     Modifier.fillMaxSize()
                         .testTag(RecompositionStabilityTest.MODIFIER_SUB_ERROR_TAG)
             )
+    }
+}
+
+@Stable
+private class ResizeRequestStabilityState(initialDp: Dp) {
+    var boxDp by mutableStateOf(initialDp)
+    var imageModel by mutableStateOf(RecompositionStabilityTest.MODEL_RESIZE_IMAGE_1)
+    var subModel by mutableStateOf(RecompositionStabilityTest.MODEL_RESIZE_SUB_1)
+    var contentScale by mutableStateOf(ContentScale.Fit)
+    var subOptions by mutableStateOf(GlideRequestOptions.DEFAULT)
+}
+
+@Composable
+private fun ResizeRequestStabilityScene(state: ResizeRequestStabilityState) {
+    Column {
+        GlideImage(
+            model = state.imageModel,
+            contentDescription = RecompositionStabilityTest.MODIFIER_IMAGE_DESC,
+            modifier =
+                Modifier.size(state.boxDp).testTag(RecompositionStabilityTest.RESIZE_IMAGE_TAG),
+            contentScale = state.contentScale,
+        )
+        GlideSubcomposition(
+            model = state.subModel,
+            modifier = Modifier.size(state.boxDp),
+            options = state.subOptions,
+        ) {
+            if (this.state is RequestState.Success) {
+                Image(
+                    painter = painter,
+                    contentDescription = RecompositionStabilityTest.MODIFIER_SUB_IMAGE_DESC,
+                    modifier =
+                        Modifier.fillMaxSize()
+                            .testTag(RecompositionStabilityTest.RESIZE_SUB_SUCCESS_TAG),
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxSize())
+            }
+        }
     }
 }

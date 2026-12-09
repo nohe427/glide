@@ -708,7 +708,7 @@ internal constructor(
 
 private val DEFAULT_IMAGE_TO_PAINTER: (PlatformImage) -> Painter = { it.toPainter() }
 
-private fun resolveEffectiveConfig(builder: GlideRequestBuilder): RequestConfig =
+internal fun resolveEffectiveConfig(builder: GlideRequestBuilder): RequestConfig =
     if (builder.config === RequestConfig.DEFAULT) {
         builder.glideCore.defaultRequestConfig
     } else {
@@ -1246,7 +1246,8 @@ public fun rememberGlidePainter(
     val onStateState = rememberUpdatedState(onState)
     val onSuccessState = rememberUpdatedState(onSuccess)
     val onErrorState = rememberUpdatedState(onError)
-    val effectiveLoadingPainter = loading ?: (requestBuilder.config.placeholderToken as? Painter)
+    val effectiveConfig = resolveEffectiveConfig(requestBuilder)
+    val effectiveLoadingPainter = loading ?: (effectiveConfig.placeholderToken as? Painter)
     val (effectiveFailurePainter, hasExplicitFailure) =
         resolveBuilderFailurePainter(
             explicitFailureProvided = failure != null,
@@ -1282,13 +1283,14 @@ internal fun resolveBuilderFailurePainter(
     requestBuilder: GlideRequestBuilder,
     fallbackLoadingPainter: Painter?,
 ): Pair<Painter?, Boolean> {
+    val effectiveConfig = resolveEffectiveConfig(requestBuilder)
     val fallbackPainter =
         if (requestBuilder.model == null) {
-            requestBuilder.config.fallbackToken as? Painter
+            effectiveConfig.fallbackToken as? Painter
         } else {
             null
         }
-    val errorPainter = requestBuilder.config.errorToken as? Painter
+    val errorPainter = effectiveConfig.errorToken as? Painter
     return when {
         explicitFailureProvided -> explicitFailurePainter to true
         fallbackPainter != null -> fallbackPainter to true

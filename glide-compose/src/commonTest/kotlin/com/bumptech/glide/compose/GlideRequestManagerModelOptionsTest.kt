@@ -1,11 +1,12 @@
 @file:OptIn(ExperimentalCoroutinesApi::class)
-@file:Suppress("MagicNumber")
+@file:Suppress("MagicNumber", "TooManyFunctions")
 
 package com.bumptech.glide.compose
 
 import androidx.compose.ui.layout.ContentScale
 import com.bumptech.glide.core.CorePriority
 import com.bumptech.glide.core.GlideCore
+import com.bumptech.glide.core.GlideCoreModule
 import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
@@ -13,6 +14,8 @@ import com.bumptech.glide.core.load.CoreEncoder
 import com.bumptech.glide.core.load.CoreOption
 import com.bumptech.glide.core.load.CoreOptions
 import com.bumptech.glide.core.load.CoreResourceDecoder
+import com.bumptech.glide.core.load.CoreTransformation
+import com.bumptech.glide.core.load.KeyDigest
 import com.bumptech.glide.core.load.data.CoreDataFetcher
 import com.bumptech.glide.core.load.engine.CoreDiskCacheStrategy
 import com.bumptech.glide.core.load.engine.CoreEngineKey
@@ -29,6 +32,7 @@ import com.bumptech.glide.core.signature.CoreObjectKey
 import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -486,6 +490,166 @@ class GlideRequestManagerModelOptionsTest {
         }
     }
 
+    @Test
+    fun coreDefaultConfig_preservedAcrossFitBytesOptionsAndWithModelOptions() {
+        val sig = CoreObjectKey("core-default-sig")
+        val transform = MarkerTransformation("core-xform")
+        val coreConfig = buildCoreDefaultRequestConfig(sig, transform)
+        val coreFromBuilder = GlideCore.Builder().defaultRequestConfig(coreConfig).build()
+        val coreFromModule =
+            GlideCore.Builder()
+                .registerModule(
+                    object : GlideCoreModule {
+                        override fun applyOptions(builder: GlideCore.Builder) {
+                            builder.defaultRequestConfig(coreConfig)
+                        }
+                    }
+                )
+                .build()
+        try {
+            for (core in listOf(coreFromBuilder, coreFromModule)) {
+                verifyCoreDefaultPropagation(core, sig, transform)
+            }
+        } finally {
+            coreFromBuilder.shutdown()
+            coreFromModule.shutdown()
+        }
+    }
+
+    @Test
+    fun coreDefaultConfig_withDefaultCacheFlags_appliesByteArrayDefaultsAndRestoresUrl() {
+        val sig = CoreObjectKey("partial-core-sig")
+        val core =
+            GlideCore.Builder()
+                .defaultRequestConfig {
+                    priority(CorePriority.HIGH)
+                    signature(sig)
+                    placeholder("core-ph")
+                }
+                .build()
+        try {
+            val manager = GlideRequestManager(core)
+            val byteBuilder = manager.load(byteArrayOf(7, 8, 9)).applyContentScale(ContentScale.Fit)
+            assertEquals(CoreDiskCacheStrategy.NONE, byteBuilder.config.diskCacheStrategy)
+            assertFalse(byteBuilder.config.isMemoryCacheable)
+            assertEquals(CorePriority.HIGH, byteBuilder.config.priority)
+            assertEquals(sig, byteBuilder.config.signature)
+            assertEquals("core-ph", byteBuilder.config.placeholderToken)
+
+            val urlBuilder = byteBuilder.load("https://example.com/restored.jpg")
+            assertEquals(CoreDiskCacheStrategy.AUTOMATIC, urlBuilder.config.diskCacheStrategy)
+            assertTrue(urlBuilder.config.isMemoryCacheable)
+            assertEquals(CorePriority.HIGH, urlBuilder.config.priority)
+            assertEquals(sig, urlBuilder.config.signature)
+            assertEquals("core-ph", urlBuilder.config.placeholderToken)
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    private fun buildCoreDefaultRequestConfig(
+        sig: CoreObjectKey,
+        transform: MarkerTransformation,
+    ): RequestConfig =
+        RequestConfig.builder()
+            .override(120, 80)
+            .diskCacheStrategy(CoreDiskCacheStrategy.DATA)
+            .priority(CorePriority.HIGH)
+            .signature(sig)
+            .skipMemoryCache(true)
+            .transform(PlatformImage::class, transform)
+            .option(markerOption, "core-default")
+            .option(GLIDE_TIMEOUT_OPTION, 4321)
+            .placeholder("core-placeholder")
+            .error("core-error")
+            .fallback("core-fallback")
+            .build()
+
+    private fun verifyCoreDefaultPropagation(
+        core: GlideCore,
+        sig: CoreObjectKey,
+        transform: MarkerTransformation,
+    ) {
+        val plain = GlideRequestManager(core)
+        val scoped =
+            plain.withModelOptions(key = "k-core") { model ->
+                if (model is TaggedModel) {
+                    GlideExtraOptions.EMPTY.withOption(markerOption, "provider-ignored")
+                        .withOption(secondaryOption, 42)
+                } else {
+                    GlideExtraOptions.EMPTY
+                }
+            }
+        val fitBuilder = plain.load("https://example.com/a.jpg").applyContentScale(ContentScale.Fit)
+        assertCoreDefaultsPreserved(fitBuilder.config, sig, transform, 120, 80)
+        assertEquals(GlideSize(120, 80), fitBuilder.overrideSize())
+
+        val bytesBuilder = plain.load(byteArrayOf(1, 2, 3)).applyContentScale(ContentScale.Fit)
+        assertCoreDefaultsPreserved(bytesBuilder.config, sig, transform, 120, 80)
+
+        val optBuilder = fitBuilder.apply(glideRequestOptions { override(48, 48) })
+        assertCoreDefaultsPreserved(optBuilder.config, sig, transform, 48, 48)
+        assertEquals(GlideSize(48, 48), optBuilder.overrideSize())
+
+        val taggedBuilder =
+            scoped
+                .load(TaggedModel("x"))
+                .applyContentScale(ContentScale.Fit)
+                .thumbnail("https://example.com/t.jpg")
+                .error("https://example.com/e.jpg")
+                .fallback("https://example.com/f.jpg")
+        assertCoreDefaultsPreserved(taggedBuilder.config, sig, transform, 120, 80)
+        assertEquals(42, taggedBuilder.config.options.get(secondaryOption))
+        assertCoreDefaultsPreserved(
+            assertNotNull(taggedBuilder.thumbnailBuilder).config,
+            sig,
+            transform,
+            120,
+            80,
+        )
+        assertCoreDefaultsPreserved(
+            assertNotNull(taggedBuilder.errorBuilder).config,
+            sig,
+            transform,
+            120,
+            80,
+        )
+        assertCoreDefaultsPreserved(
+            assertNotNull(taggedBuilder.fallbackBuilder).config,
+            sig,
+            transform,
+            120,
+            80,
+        )
+
+        val explicitOverrideManager =
+            GlideRequestManager(core, RequestConfig.builder().priority(CorePriority.LOW).build())
+        val explicitCfg = explicitOverrideManager.load("https://example.com/explicit.jpg").config
+        assertEquals(CorePriority.LOW, explicitCfg.priority)
+        assertEquals(CoreDiskCacheStrategy.AUTOMATIC, explicitCfg.diskCacheStrategy)
+    }
+
+    private fun assertCoreDefaultsPreserved(
+        config: RequestConfig,
+        sig: CoreObjectKey,
+        transform: MarkerTransformation,
+        expectedWidth: Int,
+        expectedHeight: Int,
+    ) {
+        assertEquals(expectedWidth, config.overrideWidth)
+        assertEquals(expectedHeight, config.overrideHeight)
+        assertEquals(CoreDiskCacheStrategy.DATA, config.diskCacheStrategy)
+        assertEquals(CorePriority.HIGH, config.priority)
+        assertEquals(sig, config.signature)
+        assertFalse(config.isMemoryCacheable)
+        assertEquals(transform, config.transformations[PlatformImage::class])
+        assertEquals("core-default", config.options.get(markerOption))
+        assertEquals(4321, config.options.get(GLIDE_TIMEOUT_OPTION))
+        assertEquals("core-placeholder", config.placeholderToken)
+        assertEquals("core-error", config.errorToken)
+        assertEquals("core-fallback", config.fallbackToken)
+    }
+
     private fun engineKeyFor(
         model: Any,
         width: Int,
@@ -607,4 +771,20 @@ private object FakeUrlLoaderFactory : CoreModelLoaderFactory<String, String> {
         }
 
     override fun teardown() = Unit
+}
+
+private class MarkerTransformation(private val id: String) : CoreTransformation<PlatformImage> {
+    override fun transform(
+        resource: CoreResource<PlatformImage>,
+        outWidth: Int,
+        outHeight: Int,
+    ): CoreResource<PlatformImage> = resource
+
+    override fun updateDiskCacheKey(digest: KeyDigest) {
+        digest.update(id.encodeToByteArray())
+    }
+
+    override fun equals(other: Any?): Boolean = other is MarkerTransformation && id == other.id
+
+    override fun hashCode(): Int = id.hashCode()
 }
