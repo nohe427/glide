@@ -38,6 +38,36 @@ object GiphyApi {
         return GiphySearchResult(data = matches)
     }
 
+    /**
+     * Resolves the primary rendition URL for [result] (`original -> fixedWidth -> fixedHeight`),
+     * matching legacy `Api.getOriginalOrFallbackUrl`.
+     */
+    fun getOriginalOrFallbackUrl(result: GiphyResult?): String? =
+        getOriginalOrFallbackImage(result)?.url
+
+    internal fun getOriginalOrFallbackImage(result: GiphyResult?): GiphyImage? {
+        if (result == null) {
+            return null
+        }
+        return firstNonEmptyImage(
+            result.images.original,
+            result.images.fixedWidth,
+            result.images.fixedHeight,
+        )
+    }
+
+    private fun firstNonEmptyImage(
+        first: GiphyImage,
+        second: GiphyImage,
+        third: GiphyImage,
+    ): GiphyImage? =
+        when {
+            first.url.isNotEmpty() -> first
+            second.url.isNotEmpty() -> second
+            third.url.isNotEmpty() -> third
+            else -> null
+        }
+
     private fun matchesQuery(result: GiphyResult, query: String): Boolean =
         result.id.contains(query, ignoreCase = true) ||
             result.title.contains(query, ignoreCase = true) ||

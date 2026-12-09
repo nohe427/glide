@@ -69,6 +69,7 @@ import com.bumptech.glide.core.request.target.CoreSizeReadyCallback
 import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.core.request.transition.CoreTransition
 import com.bumptech.glide.samples.kmpgiphy.KmpGiphyTestTags
+import com.bumptech.glide.samples.kmpgiphy.data.GiphyApi
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyRequestStats
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyResult
 import com.bumptech.glide.samples.kmpgiphy.data.createGiphyGlideCore
@@ -285,8 +286,9 @@ private fun FullscreenHeaderRow(item: GiphyResult, onBack: () -> Unit) {
                     ),
             )
             val tagsLabel = if (item.tags.isEmpty()) "gif" else item.tags.joinToString(", ")
+            val displayImage = GiphyApi.getOriginalOrFallbackImage(item) ?: item.images.original
             BasicText(
-                text = "${item.images.original.width}x${item.images.original.height} | $tagsLabel",
+                text = "${displayImage.width}x${displayImage.height} | $tagsLabel",
                 style =
                     TextStyle(color = GiphyPalette.SecondaryTextColor, fontSize = META_SIZE_SP.sp),
             )
@@ -544,11 +546,9 @@ private fun buildFullscreenCoordinator(
     val requestLock = ReentrantLock()
     val coordinator = CoreThumbnailRequestCoordinator(requestLock = requestLock)
     val target = FullscreenCoreTarget(FULLSCREEN_IMAGE_PX)
+    val primaryUrl = GiphyApi.getOriginalOrFallbackUrl(item)
     val fullConfig =
-        requestManager
-            .load(item.images.original.url)
-            .override(FULLSCREEN_IMAGE_PX, FULLSCREEN_IMAGE_PX)
-            .config
+        requestManager.load(primaryUrl).override(FULLSCREEN_IMAGE_PX, FULLSCREEN_IMAGE_PX).config
     val thumbConfig =
         requestManager
             .load(item)
@@ -564,7 +564,7 @@ private fun buildFullscreenCoordinator(
             coordinator = coordinator,
             target = target,
             loadScope = loadScope,
-            model = item.images.original.url,
+            model = primaryUrl,
             config = fullConfig,
             isThumbnail = false,
             events = events,
@@ -593,7 +593,7 @@ private fun createFullscreenSingleRequest(
     coordinator: CoreThumbnailRequestCoordinator,
     target: FullscreenCoreTarget,
     loadScope: CoroutineScope,
-    model: Any,
+    model: Any?,
     config: RequestConfig,
     isThumbnail: Boolean,
     events: Channel<FullscreenLoadEvent>,

@@ -44,11 +44,7 @@ class GiphyModelLoader(private val urlLoader: CoreModelLoader<CoreGlideUrl, Buff
     /** Selects the best rendition URL for [model] given target [width] and [height]. */
     fun selectUrl(model: GiphyResult, width: Int, height: Int): String? {
         if (!hasPositiveDimensions(width, height)) {
-            return firstNonEmptyUrl(
-                model.images.original.url,
-                model.images.fixedWidth.url,
-                model.images.fixedHeight.url,
-            )
+            return GiphyApi.getOriginalOrFallbackUrl(model)
         }
         val fixedHeight = model.images.fixedHeight
         val fixedWidth = model.images.fixedWidth
@@ -76,9 +72,6 @@ class GiphyModelLoader(private val urlLoader: CoreModelLoader<CoreGlideUrl, Buff
         return abs(width.toLong() - image.width.toLong()) +
             abs(height.toLong() - image.height.toLong())
     }
-
-    private fun firstNonEmptyUrl(vararg urls: String): String? =
-        urls.firstOrNull { it.isNotEmpty() }
 
     /** [CoreModelLoaderFactory] producing [GiphyModelLoader] instances. */
     class Factory : CoreModelLoaderFactory<GiphyResult, BufferedSource> {

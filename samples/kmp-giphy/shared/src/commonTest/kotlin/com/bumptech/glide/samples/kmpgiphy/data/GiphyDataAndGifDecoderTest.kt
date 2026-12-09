@@ -115,6 +115,67 @@ class GiphyDataAndGifDecoderTest {
     }
 
     @Test
+    fun giphyApi_getOriginalOrFallbackUrlMatchesLegacyOrderAndHandlesEmpty() {
+        assertNull(GiphyApi.getOriginalOrFallbackUrl(null))
+
+        val origUrl = "https://example.com/orig.gif"
+        val fwUrl = "https://example.com/fw.gif"
+        val fhUrl = "https://example.com/fh.gif"
+
+        val allThree =
+            GiphyResult(
+                id = "all-three",
+                title = "All Three",
+                images =
+                    GiphyUrlSet(
+                        original = GiphyImage(origUrl, ORIG_W, ORIG_H),
+                        fixedWidth = GiphyImage(fwUrl, FW_W, FW_H),
+                        fixedHeight = GiphyImage(fhUrl, FH_W, FH_H),
+                    ),
+            )
+        assertEquals(origUrl, GiphyApi.getOriginalOrFallbackUrl(allThree))
+
+        val missingOriginal =
+            GiphyResult(
+                id = "missing-orig",
+                title = "Missing Original",
+                images =
+                    GiphyUrlSet(
+                        original = GiphyImage("", ORIG_W, ORIG_H),
+                        fixedWidth = GiphyImage(fwUrl, FW_W, FW_H),
+                        fixedHeight = GiphyImage(fhUrl, FH_W, FH_H),
+                    ),
+            )
+        assertEquals(fwUrl, GiphyApi.getOriginalOrFallbackUrl(missingOriginal))
+
+        val onlyFixedHeight =
+            GiphyResult(
+                id = "only-fh",
+                title = "Only Fixed Height",
+                images =
+                    GiphyUrlSet(
+                        original = GiphyImage("", ORIG_W, ORIG_H),
+                        fixedWidth = GiphyImage("", FW_W, FW_H),
+                        fixedHeight = GiphyImage(fhUrl, FH_W, FH_H),
+                    ),
+            )
+        assertEquals(fhUrl, GiphyApi.getOriginalOrFallbackUrl(onlyFixedHeight))
+
+        val allEmpty =
+            GiphyResult(
+                id = "all-empty",
+                title = "All Empty",
+                images =
+                    GiphyUrlSet(
+                        original = GiphyImage("", ORIG_W, ORIG_H),
+                        fixedWidth = GiphyImage("", FW_W, FW_H),
+                        fixedHeight = GiphyImage("", FH_W, FH_H),
+                    ),
+            )
+        assertNull(GiphyApi.getOriginalOrFallbackUrl(allEmpty))
+    }
+
+    @Test
     fun giphyModelLoader_selectsFixedHeightFixedWidthOrOriginalByTargetSize() {
         val item = GiphyApi.defaultTrendingCatalog().first { it.id == "neon-pulse" }
         val capturedUrls = mutableListOf<CoreGlideUrl>()

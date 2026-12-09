@@ -90,3 +90,21 @@ class AndroidKmpGiphyFullscreenUiTest : KmpGiphyFullscreenUiTest() {
         private val cacheCounter = AtomicInteger(0)
     }
 }
+
+/** Executes [KmpGiphyFullscreenFallbackUiTest] under Android Robolectric. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class AndroidKmpGiphyFullscreenFallbackUiTest : KmpGiphyFullscreenFallbackUiTest() {
+    override fun createPlatformContext(): GiphyPlatformContext {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cacheId = cacheCounter.incrementAndGet()
+        return AndroidGiphyPlatformContext(
+            context = context,
+            diskCacheDirectoryName = "kmp_giphy_android_fallback_test_$cacheId",
+        )
+    }
+
+    private companion object {
+        private val cacheCounter = AtomicInteger(0)
+    }
+}

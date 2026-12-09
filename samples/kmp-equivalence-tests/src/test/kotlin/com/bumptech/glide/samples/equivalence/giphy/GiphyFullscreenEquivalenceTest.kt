@@ -53,6 +53,7 @@ import com.bumptech.glide.samples.equivalence.EquivalencePixels.renderToBitmap
 import com.bumptech.glide.samples.equivalence.EquivalencePixels.toPixelBuffer
 import com.bumptech.glide.samples.equivalence.HttpFixtureResponse
 import com.bumptech.glide.samples.equivalence.PixelBuffer
+import com.bumptech.glide.samples.giphy.Api
 import com.bumptech.glide.samples.kmpgiphy.KmpGiphyApp
 import com.bumptech.glide.samples.kmpgiphy.KmpGiphyTestTags
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyApi
@@ -203,6 +204,67 @@ class GiphyFullscreenEquivalenceTest {
         KmpFullscreenRunner.verifyPrimaryFailureBeforeThumb(this, context, fixture)
     }
 
+    @Test
+    fun missingOriginalFullscreen_fallsBackToFixedWidthThenFixedHeightMatchingLegacy() {
+        val fwFallbackFixture =
+            FullscreenTestFixtures.createMissingOriginalFallbackFixture(
+                id = "fallback-fw-gif",
+                fixedWidthPalette = PRIMARY_GREEN_RED_BLUE_PALETTE,
+                fixedHeightPalette = THUMB_CYAN_PALETTE,
+            )
+        verifyMissingOriginalFallbackParity(
+            fixture = fwFallbackFixture,
+            expectedUrlSelector = { it.images.fixedWidth.url },
+            expectedCenterColor = EquivalenceColors.GREEN,
+            labelPrefix = "fixedWidth fallback",
+        )
+
+        val fhFallbackFixture = fwFallbackFixture.withoutFixedWidth("fallback-fh-gif")
+        verifyMissingOriginalFallbackParity(
+            fixture = fhFallbackFixture,
+            expectedUrlSelector = { it.images.fixedHeight.url },
+            expectedCenterColor = EquivalenceColors.CYAN,
+            labelPrefix = "fixedHeight fallback",
+        )
+
+        val allEmptyItem = FullscreenTestFixtures.createAllEmptyItem("all-empty-fallback-gif")
+        assertNull(
+            LegacyApiFallbackBridge.getOriginalOrFallbackUrl(toLegacyGifResult(allEmptyItem))
+        )
+        assertNull(GiphyApi.getOriginalOrFallbackUrl(allEmptyItem))
+        runComposeUiTest {
+            mainClock.autoAdvance = false
+            KmpFullscreenRunner.verifyAllEmptyUrlsFailure(this, context, allEmptyItem)
+        }
+    }
+
+    private fun verifyMissingOriginalFallbackParity(
+        fixture: FullscreenGifFixture,
+        expectedUrlSelector: (GiphyResult) -> String,
+        expectedCenterColor: Int,
+        labelPrefix: String,
+    ) {
+        val legacyFrame0 =
+            LegacyFullscreenRunner.verifyMissingOriginalFallback(
+                context = context,
+                fixture = fixture,
+                expectedResolvedUrlSelector = expectedUrlSelector,
+                expectedCenterColor = expectedCenterColor,
+                label = "Legacy $labelPrefix frame 0",
+            )
+        runComposeUiTest {
+            mainClock.autoAdvance = false
+            KmpFullscreenRunner.verifyMissingOriginalFallback(
+                test = this,
+                context = context,
+                fixture = fixture,
+                expectedUrl = expectedUrlSelector(fixture.item),
+                expectedLegacyFrame0 = legacyFrame0,
+                label = "KMP $labelPrefix frame 0",
+            )
+        }
+    }
+
     private companion object {
         private const val FULLSCREEN_PX = 360
         private const val LARGE_SOURCE_PX = 720
@@ -269,13 +331,20 @@ private class FullscreenGifFixture(
     val thumbWidth: Int,
     val thumbHeight: Int,
     val originalSize: Int,
+    val fixedWidthBytes: ByteArray = thumbBytes,
+    val fixedHeightBytes: ByteArray = thumbBytes,
 ) {
-    fun routes(): Map<String, HttpFixtureResponse> =
-        mapOf(
-            item.images.original.url to HttpFixtureResponse(originalBytes, "image/gif"),
-            item.images.fixedWidth.url to HttpFixtureResponse(thumbBytes, "image/gif"),
-            item.images.fixedHeight.url to HttpFixtureResponse(thumbBytes, "image/gif"),
-        )
+    fun routes(): Map<String, HttpFixtureResponse> = buildMap {
+        if (item.images.original.url.isNotEmpty()) {
+            put(item.images.original.url, HttpFixtureResponse(originalBytes, "image/gif"))
+        }
+        if (item.images.fixedWidth.url.isNotEmpty()) {
+            put(item.images.fixedWidth.url, HttpFixtureResponse(fixedWidthBytes, "image/gif"))
+        }
+        if (item.images.fixedHeight.url.isNotEmpty()) {
+            put(item.images.fixedHeight.url, HttpFixtureResponse(fixedHeightBytes, "image/gif"))
+        }
+    }
 
     fun withBaseUrl(baseUrl: String): GiphyResult =
         GiphyResult(
@@ -285,18 +354,58 @@ private class FullscreenGifFixture(
             images =
                 GiphyUrlSet(
                     original =
-                        item.images.original.copy(url = "$baseUrl/gifs/${item.id}/original.gif"),
+                        item.images.original.copy(
+                            url =
+                                if (item.images.original.url.isEmpty()) {
+                                    ""
+                                } else {
+                                    "$baseUrl/gifs/${item.id}/original.gif"
+                                }
+                        ),
                     fixedWidth =
                         item.images.fixedWidth.copy(
-                            url = "$baseUrl/gifs/${item.id}/fixed_width.gif"
+                            url =
+                                if (item.images.fixedWidth.url.isEmpty()) {
+                                    ""
+                                } else {
+                                    "$baseUrl/gifs/${item.id}/fixed_width.gif"
+                                }
                         ),
                     fixedHeight =
                         item.images.fixedHeight.copy(
-                            url = "$baseUrl/gifs/${item.id}/fixed_height.gif"
+                            url =
+                                if (item.images.fixedHeight.url.isEmpty()) {
+                                    ""
+                                } else {
+                                    "$baseUrl/gifs/${item.id}/fixed_height.gif"
+                                }
                         ),
                 ),
         )
+
+    fun withoutFixedWidth(newId: String): FullscreenGifFixture =
+        FullscreenGifFixture(
+            item =
+                GiphyResult(
+                    id = newId,
+                    title = item.title,
+                    tags = item.tags,
+                    images = item.images.copy(fixedWidth = item.images.fixedWidth.copy(url = "")),
+                ),
+            thumbBytes = thumbBytes,
+            originalBytes = originalBytes,
+            thumbWidth = thumbWidth,
+            thumbHeight = thumbHeight,
+            originalSize = originalSize,
+            fixedWidthBytes = fixedWidthBytes,
+            fixedHeightBytes = fixedHeightBytes,
+        )
 }
+
+private const val FALLBACK_FW_W = 240
+private const val FALLBACK_FW_H = 180
+private const val FALLBACK_FH_W = 200
+private const val FALLBACK_FH_H = 260
 
 private object FullscreenTestFixtures {
     fun createFixture(
@@ -361,6 +470,78 @@ private object FullscreenTestFixtures {
             originalSize = originalSize,
         )
     }
+
+    fun createMissingOriginalFallbackFixture(
+        id: String,
+        fixedWidthPalette: IntArray,
+        fixedHeightPalette: IntArray,
+    ): FullscreenGifFixture {
+        val fixedWidthBytes =
+            GiphyGifBytes.buildAnimatedGif(
+                width = FALLBACK_FW_W,
+                height = FALLBACK_FW_H,
+                palette = fixedWidthPalette,
+                disposalMethod = CoreGifFrame.DISPOSAL_NONE,
+                netscapeLoopCount = CoreGifHeader.NETSCAPE_LOOP_COUNT_FOREVER,
+                frameCount = FRAME_STEP_COUNT,
+                frameDelayHundredths = FRAME_DELAY_CS,
+            )
+        val fixedHeightBytes =
+            GiphyGifBytes.buildAnimatedGif(
+                width = FALLBACK_FH_W,
+                height = FALLBACK_FH_H,
+                palette = fixedHeightPalette,
+                disposalMethod = CoreGifFrame.DISPOSAL_NONE,
+                netscapeLoopCount = CoreGifHeader.NETSCAPE_LOOP_COUNT_FOREVER,
+                frameCount = FRAME_STEP_COUNT,
+                frameDelayHundredths = FRAME_DELAY_CS,
+            )
+        val item =
+            GiphyResult(
+                id = id,
+                title = "Fallback $id",
+                tags = listOf("fullscreen", "fallback", "equivalence"),
+                images =
+                    GiphyUrlSet(
+                        original = GiphyImage(url = "", width = 0, height = 0),
+                        fixedWidth =
+                            GiphyImage(
+                                url = "${GiphyGifBytes.OFFLINE_HOST}/gifs/$id/fixed_width.gif",
+                                width = FALLBACK_FW_W,
+                                height = FALLBACK_FW_H,
+                            ),
+                        fixedHeight =
+                            GiphyImage(
+                                url = "${GiphyGifBytes.OFFLINE_HOST}/gifs/$id/fixed_height.gif",
+                                width = FALLBACK_FH_W,
+                                height = FALLBACK_FH_H,
+                            ),
+                    ),
+            )
+        return FullscreenGifFixture(
+            item = item,
+            thumbBytes = fixedHeightBytes,
+            originalBytes = fixedWidthBytes,
+            fixedWidthBytes = fixedWidthBytes,
+            fixedHeightBytes = fixedHeightBytes,
+            thumbWidth = FALLBACK_FH_W,
+            thumbHeight = FALLBACK_FH_H,
+            originalSize = FULLSCREEN_TARGET_SIZE_PX,
+        )
+    }
+
+    fun createAllEmptyItem(id: String): GiphyResult =
+        GiphyResult(
+            id = id,
+            title = "All Empty Fallback",
+            tags = listOf("empty"),
+            images =
+                GiphyUrlSet(
+                    original = GiphyImage("", 0, 0),
+                    fixedWidth = GiphyImage("", 0, 0),
+                    fixedHeight = GiphyImage("", 0, 0),
+                ),
+        )
 }
 
 private object LegacyFullscreenRunner {
@@ -617,6 +798,44 @@ private object LegacyFullscreenRunner {
             }
         } finally {
             thumbGate.countDown()
+            activity.finish()
+            server.close()
+        }
+    }
+
+    fun verifyMissingOriginalFallback(
+        context: Context,
+        fixture: FullscreenGifFixture,
+        expectedResolvedUrlSelector: (GiphyResult) -> String,
+        expectedCenterColor: Int,
+        label: String,
+    ): PixelBuffer {
+        val server = LegacyFullscreenServer.start(fixture)
+        createLegacyGiphyGlide(context)
+        val (activity, imageView) = createAttachedImageView(FULLSCREEN_TARGET_SIZE_PX)
+        val hostedItem = fixture.withBaseUrl(server.baseUrl)
+        val legacyItem = toLegacyGifResult(hostedItem)
+        val expectedUrl = expectedResolvedUrlSelector(hostedItem)
+        val resolvedLegacyUrl = LegacyApiFallbackBridge.getOriginalOrFallbackUrl(legacyItem)
+        val resolvedKmpUrl = GiphyApi.getOriginalOrFallbackUrl(hostedItem)
+        assertEquals(expectedUrl, resolvedLegacyUrl)
+        assertEquals(expectedUrl, resolvedKmpUrl)
+        try {
+            val thumbRequest = Glide.with(activity).load(legacyItem).decode(Bitmap::class.java)
+            Glide.with(activity).load(resolvedLegacyUrl).thumbnail(thumbRequest).into(imageView)
+            awaitWallCondition(failureMessage = "Legacy fallback GifDrawable timed out") {
+                imageView.drawable is GifDrawable
+            }
+            val gifDrawable = assertIs<GifDrawable>(imageView.drawable)
+            val frame0 = gifDrawable.firstFrame.copy(Bitmap.Config.ARGB_8888, false).toPixelBuffer()
+            EquivalencePixels.assertColorNear(
+                expectedArgb = expectedCenterColor,
+                actualArgb = EquivalencePixels.sampleNormalized(frame0, NORM_CENTER, NORM_CENTER),
+                tolerance = FITTED_PIXEL_TOLERANCE,
+                label = label,
+            )
+            return frame0
+        } finally {
             activity.finish()
             server.close()
         }
@@ -1107,6 +1326,87 @@ private object KmpFullscreenRunner {
                 harness.close()
             }
         }
+
+    suspend fun verifyMissingOriginalFallback(
+        test: ComposeUiTest,
+        context: Context,
+        fixture: FullscreenGifFixture,
+        expectedUrl: String,
+        expectedLegacyFrame0: PixelBuffer,
+        label: String,
+    ) =
+        with(test) {
+            val harness = createKmpGiphyHarness(context, fixture.routes())
+            try {
+                setFullscreenHostContent(harness = harness, initialFeed = listOf(fixture.item))
+                awaitKmpFeedLoadedAndClearCaches(harness, fixture.item.id)
+
+                onNodeWithTag(KmpGiphyTestTags.feedItem(fixture.item.id)).performClick()
+                awaitComposeCondition { hasNode(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS) }
+
+                assertTrue(nodes(KmpGiphyTestTags.FULLSCREEN_STATE_FAILURE).isEmpty())
+                onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATED_IMAGE).assertIsDisplayed()
+                onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATION_STATUS)
+                    .assertTextContains("Playing", substring = true)
+                assertNodeTextContains(KmpGiphyTestTags.FULLSCREEN_FRAME_INDICATOR, "Frame 1 / 3")
+                assertTrue(
+                    expectedUrl in harness.tracker.requestedUrls,
+                    "Expected fallback URL $expectedUrl in ${harness.tracker.requestedUrls}",
+                )
+                assertFalse("" in harness.tracker.requestedUrls)
+
+                val actualBuffer =
+                    onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_ANIMATED_IMAGE)
+                        .captureToImage()
+                        .toPixelBuffer()
+                val expectedCenterColor =
+                    EquivalencePixels.sampleNormalized(
+                        expectedLegacyFrame0,
+                        NORM_CENTER,
+                        NORM_CENTER,
+                    )
+                assertFittedImageColor(
+                    buffer = actualBuffer,
+                    srcSize = expectedLegacyFrame0.width to expectedLegacyFrame0.height,
+                    normPoint = NORM_CENTER to NORM_CENTER,
+                    expectedArgb = expectedCenterColor,
+                    label = label,
+                )
+            } finally {
+                harness.close()
+            }
+        }
+
+    suspend fun verifyAllEmptyUrlsFailure(
+        test: ComposeUiTest,
+        context: Context,
+        emptyItem: GiphyResult,
+    ) =
+        with(test) {
+            val harness = createKmpGiphyHarness(context, emptyMap())
+            try {
+                setFullscreenHostContent(harness = harness, initialFeed = listOf(emptyItem))
+                awaitComposeCondition { hasNode(KmpGiphyTestTags.feedItem(emptyItem.id)) }
+                onNodeWithTag(KmpGiphyTestTags.feedItem(emptyItem.id)).performClick()
+                awaitComposeCondition { hasNode(KmpGiphyTestTags.FULLSCREEN_STATE_FAILURE) }
+                onNodeWithTag(KmpGiphyTestTags.FULLSCREEN_STATE_FAILURE).assertIsDisplayed()
+                assertTrue(nodes(KmpGiphyTestTags.FULLSCREEN_STATE_SUCCESS).isEmpty())
+                assertTrue(harness.tracker.requestedUrls.isEmpty())
+            } finally {
+                harness.close()
+            }
+        }
+}
+
+private object LegacyApiFallbackBridge {
+    private val getOriginalOrFallbackUrlMethod =
+        Api::class
+            .java
+            .getDeclaredMethod("getOriginalOrFallbackUrl", Api.GifResult::class.java)
+            .apply { isAccessible = true }
+
+    fun getOriginalOrFallbackUrl(result: Api.GifResult?): String? =
+        getOriginalOrFallbackUrlMethod.invoke(null, result) as String?
 }
 
 private const val POST_FAIL_SETTLE_FRAMES = 5
@@ -1139,10 +1439,13 @@ private class LegacyFullscreenServer(private val server: MockWebServer) {
                                     gifMockResponse(fixture.originalBytes)
                                 }
                             }
-                            path.endsWith("/fixed_width.gif") ||
-                                path.endsWith("/fixed_height.gif") -> {
+                            path.endsWith("/fixed_width.gif") -> {
                                 thumbGate?.await()
-                                gifMockResponse(fixture.thumbBytes)
+                                gifMockResponse(fixture.fixedWidthBytes)
+                            }
+                            path.endsWith("/fixed_height.gif") -> {
+                                thumbGate?.await()
+                                gifMockResponse(fixture.fixedHeightBytes)
                             }
                             else -> MockResponse().setResponseCode(HTTP_NOT_FOUND)
                         }

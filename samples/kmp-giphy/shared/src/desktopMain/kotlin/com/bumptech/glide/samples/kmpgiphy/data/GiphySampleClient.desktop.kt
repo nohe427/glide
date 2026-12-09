@@ -9,6 +9,7 @@ import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.withJvmDefaults
 import com.bumptech.glide.ktor.installKtor
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.cio.CIO
 import okio.FileSystem
 import okio.Path
@@ -21,7 +22,9 @@ actual fun rememberGiphyPlatformContext(): GiphyPlatformContext = remember {
     DesktopGiphyPlatformContext()
 }
 
-actual fun createPlatformHttpClient(): HttpClient = HttpClient(CIO)
+actual fun createPlatformHttpClientEngine(): HttpClientEngine = CIO.create()
+
+actual fun createPlatformHttpClient(): HttpClient = HttpClient(createPlatformHttpClientEngine())
 
 actual fun createGiphyGlideCore(
     platformContext: GiphyPlatformContext,

@@ -11,6 +11,7 @@ import com.bumptech.glide.core.GlideCore
 import com.bumptech.glide.core.withAndroidDefaults
 import com.bumptech.glide.ktor.installKtor
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.cio.CIO
 import okio.FileSystem
 
@@ -26,7 +27,13 @@ actual fun rememberGiphyPlatformContext(): GiphyPlatformContext {
     return remember(context) { AndroidGiphyPlatformContext(context.applicationContext ?: context) }
 }
 
-actual fun createPlatformHttpClient(): HttpClient = HttpClient(CIO)
+internal fun createAndroidLiveHttpClientEngine(
+    delegate: HttpClientEngine = CIO.create()
+): HttpClientEngine = delegate.requireHttpsEngine()
+
+actual fun createPlatformHttpClientEngine(): HttpClientEngine = createAndroidLiveHttpClientEngine()
+
+actual fun createPlatformHttpClient(): HttpClient = HttpClient(createPlatformHttpClientEngine())
 
 actual fun createGiphyGlideCore(
     platformContext: GiphyPlatformContext,

@@ -124,3 +124,15 @@ class DesktopKmpGiphyFullscreenUiTest : KmpGiphyFullscreenUiTest() {
             "com.bumptech.glide.compose.AnimatedImagePainter"
     }
 }
+
+/** Executes [KmpGiphyFullscreenFallbackUiTest] on Desktop JVM (headless Skiko). */
+class DesktopKmpGiphyFullscreenFallbackUiTest : KmpGiphyFullscreenFallbackUiTest() {
+    override fun createPlatformContext(): GiphyPlatformContext {
+        val tempDir = Files.createTempDirectory("kmp-giphy-desktop-fallback-test-").toFile()
+        return DesktopGiphyPlatformContext(cacheDirectory = tempDir.toOkioPath())
+    }
+
+    override fun cleanupPlatformContext(context: GiphyPlatformContext) {
+        (context as? DesktopGiphyPlatformContext)?.cacheDirectory?.toFile()?.deleteRecursively()
+    }
+}

@@ -11,6 +11,7 @@ import com.bumptech.glide.samples.kmpgiphy.data.DesktopGiphyPlatformContext
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyApi
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyPlatformContext
 import com.bumptech.glide.samples.kmpgiphy.data.GiphyRequestTracker
+import com.bumptech.glide.samples.kmpgiphy.data.HttpsPolicyHttpClientEngineTest
 import com.bumptech.glide.samples.kmpgiphy.data.createGiphyGlideCore
 import com.bumptech.glide.samples.kmpgiphy.data.createGiphyOfflineHttpClient
 import java.nio.file.Files
@@ -20,6 +21,18 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import okio.Path.Companion.toOkioPath
+
+/** Executes [HttpsPolicyHttpClientEngineTest] on Desktop JVM. */
+class DesktopHttpsPolicyHttpClientEngineTest : HttpsPolicyHttpClientEngineTest() {
+    override fun createPlatformContext(): GiphyPlatformContext {
+        val tempDir = Files.createTempDirectory("kmp-giphy-desktop-https-test-").toFile()
+        return DesktopGiphyPlatformContext(cacheDirectory = tempDir.toOkioPath())
+    }
+
+    override fun cleanupPlatformContext(context: GiphyPlatformContext) {
+        (context as? DesktopGiphyPlatformContext)?.cacheDirectory?.toFile()?.deleteRecursively()
+    }
+}
 
 /**
  * Executes the shared offline Compose UI test suite on Desktop JVM (headless Skiko) and validates
