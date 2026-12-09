@@ -19,6 +19,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import androidx.annotation.GuardedBy;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.bumptech.glide.GlideBuilder.EnableActiveResourceReleaseRaceFix;
@@ -51,6 +52,9 @@ import com.bumptech.glide.request.ResourceCallback;
 import com.bumptech.glide.signature.ObjectKey;
 import com.bumptech.glide.tests.BackgroundUtil;
 import com.bumptech.glide.util.Executors;
+import com.bumptech.glide.util.Preconditions;
+import com.bumptech.glide.util.pool.FactoryPools;
+import com.bumptech.glide.util.pool.GlidePool;
 import java.io.File;
 import java.io.IOException;
 import java.util.Collections;
@@ -66,6 +70,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.junit.Before;
 import org.junit.Test;
@@ -900,27 +907,17 @@ public class EngineTest {
           throws Exception {
     RealEngineRejectHarness h = new RealEngineRejectHarness(/* asyncFetcher= */ false);
     try {
-      EngineJob<?> expectedEngineJob = h.engineJobFactory.pool.acquire();
-      DecodeJob<?> expectedDecodeJob = h.decodeJobFactory.pool.acquire();
-      h.engineJobFactory.pool.release(expectedEngineJob);
-      h.decodeJobFactory.pool.release(expectedDecodeJob);
-
       h.sourceRejector.set(() -> new RejectedExecutionException("source executor shutdown"));
 
       RecordingCallback failedCb = new RecordingCallback();
       h.load("key-start-reject", DiskCacheStrategy.NONE, failedCb);
 
-      assertThat(failedCb.failed.get()).isNotNull();
+      assertThat(failedCb.awaitFailed()).isNotNull();
       assertThat(failedCb.failed.get().getRootCauses().get(0))
           .isInstanceOf(RejectedExecutionException.class);
       assertThat(h.jobs.getAll()).isEmpty();
       assertThat(h.jobs.get(h.buildKey("key-start-reject"), false)).isNull();
-      EngineJob<?> pooledEngineJob = h.engineJobFactory.pool.acquire();
-      DecodeJob<?> pooledDecodeJob = h.decodeJobFactory.pool.acquire();
-      assertThat(pooledEngineJob).isSameInstanceAs(expectedEngineJob);
-      assertThat(pooledDecodeJob).isSameInstanceAs(expectedDecodeJob);
-      h.engineJobFactory.pool.release(pooledEngineJob);
-      h.decodeJobFactory.pool.release(pooledDecodeJob);
+      h.assertPooledJobsReleasedAndReused();
 
       // Re-enable executor and verify a subsequent load for the same key succeeds.
       h.sourceRejector.set(null);
@@ -929,8 +926,7 @@ public class EngineTest {
       assertThat(okCb.awaitReady()).isEqualTo("decoded:key-start-reject");
       ((EngineResource<?>) okCb.ready.get()).release();
       assertThat(h.jobs.getAll()).isEmpty();
-      assertThat(h.engineJobFactory.pool.acquire()).isSameInstanceAs(expectedEngineJob);
-      assertThat(h.decodeJobFactory.pool.acquire()).isSameInstanceAs(expectedDecodeJob);
+      h.assertPooledJobsReleasedAndReused();
     } finally {
       h.shutdown();
     }
@@ -942,26 +938,16 @@ public class EngineTest {
           throws Exception {
     RealEngineRejectHarness h = new RealEngineRejectHarness(/* asyncFetcher= */ false);
     try {
-      EngineJob<?> expectedEngineJob = h.engineJobFactory.pool.acquire();
-      DecodeJob<?> expectedDecodeJob = h.decodeJobFactory.pool.acquire();
-      h.engineJobFactory.pool.release(expectedEngineJob);
-      h.decodeJobFactory.pool.release(expectedDecodeJob);
-
       h.diskCacheRejector.set(() -> new OutOfMemoryError("pthread_create failed"));
 
       RecordingCallback failedCb = new RecordingCallback();
       h.load("key-oom-start", DiskCacheStrategy.ALL, failedCb);
 
-      assertThat(failedCb.failed.get()).isNotNull();
+      assertThat(failedCb.awaitFailed()).isNotNull();
       assertThat(failedCb.failed.get().getRootCauses().get(0))
           .isInstanceOf(OutOfMemoryError.class);
       assertThat(h.jobs.getAll()).isEmpty();
-      EngineJob<?> pooledEngineJob = h.engineJobFactory.pool.acquire();
-      DecodeJob<?> pooledDecodeJob = h.decodeJobFactory.pool.acquire();
-      assertThat(pooledEngineJob).isSameInstanceAs(expectedEngineJob);
-      assertThat(pooledDecodeJob).isSameInstanceAs(expectedDecodeJob);
-      h.engineJobFactory.pool.release(pooledEngineJob);
-      h.decodeJobFactory.pool.release(pooledDecodeJob);
+      h.assertPooledJobsReleasedAndReused();
 
       h.diskCacheRejector.set(null);
       RecordingCallback okCb = new RecordingCallback();
@@ -969,6 +955,7 @@ public class EngineTest {
       assertThat(okCb.awaitReady()).isEqualTo("decoded:key-oom-start");
       ((EngineResource<?>) okCb.ready.get()).release();
       assertThat(h.jobs.getAll()).isEmpty();
+      h.assertPooledJobsReleasedAndReused();
     } finally {
       h.shutdown();
     }
@@ -997,10 +984,9 @@ public class EngineTest {
       assertThat(h.workerUncaught.get()).isNull();
       assertThat(h.fetcherCleanupCount.get()).isEqualTo(1);
       assertThat(h.jobs.getAll()).isEmpty();
-      assertThat(cb1.failed.get()).isNotNull();
-      assertThat(cb2.failed.get()).isNotNull();
-      assertThat(h.engineJobFactory.pool.acquire()).isNotNull();
-      assertThat(h.decodeJobFactory.pool.acquire()).isNotNull();
+      assertThat(cb1.awaitFailed()).isNotNull();
+      assertThat(cb2.awaitFailed()).isNotNull();
+      h.assertPooledJobsReleasedAndReused();
 
       h.sourceRejector.set(null);
       h.asyncFetcherMode.set(false);
@@ -1009,6 +995,7 @@ public class EngineTest {
       assertThat(okCb.awaitReady()).isEqualTo("decoded:key-async-cacheable");
       ((EngineResource<?>) okCb.ready.get()).release();
       assertThat(h.jobs.getAll()).isEmpty();
+      h.assertPooledJobsReleasedAndReused();
     } finally {
       h.shutdown();
     }
@@ -1034,11 +1021,10 @@ public class EngineTest {
       assertThat(h.workerUncaught.get()).isNull();
       assertThat(h.fetcherCleanupCount.get()).isEqualTo(1);
       assertThat(h.jobs.getAll()).isEmpty();
-      assertThat(cb.failed.get()).isNotNull();
+      assertThat(cb.awaitFailed()).isNotNull();
       assertThat(cb.failed.get().getRootCauses().get(0))
           .isInstanceOf(RejectedExecutionException.class);
-      assertThat(h.engineJobFactory.pool.acquire()).isNotNull();
-      assertThat(h.decodeJobFactory.pool.acquire()).isNotNull();
+      h.assertPooledJobsReleasedAndReused();
 
       h.sourceRejector.set(null);
       h.asyncFetcherMode.set(false);
@@ -1047,6 +1033,7 @@ public class EngineTest {
       assertThat(okCb.awaitReady()).isEqualTo("decoded:key-async-decode");
       ((EngineResource<?>) okCb.ready.get()).release();
       assertThat(h.jobs.getAll()).isEmpty();
+      h.assertPooledJobsReleasedAndReused();
     } finally {
       h.shutdown();
     }
@@ -1072,13 +1059,12 @@ public class EngineTest {
       assertThat(h.workerUncaught.get()).isNull();
       assertThat(h.fetcherCleanupCount.get()).isEqualTo(1);
       assertThat(h.jobs.getAll()).isEmpty();
-      assertThat(cb.failed.get()).isNotNull();
+      assertThat(cb.awaitFailed()).isNotNull();
       List<Throwable> causes = cb.failed.get().getRootCauses();
       assertThat(causes).hasSize(2);
       assertThat(causes.get(0)).isInstanceOf(IOException.class);
       assertThat(causes.get(1)).isInstanceOf(RejectedExecutionException.class);
-      assertThat(h.engineJobFactory.pool.acquire()).isNotNull();
-      assertThat(h.decodeJobFactory.pool.acquire()).isNotNull();
+      h.assertPooledJobsReleasedAndReused();
 
       h.sourceRejector.set(null);
       h.asyncFetcherMode.set(false);
@@ -1087,6 +1073,7 @@ public class EngineTest {
       assertThat(okCb.awaitReady()).isEqualTo("decoded:key-async-fail");
       ((EngineResource<?>) okCb.ready.get()).release();
       assertThat(h.jobs.getAll()).isEmpty();
+      h.assertPooledJobsReleasedAndReused();
     } finally {
       h.shutdown();
     }
@@ -1117,8 +1104,7 @@ public class EngineTest {
       assertThat(h.jobs.getAll()).isEmpty();
       assertThat(cb.failed.get()).isNull();
       assertThat(cb.ready.get()).isNull();
-      assertThat(h.engineJobFactory.pool.acquire()).isNotNull();
-      assertThat(h.decodeJobFactory.pool.acquire()).isNotNull();
+      h.assertPooledJobsReleasedAndReused();
 
       h.sourceRejector.set(null);
       h.asyncFetcherMode.set(false);
@@ -1126,6 +1112,8 @@ public class EngineTest {
       h.load("key-async-cancel", DiskCacheStrategy.DATA, okCb);
       assertThat(okCb.awaitReady()).isEqualTo("decoded:key-async-cancel");
       ((EngineResource<?>) okCb.ready.get()).release();
+      assertThat(h.jobs.getAll()).isEmpty();
+      h.assertPooledJobsReleasedAndReused();
     } finally {
       h.shutdown();
     }
@@ -1144,16 +1132,18 @@ public class EngineTest {
       assertThat(cb.awaitFailed()).isNotNull();
       assertThat(cb.failed.get().getRootCauses().get(0))
           .isInstanceOf(RejectedExecutionException.class);
+      // Await background EngineJob/DecodeJob pool release before inspecting pools or shutting down.
+      h.assertPooledJobsReleasedAndReused();
       assertThat(h.workerUncaught.get()).isNull();
       assertThat(h.jobs.getAll()).isEmpty();
-      assertThat(h.engineJobFactory.pool.acquire()).isNotNull();
-      assertThat(h.decodeJobFactory.pool.acquire()).isNotNull();
 
       h.sourceRejector.set(null);
       RecordingCallback okCb = new RecordingCallback();
       h.load("key-sync-reschedule", DiskCacheStrategy.ALL, okCb);
       assertThat(okCb.awaitReady()).isEqualTo("decoded:key-sync-reschedule");
       ((EngineResource<?>) okCb.ready.get()).release();
+      assertThat(h.jobs.getAll()).isEmpty();
+      h.assertPooledJobsReleasedAndReused();
     } finally {
       h.shutdown();
     }
@@ -1217,10 +1207,16 @@ public class EngineTest {
     final ExecutorService workerPool = java.util.concurrent.Executors.newSingleThreadExecutor();
     final GlideExecutor diskCacheExecutor;
     final GlideExecutor sourceExecutor;
-    final Engine.EngineJobFactory engineJobFactory;
-    final Engine.DecodeJobFactory decodeJobFactory;
+    final TrackingEngineJobFactory engineJobFactory;
+    final TrackingDecodeJobFactory decodeJobFactory;
+    final TrackingGlidePool<EngineJob<?>> engineJobPool;
+    final TrackingGlidePool<DecodeJob<?>> decodeJobPool;
+    final EngineJob<?> expectedEngineJob;
+    final DecodeJob<?> expectedDecodeJob;
     final Engine engine;
     final GlideContext glideContext = mock(GlideContext.class);
+    private long expectedEngineJobReleases;
+    private long expectedDecodeJobReleases;
 
     RealEngineRejectHarness(boolean asyncFetcher) {
       this.asyncFetcherMode = new AtomicBoolean(asyncFetcher);
@@ -1363,12 +1359,13 @@ public class EngineTest {
       when(glideContext.getExperiments()).thenReturn(GlideExperimentsTestUtil.empty());
 
       DecodeJob.DiskCacheProvider diskCacheProvider = DiskCacheAdapter::new;
-      decodeJobFactory = new Engine.DecodeJobFactory(diskCacheProvider);
+      decodeJobFactory = new TrackingDecodeJobFactory(diskCacheProvider);
+      decodeJobPool = decodeJobFactory.trackingPool;
       EngineJobListener[] listenerHolder = new EngineJobListener[1];
       EngineResource.ResourceListener[] resourceListenerHolder =
           new EngineResource.ResourceListener[1];
       engineJobFactory =
-          new Engine.EngineJobFactory(
+          new TrackingEngineJobFactory(
               diskCacheExecutor,
               sourceExecutor,
               sourceExecutor,
@@ -1386,6 +1383,7 @@ public class EngineTest {
                 }
               },
               (key, resource) -> resourceListenerHolder[0].onResourceReleased(key, resource));
+      engineJobPool = engineJobFactory.trackingPool;
       engine =
           new Engine(
               memoryCache,
@@ -1403,6 +1401,40 @@ public class EngineTest {
               /* isActiveResourceRetentionAllowed= */ false);
       listenerHolder[0] = engine;
       resourceListenerHolder[0] = engine;
+      expectedEngineJob = engineJobPool.acquire();
+      expectedDecodeJob = decodeJobPool.acquire();
+      engineJobPool.release(expectedEngineJob);
+      decodeJobPool.release(expectedDecodeJob);
+      expectedEngineJobReleases = engineJobPool.getReleaseCount();
+      expectedDecodeJobReleases = decodeJobPool.getReleaseCount();
+    }
+
+    /**
+     * Waits deterministically until both {@link EngineJob} and {@link DecodeJob} have finished
+     * returning to their pools after callback notification, then verifies the primed instances are
+     * reused and released back.
+     */
+    void assertPooledJobsReleasedAndReused() throws InterruptedException {
+      expectedEngineJobReleases++;
+      expectedDecodeJobReleases++;
+      assertThat(engineJobPool.awaitReleased(expectedEngineJobReleases, 5, TimeUnit.SECONDS))
+          .isTrue();
+      assertThat(decodeJobPool.awaitReleased(expectedDecodeJobReleases, 5, TimeUnit.SECONDS))
+          .isTrue();
+      EngineJob<?> pooledEngineJob = engineJobPool.acquire();
+      DecodeJob<?> pooledDecodeJob = null;
+      try {
+        pooledDecodeJob = decodeJobPool.acquire();
+        assertThat(pooledEngineJob).isSameInstanceAs(expectedEngineJob);
+        assertThat(pooledDecodeJob).isSameInstanceAs(expectedDecodeJob);
+      } finally {
+        engineJobPool.release(pooledEngineJob);
+        expectedEngineJobReleases++;
+        if (pooledDecodeJob != null) {
+          decodeJobPool.release(pooledDecodeJob);
+          expectedDecodeJobReleases++;
+        }
+      }
     }
 
     EngineKey buildKey(String model) {
@@ -1461,6 +1493,194 @@ public class EngineTest {
     void shutdown() {
       engine.shutdown();
       workerPool.shutdownNow();
+    }
+  }
+
+  private static final class TrackingEngineJobFactory extends Engine.EngineJobFactory {
+    final TrackingGlidePool<EngineJob<?>> trackingPool;
+
+    TrackingEngineJobFactory(
+        GlideExecutor diskCacheExecutor,
+        GlideExecutor sourceExecutor,
+        GlideExecutor sourceUnlimitedExecutor,
+        GlideExecutor animationExecutor,
+        EngineJobListener engineJobListener,
+        EngineResource.ResourceListener resourceListener) {
+      super(
+          diskCacheExecutor,
+          sourceExecutor,
+          sourceUnlimitedExecutor,
+          animationExecutor,
+          engineJobListener,
+          resourceListener);
+      this.trackingPool =
+          TrackingGlidePool.create(
+              pool ->
+                  new EngineJob<>(
+                      diskCacheExecutor,
+                      sourceExecutor,
+                      sourceUnlimitedExecutor,
+                      animationExecutor,
+                      engineJobListener,
+                      resourceListener,
+                      pool));
+    }
+
+    @Override
+    <R> EngineJob<R> build(
+        EngineKey key,
+        boolean isMemoryCacheable,
+        boolean useUnlimitedSourceGeneratorPool,
+        boolean useAnimationPool,
+        boolean onlyRetrieveFromCache) {
+      @SuppressWarnings("unchecked")
+      EngineJob<R> result = Preconditions.checkNotNull((EngineJob<R>) trackingPool.acquire());
+      return result.init(
+          key,
+          isMemoryCacheable,
+          useUnlimitedSourceGeneratorPool,
+          useAnimationPool,
+          onlyRetrieveFromCache);
+    }
+  }
+
+  private static final class TrackingDecodeJobFactory extends Engine.DecodeJobFactory {
+    final TrackingGlidePool<DecodeJob<?>> trackingPool;
+    private int creationOrder;
+
+    TrackingDecodeJobFactory(DecodeJob.DiskCacheProvider diskCacheProvider) {
+      super(diskCacheProvider);
+      this.trackingPool =
+          TrackingGlidePool.create(pool -> new DecodeJob<>(diskCacheProvider, pool));
+    }
+
+    @Override
+    <R> DecodeJob<R> build(
+        GlideContext glideContext,
+        EngineKey engineKey,
+        Object model,
+        Key signature,
+        int width,
+        int height,
+        Class<?> resourceClass,
+        Class<R> transcodeClass,
+        Map<Class<?>, Transformation<?>> transformations,
+        Options options,
+        DiskCacheStrategy diskCacheStrategy,
+        boolean isTransformationRequired,
+        boolean isScaleOnlyOrNoTransform,
+        boolean onlyRetrieveFromCache,
+        DecodeJob.Callback<R> callback,
+        Priority priority) {
+      @SuppressWarnings("unchecked")
+      DecodeJob<R> result = Preconditions.checkNotNull((DecodeJob<R>) trackingPool.acquire());
+      return result.init(
+          glideContext,
+          engineKey,
+          model,
+          signature,
+          width,
+          height,
+          resourceClass,
+          transcodeClass,
+          transformations,
+          options,
+          diskCacheStrategy,
+          isTransformationRequired,
+          isScaleOnlyOrNoTransform,
+          onlyRetrieveFromCache,
+          callback,
+          priority,
+          creationOrder++);
+    }
+  }
+
+  /**
+   * {@link GlidePool} wrapper that tracks active acquisitions and completed releases so async tests
+   * can deterministically await pool return without sleeping or polling.
+   */
+  private static final class TrackingGlidePool<T extends FactoryPools.Poolable>
+      implements GlidePool<T> {
+    private static final int MAX_POOL_SIZE = 150;
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Condition releasedCondition = lock.newCondition();
+    private final GlidePool<T> delegate;
+
+    @GuardedBy("lock")
+    private int activeCount;
+
+    @GuardedBy("lock")
+    private long releaseCount;
+
+    private TrackingGlidePool(GlidePool<T> delegate) {
+      this.delegate = delegate;
+    }
+
+    static <T extends FactoryPools.Poolable> TrackingGlidePool<T> create(
+        Function<GlidePool<T>, T> instanceFactory) {
+      AtomicReference<TrackingGlidePool<T>> poolRef = new AtomicReference<>();
+      TrackingGlidePool<T> trackingPool =
+          new TrackingGlidePool<>(
+              FactoryPools.threadSafeGlidePool(
+                  MAX_POOL_SIZE, () -> instanceFactory.apply(poolRef.get())));
+      poolRef.set(trackingPool);
+      return trackingPool;
+    }
+
+    @Nullable
+    @Override
+    public T acquire() {
+      lock.lock();
+      try {
+        T instance = delegate.acquire();
+        activeCount++;
+        return instance;
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    @Override
+    public boolean release(@NonNull T instance) {
+      lock.lock();
+      try {
+        boolean released = delegate.release(instance);
+        if (activeCount <= 0) {
+          throw new IllegalStateException("Unexpected release when no instance is active");
+        }
+        activeCount--;
+        releaseCount++;
+        releasedCondition.signalAll();
+        return released;
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    boolean awaitReleased(long minReleaseCount, long timeout, TimeUnit unit)
+        throws InterruptedException {
+      long remainingNanos = unit.toNanos(timeout);
+      lock.lock();
+      try {
+        while (activeCount > 0 || releaseCount < minReleaseCount) {
+          if (remainingNanos <= 0L) {
+            return false;
+          }
+          remainingNanos = releasedCondition.awaitNanos(remainingNanos);
+        }
+        return true;
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    long getReleaseCount() {
+      lock.lock();
+      try {
+        return releaseCount;
+      } finally {
+        lock.unlock();
+      }
     }
   }
 
