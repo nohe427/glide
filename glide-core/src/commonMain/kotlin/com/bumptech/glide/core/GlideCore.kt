@@ -29,8 +29,8 @@ import com.bumptech.glide.core.request.RequestConfig
 import com.bumptech.glide.core.request.target.CoreSizeReadyCallback
 import com.bumptech.glide.core.request.target.CoreTarget
 import com.bumptech.glide.core.request.transition.CoreTransition
-import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Job
