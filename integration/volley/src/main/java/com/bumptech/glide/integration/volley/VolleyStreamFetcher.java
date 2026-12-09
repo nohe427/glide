@@ -49,6 +49,7 @@ public class VolleyStreamFetcher implements DataFetcher<InputStream> {
   private final VolleyRequestFactory requestFactory;
   private final GlideUrl url;
   private volatile Request<byte[]> request;
+  private volatile boolean isCancelled;
 
   @SuppressWarnings("unused")
   public VolleyStreamFetcher(RequestQueue requestQueue, GlideUrl url) {
@@ -65,10 +66,24 @@ public class VolleyStreamFetcher implements DataFetcher<InputStream> {
   @Override
   public void loadData(
       @NonNull Priority priority, @NonNull DataCallback<? super InputStream> callback) {
-    request =
-        requestFactory.create(
-            url.toStringUrl(), callback, glideToVolleyPriority(priority), url.getHeaders());
-    requestQueue.add(request);
+    if (isCancelled) {
+      return;
+    }
+    String requestUrl = url.toStringUrl();
+    Map<String, String> headers = url.getHeaders();
+    if (isCancelled) {
+      return;
+    }
+    Request<byte[]> created =
+        requestFactory.create(requestUrl, callback, glideToVolleyPriority(priority), headers);
+    request = created;
+    if (isCancelled) {
+      if (created != null) {
+        created.cancel();
+      }
+      return;
+    }
+    requestQueue.add(created);
   }
 
   @Override
@@ -78,6 +93,7 @@ public class VolleyStreamFetcher implements DataFetcher<InputStream> {
 
   @Override
   public void cancel() {
+    isCancelled = true;
     Request<byte[]> local = request;
     if (local != null) {
       local.cancel();
@@ -149,7 +165,7 @@ public class VolleyStreamFetcher implements DataFetcher<InputStream> {
       super(Method.GET, url, null);
       this.callback = callback;
       this.priority = priority;
-      this.headers = headers;
+      this.headers = headers != null ? headers : Collections.<String, String>emptyMap();
       // Glide manages disk/memory caching via DiskCacheStrategy and GlideUrl; disable Volley's
       // URL-only cache by default to prevent double disk caching, header-blind hits, and
       // soft-TTL re-dispatching.
@@ -179,26 +195,35 @@ public class VolleyStreamFetcher implements DataFetcher<InputStream> {
     @Override
     public void cancel() {
       super.cancel();
-      synchronized (this) {
-        callback = null;
+      if (callback != null) {
+        synchronized (this) {
+          callback = null;
+        }
       }
     }
 
     @Override
     protected VolleyError parseNetworkError(VolleyError volleyError) {
-      if (Log.isLoggable(TAG, Log.DEBUG)) {
-        Log.d(TAG, "Volley failed to retrieve response", volleyError);
-      }
-      DataCallback<? super InputStream> localCallback = takeCallback();
-      if (localCallback != null) {
-        localCallback.onLoadFailed(volleyError);
-      }
+      deliverFailure(volleyError);
       return super.parseNetworkError(volleyError);
+    }
+
+    @Override
+    public void deliverError(VolleyError error) {
+      deliverFailure(error);
+      super.deliverError(error);
     }
 
     @Override
     protected Response<byte[]> parseNetworkResponse(NetworkResponse response) {
       DataCallback<? super InputStream> localCallback = takeCallback();
+      if (response == null || response.data == null) {
+        VolleyError error = new VolleyError("Null response");
+        if (localCallback != null) {
+          localCallback.onLoadFailed(error);
+        }
+        return Response.error(error);
+      }
       if (localCallback != null) {
         localCallback.onDataReady(new ByteArrayInputStream(response.data));
       }
@@ -208,7 +233,25 @@ public class VolleyStreamFetcher implements DataFetcher<InputStream> {
 
     @Override
     protected void deliverResponse(byte[] response) {
-      // Do nothing.
+      DataCallback<? super InputStream> localCallback = takeCallback();
+      if (localCallback != null) {
+        if (response != null) {
+          localCallback.onDataReady(new ByteArrayInputStream(response));
+        } else {
+          localCallback.onLoadFailed(new VolleyError("Null response"));
+        }
+      }
+    }
+
+    private void deliverFailure(@Nullable VolleyError error) {
+      DataCallback<? super InputStream> localCallback = takeCallback();
+      if (localCallback != null) {
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+          Log.d(TAG, "Volley failed to retrieve response", error);
+        }
+        localCallback.onLoadFailed(
+            error != null ? error : new VolleyError("Unknown Volley error"));
+      }
     }
 
     @Nullable
