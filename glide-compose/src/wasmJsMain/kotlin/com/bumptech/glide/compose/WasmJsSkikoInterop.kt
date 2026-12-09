@@ -10,6 +10,10 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
 import kotlin.js.js
+import kotlin.wasm.unsafe.Pointer
+import kotlin.wasm.unsafe.UnsafeWasmMemoryApi
+import kotlin.wasm.unsafe.wasmMemory
+import kotlin.wasm.unsafe.withScopedMemoryAllocator
 import org.jetbrains.skia.Bitmap as SkiaBitmap
 import org.jetbrains.skia.Codec
 import org.jetbrains.skia.ColorAlphaType
@@ -21,11 +25,28 @@ import org.jetbrains.skia.ImageInfo
 private const val RGBA_BYTES_PER_PIXEL = 4
 private const val ALPHA_BYTE_OFFSET = 3
 private const val OPAQUE_ALPHA_BYTE = 0xFF.toByte()
+private const val WASM_STAGING_BUFFER_BYTES = 65_536
+private const val LONG_BYTE_COUNT = 8
+private const val LONG_ALIGN_MASK = LONG_BYTE_COUNT - 1
+private const val BYTE_OFFSET_1 = 1
+private const val BYTE_OFFSET_2 = 2
+private const val BYTE_OFFSET_3 = 3
+private const val BYTE_OFFSET_4 = 4
+private const val BYTE_OFFSET_5 = 5
+private const val BYTE_OFFSET_6 = 6
+private const val BYTE_OFFSET_7 = 7
+private const val BYTE_SHIFT_1 = 8
+private const val BYTE_SHIFT_2 = 16
+private const val BYTE_SHIFT_3 = 24
+private const val BYTE_SHIFT_4 = 32
+private const val BYTE_SHIFT_5 = 40
+private const val BYTE_SHIFT_6 = 48
+private const val BYTE_SHIFT_7 = 56
 
 private val scratchCanvasState: JsAny = jsCreateScratchCanvasState()
 
 internal fun extractRgbaFromJsImageBitmap(imageBitmap: JsAny, width: Int, height: Int): ByteArray? {
-    val pixelCountLong = width.toLong() * height.toLong()
+    val pixelCountLong = if (width > 0 && height > 0) width.toLong() * height.toLong() else 0L
     val maxPixels = Int.MAX_VALUE.toLong() / RGBA_BYTES_PER_PIXEL.toLong()
     val expected =
         if (pixelCountLong in 1L..maxPixels) {
@@ -40,9 +61,61 @@ internal fun extractRgbaFromJsImageBitmap(imageBitmap: JsAny, width: Int, height
             null
         }
     return if (rgbaData != null && jsTypedArrayLength(rgbaData) >= expected) {
-        ByteArray(expected) { index -> jsTypedArrayGet(rgbaData, index).toByte() }
+        copyJsBytesToByteArray(rgbaData, expected)
     } else {
         null
+    }
+}
+
+@OptIn(UnsafeWasmMemoryApi::class)
+private fun copyJsBytesToByteArray(rgbaData: JsAny, expectedBytes: Int): ByteArray {
+    val out = ByteArray(expectedBytes)
+    val chunkSize = minOf(expectedBytes, WASM_STAGING_BUFFER_BYTES)
+    withScopedMemoryAllocator { allocator ->
+        val stagingPtr = allocator.allocate(chunkSize)
+        val stagingAddress = stagingPtr.address.toInt()
+        var offset = 0
+        while (offset < expectedBytes) {
+            val chunkLen = minOf(chunkSize, expectedBytes - offset)
+            jsCopyTypedArrayChunkToWasmMemory(
+                arr = rgbaData,
+                srcOffset = offset,
+                length = chunkLen,
+                dstPtr = stagingAddress,
+                memory = wasmMemory,
+            )
+            readLinearMemoryToByteArray(
+                src = stagingPtr,
+                dst = out,
+                dstOffset = offset,
+                length = chunkLen,
+            )
+            offset += chunkLen
+        }
+    }
+    return out
+}
+
+@OptIn(UnsafeWasmMemoryApi::class)
+private fun readLinearMemoryToByteArray(src: Pointer, dst: ByteArray, dstOffset: Int, length: Int) {
+    var i = 0
+    val longLimit = length - (length and LONG_ALIGN_MASK)
+    while (i < longLimit) {
+        val word = (src + i).loadLong()
+        val outIdx = dstOffset + i
+        dst[outIdx] = word.toByte()
+        dst[outIdx + BYTE_OFFSET_1] = (word ushr BYTE_SHIFT_1).toByte()
+        dst[outIdx + BYTE_OFFSET_2] = (word ushr BYTE_SHIFT_2).toByte()
+        dst[outIdx + BYTE_OFFSET_3] = (word ushr BYTE_SHIFT_3).toByte()
+        dst[outIdx + BYTE_OFFSET_4] = (word ushr BYTE_SHIFT_4).toByte()
+        dst[outIdx + BYTE_OFFSET_5] = (word ushr BYTE_SHIFT_5).toByte()
+        dst[outIdx + BYTE_OFFSET_6] = (word ushr BYTE_SHIFT_6).toByte()
+        dst[outIdx + BYTE_OFFSET_7] = (word ushr BYTE_SHIFT_7).toByte()
+        i += LONG_BYTE_COUNT
+    }
+    while (i < length) {
+        dst[dstOffset + i] = (src + i).loadByte()
+        i++
     }
 }
 
@@ -135,7 +208,7 @@ private fun normalizeOpaqueRgbaAlpha(rgbaBytes: ByteArray, byteCount: Int): Byte
         rgbaBytes
     } else {
         val copy = rgbaBytes.copyOf(byteCount)
-        var writeOffset = ALPHA_BYTE_OFFSET
+        var writeOffset = offset
         while (writeOffset < byteCount) {
             copy[writeOffset] = OPAQUE_ALPHA_BYTE
             writeOffset += RGBA_BYTES_PER_PIXEL
@@ -388,4 +461,25 @@ private fun jsReadScratchCanvasRgba(
 
 private fun jsTypedArrayLength(arr: JsAny): Int = js("arr.length | 0")
 
-private fun jsTypedArrayGet(arr: JsAny, index: Int): Int = js("arr[index] | 0")
+private fun jsCopyTypedArrayChunkToWasmMemory(
+    arr: JsAny,
+    srcOffset: Int,
+    length: Int,
+    dstPtr: Int,
+    memory: JsAny,
+): Unit =
+    js(
+        """{
+            const dst = new Uint8Array(memory.buffer, dstPtr >>> 0, length);
+            const sub = arr.subarray;
+            if (typeof sub === 'function') {
+                try {
+                    dst.set(sub.call(arr, srcOffset, srcOffset + length));
+                    return;
+                } catch (_e) {}
+            }
+            for (let i = 0; i < length; i++) {
+                dst[i] = arr[srcOffset + i];
+            }
+        }"""
+    )
