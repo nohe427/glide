@@ -49,6 +49,8 @@ android {
 
     buildFeatures { compose = true }
 
+    testOptions { unitTests { isIncludeAndroidResources = true } }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
@@ -64,6 +66,11 @@ tasks.withType<Test>().configureEach {
 dependencies {
     implementation(project(":samples:kmp-svg:shared"))
     implementation(libs.androidx.activity.compose)
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlin.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.junit)
 }
 
 abstract class VerifyKmpClasspathTask : DefaultTask() {

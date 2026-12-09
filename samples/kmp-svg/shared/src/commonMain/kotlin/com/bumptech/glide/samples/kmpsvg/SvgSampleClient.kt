@@ -19,13 +19,17 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.utils.io.InternalAPI
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import okio.IOException
 
 private const val TEXT_PLAIN_CONTENT_TYPE = "text/plain"
+private const val HTTPS_SCHEME = "https"
 
 /** Immutable snapshot of Ktor SVG requests observed by [SvgRequestTracker]. */
 data class SvgRequestStats(
@@ -136,6 +140,43 @@ expect fun createPlatformHttpClientEngine(): HttpClientEngine
 
 /** Creates a live platform-native Ktor [HttpClient] (CIO on Android and Desktop JVM). */
 expect fun createPlatformHttpClient(): HttpClient
+
+/**
+ * Wraps this [HttpClientEngine] so non-HTTPS requests (including initial `http://` URLs and
+ * `https://` -> `http://` redirects) are rejected before invoking [HttpClientEngine.execute].
+ */
+internal fun HttpClientEngine.requireHttpsEngine(): HttpClientEngine =
+    HttpsOnlyHttpClientEngine(this)
+
+private class HttpsOnlyHttpClientEngine(private val delegate: HttpClientEngine) : HttpClientEngine {
+    override val dispatcher: CoroutineDispatcher
+        get() = delegate.dispatcher
+
+    override val config: HttpClientEngineConfig
+        get() = delegate.config
+
+    override val supportedCapabilities: Set<HttpClientEngineCapability<*>>
+        get() = delegate.supportedCapabilities
+
+    override val coroutineContext: CoroutineContext
+        get() = delegate.coroutineContext
+
+    @InternalAPI
+    override suspend fun execute(data: HttpRequestData): HttpResponseData {
+        val protocol = data.url.protocol.name
+        if (!protocol.equals(HTTPS_SCHEME, ignoreCase = true)) {
+            throw IOException(
+                "Cleartext or non-HTTPS traffic ($protocol) to ${data.url.host} is not " +
+                    "permitted: HTTPS is required"
+            )
+        }
+        return delegate.execute(data)
+    }
+
+    override fun close() {
+        delegate.close()
+    }
+}
 
 /**
  * Thread-safe Ktor [HttpClientEngine] that dynamically routes requests between an offline engine

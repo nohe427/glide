@@ -24,23 +24,32 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.delay
 
 /**
  * Shared Compose UI contract tests verifying progressive thumbnail -> full-res loading with
- * `thumbnailDelayMillis`/`fullResDelayMillis`, `GlideSubcomposition` state transitions (`Loading`
- * -> `Success` & `Failure` on `ERROR_PHOTO`), and `Clear Memory` cache stats reset.
+ * deterministic [CompletableDeferred] gates, `GlideSubcomposition` state transitions (`Loading` ->
+ * `Success` & `Failure` on `ERROR_PHOTO`), and `Clear Memory` cache stats reset.
  */
 abstract class KmpFlickrProgressiveAndFullscreenUiTestBase : FlickrUiTestDriver {
     @Test
     fun progressiveLoadingWithMockEngineDelaysDeliversThumbnailBeforeFullRes() = runComposeUiTest {
         val singleCatalog = listOf(FlickrFixtures.defaultCatalog().first())
+        val initialGridSettled = CompletableDeferred<Unit>()
+        val fullResGate = CompletableDeferred<Unit>()
         val scenario =
             createOfflineUiScenario(
                 driver = this@KmpFlickrProgressiveAndFullscreenUiTestBase,
                 catalog = singleCatalog,
-                thumbnailDelayMillis = 0L,
-                fullResDelayMillis = FULL_RES_DELAY_MS,
+                onBeforeResponse = { request ->
+                    val sizeKey = FlickrFixtures.extractSizeKey(request.url.encodedPath)
+                    if (
+                        initialGridSettled.isCompleted &&
+                            sizeKey != null &&
+                            !FlickrFixtures.isThumbnailSizeKey(sizeKey)
+                    ) {
+                        fullResGate.await()
+                    }
+                },
             )
         try {
             setContent { KmpFlickrApp(client = scenario.client) }
@@ -48,10 +57,11 @@ abstract class KmpFlickrProgressiveAndFullscreenUiTestBase : FlickrUiTestDriver 
             awaitTagPresent(KmpFlickrTestTags.photoItem(primaryId))
 
             // Wait for the initial grid request and its DATA disk-cache write to settle
-            // (RequestState.Success) before clearing disk cache & resetting tracker so both 75px
-            // thumbnail (0ms) and full-res _b (400ms) execute via MockEngine rather than racing
-            // with SmallPhotoGrid's in-flight CoreSourceGenerator cache write.
+            // (RequestState.Success) before arming the full-res gate, clearing disk cache, and
+            // resetting tracker so both 75px thumbnail and full-res _b execute via MockEngine
+            // rather than racing with SmallPhotoGrid's in-flight CoreSourceGenerator cache write.
             awaitInitialGridLoadAndClearCache(primaryId = primaryId, scenario = scenario)
+            initialGridSettled.complete(Unit)
 
             onNodeWithTag(KmpFlickrTestTags.photoItem(primaryId)).performClick()
             onNodeWithTag(KmpFlickrTestTags.FULLSCREEN_VIEW).assertIsDisplayed()
@@ -61,6 +71,7 @@ abstract class KmpFlickrProgressiveAndFullscreenUiTestBase : FlickrUiTestDriver 
             assertTrue(scenario.tracker.thumbnailRequests > 0)
             assertEquals(0, scenario.tracker.fullResRequests)
 
+            fullResGate.complete(Unit)
             awaitTagTextEquals(KmpFlickrTestTags.FULLSCREEN_STATE, "Loaded")
             onNodeWithTag(KmpFlickrTestTags.FULLSCREEN_DATA_SOURCE)
                 .assertTextContains("Source: REMOTE")
@@ -76,6 +87,8 @@ abstract class KmpFlickrProgressiveAndFullscreenUiTestBase : FlickrUiTestDriver 
                 "Expected thumbnail request ($firstThumbIndex) before full-res ($firstFullIndex)",
             )
         } finally {
+            initialGridSettled.complete(Unit)
+            fullResGate.complete(Unit)
             scenario.dispose()
         }
     }
@@ -83,14 +96,16 @@ abstract class KmpFlickrProgressiveAndFullscreenUiTestBase : FlickrUiTestDriver 
     @Test
     fun listViewProgressiveLoadingWithDelaysDeliversThumbnailBeforeRowImage() = runComposeUiTest {
         val singleCatalog = listOf(FlickrFixtures.defaultCatalog().first())
+        val initialGridSettled = CompletableDeferred<Unit>()
+        val primaryRowGate = CompletableDeferred<Unit>()
         val scenario =
             createOfflineUiScenario(
                 driver = this@KmpFlickrProgressiveAndFullscreenUiTestBase,
                 catalog = singleCatalog,
                 onBeforeResponse = { request ->
                     val sizeKey = FlickrFixtures.extractSizeKey(request.url.encodedPath)
-                    if (sizeKey != null && sizeKey != "s") {
-                        delay(FULL_RES_DELAY_MS)
+                    if (initialGridSettled.isCompleted && sizeKey != null && sizeKey != "s") {
+                        primaryRowGate.await()
                     }
                 },
             )
@@ -100,13 +115,22 @@ abstract class KmpFlickrProgressiveAndFullscreenUiTestBase : FlickrUiTestDriver 
             awaitTagPresent(KmpFlickrTestTags.photoItem(primaryId))
 
             awaitInitialGridLoadAndClearCache(primaryId = primaryId, scenario = scenario)
+            initialGridSettled.complete(Unit)
 
             onNodeWithTag(KmpFlickrTestTags.TAB_LIST).performClick()
             awaitTagPresent(KmpFlickrTestTags.LIST)
 
             waitUntil(timeoutMillis = DEFAULT_UI_WAIT_TIMEOUT_MS) {
-                scenario.tracker.records.any { it.sizeKey == "s" } &&
-                    scenario.tracker.records.any { it.sizeKey != null && it.sizeKey != "s" }
+                scenario.tracker.records.any { it.sizeKey == "s" }
+            }
+            assertTrue(
+                scenario.tracker.records.none { it.sizeKey != null && it.sizeKey != "s" },
+                "Expected primary row request to remain gated until thumbnail completed",
+            )
+
+            primaryRowGate.complete(Unit)
+            waitUntil(timeoutMillis = DEFAULT_UI_WAIT_TIMEOUT_MS) {
+                scenario.tracker.records.any { it.sizeKey != null && it.sizeKey != "s" }
             }
 
             val firstThumbIndex = scenario.tracker.records.indexOfFirst { it.sizeKey == "s" }
@@ -118,6 +142,8 @@ abstract class KmpFlickrProgressiveAndFullscreenUiTestBase : FlickrUiTestDriver 
                 "Expected List 's' thumbnail ($firstThumbIndex) before row ($firstPrimaryIndex)",
             )
         } finally {
+            initialGridSettled.complete(Unit)
+            primaryRowGate.complete(Unit)
             scenario.dispose()
         }
     }
@@ -251,9 +277,5 @@ abstract class KmpFlickrProgressiveAndFullscreenUiTestBase : FlickrUiTestDriver 
         }
         scenario.client.clearDiskCache()
         scenario.tracker.reset()
-    }
-
-    private companion object {
-        private const val FULL_RES_DELAY_MS = 400L
     }
 }

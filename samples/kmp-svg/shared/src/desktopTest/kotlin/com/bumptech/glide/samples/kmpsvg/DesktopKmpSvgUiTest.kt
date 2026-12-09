@@ -9,9 +9,11 @@ import com.bumptech.glide.core.ImageRequest
 import com.bumptech.glide.core.JvmPlatformImage
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
+import com.bumptech.glide.core.load.engine.cache.defaultJvmCacheDir
 import com.sun.net.httpserver.HttpServer
 import io.ktor.client.engine.HttpClientEngine
 import java.net.InetSocketAddress
+import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -25,6 +27,9 @@ import kotlinx.coroutines.withTimeout
 
 /** Executes [KmpSvgPipelineTest] on Desktop JVM (`withJvmDefaults` + Java2D rasterization). */
 class DesktopKmpSvgPipelineTest : KmpSvgPipelineTest()
+
+/** Executes [HttpsPolicyHttpClientEngineTest] on Desktop JVM. */
+class DesktopHttpsPolicyHttpClientEngineTest : HttpsPolicyHttpClientEngineTest()
 
 /**
  * Executes the shared offline Compose UI test suite on Desktop JVM (headless Skiko) and validates
@@ -111,36 +116,55 @@ class DesktopKmpSvgUiTest : KmpSvgUiTest() {
 
     @OptIn(ExperimentalTestApi::class)
     @Test
-    fun desktopPublicKmpSvgAppWithoutInjectedManagerRetainsSingleCoreAcrossOfflineToggles() =
-        runComposeUiTest {
-            val tracker = SvgRequestTracker()
-            setContent { KmpSvgApp(requestTracker = tracker) }
+    fun desktopPublicKmpSvgAppWithoutInjectedManagerRetainsSingleCoreAcrossOfflineToggles() {
+        val originalTmpDir = System.getProperty(JAVA_IO_TMPDIR_PROPERTY)
+        val isolatedTmpDir = Files.createTempDirectory("kmp-svg-public-app-test-").toFile()
+        System.setProperty(JAVA_IO_TMPDIR_PROPERTY, isolatedTmpDir.absolutePath)
+        try {
+            defaultJvmCacheDir().toFile().deleteRecursively()
+            runComposeUiTest {
+                val tracker = SvgRequestTracker()
+                setContent { KmpSvgApp(requestTracker = tracker) }
 
-            awaitSvgUiCondition {
-                hasBadgeText(KmpSvgTestTags.LOCAL_STATE_BADGE, "LOCAL") &&
-                    hasBadgeText(KmpSvgTestTags.REMOTE_STATE_BADGE, "REMOTE") &&
-                    tracker.totalRequests >= 1
-            }
-
-            onNodeWithTag(KmpSvgTestTags.REMOTE_MODE_BUTTON).performClick()
-            awaitSvgUiCondition {
-                hasBadgeText(
-                    KmpSvgTestTags.REMOTE_MODE_STATUS,
-                    "Remote: ${RemoteSvgMode.OFFLINE_MALFORMED.label}",
-                ) && hasBadgeText(KmpSvgTestTags.REMOTE_STATE_BADGE, "Failure")
-            }
-
-            val requestsBeforeClear = tracker.totalRequests
-            onNodeWithTag(KmpSvgTestTags.CLEAR_CACHE_BUTTON).performClick()
-            awaitSvgUiCondition {
-                hasNodeTextContaining(KmpSvgTestTags.CACHE_STATUS, "Clears: 1") &&
-                    tracker.totalRequests > requestsBeforeClear &&
+                awaitSvgUiCondition {
                     hasBadgeText(KmpSvgTestTags.LOCAL_STATE_BADGE, "LOCAL") &&
-                    hasBadgeText(KmpSvgTestTags.REMOTE_STATE_BADGE, "Failure")
+                        hasBadgeText(KmpSvgTestTags.REMOTE_STATE_BADGE, "REMOTE") &&
+                        tracker.totalRequests >= 1
+                }
+
+                onNodeWithTag(KmpSvgTestTags.REMOTE_MODE_BUTTON).performClick()
+                awaitSvgUiCondition {
+                    hasBadgeText(
+                        KmpSvgTestTags.REMOTE_MODE_STATUS,
+                        "Remote: ${RemoteSvgMode.OFFLINE_MALFORMED.label}",
+                    ) && hasBadgeText(KmpSvgTestTags.REMOTE_STATE_BADGE, "Failure")
+                }
+
+                val requestsBeforeClear = tracker.totalRequests
+                onNodeWithTag(KmpSvgTestTags.CLEAR_CACHE_BUTTON).performClick()
+                awaitSvgUiCondition {
+                    hasNodeTextContaining(KmpSvgTestTags.CACHE_STATUS, "Clears: 1") &&
+                        tracker.totalRequests > requestsBeforeClear &&
+                        hasBadgeText(KmpSvgTestTags.LOCAL_STATE_BADGE, "LOCAL") &&
+                        hasBadgeText(KmpSvgTestTags.REMOTE_STATE_BADGE, "Failure")
+                }
+            }
+        } finally {
+            try {
+                defaultJvmCacheDir().toFile().deleteRecursively()
+            } finally {
+                if (originalTmpDir != null) {
+                    System.setProperty(JAVA_IO_TMPDIR_PROPERTY, originalTmpDir)
+                } else {
+                    System.clearProperty(JAVA_IO_TMPDIR_PROPERTY)
+                }
+                isolatedTmpDir.deleteRecursively()
             }
         }
+    }
 
     private companion object {
+        private const val JAVA_IO_TMPDIR_PROPERTY = "java.io.tmpdir"
         private const val OVERRIDE_SIZE = 300
         private const val EXPECTED_WIDTH = 200
         private const val EXPECTED_HEIGHT = 300

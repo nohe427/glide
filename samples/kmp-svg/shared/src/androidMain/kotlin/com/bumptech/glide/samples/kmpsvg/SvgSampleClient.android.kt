@@ -13,9 +13,13 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.cio.CIO
 
-actual fun createPlatformHttpClientEngine(): HttpClientEngine = CIO.create()
+internal fun createAndroidLiveHttpClientEngine(
+    delegate: HttpClientEngine = CIO.create()
+): HttpClientEngine = delegate.requireHttpsEngine()
 
-actual fun createPlatformHttpClient(): HttpClient = HttpClient(CIO)
+actual fun createPlatformHttpClientEngine(): HttpClientEngine = createAndroidLiveHttpClientEngine()
+
+actual fun createPlatformHttpClient(): HttpClient = HttpClient(createPlatformHttpClientEngine())
 
 /** Android [SvgPlatformContext] providing an application [Context] and disk cache directory. */
 class AndroidSvgPlatformContext(

@@ -1,0 +1,28 @@
+package com.bumptech.glide.samples.kmpsvg.android
+
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import androidx.test.core.app.ApplicationProvider
+import com.bumptech.glide.samples.kmpsvg.SvgFixtures
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [23, 34])
+class AndroidAppSecurityTest {
+    @Test
+    fun manifestDisallowsCleartextTrafficAndDropsNetworkSecurityConfig() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val flags = context.applicationInfo.flags
+        assertEquals(0, flags and ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC)
+        assertEquals(
+            0,
+            context.resources.getIdentifier("network_security_config", "xml", context.packageName),
+        )
+        assertTrue(SvgFixtures.LIVE_CLIKER_URL.startsWith("https://"))
+    }
+}

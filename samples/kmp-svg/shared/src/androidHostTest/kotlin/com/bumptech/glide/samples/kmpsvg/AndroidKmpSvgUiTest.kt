@@ -18,8 +18,10 @@ import com.bumptech.glide.core.GlideResult
 import com.bumptech.glide.core.ImageRequest
 import com.bumptech.glide.core.PlatformImage
 import com.bumptech.glide.core.load.CoreDataSource
-import com.sun.net.httpserver.HttpServer
+import com.sun.net.httpserver.HttpsConfigurator
+import com.sun.net.httpserver.HttpsServer
 import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.engine.cio.CIO
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
@@ -140,8 +142,10 @@ class AndroidKmpSvgUiTest : KmpSvgUiTest() {
     fun androidSwitchingEngineExecutesRealCioLoopbackAndClosesCleanly() = runBlocking {
         val svgBytes = SvgFixtures.GEOMETRIC_SVG.encodeToByteArray()
         val serverHits = AtomicInteger(0)
+        val tlsContext = createLoopbackTlsContext()
         val server =
-            HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+                httpsConfigurator = HttpsConfigurator(tlsContext.sslContext)
                 createContext("/live.svg") { exchange ->
                     serverHits.incrementAndGet()
                     exchange.responseHeaders.add("Content-Type", "image/svg+xml")
@@ -153,9 +157,12 @@ class AndroidKmpSvgUiTest : KmpSvgUiTest() {
         var createdLiveEngine: HttpClientEngine? = null
         try {
             verifySwitchingEngineRoutingAndShutdown(
-                liveUrl = "http://127.0.0.1:${server.address.port}/live.svg",
+                liveUrl = "https://127.0.0.1:${server.address.port}/live.svg",
                 liveEngineFactory = {
-                    createPlatformHttpClientEngine().also { createdLiveEngine = it }
+                    createAndroidLiveHttpClientEngine(
+                            CIO.create { https { trustManager = tlsContext.trustManager } }
+                        )
+                        .also { createdLiveEngine = it }
                 },
                 assertLiveHandled = { assertEquals(1, serverHits.get()) },
             )
