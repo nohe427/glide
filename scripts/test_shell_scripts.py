@@ -109,18 +109,30 @@ def _create_javadocs_fixture_repo(
 
 class ShellScriptsSyntaxTests(unittest.TestCase):
     def test_shell_scripts_pass_bash_syntax_check(self) -> None:
-        for script_path in SHELL_SCRIPTS_TO_SYNTAX_CHECK:
-            self.assertTrue(script_path.is_file(), f"Missing script: {script_path}")
-            res = _run(["bash", "-n", str(script_path)], cwd=REPO_ROOT)
-            self.assertEqual(
-                res.returncode,
-                0,
-                f"bash -n failed for {script_path}:\n{res.stdout}\n{res.stderr}",
-            )
+        discovered = sorted(SCRIPTS_DIR.glob("*.sh"))
+        self.assertTrue(
+            set(SHELL_SCRIPTS_TO_SYNTAX_CHECK).issubset(set(discovered)),
+            f"Missing expected shell scripts: {set(SHELL_SCRIPTS_TO_SYNTAX_CHECK) - set(discovered)}",
+        )
+        for script_path in discovered:
+            with self.subTest(script=script_path.name):
+                self.assertTrue(script_path.is_file(), f"Missing script: {script_path}")
+                res = _run(["bash", "-n", str(script_path)], cwd=REPO_ROOT)
+                self.assertEqual(
+                    res.returncode,
+                    0,
+                    f"bash -n failed for {script_path}:\n{res.stdout}\n{res.stderr}",
+                )
 
     def test_owned_shell_scripts_are_executable(self) -> None:
-        self.assertTrue(os.access(RUN_INSTRUMENTATION_SCRIPT, os.X_OK))
-        self.assertTrue(os.access(UPDATE_JAVADOCS_SCRIPT, os.X_OK))
+        discovered = sorted(SCRIPTS_DIR.glob("*.sh"))
+        self.assertTrue(discovered)
+        for script_path in discovered:
+            with self.subTest(script=script_path.name):
+                self.assertTrue(
+                    os.access(script_path, os.X_OK),
+                    f"Shell script is not executable: {script_path}",
+                )
 
 
 class UpdateJavadocsTests(unittest.TestCase):
