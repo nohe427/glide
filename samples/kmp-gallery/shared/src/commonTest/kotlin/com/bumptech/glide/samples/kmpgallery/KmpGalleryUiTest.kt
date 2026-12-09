@@ -212,7 +212,8 @@ class SampleFixturesAndMockEngineTest {
 
 /**
  * Shared offline Compose Multiplatform UI test suite executed across Desktop JVM (`desktopTest`),
- * Android host tests (`androidHostTest` under Robolectric), and WasmJs Chromium (`wasmJsTest`).
+ * Android host tests (`androidHostTest` under Robolectric), WasmJs Chromium (`wasmJsTest`), and iOS
+ * Simulator (`iosTest`).
  */
 @OptIn(ExperimentalTestApi::class)
 abstract class KmpGalleryUiTest {
