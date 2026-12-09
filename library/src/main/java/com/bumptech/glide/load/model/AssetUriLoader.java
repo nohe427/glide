@@ -11,6 +11,7 @@ import com.bumptech.glide.load.data.FileDescriptorAssetPathFetcher;
 import com.bumptech.glide.load.data.StreamAssetPathFetcher;
 import com.bumptech.glide.signature.ObjectKey;
 import java.io.InputStream;
+import java.util.List;
 
 /**
  * Loads a specific data type from an Asset Manager Uri.
@@ -36,15 +37,27 @@ public class AssetUriLoader<Data> implements ModelLoader<Uri, Data> {
   @Override
   public LoadData<Data> buildLoadData(
       @NonNull Uri model, int width, int height, @NonNull Options options) {
+    if (!handles(model)) {
+      return null;
+    }
     String assetPath = model.toString().substring(ASSET_PREFIX_LENGTH);
     return new LoadData<>(new ObjectKey(model), factory.buildFetcher(assetManager, assetPath));
   }
 
   @Override
   public boolean handles(@NonNull Uri model) {
-    return ContentResolver.SCHEME_FILE.equals(model.getScheme())
-        && !model.getPathSegments().isEmpty()
-        && ASSET_PATH_SEGMENT.equals(model.getPathSegments().get(0));
+    if (!ContentResolver.SCHEME_FILE.equals(model.getScheme())
+        || !"".equals(model.getAuthority())) {
+      return false;
+    }
+    String uriString = model.toString();
+    if (uriString.length() <= ASSET_PREFIX_LENGTH
+        || !uriString.startsWith(ASSET_PREFIX)
+        || uriString.charAt(ASSET_PREFIX_LENGTH) == '/') {
+      return false;
+    }
+    List<String> pathSegments = model.getPathSegments();
+    return pathSegments.size() >= 2 && ASSET_PATH_SEGMENT.equals(pathSegments.get(0));
   }
 
   /**
