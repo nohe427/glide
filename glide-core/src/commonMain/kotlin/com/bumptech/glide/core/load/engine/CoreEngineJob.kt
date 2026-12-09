@@ -47,11 +47,12 @@ public class CoreEngineJob<R : Any>(
     private var hasLoadFailed: Boolean = false
     private var engineResource: CoreEngineResource<R>? = null
     private var isCancelledState: Boolean = false
+    private var isCoroutineCancelled: Boolean = false
     private var isReleased: Boolean = false
 
     /** Returns `true` if this job has been cancelled before completion. */
     public val isCancelled: Boolean
-        get() = lock.withLock { isCancelledState }
+        get() = lock.withLock { isCancelledState || isCoroutineCancelled }
 
     /** Launches [decodeJob] on [scope] to execute the structured decode pipeline. */
     public fun start(decodeJob: CoreDecodeJob<R>, scope: CoroutineScope) {
@@ -69,20 +70,21 @@ public class CoreEngineJob<R : Any>(
                 if (isCancelledState) {
                     null
                 } else {
-                    val launched =
-                        scope.launch(start = CoroutineStart.LAZY) {
-                            try {
-                                decodeJob.run()
-                            } catch (e: CancellationException) {
-                                cancel()
-                                throw e
-                            }
-                        }
+                    val launched = scope.launch(start = CoroutineStart.LAZY) { decodeJob.run() }
                     coroutineJob = launched
                     launched
                 }
             }
-        return jobToStart?.let { { it.start() } }
+        return jobToStart?.let { launched ->
+            {
+                launched.invokeOnCompletion { cause ->
+                    if (cause is CancellationException) {
+                        onCoroutineCancelled()
+                    }
+                }
+                launched.start()
+            }
+        }
     }
 
     /** Registers [cb] to receive completion or failure notifications via [callbackExecutor]. */
@@ -107,12 +109,12 @@ public class CoreEngineJob<R : Any>(
                 hasResource -> {
                     entry.pendingDelivery = true
                     incrementPendingCallbacksLocked(1)
-                    createDispatchAction(entry) { callResourceReady(it) }
+                    createDispatchAction(entry, deliverResource = true)
                 }
                 hasLoadFailed -> {
                     entry.pendingDelivery = true
                     incrementPendingCallbacksLocked(1)
-                    createDispatchAction(entry) { callLoadFailed(it) }
+                    createDispatchAction(entry, deliverResource = false)
                 }
                 else -> {
                     require(!isCancelledState) {
@@ -189,6 +191,45 @@ public class CoreEngineJob<R : Any>(
         }
     }
 
+    private fun onCoroutineCancelled() {
+        var singleEntry: CallbackEntry? = null
+        var snapshot: List<CallbackEntry>? = null
+        var decodeJobToCancel: CoreDecodeJob<R>? = null
+        var notifyCancelled = false
+        var shouldDispatch = false
+
+        lock.withLock {
+            if (!isDoneLocked()) {
+                decodeJobToCancel = decodeJob
+                if (cbs.isEmpty()) {
+                    isCancelledState = true
+                    clearStateLocked()
+                    notifyCancelled = true
+                } else {
+                    isCoroutineCancelled = true
+                    hasLoadFailed = true
+                    exception = CoreGlideException("Load was cancelled")
+                    shouldDispatch = true
+                    if (cbs.size == 1) {
+                        singleEntry = cbs.markSinglePendingDelivery()
+                        incrementPendingCallbacksLocked(2)
+                    } else {
+                        val copied = cbs.markPendingDeliveryAndCopy()
+                        snapshot = copied
+                        incrementPendingCallbacksLocked(copied.size + 1)
+                    }
+                }
+            }
+        }
+
+        decodeJobToCancel?.cancel()
+        if (notifyCancelled) {
+            engineJobListener.onEngineJobCancelled(this, key)
+        } else if (shouldDispatch) {
+            dispatchLoadFailed(singleEntry, snapshot, suppressFailure = true)
+        }
+    }
+
     /** Increments the pending callback hold count, acquiring [engineResource] on `0 -> >0`. */
     public fun incrementPendingCallbacks(count: Int) {
         lock.withLock { incrementPendingCallbacksLocked(count) }
@@ -223,13 +264,18 @@ public class CoreEngineJob<R : Any>(
         var recycleBecauseCancelled = false
 
         lock.withLock {
-            this.resource = resource
-            this.dataSource = dataSource
-            this.isLoadedFromAlternateCacheKey = isLoadedFromAlternateCacheKey
             if (isCancelledState) {
+                this.resource = resource
+                this.dataSource = dataSource
+                this.isLoadedFromAlternateCacheKey = isLoadedFromAlternateCacheKey
                 recycleBecauseCancelled = true
                 clearStateLocked()
+            } else if (isCoroutineCancelled) {
+                recycleBecauseCancelled = true
             } else {
+                this.resource = resource
+                this.dataSource = dataSource
+                this.isLoadedFromAlternateCacheKey = isLoadedFromAlternateCacheKey
                 check(!cbs.isEmpty()) { "Received a resource without any callbacks to notify" }
                 check(!hasResource) { "Already have resource" }
                 val built =
@@ -263,9 +309,7 @@ public class CoreEngineJob<R : Any>(
             builtResource = checkNotNull(builtResource),
             singleEntry = singleEntry,
             snapshot = snapshot,
-        ) { entry ->
-            callResourceReady(entry)
-        }
+        )
     }
 
     override fun onLoadFailed(e: CoreGlideException) {
@@ -274,11 +318,14 @@ public class CoreEngineJob<R : Any>(
         var cancelled = false
 
         lock.withLock {
-            this.exception = e
-            if (isCancelledState) {
+            if (isCancelledState || isCoroutineCancelled) {
+                if (isCancelledState) {
+                    this.exception = e
+                    clearStateLocked()
+                }
                 cancelled = true
-                clearStateLocked()
             } else {
+                this.exception = e
                 check(!cbs.isEmpty()) { "Received an exception without any callbacks to notify" }
                 check(!hasLoadFailed) { "Already failed once" }
                 hasLoadFailed = true
@@ -293,13 +340,27 @@ public class CoreEngineJob<R : Any>(
             }
         }
 
-        if (cancelled) {
-            return
+        if (!cancelled) {
+            dispatchLoadFailed(singleEntry, snapshot, suppressFailure = false)
         }
+    }
 
-        completeAndDispatch(builtResource = null, singleEntry = singleEntry, snapshot = snapshot) {
-            entry ->
-            callLoadFailed(entry)
+    @Suppress("TooGenericExceptionCaught", "SwallowedException")
+    private fun dispatchLoadFailed(
+        singleEntry: CallbackEntry?,
+        snapshot: List<CallbackEntry>?,
+        suppressFailure: Boolean,
+    ) {
+        try {
+            completeAndDispatch(
+                builtResource = null,
+                singleEntry = singleEntry,
+                snapshot = snapshot,
+            )
+        } catch (e: Exception) {
+            if (!suppressFailure) {
+                throw e
+            }
         }
     }
 
@@ -307,8 +368,8 @@ public class CoreEngineJob<R : Any>(
         builtResource: CoreEngineResource<R>?,
         singleEntry: CallbackEntry?,
         snapshot: List<CallbackEntry>?,
-        deliver: (CallbackEntry) -> Unit,
     ) {
+        val deliverResource = builtResource != null
         var completedListener = false
         try {
             engineJobListener.onEngineJobComplete(this, key, builtResource)
@@ -324,9 +385,9 @@ public class CoreEngineJob<R : Any>(
             }
         }
         if (singleEntry != null) {
-            executeDispatchedEntry(singleEntry, deliver)
+            executeDispatchedEntry(singleEntry, deliverResource)
         } else {
-            dispatchSnapshot(checkNotNull(snapshot), deliver)
+            dispatchSnapshot(checkNotNull(snapshot), deliverResource)
         }
     }
 
@@ -393,18 +454,17 @@ public class CoreEngineJob<R : Any>(
         }
     }
 
-    private fun createDispatchAction(
-        entry: CallbackEntry,
-        deliver: (CallbackEntry) -> Unit,
-    ): () -> Unit = { executeDispatchedEntry(entry, deliver) }
+    private fun createDispatchAction(entry: CallbackEntry, deliverResource: Boolean): () -> Unit = {
+        executeDispatchedEntry(entry, deliverResource)
+    }
 
-    private fun dispatchSnapshot(snapshot: List<CallbackEntry>, deliver: (CallbackEntry) -> Unit) {
+    private fun dispatchSnapshot(snapshot: List<CallbackEntry>, deliverResource: Boolean) {
         var index = 0
         try {
             while (index < snapshot.size) {
                 val entry = snapshot[index]
                 index++
-                executeDispatchedEntry(entry, deliver)
+                executeDispatchedEntry(entry, deliverResource)
             }
         } finally {
             if (index < snapshot.size) {
@@ -414,18 +474,30 @@ public class CoreEngineJob<R : Any>(
     }
 
     @Suppress("TooGenericExceptionCaught")
-    private fun executeDispatchedEntry(entry: CallbackEntry, deliver: (CallbackEntry) -> Unit) {
+    private fun executeDispatchedEntry(entry: CallbackEntry, deliverResource: Boolean) {
+        if (entry.executor === CoreCallbackExecutor.DIRECT) {
+            deliverEntry(entry, deliverResource)
+            return
+        }
         val entered = AtomicBoolean(false)
         try {
             entry.executor.execute {
                 entered.value = true
-                deliver(entry)
+                deliverEntry(entry, deliverResource)
             }
         } catch (t: Throwable) {
             if (!entered.value) {
                 cancelPendingEntry(entry)
             }
             throw t
+        }
+    }
+
+    private fun deliverEntry(entry: CallbackEntry, deliverResource: Boolean) {
+        if (deliverResource) {
+            callResourceReady(entry)
+        } else {
+            callLoadFailed(entry)
         }
     }
 

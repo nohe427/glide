@@ -15,6 +15,7 @@ import com.bumptech.glide.core.load.engine.cache.closeIfCloseable
 import com.bumptech.glide.core.load.engine.executor.GlideDispatchers
 import kotlin.reflect.KClass
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.isActive
 
 /**
  * Hybrid synchronous-hit / structured-coroutine slow-path load coordinator for Glide's
@@ -253,7 +254,9 @@ public class CoreEngine(
                 callback = engineJob,
                 decodePolicyHook = decodePolicyHook,
             )
-        jobs.put(engineKey, engineJob)
+        if (scope.isActive) {
+            jobs.put(engineKey, engineJob)
+        }
         val postUnlockDispatch = engineJob.addCallbackDeferred(callback, callbackExecutor)
         val postUnlockStart = engineJob.startDeferred(decodeJob, scope)
         return JobRegistration(engineJob, postUnlockDispatch, postUnlockStart)

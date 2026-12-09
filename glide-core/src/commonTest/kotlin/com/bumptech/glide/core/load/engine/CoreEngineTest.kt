@@ -31,12 +31,16 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@Suppress("LargeClass")
 public class CoreEngineTest {
     private class TestResource(private val value: String, override val size: Int = 100) :
         CoreResource<String> {
@@ -745,5 +749,221 @@ public class CoreEngineTest {
         assertFailsWith<IllegalStateException> {
             job.addCallback(lateCallback, CoreCallbackExecutor.DIRECT)
         }
+    }
+
+    private fun loadString(
+        engine: CoreEngine,
+        registry: CoreRegistry,
+        model: String,
+        callback: CoreResourceCallback,
+        scope: CoroutineScope,
+    ): CoreEngine.JobHandle? =
+        engine.load(
+            registry = registry,
+            model = model,
+            signature = CoreEmptySignature,
+            width = 100,
+            height = 100,
+            resourceClass = String::class,
+            transcodeClass = String::class,
+            priority = CorePriority.NORMAL,
+            diskCacheStrategy = CoreDiskCacheStrategy.NONE,
+            transformations = emptyMap(),
+            isTransformationRequired = false,
+            isScaleOnlyOrNoTransform = true,
+            options = CoreOptions(),
+            isMemoryCacheable = true,
+            useUnlimitedSourcePool = false,
+            useAnimationPool = false,
+            onlyRetrieveFromCache = false,
+            callback = callback,
+            callbackExecutor = CoreCallbackExecutor.DIRECT,
+            scope = scope,
+        )
+
+    @Test
+    public fun cancelledScopeBeforeCoroutineEntryDoesNotStrandJobAndNotifiesCallbacks333() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val dispatchers = GlideDispatchers(dispatcher, dispatcher, dispatcher, dispatcher)
+            val engine =
+                CoreEngine(
+                    memoryCache = LruCoreMemoryCache(size = 10_000L),
+                    diskCache = NoOpDiskCache(),
+                    dispatchers = dispatchers,
+                )
+            try {
+                val fetchCount = AtomicInt(0)
+                val registry = createControlledRegistry(fetchCount)
+
+                // 1. Already-cancelled scope fails caller cleanly without stranding CoreEngineJob.
+                val preCancelledScope = CoroutineScope(Job().apply { cancel() } + dispatcher)
+                val cbCancelled = RecordingCallback()
+                loadString(engine, registry, "cancelled-key-333", cbCancelled, preCancelledScope)
+                assertEquals(0, engine.activeJobCount)
+                assertEquals(0, fetchCount.value)
+                assertEquals(1, cbCancelled.failCount)
+
+                // Subsequent healthy request for the same key succeeds.
+                val healthyScope = CoroutineScope(SupervisorJob() + dispatcher)
+                val cbHealthy = RecordingCallback()
+                loadString(engine, registry, "cancelled-key-333", cbHealthy, healthyScope)
+                advanceUntilIdle()
+                assertEquals(0, engine.activeJobCount)
+                assertEquals(1, fetchCount.value)
+                assertEquals(1, cbHealthy.readyCount)
+                assertEquals("img:cancelled-key-333", cbHealthy.resource?.get())
+                engine.release(cbHealthy.resource!!)
+
+                // 2. Active scope cancelled BEFORE advanceUntilIdle (pre-entry LAZY cancellation)
+                //    with a coalesced co-subscriber notifies both and cleans CoreEngine.jobs.
+                val scope1 = CoroutineScope(SupervisorJob() + dispatcher)
+                val scope2 = CoroutineScope(SupervisorJob() + dispatcher)
+                val cb1 = RecordingCallback()
+                val cb2 = RecordingCallback()
+                loadString(engine, registry, "pre-entry-shared-333", cb1, scope1)
+                loadString(engine, registry, "pre-entry-shared-333", cb2, scope2)
+                assertEquals(1, engine.activeJobCount)
+
+                scope1.cancel()
+                advanceUntilIdle()
+                assertEquals(0, engine.activeJobCount)
+                assertEquals(1, cb1.failCount)
+                assertEquals(1, cb2.failCount)
+
+                val cbRetry = RecordingCallback()
+                loadString(engine, registry, "pre-entry-shared-333", cbRetry, scope2)
+                advanceUntilIdle()
+                assertEquals(0, engine.activeJobCount)
+                assertEquals(1, cbRetry.readyCount)
+                engine.release(cbRetry.resource!!)
+            } finally {
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    public fun midDecodeScopeCancellationFailsAllCoSubscribersAndCleansUpJob333() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dispatchers = GlideDispatchers(dispatcher, dispatcher, dispatcher, dispatcher)
+        val engine =
+            CoreEngine(
+                memoryCache = LruCoreMemoryCache(size = 10_000L),
+                diskCache = NoOpDiskCache(),
+                dispatchers = dispatchers,
+            )
+        try {
+            val fetchCount = AtomicInt(0)
+            val cancelCount = AtomicInt(0)
+            val pending = ArrayList<CoreDataFetcher.DataCallback<in ByteArray>>()
+            val registry = createControlledRegistry(fetchCount, pending, cancelCount)
+            val scope1 = CoroutineScope(SupervisorJob() + dispatcher)
+            val scope2 = CoroutineScope(SupervisorJob() + dispatcher)
+            val cb1 = RecordingCallback()
+            val cb2 = RecordingCallback()
+
+            loadString(engine, registry, "mid-decode-shared-333", cb1, scope1)
+            loadString(engine, registry, "mid-decode-shared-333", cb2, scope2)
+            advanceUntilIdle()
+            assertEquals(1, fetchCount.value)
+            assertEquals(1, pending.size)
+            assertEquals(1, engine.activeJobCount)
+
+            scope1.cancel()
+            advanceUntilIdle()
+
+            assertEquals(0, engine.activeJobCount)
+            assertTrue(cancelCount.value >= 1)
+            assertEquals(1, cb1.failCount)
+            assertEquals(1, cb2.failCount)
+        } finally {
+            engine.shutdown()
+        }
+    }
+
+    private fun createDummyDecodeJob(
+        key: CoreKey,
+        dispatchers: GlideDispatchers,
+        callback: CoreDecodeJob.Callback<String>,
+    ): CoreDecodeJob<String> {
+        val helper =
+            CoreDecodeHelper<String>(
+                registry = CoreRegistry(),
+                model = "x",
+                signature = CoreEmptySignature,
+                width = 16,
+                height = 16,
+                resourceClass = String::class,
+                transcodeClass = String::class,
+                transformations = emptyMap(),
+                options = CoreOptions(),
+                diskCacheStrategy = CoreDiskCacheStrategy.NONE,
+                diskCache = NoOpDiskCache(),
+                isTransformationRequired = false,
+                isScaleOnlyOrNoTransform = true,
+                priority = CorePriority.NORMAL,
+            )
+        return CoreDecodeJob(
+            decodeHelper = helper,
+            dispatchers = dispatchers,
+            engineKey = key,
+            onlyRetrieveFromCache = false,
+            useUnlimitedSourcePool = false,
+            useAnimationPool = false,
+            callback = callback,
+        )
+    }
+
+    @Test
+    public fun engineJobStartOnCancelledScopeNotifiesListenerAndCallbacks333() = runTest {
+        val key = defaultKey("direct-job-cancelled-scope")
+        var completedCount = 0
+        var cancelledCount = 0
+        val listener =
+            object : CoreEngineJobListener {
+                override fun onEngineJobComplete(
+                    engineJob: CoreEngineJob<*>,
+                    key: CoreKey,
+                    resource: CoreEngineResource<*>?,
+                ) {
+                    completedCount++
+                }
+
+                override fun onEngineJobCancelled(engineJob: CoreEngineJob<*>, key: CoreKey) {
+                    cancelledCount++
+                }
+            }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dispatchers = GlideDispatchers(dispatcher, dispatcher, dispatcher, dispatcher)
+        val preCancelledScope = CoroutineScope(Job().apply { cancel() } + dispatcher)
+
+        // 1. With callback: completes with onLoadFailed and notifies onEngineJobComplete.
+        val jobWithCb =
+            CoreEngineJob<String>(
+                key = key,
+                isCacheable = true,
+                onlyRetrieveFromCache = false,
+                engineJobListener = listener,
+                resourceListener = CoreEngineResource.ResourceListener { _, _ -> },
+            )
+        val cb = RecordingCallback()
+        jobWithCb.addCallback(cb, CoreCallbackExecutor.DIRECT)
+        jobWithCb.start(createDummyDecodeJob(key, dispatchers, jobWithCb), preCancelledScope)
+        assertEquals(1, completedCount)
+        assertEquals(1, cb.failCount)
+        assertTrue(jobWithCb.isCancelled)
+
+        // 2. Without callbacks: invokes onEngineJobCancelled directly.
+        val jobWithoutCb =
+            CoreEngineJob<String>(
+                key = key,
+                isCacheable = true,
+                onlyRetrieveFromCache = false,
+                engineJobListener = listener,
+                resourceListener = CoreEngineResource.ResourceListener { _, _ -> },
+            )
+        jobWithoutCb.start(createDummyDecodeJob(key, dispatchers, jobWithoutCb), preCancelledScope)
+        assertEquals(1, cancelledCount)
+        assertTrue(jobWithoutCb.isCancelled)
     }
 }

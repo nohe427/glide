@@ -32,6 +32,8 @@ import com.bumptech.glide.core.request.transition.CoreTransition
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.DisposableHandle
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.awaitClose
@@ -164,13 +166,15 @@ internal constructor(
         effectiveWidth: Int,
         effectiveHeight: Int,
     ): GlideResult<R> {
-        val loadScope = request.scope ?: engineScope
+        val requestJob = request.scope?.coroutineContext?.get(Job)
+        requestJob?.ensureActive()
 
         return suspendCancellableCoroutine { cont ->
             val stateLock = ReentrantLock()
             var cancelled = false
             var completed = false
             var jobHandle: CoreEngine.JobHandle? = null
+            var scopeRegistration: DisposableHandle? = null
 
             val callback =
                 object : CoreResourceCallback {
@@ -184,12 +188,15 @@ internal constructor(
                         var toReleaseImmediately: CoreResource<*>? = null
                         var successResult: GlideResult.Success<R>? = null
                         var failureResult: GlideResult.Failure? = null
+                        var registrationToDispose: DisposableHandle? = null
 
                         stateLock.withLock {
                             if (cancelled || completed) {
                                 toReleaseImmediately = resource
                             } else {
                                 completed = true
+                                registrationToDispose = scopeRegistration
+                                scopeRegistration = null
                                 val received = resource.get()
                                 if (!request.transcodeClass.isInstance(received)) {
                                     toReleaseImmediately = resource
@@ -218,6 +225,7 @@ internal constructor(
                             }
                         }
 
+                        registrationToDispose?.dispose()
                         if (toReleaseImmediately != null) {
                             engine.release(toReleaseImmediately)
                         }
@@ -259,15 +267,19 @@ internal constructor(
                     }
 
                     override fun onLoadFailed(e: CoreGlideException) {
+                        var registrationToDispose: DisposableHandle? = null
                         val shouldResume =
                             stateLock.withLock {
                                 if (cancelled || completed) {
                                     false
                                 } else {
                                     completed = true
+                                    registrationToDispose = scopeRegistration
+                                    scopeRegistration = null
                                     true
                                 }
                             }
+                        registrationToDispose?.dispose()
                         if (shouldResume) {
                             try {
                                 notifyListenersLoadFailed<R>(config, e, model)
@@ -281,14 +293,39 @@ internal constructor(
                 }
 
             cont.invokeOnCancellation {
+                var registrationToDispose: DisposableHandle? = null
                 val handleToCancel =
                     stateLock.withLock {
                         cancelled = true
+                        registrationToDispose = scopeRegistration
+                        scopeRegistration = null
                         val current = jobHandle
                         jobHandle = null
                         current
                     }
+                registrationToDispose?.dispose()
                 handleToCancel?.cancel()
+            }
+
+            val registration =
+                requestJob?.invokeOnCompletion { cause ->
+                    if (cause != null) {
+                        cont.cancel(toCancellationException(cause))
+                    }
+                }
+            if (registration != null) {
+                val disposeNow =
+                    stateLock.withLock {
+                        if (cancelled || completed) {
+                            true
+                        } else {
+                            scopeRegistration = registration
+                            false
+                        }
+                    }
+                if (disposeNow) {
+                    registration.dispose()
+                }
             }
 
             if (stateLock.withLock { cancelled }) {
@@ -316,7 +353,7 @@ internal constructor(
                     onlyRetrieveFromCache = config.onlyRetrieveFromCache,
                     callback = callback,
                     callbackExecutor = CoreCallbackExecutor.DIRECT,
-                    scope = loadScope,
+                    scope = engineScope,
                 )
 
             if (handle != null) {
@@ -347,7 +384,11 @@ internal constructor(
      */
     public fun <R : Any> loadFlow(request: ImageRequest<R>): Flow<LoadState<R>> = callbackFlow {
         val config = resolveConfig(request.config, request.model)
-        val loadScope = request.scope ?: engineScope
+        val requestJob = request.scope?.coroutineContext?.get(Job)
+        if (requestJob != null && !requestJob.isActive) {
+            cancel(CancellationException("Request scope was cancelled"))
+            return@callbackFlow
+        }
 
         trySend(LoadState.Loading(config.placeholderToken))
 
@@ -396,14 +437,23 @@ internal constructor(
                 resourceClass = request.resourceClass,
                 requestConfig = config,
                 target = flowTarget,
-                scope = loadScope,
+                scope = engineScope,
                 targetListener = targetListener,
                 callbackExecutor = CoreCallbackExecutor.DIRECT,
             )
         flowTarget.request = singleRequest
+        val scopeRegistration =
+            requestJob?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    cancel(toCancellationException(cause))
+                }
+            }
         singleRequest.begin()
 
-        awaitClose { singleRequest.clear() }
+        awaitClose {
+            scopeRegistration?.dispose()
+            singleRequest.clear()
+        }
     }
 
     /**
@@ -512,7 +562,6 @@ internal constructor(
 
     private fun <R : Any> enqueuePreloadTyped(request: ImageRequest<R>): CoreRequest {
         val config = resolveConfig(request.config, request.model)
-        val loadScope = request.scope ?: engineScope
         val target =
             PreloadCoreTarget<R>(
                 width = config.overrideWidth,
@@ -528,13 +577,37 @@ internal constructor(
                 resourceClass = request.resourceClass,
                 requestConfig = config,
                 target = target,
-                scope = loadScope,
+                scope = engineScope,
                 callbackExecutor = CoreCallbackExecutor.DIRECT,
             )
         target.request = singleRequest
-        singleRequest.begin()
+        val requestJob = request.scope?.coroutineContext?.get(Job)
+        if (requestJob != null) {
+            val registration =
+                requestJob.invokeOnCompletion { cause ->
+                    if (cause != null) {
+                        singleRequest.clear()
+                    }
+                }
+            target.onTerminal = { registration.dispose() }
+            if (!requestJob.isActive) {
+                target.disposeScopeRegistration()
+                singleRequest.clear()
+            } else {
+                singleRequest.begin()
+                if (!singleRequest.isRunning) {
+                    target.disposeScopeRegistration()
+                }
+            }
+        } else {
+            singleRequest.begin()
+        }
         return singleRequest
     }
+
+    private fun toCancellationException(cause: Throwable): CancellationException =
+        cause as? CancellationException
+            ?: CancellationException("Request scope was cancelled", cause)
 
     @Suppress("TooGenericExceptionCaught")
     private fun <R : Any> handleSynchronousHit(
@@ -709,10 +782,27 @@ internal constructor(
         height: Int,
         private val mainFrameScheduler: MainFrameScheduler,
     ) : FixedSizeCoreTarget<R>(width, height) {
+        var onTerminal: (() -> Unit)? = null
+
+        fun disposeScopeRegistration() {
+            val action = onTerminal
+            onTerminal = null
+            action?.invoke()
+        }
+
         override fun onResourceReady(resource: R, transition: CoreTransition<in R, *>?) {
+            disposeScopeRegistration()
             // Defer clear() to the next frame so we never re-enter CoreSingleRequest while
             // isCallingCallbacks is true (#2413).
             mainFrameScheduler.scheduleNextFrame { request?.clear() }
+        }
+
+        override fun onLoadFailed(errorPlaceholder: Any?) {
+            disposeScopeRegistration()
+        }
+
+        override fun onLoadCleared(placeholder: Any?) {
+            disposeScopeRegistration()
         }
     }
 

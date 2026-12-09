@@ -32,9 +32,14 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -46,6 +51,7 @@ import kotlinx.coroutines.withContext
 import okio.BufferedSink
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@Suppress("LargeClass")
 public class GlideCoreCoroutinesAndBuilderTest {
     private class TrackedStringResource(
         private val value: String,
@@ -711,5 +717,214 @@ public class GlideCoreCoroutinesAndBuilderTest {
         } finally {
             core.shutdown()
         }
+    }
+
+    @Test
+    @Suppress("LongMethod")
+    public fun cancelledRequestScopeDoesNotStrandEngineJobAcrossGlideCoreApis333() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dispatchers = GlideDispatchers(dispatcher, dispatcher, dispatcher, dispatcher)
+        val fetchCount = AtomicInt(0)
+        val core = glideCore {
+            dispatchers(dispatchers)
+            components { registerStringPipeline(this, fetchCount = fetchCount) }
+        }
+        try {
+            val cancelledScope = CoroutineScope(Job().apply { cancel() } + dispatcher)
+            val healthyScope = CoroutineScope(SupervisorJob() + dispatcher)
+            val key = "cancelled-request-scope-333"
+
+            assertFailsWith<CancellationException> {
+                core.execute(
+                    imageRequest<String>(key) {
+                        config { override(32, 32) }
+                        scope(cancelledScope)
+                    }
+                )
+            }
+            assertEquals(0, fetchCount.value)
+            assertEquals(0, core.engine.activeJobCount)
+
+            assertFailsWith<CancellationException> {
+                core
+                    .loadFlow(
+                        imageRequest<String>(key) {
+                            config { override(32, 32) }
+                            scope(cancelledScope)
+                        }
+                    )
+                    .toList()
+            }
+            assertEquals(0, fetchCount.value)
+            assertEquals(0, core.engine.activeJobCount)
+
+            val preloadReq =
+                core.enqueuePreload(
+                    imageRequest<String>(key) {
+                        config { override(32, 32) }
+                        scope(cancelledScope)
+                    }
+                )
+            assertTrue(preloadReq.isCleared)
+            assertEquals(0, fetchCount.value)
+            assertEquals(0, core.engine.activeJobCount)
+
+            // Subsequent healthy request for the exact same key succeeds cleanly.
+            val success =
+                assertIs<GlideResult.Success<String>>(
+                    core.execute(
+                        imageRequest<String>(key) {
+                            config { override(32, 32) }
+                            scope(healthyScope)
+                        }
+                    )
+                )
+            assertEquals("img:$key", success.value)
+            assertEquals(1, fetchCount.value)
+            assertEquals(0, core.engine.activeJobCount)
+            success.release()
+            healthyScope.cancel()
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    @Test
+    @Suppress("LongMethod")
+    public fun cancellingOneRequestScopeDoesNotFailCoSubscriberOnSharedDecode333() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dispatchers = GlideDispatchers(dispatcher, dispatcher, dispatcher, dispatcher)
+        val fetchCount = AtomicInt(0)
+        val cancelCount = AtomicInt(0)
+        val pending = mutableListOf<CoreDataFetcher.DataCallback<in ByteArray>>()
+        val core = glideCore {
+            dispatchers(dispatchers)
+            components {
+                registerStringPipeline(
+                    registry = this,
+                    fetchCount = fetchCount,
+                    cancelCount = cancelCount,
+                    pendingCallbacks = pending,
+                )
+            }
+        }
+        try {
+            // 1. Pre-entry scope1.cancel() before advanceUntilIdle() leaves scope2 healthy.
+            val scope1 = CoroutineScope(SupervisorJob() + dispatcher)
+            val scope2 = CoroutineScope(SupervisorJob() + dispatcher)
+            val d1 =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    core.execute(
+                        imageRequest<String>("pre-entry-shared") {
+                            config { override(32, 32) }
+                            scope(scope1)
+                        }
+                    )
+                }
+            val d2 =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    core.execute(
+                        imageRequest<String>("pre-entry-shared") {
+                            config { override(32, 32) }
+                            scope(scope2)
+                        }
+                    )
+                }
+            assertEquals(1, core.engine.activeJobCount)
+            scope1.cancel()
+            advanceUntilIdle()
+
+            assertEquals(1, fetchCount.value)
+            assertEquals(1, pending.size)
+            pending.removeAt(0).onDataReady("ok-pre-entry".encodeToByteArray())
+            advanceUntilIdle()
+
+            assertFailsWith<CancellationException> { d1.await() }
+            val ok2 = assertIs<GlideResult.Success<String>>(d2.await())
+            assertEquals("ok-pre-entry", ok2.value)
+            assertEquals(0, core.engine.activeJobCount)
+            assertEquals(0, cancelCount.value)
+            ok2.release()
+
+            // 2. Mid-decode scope3.cancel() detaches only caller 3 while caller 4 succeeds.
+            val scope3 = CoroutineScope(SupervisorJob() + dispatcher)
+            val scope4 = CoroutineScope(SupervisorJob() + dispatcher)
+            val d3 =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    core.execute(
+                        imageRequest<String>("mid-decode-shared") {
+                            config { override(32, 32) }
+                            scope(scope3)
+                        }
+                    )
+                }
+            val d4 =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    core.execute(
+                        imageRequest<String>("mid-decode-shared") {
+                            config { override(32, 32) }
+                            scope(scope4)
+                        }
+                    )
+                }
+            advanceUntilIdle()
+            assertEquals(1, pending.size)
+            assertEquals(1, core.engine.activeJobCount)
+
+            scope3.cancel()
+            assertEquals(1, core.engine.activeJobCount)
+            assertEquals(0, cancelCount.value)
+
+            pending.removeAt(0).onDataReady("ok-mid-decode".encodeToByteArray())
+            advanceUntilIdle()
+
+            assertFailsWith<CancellationException> { d3.await() }
+            val ok4 = assertIs<GlideResult.Success<String>>(d4.await())
+            assertEquals("ok-mid-decode", ok4.value)
+            assertEquals(0, core.engine.activeJobCount)
+            ok4.release()
+            scope2.cancel()
+            scope4.cancel()
+        } finally {
+            core.shutdown()
+        }
+    }
+
+    @Test
+    public fun shutdownCancellingEngineScopeFailsCleanlyWithoutHangingOrStranding333() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dispatchers = GlideDispatchers(dispatcher, dispatcher, dispatcher, dispatcher)
+        val pending = mutableListOf<CoreDataFetcher.DataCallback<in ByteArray>>()
+        val fetchCount = AtomicInt(0)
+        val core = glideCore {
+            dispatchers(dispatchers)
+            components {
+                registerStringPipeline(
+                    registry = this,
+                    fetchCount = fetchCount,
+                    pendingCallbacks = pending,
+                )
+            }
+        }
+        val inFlight =
+            async(start = CoroutineStart.UNDISPATCHED) {
+                core.execute(
+                    imageRequest<String>("inflight-shutdown") { config { override(16, 16) } }
+                )
+            }
+        advanceUntilIdle()
+        assertEquals(1, pending.size)
+        assertEquals(1, core.engine.activeJobCount)
+
+        core.shutdown()
+        advanceUntilIdle()
+        assertIs<GlideResult.Failure>(inFlight.await())
+        assertEquals(0, core.engine.activeJobCount)
+
+        val postShutdown =
+            core.execute(imageRequest<String>("post-shutdown") { config { override(16, 16) } })
+        assertIs<GlideResult.Failure>(postShutdown)
+        assertEquals(0, core.engine.activeJobCount)
+        assertEquals(1, fetchCount.value)
     }
 }
