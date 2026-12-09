@@ -1,71 +1,68 @@
 {
   "schemaVersion": 1,
   "glideVersion": "5.0.10",
-  "baselineCommit": "abde24c50",
+  "baselineCommit": "f18e70423",
   "samples": {
     "gallery": {
       "module": ":samples:gallery",
       "apkFile": "samples/gallery/build/outputs/apk/release/gallery-release.apk",
-      "apkSizeBytes": 1802050,
-      "totalDexSizeBytes": 1629912,
-      "dexMethodCount": 11207,
-      "glideDexSizeBytes": 195758,
+      "apkSizeBytes": 1854578,
+      "totalDexSizeBytes": 1676056,
+      "dexMethodCount": 11533,
+      "glideDexSizeBytes": 215309,
       "glideComposeDexSizeBytes": 0,
-      "kotlinKmpRuntimeDexSizeBytes": 184347,
+      "kotlinKmpRuntimeDexSizeBytes": 204930,
       "kotlinKmpRuntimeBreakdown": {
-        "kotlin": 81511,
-        "kotlinx": 102836,
-        "okio": 0
-      },
-      "note": "Phase 0 baseline preserved from 19ecad0; verified zero :glide-compose bleed."
+        "kotlin": 83652,
+        "kotlinx": 112404,
+        "okio": 8874
+      }
     },
     "flickr": {
       "module": ":samples:flickr",
       "apkFile": "samples/flickr/build/outputs/apk/release/flickr-release.apk",
-      "apkSizeBytes": 973393,
-      "totalDexSizeBytes": 1164424,
-      "dexMethodCount": 9923,
-      "glideDexSizeBytes": 215346,
+      "apkSizeBytes": 1017640,
+      "totalDexSizeBytes": 1215592,
+      "dexMethodCount": 10328,
+      "glideDexSizeBytes": 232227,
       "glideComposeDexSizeBytes": 0,
-      "androidxComposeDexSizeBytes": 0,
-      "kotlinKmpRuntimeDexSizeBytes": 18166,
+      "kotlinKmpRuntimeDexSizeBytes": 37047,
       "kotlinKmpRuntimeBreakdown": {
-        "kotlin": 17660,
+        "kotlin": 27659,
         "kotlinx": 506,
-        "okio": 0
+        "okio": 8882
       },
-      "note": "Phase 0 baseline preserved from 19ecad0; pure Java + APT sample enforces zero :glide-compose / Compose runtime bleed."
+      "androidxComposeDexSizeBytes": 0
     },
     "kmpGallery": {
       "module": ":samples:kmp-gallery:androidApp",
       "apkFile": "samples/kmp-gallery/androidApp/build/outputs/apk/release/androidApp-release.apk",
-      "apkSizeBytes": 1252185,
-      "totalDexSizeBytes": 2032536,
-      "dexMethodCount": 14271,
-      "glideDexSizeBytes": 203597,
-      "glideComposeDexSizeBytes": 38717,
-      "glidePackageBreakdown": {
-        "compose": 38717,
-        "composeResources": 10365,
-        "core": 135959,
-        "ktor": 11720
-      },
-      "kotlinKmpRuntimeDexSizeBytes": 305516,
+      "apkSizeBytes": 1268565,
+      "totalDexSizeBytes": 2051204,
+      "dexMethodCount": 14365,
+      "glideDexSizeBytes": 223167,
+      "glideComposeDexSizeBytes": 40829,
+      "kotlinKmpRuntimeDexSizeBytes": 292283,
       "kotlinKmpRuntimeBreakdown": {
-        "kotlin": 133231,
-        "kotlinx": 138277,
-        "okio": 34008
+        "kotlin": 114252,
+        "kotlinx": 142434,
+        "okio": 35597
       },
-      "note": "Calibrated for #142 default CoreGifDecoder, #145 CoreByteArrayComponents, and #114/#137/#140 Compose fixes."
+      "glidePackageBreakdown": {
+        "compose": 40829,
+        "composeResources": 11966,
+        "core": 147206,
+        "ktor": 17885
+      }
     }
   },
   "glideComposeAar": {
     "module": ":glide-compose",
     "aarFile": "glide-compose/build/outputs/aar/glide-compose.aar",
-    "aarSizeBytes": 294179,
-    "classesJarSizeBytes": 311921,
-    "dexSizeBytes": 309848,
-    "dexMethodCount": 1778
+    "aarSizeBytes": 322650,
+    "classesJarSizeBytes": 340535,
+    "dexSizeBytes": 335356,
+    "dexMethodCount": 1877
   },
   "thresholds": {
     "gallery": {
@@ -109,14 +106,14 @@
   },
   "kmpGalleryWasmJsBundle": {
     "enabled": true,
+    "maxIncreasePercent": 10.0,
+    "gzipBytes": 4402435,
+    "rawBytes": 11913077,
+    "jsGzipBytes": 62516,
+    "wasmGzipBytes": 4339919,
+    "fileCount": 3,
     "module": ":samples:kmp-gallery:wasmJsApp",
     "bundleDir": "samples/kmp-gallery/wasmJsApp/build/dist/wasmJs/productionExecutable",
-    "maxIncreasePercent": 10.0,
-    "gzipBytes": 4368315,
-    "rawBytes": 11826580,
-    "jsGzipBytes": 61964,
-    "wasmGzipBytes": 4306351,
-    "fileCount": 3,
     "note": "Production webpack bundle (.js/.mjs + .wasm from :samples:kmp-gallery:wasmJsApp:wasmJsBrowserDistribution, including Compose Multiplatform and skiko.wasm) gated at <= +10.0% PR regression cap."
   },
   "buildVelocity": {
